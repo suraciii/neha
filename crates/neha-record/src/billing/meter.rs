@@ -40,6 +40,10 @@ pub struct RunUsageMeter {
     /// Whether this meter's calls may be skipped quietly instead of refused
     /// once the remaining budget falls below a fifth of its limit.
     skip_when_low_budget: bool,
+    /// Whether refusals from this meter are visible to other Space Members
+    /// (for example in a shared Group, Board Task, Automation, or Group web
+    /// search), so exact Account or Member amounts must be masked.
+    shared_audience: bool,
     sequence: Arc<AtomicU64>,
 }
 
@@ -84,6 +88,7 @@ impl RunUsageMeter {
             model_name,
             pricing,
             skip_when_low_budget: false,
+            shared_audience: call_kind == UsageCallKind::Group,
             sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -134,6 +139,7 @@ impl RunUsageMeter {
             model_name,
             pricing,
             skip_when_low_budget: false,
+            shared_audience: false,
             sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -154,6 +160,14 @@ impl RunUsageMeter {
     #[must_use]
     pub fn skipping_when_low_budget(mut self) -> Self {
         self.skip_when_low_budget = true;
+        self
+    }
+
+    /// Marks whether refusals emitted by this meter may be read by other Space
+    /// Members, masking exact Member/Account amounts when true.
+    #[must_use]
+    pub fn with_shared_audience(mut self, shared_audience: bool) -> Self {
+        self.shared_audience = shared_audience;
         self
     }
 
@@ -209,6 +223,7 @@ impl RunUsageMeter {
             model_name,
             pricing,
             skip_when_low_budget: self.skip_when_low_budget,
+            shared_audience: self.shared_audience,
             sequence: Arc::clone(&self.sequence),
         })
     }
@@ -236,6 +251,7 @@ impl RunUsageMeter {
             model_name: self.model_name.clone(),
             pricing: self.pricing.clone(),
             skip_when_low_budget: self.skip_when_low_budget,
+            shared_audience: self.shared_audience,
             sequence: Arc::clone(&self.sequence),
         })
     }
@@ -280,6 +296,7 @@ impl RunUsageMeter {
             model_name,
             pricing,
             skip_when_low_budget: false,
+            shared_audience: false,
             sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -325,6 +342,7 @@ impl RunUsageMeter {
             model_name,
             pricing,
             skip_when_low_budget: false,
+            shared_audience: false,
             sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -605,9 +623,10 @@ impl UsageMeter for RunUsageMeter {
             check_and_reserve_quota(context, reserve)
                 .await
                 .map_err(|refusal| {
-                    // A Group conversation is read by every Member, so the acting
-                    // Member's exact monthly amounts must stay out of its refusal.
-                    if self.call_kind == UsageCallKind::Group {
+                    // Any Run or tool call inside a shared Group/Board is read
+                    // by other Members, so the acting Member's exact Account
+                    // credit and Space limit amounts must stay out of its refusal.
+                    if self.shared_audience || self.call_kind == UsageCallKind::Group {
                         refusal.privacy_safe().message()
                     } else {
                         refusal.message()

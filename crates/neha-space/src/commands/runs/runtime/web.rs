@@ -55,6 +55,7 @@ impl RedactingRuntime<'_> {
         &self,
         plane: &crate::commands::plane::CommandPlane,
         resolved: &ResolvedClientSearch,
+        shared_audience: bool,
     ) -> Arc<RunUsageMeter> {
         let bot_name = self
             .state
@@ -88,7 +89,8 @@ impl RedactingRuntime<'_> {
             pricing,
         )
         .with_reservations(Arc::clone(&plane.quota_reservations))
-        .with_subject_resolver(plane.identity.subject_resolver());
+        .with_subject_resolver(plane.identity.subject_resolver())
+        .with_shared_audience(shared_audience);
         if let Some(worker) = plane.worker_runtime.as_ref() {
             meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
         }
@@ -155,7 +157,7 @@ impl RedactingRuntime<'_> {
                 resolved.provider_name
             ));
         }
-        let meter = self.web_search_meter(plane, &resolved).await;
+        let meter = self.web_search_meter(plane, &resolved, !solo).await;
         let guard = match meter
             .begin_attempt(CallEstimate {
                 web_search_requests: 1,

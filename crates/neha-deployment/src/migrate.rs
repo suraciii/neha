@@ -41,13 +41,17 @@ use neha_space::migration::{
 /// `host_deployment_compute_usage`, and one written before external sign-in
 /// exists has no `host_account_identities`. One written before the Deployment
 /// plugin directory exists has neither `host_plugin_settings` nor
-/// `host_mcp_oauth_clients`. The target starts each empty instead of refusing
-/// the migration.
-const OPTIONAL_HOST_SOURCE_TABLES: [&str; 4] = [
+/// `host_mcp_oauth_clients`. One written before Host schema v20 has neither
+/// `host_account_credits` nor `host_account_credit_grants` (backfilled on
+/// PostgreSQL from `host_space_credits` after table copy). The target starts
+/// each absent source table empty instead of refusing the migration.
+const OPTIONAL_HOST_SOURCE_TABLES: [&str; 6] = [
     "host_deployment_compute_usage",
     "host_account_identities",
     "host_plugin_settings",
     "host_mcp_oauth_clients",
+    "host_account_credits",
+    "host_account_credit_grants",
 ];
 
 /// Migrates a stopped SQLite Home or deployment into PostgreSQL.

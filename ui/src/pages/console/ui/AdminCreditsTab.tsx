@@ -518,6 +518,14 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                             }
                                           />
                                           <Button
+                                            variant="quiet"
+                                            type="button"
+                                            disabled={props.busy}
+                                            onClick={() => setAdjustingAccount(null)}
+                                          >
+                                            {t("common.cancel")}
+                                          </Button>
+                                          <Button
                                             variant="primary"
                                             type="submit"
                                             disabled={props.busy}
@@ -527,14 +535,6 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                                 ? "console.admin.credits.grant"
                                                 : "console.admin.credits.revoke",
                                             )}
-                                          </Button>
-                                          <Button
-                                            variant="quiet"
-                                            type="button"
-                                            disabled={props.busy}
-                                            onClick={() => setAdjustingAccount(null)}
-                                          >
-                                            {t("common.cancel")}
                                           </Button>
                                           <Show when={adjustError()}>
                                             {(message) => (
@@ -863,10 +863,12 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                 <td data-label={t("console.admin.usage.col.space")}>
                                   <div class="host__billing-model">
                                     <strong>{row.space_name}</strong>
-                                    <span class="host__address">
-                                      {row.space_host ??
-                                        `${row.space_address}${props.domain ? `.${props.domain}` : ""}`}
-                                    </span>
+                                    <Show when={row.space_host || row.space_address}>
+                                      <span class="host__address">
+                                        {row.space_host ??
+                                          `${row.space_address}${props.domain ? `.${props.domain}` : ""}`}
+                                      </span>
+                                    </Show>
                                   </div>
                                 </td>
                                 <Show when={usageShowsModels()}>

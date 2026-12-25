@@ -246,10 +246,12 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
                             <td data-label={t("console.admin.usage.col.space")}>
                               <div class="host__billing-model">
                                 <strong>{row.space_name}</strong>
-                                <span class="host__address">
-                                  {row.space_host ??
-                                    `${row.space_address}${props.domain ? `.${props.domain}` : ""}`}
-                                </span>
+                                <Show when={row.space_host || row.space_address}>
+                                  <span class="host__address">
+                                    {row.space_host ??
+                                      `${row.space_address}${props.domain ? `.${props.domain}` : ""}`}
+                                  </span>
+                                </Show>
                               </div>
                             </td>
                             <td class="host__num" data-label={t("console.admin.usage.col.models")}>

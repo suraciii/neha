@@ -817,6 +817,7 @@ export default function ConsoleApp() {
     const address = readConsoleAddress();
     if (address.section === null) return consoleHref(defaultSection(value));
     if (address.section === "admin") return null;
+    if (address.section === "billing" && value.account === null) return null;
     const capabilities = capabilitiesOf(value);
     if (capabilities === null) return null;
     const available =

@@ -125,6 +125,61 @@ describe("Console navigation", () => {
     );
   });
 
+  it("preserves a signed-out /console/billing deep link through sign-in", async () => {
+    window.history.replaceState(null, "", "/console/billing");
+    let signedIn = false;
+    mockHostApi({
+      account: null,
+      auth: {
+        loginAccount: account,
+      },
+      routes: [
+        ({ path }) => {
+          if (path === "/api/host/login") {
+            signedIn = true;
+            return undefined;
+          }
+          if (path === "/api/host/config") {
+            return new Response(
+              JSON.stringify({
+                initialized: true,
+                ux_mode: "multi",
+                address_mode: "subdomain",
+                deployment_mode: "cluster",
+                require_email: true,
+                domain: "example.test",
+                root_origin: "http://localhost:3000",
+                email_delivery: false,
+                initial_credit_enabled: false,
+                password_login: true,
+                default_space_id: null,
+                external_providers: [],
+                account: signedIn ? account : null,
+                console: consoleCapabilitiesOf({
+                  billing: { visible: signedIn },
+                }),
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return undefined;
+        },
+      ],
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(
+        inputBySelector(view.baseElement, 'input[autocomplete="current-password"]'),
+      ).toBeTruthy(),
+    );
+    expect(window.location.pathname).toBe("/console/billing");
+
+    await submitLogin(view.baseElement, account.email);
+    await waitFor(() => expect(view.getByRole("heading", { name: "Billing" })).toBeTruthy());
+    expect(window.location.pathname).toBe("/console/billing");
+  });
+
   it("denies Administration to an Account without the capability", async () => {
     window.history.replaceState(null, "", "/console/admin");
     mockHostApi({ account, auth: { consoleCapabilities: consoleCapabilitiesOf() } });

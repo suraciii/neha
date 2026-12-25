@@ -2,10 +2,10 @@
 //! self-service Account billing views, Host Deployment usage analytics, and
 //! the Space-facing credit seam.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use neha::id::Id;
-use neha::surface::{AccountCreditSummary, UsagePeriod};
+use neha::surface::{AccountCreditSummary, UsagePeriod, WebSearchMode};
 use neha::time::Timestamp;
 use neha::usage::{ComputePolicy, Usage, UsageKindFilter};
 
@@ -361,6 +361,36 @@ impl ControlPlane {
         Ok(record)
     }
 
+    /// Returns whether this multi-Space Deployment currently offers any billed
+    /// or credit-governed hosted service (Models, Hosted Compute, paid hosted
+    /// web search, default initial credit, or paused state).
+    async fn has_billed_deployment_service(
+        &self,
+        config: &HostDeploymentConfig,
+    ) -> Result<bool, HostError> {
+        if self.single_origin() {
+            return Ok(false);
+        }
+        if config.managed_models_paused
+            || config.hosted_compute_rate_micro_usd_per_hour > 0
+            || config.hosted_compute_paused
+            || config.default_initial_credit_micro_usd > 0
+        {
+            return Ok(true);
+        }
+        if config.web_search.as_ref().is_some_and(|ws| {
+            ws.mode != WebSearchMode::Off && ws.price_per_1k_micro_usd.unwrap_or(0) > 0
+        }) {
+            return Ok(true);
+        }
+        Ok(self
+            .store
+            .list_host_models(None)
+            .await?
+            .into_iter()
+            .any(|model| model.published && model.pricing.is_some()))
+    }
+
     /// Returns whether the signed-in Account should see the self-service
     /// Console Billing page (multi-Space Hosted with hosted billing active or
     /// any prior Account credit activity).
@@ -371,13 +401,6 @@ impl ControlPlane {
         let Ok(config) = self.store.deployment_config().await else {
             return false;
         };
-        if config.managed_models_paused
-            || config.hosted_compute_rate_micro_usd_per_hour > 0
-            || config.hosted_compute_paused
-            || config.default_initial_credit_micro_usd > 0
-        {
-            return true;
-        }
         if self
             .store
             .account_credit(account.id)
@@ -388,15 +411,9 @@ impl ControlPlane {
         {
             return true;
         }
-        self.store
-            .list_host_models(None)
+        self.has_billed_deployment_service(&config)
             .await
-            .ok()
-            .is_some_and(|models| {
-                models
-                    .into_iter()
-                    .any(|model| model.published && model.pricing.is_some())
-            })
+            .unwrap_or(false)
     }
 
     /// Returns the signed-in Account's self-service billing overview: credit
@@ -424,23 +441,26 @@ impl ControlPlane {
             .store
             .deployment_compute_usage_aggregate(since, None, Some(account.id))
             .await?;
-        let spaces: HashMap<Id, SpaceUsageMetadata> = self
-            .store
-            .all_space_rows()
-            .await?
-            .into_iter()
-            .map(|s| {
-                let host = self.space_host_of(&s);
-                (
-                    s.id,
+        let space_ids: HashSet<Id> = model
+            .spaces
+            .iter()
+            .map(|row| row.space_id)
+            .chain(compute.spaces.iter().map(|row| row.space_id))
+            .collect();
+        let mut spaces: HashMap<Id, SpaceUsageMetadata> = HashMap::with_capacity(space_ids.len());
+        for space_id in space_ids {
+            if let Some(space) = self.store.space(space_id).await? {
+                let host = self.space_host_of(&space);
+                spaces.insert(
+                    space.id,
                     SpaceUsageMetadata {
-                        name: s.name,
-                        address: s.address,
+                        name: space.name,
+                        address: space.address,
                         host,
                     },
-                )
-            })
-            .collect();
+                );
+            }
+        }
         let providers: HashMap<Id, String> = self
             .store
             .list_host_providers()
@@ -551,18 +571,8 @@ impl ControlPlane {
         config: &HostDeploymentConfig,
     ) -> Result<Option<AccountCreditSummary>, HostError> {
         let credit = self.store.account_credit(account_id).await?;
-        let hosted_compute_configured = !self.single_origin()
-            && (config.hosted_compute_rate_micro_usd_per_hour > 0 || config.hosted_compute_paused);
-        if credit.is_none() && !config.managed_models_paused && !hosted_compute_configured {
-            let has_published = self
-                .store
-                .list_host_models(None)
-                .await?
-                .into_iter()
-                .any(|model| model.published && model.pricing.is_some());
-            if !has_published {
-                return Ok(None);
-            }
+        if credit.is_none() && !self.has_billed_deployment_service(config).await? {
+            return Ok(None);
         }
         let record = credit.unwrap_or(HostAccountCreditRecord {
             account_id,
@@ -719,7 +729,7 @@ fn assemble_deployment_usage(
         .filter(|c| {
             accounts
                 .get(&c.account_id)
-                .is_none_or(|account| account.status != "disabled")
+                .is_some_and(|account| account.status != "disabled")
         })
         .map(|c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd))
         .fold(0u64, u64::saturating_add);
@@ -962,15 +972,26 @@ impl ControlPlane {
             .deployment_config()
             .await
             .map_err(|error| error.to_string())?;
+        // A global Deployment Model pause stops even Free ($0) Deployment Models
+        // regardless of whether the caller supplied a resolvable subject.
+        let paused_fallback = || {
+            config.managed_models_paused.then(|| {
+                credit_summary(
+                    &HostAccountCreditRecord::default(),
+                    &config,
+                    self.billing_support_url.as_deref(),
+                )
+            })
+        };
         let Some(subject) = subject else {
-            return Ok(None);
+            return Ok(paused_fallback());
         };
         let Some(account_id) = self
             .resolve_active_member_account(space_id, subject)
             .await
             .map_err(|error| error.to_string())?
         else {
-            return Ok(None);
+            return Ok(paused_fallback());
         };
         self.account_credit_summary_for(account_id, &config)
             .await
@@ -1176,5 +1197,171 @@ mod tests {
         let encoded = serde_json::to_value(&summary).unwrap();
         assert!(encoded["by_account"].is_array());
         assert!(encoded["by_space"][0].get("remaining_micro_usd").is_none());
+    }
+
+    #[test]
+    fn assemble_deployment_usage_merges_daily_sorts_accounts_and_excludes_disabled_or_orphaned() {
+        use std::collections::HashMap;
+
+        use super::HostAccount;
+        use crate::store::{
+            HostAccountModelUsage, HostComputeAccountUsage, HostComputeDayUsage,
+            HostComputeSpaceUsage, HostComputeUsageAggregate, HostModelDayUsage,
+            HostModelUsageAggregate, HostSpaceModelUsage,
+        };
+
+        let active_a = Id::new();
+        let active_b = Id::new();
+        let disabled = Id::new();
+        let orphaned = Id::new();
+        let space_a = Id::new();
+
+        let make_account = |id: Id, name: &str, status: &str| HostAccount {
+            id,
+            email: Some(format!("{name}@example.test")),
+            username: None,
+            email_verified: true,
+            display_name: name.to_owned(),
+            is_operator: false,
+            space_quota: 1,
+            status: status.to_owned(),
+            created_at: 0,
+        };
+        let accounts: HashMap<Id, HostAccount> = [
+            (active_a, make_account(active_a, "alice", "active")),
+            (active_b, make_account(active_b, "bob", "active")),
+            (disabled, make_account(disabled, "disabled", "disabled")),
+        ]
+        .into_iter()
+        .collect();
+        let credits: HashMap<Id, HostAccountCreditRecord> = [
+            (
+                active_a,
+                HostAccountCreditRecord {
+                    account_id: active_a,
+                    granted_micro_usd: 1_000,
+                    spent_micro_usd: 250,
+                    ..HostAccountCreditRecord::default()
+                },
+            ),
+            (
+                active_b,
+                HostAccountCreditRecord {
+                    account_id: active_b,
+                    granted_micro_usd: 500,
+                    spent_micro_usd: 100,
+                    ..HostAccountCreditRecord::default()
+                },
+            ),
+            (
+                disabled,
+                HostAccountCreditRecord {
+                    account_id: disabled,
+                    granted_micro_usd: 9_000,
+                    spent_micro_usd: 0,
+                    ..HostAccountCreditRecord::default()
+                },
+            ),
+            (
+                orphaned,
+                HostAccountCreditRecord {
+                    account_id: orphaned,
+                    granted_micro_usd: 7_000,
+                    spent_micro_usd: 0,
+                    ..HostAccountCreditRecord::default()
+                },
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let spaces: HashMap<Id, super::SpaceUsageMetadata> = [(
+            space_a,
+            super::SpaceUsageMetadata {
+                name: "Studio".to_owned(),
+                address: "studio".to_owned(),
+                host: "studio.example.test".to_owned(),
+            },
+        )]
+        .into_iter()
+        .collect();
+
+        let model = HostModelUsageAggregate {
+            calls: 3,
+            cost_micro_usd: 150,
+            daily: vec![HostModelDayUsage {
+                day: "2026-12-25".to_owned(),
+                calls: 3,
+                tokens: 50,
+                cost_micro_usd: 150,
+            }],
+            accounts: vec![
+                HostAccountModelUsage {
+                    account_id: active_a,
+                    calls: 1,
+                    usage: Usage::default(),
+                    cost_micro_usd: 50,
+                },
+                HostAccountModelUsage {
+                    account_id: active_b,
+                    calls: 2,
+                    usage: Usage::default(),
+                    cost_micro_usd: 100,
+                },
+            ],
+            spaces: vec![HostSpaceModelUsage {
+                space_id: space_a,
+                calls: 3,
+                usage: Usage::default(),
+                cost_micro_usd: 150,
+            }],
+            ..HostModelUsageAggregate::default()
+        };
+        let compute = HostComputeUsageAggregate {
+            cost_micro_usd: 200,
+            seconds: 120,
+            sessions: 1,
+            daily: vec![HostComputeDayUsage {
+                day: "2026-12-25".to_owned(),
+                seconds: 120,
+                cost_micro_usd: 200,
+            }],
+            accounts: vec![HostComputeAccountUsage {
+                account_id: active_a,
+                seconds: 120,
+                sessions: 1,
+                cost_micro_usd: 200,
+            }],
+            spaces: vec![HostComputeSpaceUsage {
+                space_id: space_a,
+                sessions: 1,
+                seconds: 120,
+                cost_micro_usd: 200,
+            }],
+            computers: vec![],
+        };
+
+        let summary = super::assemble_deployment_usage(
+            UsagePeriod::Month,
+            UsageKindFilter::All,
+            Some(&model),
+            Some(&compute),
+            &accounts,
+            &spaces,
+            &credits,
+            &HashMap::new(),
+        );
+        // Exposure sums ONLY non-disabled Accounts present in `accounts`: (1000-250) + (500-100) = 1150.
+        assert_eq!(summary.active_remaining_exposure_micro_usd, 1_150);
+        assert_eq!(summary.total_cost_micro_usd, 350);
+        assert_eq!(summary.daily.len(), 1);
+        assert_eq!(summary.daily[0].cost_micro_usd, 350);
+        assert_eq!(summary.daily[0].compute_cost_micro_usd, 200);
+        // Active A spent 50 + 200 = 250 > Active B's 100, so A sorts first.
+        assert_eq!(summary.by_account.len(), 2);
+        assert_eq!(summary.by_account[0].account_id, active_a);
+        assert_eq!(summary.by_account[0].cost_micro_usd, 250);
+        assert_eq!(summary.by_account[0].remaining_micro_usd, 750);
+        assert_eq!(summary.by_account[1].account_id, active_b);
+        assert_eq!(summary.by_account[1].cost_micro_usd, 100);
     }
 }

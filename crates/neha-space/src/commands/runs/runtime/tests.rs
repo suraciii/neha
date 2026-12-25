@@ -192,7 +192,7 @@ async fn web_search_without_a_supply_refuses_and_its_meter_records_one_billable_
         }
     );
     let meter = runtime
-        .web_search_meter(space.plane.as_ref(), &resolved)
+        .web_search_meter(space.plane.as_ref(), &resolved, false)
         .await;
     let guard = meter
         .begin_attempt(CallEstimate {
