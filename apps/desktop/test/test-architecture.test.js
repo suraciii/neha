@@ -21,42 +21,17 @@ const PERMANENT_PRELOAD_VM_FILES = ["test/preload-channels.test.js", "test/prelo
 //   which calls `require("electron")` internally without a DI seam.
 const PERMANENT_MODULE_LOAD_FILES = ["test/updater-nsis.test.js"];
 
-// Shrinking Tier 2 legacy allowlists (removed in WS 1-PR2 once migrated to
-// `createTestShell` / `createDesktopShell`).
+// Shrinking Tier 2 legacy allowlists (remaining files kept temporarily to stay
+// conflict-free with in-flight changes before final harness removal).
 const LEGACY_TEST_BRIDGE_FILES = [
   "src/main.js",
-  "test/preferences.test.js",
   "test/root-view.test.js",
   "test/support/main-harness.js",
 ];
 
-const LEGACY_VM_FILES = [
-  "test/computer-controllers.test.js",
-  "test/local-desktop-session.test.js",
-  "test/local-space.test.js",
-  "test/main-lifecycle.test.js",
-  "test/preferences.test.js",
-  "test/remote-access-ipc.test.js",
-  "test/remote-access-wiring.test.js",
-  "test/root-view.test.js",
-  "test/support/main-harness.js",
-  "test/support/quiesce-probe.js",
-  "test/workspace-defaults.test.js",
-];
+const LEGACY_VM_FILES = ["test/root-view.test.js", "test/support/main-harness.js"];
 
-const LEGACY_LOAD_MAIN_FILES = [
-  "test/computer-controllers.test.js",
-  "test/local-desktop-session.test.js",
-  "test/local-space.test.js",
-  "test/main-lifecycle.test.js",
-  "test/preferences.test.js",
-  "test/remote-access-ipc.test.js",
-  "test/remote-access-wiring.test.js",
-  "test/space-store.test.js",
-  "test/support/main-harness.js",
-  "test/support/quiesce-probe.js",
-  "test/workspace-defaults.test.js",
-];
+const LEGACY_LOAD_MAIN_FILES = ["test/space-store.test.js", "test/support/main-harness.js"];
 
 const LEGACY_MONKEYPATCH_FILES = ["test/support/main-harness.js"];
 

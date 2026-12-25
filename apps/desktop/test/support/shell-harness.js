@@ -404,6 +404,7 @@ function createTestShell(t, options = {}) {
     const platform = stopOptions.platform ?? shellProcess.platform;
     const allowReal = Boolean(options.allowRealDaemonKill && !(child && fakePids.has(child.pid)));
     return stopComputerDaemon(child, {
+      ...options.stopDaemonOptions,
       ...(allowReal
         ? {}
         : {
@@ -523,4 +524,129 @@ function createTestShell(t, options = {}) {
   };
 }
 
-module.exports = { createTestShell, fakeComputerChild, fakePid, flush };
+/** A fake Electron Tray constructor that records each tray's icon, tooltip, menu, and handlers. */
+function createRecordingTray() {
+  const trays = [];
+  class RecordingTray {
+    constructor(icon) {
+      this.icon = icon;
+      this.handlers = {};
+      trays.push(this);
+    }
+    setToolTip(value) {
+      this.tooltip = value;
+    }
+    setContextMenu(value) {
+      this.menu = value;
+    }
+    on(name, listener) {
+      this.handlers[name] = listener;
+    }
+    destroy() {}
+  }
+  return { trays, Tray: RecordingTray };
+}
+
+/** A fake BrowserWindow instance covering the shell surface used by view/navigation tests. */
+function createFakeWindow(overrides = {}) {
+  const titles = [];
+  return {
+    titles,
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    isVisible: () => true,
+    show: () => {},
+    hide: () => {},
+    focus: () => {},
+    setTitle: (title) => titles.push(title),
+    contentView: { addChildView: () => {}, removeChildView: () => {} },
+    getContentSize: () => [1200, 800],
+    ...overrides,
+  };
+}
+
+/** A spawned Local Space child with streams and synthetic PID protection. */
+function createFakeSpaceChild({ pid = 4242 } = {}) {
+  const child = new EventEmitter();
+  child.pid = fakePid(pid);
+  child.exitCode = null;
+  child.signalCode = null;
+  child.killed = false;
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => {
+    child.killed = true;
+    child.exitCode = 0;
+    setImmediate(() => child.emit("close", 0, null));
+  };
+  return child;
+}
+
+/** A fake WebContents page covering navigation, reloads, IPC send, and disposal. */
+function createFakePage({ loads = [], sent = [] } = {}) {
+  const page = new EventEmitter();
+  page.destroyed = false;
+  page.url = "";
+  page.loads = loads;
+  page.sent = sent;
+  page.reloads = 0;
+  page.isDestroyed = () => page.destroyed;
+  page.getURL = () => page.url;
+  page.setWindowOpenHandler = () => {};
+  page.loadURL = async (url) => {
+    page.url = url;
+    page.loads.push(url);
+  };
+  page.reload = async () => {
+    page.reloads += 1;
+  };
+  page.send = (...args) => page.sent.push(args);
+  page.focus = () => {};
+  page.close = () => {
+    page.destroyed = true;
+  };
+  return page;
+}
+
+/**
+ * Adapts a fetch-shaped responder to the shell's probe transport (`probe`, `send`, `sendSpaceRequest`).
+ *
+ * The desktop shell signs into `*.localhost` via loopback probe requests because
+ * Node `fetch` cannot resolve `*.localhost` on every platform.
+ */
+function probeFromFetch(fetchImpl) {
+  const sendSpaceRequest = async (origin, options = {}) => {
+    const response = await fetchImpl(`${origin}${options.path ?? "/"}`, {
+      method: options.method ?? "GET",
+      headers: options.headers ?? {},
+      body: options.body ?? undefined,
+    });
+    const body = await response.text();
+    const setCookie =
+      typeof response.headers.getSetCookie === "function"
+        ? response.headers.getSetCookie()
+        : response.headers.get("set-cookie");
+    return {
+      status: response.status,
+      body,
+      headers: setCookie === null ? {} : { "set-cookie": setCookie },
+    };
+  };
+  return {
+    sendSpaceRequest,
+    send: async (origin, options) => ({ status: (await sendSpaceRequest(origin, options)).status }),
+    probe: async (origin, timeout) => (await sendSpaceRequest(origin, { timeout })).status,
+  };
+}
+
+module.exports = {
+  createFakePage,
+  createFakeSpaceChild,
+  createFakeWindow,
+  createRecordingTray,
+  createTestShell,
+  fakeComputerChild,
+  fakePid,
+  flush,
+  probeFromFetch,
+};

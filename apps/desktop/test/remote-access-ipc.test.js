@@ -3,11 +3,17 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
-const vm = require("node:vm");
 
 const { CHANNELS } = require("../src/ipc-channels");
-const { emptyModel, emptyRemoteAccess, withLocal, withRemoteAccess } = require("../src/selection");
-const { flush, loadMain } = require("./support/main-harness");
+const { parseRelayToken } = require("../src/remote-access");
+const {
+  emptyModel,
+  emptyRemoteAccess,
+  setQuitOnClose,
+  withLocal,
+  withRemoteAccess,
+} = require("../src/selection");
+const { createTestShell, flush } = require("./support/shell-harness");
 
 const LAUNCHER = "neha://ui/desktop.html?remote-access=1";
 const ENABLED = {
@@ -45,13 +51,8 @@ function tokenDir(home) {
   return path.dirname(tokenFile(home));
 }
 
-/** A VM-realm object as a plain host-realm value for deepEqual. */
-function plain(value) {
-  return JSON.parse(JSON.stringify(value));
-}
-
 function register(main) {
-  vm.runInContext("registerIpc()", main.context);
+  main.ctx.registerIpc();
   return main.ipc;
 }
 
@@ -69,8 +70,7 @@ function trustedSender(main) {
     getURL: () => LAUNCHER,
     mainFrame,
   };
-  main.context.__launcher = webContents;
-  vm.runInContext("launcherView = { webContents: __launcher };", main.context);
+  main.ctx.launcherView = { webContents };
   return { sender: webContents, senderFrame: mainFrame };
 }
 
@@ -88,25 +88,19 @@ function spaceSender(main) {
     getURL: () => mainFrame.url,
     mainFrame,
   };
-  main.context.__spacePage = webContents;
-  vm.runInContext(
-    `
-      spaces.set("local", {
-        key: "local",
-        url: "http://neha-abc.localhost:7337/",
-        origin: "http://neha-abc.localhost:7337",
-        online: true,
-        view: { webContents: __spacePage },
-      });
-    `,
-    main.context,
-  );
+  main.ctx.spaces.set("local", {
+    key: "local",
+    url: "http://neha-abc.localhost:7337/",
+    origin: "http://neha-abc.localhost:7337",
+    online: true,
+    view: { webContents },
+  });
   return { sender: webContents, senderFrame: mainFrame };
 }
 
 test("Remote Access IPC refuses a Space-page sender", async (t) => {
   let probed = 0;
-  const main = loadMain(t, {
+  const main = createTestShell(t, {
     fetch: async () => {
       probed += 1;
       return new Response("ok", { status: 200 });
@@ -161,8 +155,8 @@ test("Remote Access IPC refuses a Space-page sender", async (t) => {
   // The trusted launcher still gets its own view. macOS keeps running when
   // the window closes by default; Windows hides to its tray the same way;
   // Linux quits with the window.
-  const keepsRunning = ["darwin", "win32"].includes(main.context.process.platform);
-  assert.deepEqual(plain(await handlers.get(CHANNELS.remoteAccess)(trusted)), {
+  const keepsRunning = ["darwin", "win32"].includes(main.process.platform);
+  assert.deepEqual(await handlers.get(CHANNELS.remoteAccess)(trusted), {
     ...emptyRemoteAccess(),
     localOrigin: null,
     running: false,
@@ -178,7 +172,7 @@ test("Remote Access IPC refuses a Space-page sender", async (t) => {
 
 test("the trusted launcher saves, tests, and turns off Remote Access", async (t) => {
   let probes = 0;
-  const main = loadMain(t, {
+  const main = createTestShell(t, {
     fetch: async () => {
       probes += 1;
       return new Response("ok", { status: 200 });
@@ -193,8 +187,8 @@ test("the trusted launcher saves, tests, and turns off Remote Access", async (t)
     externalOrigin: "https://my-pc.tailnet.ts.net/",
   });
   assert.equal(saved.ok, true);
-  const keepsRunning = ["darwin", "win32"].includes(main.context.process.platform);
-  assert.deepEqual(plain(saved.view), {
+  const keepsRunning = ["darwin", "win32"].includes(main.process.platform);
+  assert.deepEqual(saved.view, {
     ...ENABLED,
     localOrigin: null,
     running: false,
@@ -230,7 +224,7 @@ test("the trusted launcher saves, tests, and turns off Remote Access", async (t)
   assert.match(refused.message, /https/);
   assert.equal(refused.code, "remote_access.origin_invalid");
   assert.equal(
-    plain(await handlers.get(CHANNELS.remoteAccess)(launcher)).externalOrigin,
+    (await handlers.get(CHANNELS.remoteAccess)(launcher)).externalOrigin,
     ENABLED.externalOrigin,
     "a refusal does not touch the saved settings",
   );
@@ -264,32 +258,24 @@ test("the trusted launcher saves, tests, and turns off Remote Access", async (t)
 });
 
 test("a saved change restarts a running Local Space once and reports the new state", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const handlers = register(main);
   const launcher = trustedSender(main);
   let restarts = 0;
-  main.context.__restart = () => {
+  main.ctx.server = {};
+  main.ctx.localOrigin = "http://neha-abc.localhost:7337";
+  main.ctx.restartLocalSpace = async () => {
     restarts += 1;
+    main.ctx.server = {};
+    main.ctx.localOrigin = "http://neha-abc.localhost:7443";
+    return true;
   };
-  vm.runInContext(
-    `
-      server = {};
-      localOrigin = "http://neha-abc.localhost:7337";
-      restartLocalSpace = async () => {
-        __restart();
-        server = {};
-        localOrigin = "http://neha-abc.localhost:7443";
-        return true;
-      };
-    `,
-    main.context,
-  );
 
   const saved = await handlers.get(CHANNELS.remoteAccessSet)(launcher, ENABLED);
   assert.equal(saved.ok, true);
   assert.equal(restarts, 1, "one restart applies the new settings");
-  assert.equal(plain(saved.view).running, true);
-  assert.equal(plain(saved.view).localOrigin, "http://neha-abc.localhost:7443");
+  assert.equal(saved.view.running, true);
+  assert.equal(saved.view.localOrigin, "http://neha-abc.localhost:7443");
 
   // Saving the same settings again does not restart the Space.
   const again = await handlers.get(CHANNELS.remoteAccessSet)(launcher, ENABLED);
@@ -298,36 +284,32 @@ test("a saved change restarts a running Local Space once and reports the new sta
 });
 
 test("the Remote Access view reports the effective window-close policy", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const handlers = register(main);
   const launcher = trustedSender(main);
-  const platform = main.context.process.platform;
-  const view = async () => plain(await handlers.get(CHANNELS.remoteAccess)(launcher));
-  try {
-    main.context.process.platform = "darwin";
-    vm.runInContext("model = selection.setQuitOnClose(model, false);", main.context);
-    assert.equal((await view()).quitOnClose, false, "macOS hides the window");
-    vm.runInContext("model = selection.setQuitOnClose(model, true);", main.context);
-    assert.equal((await view()).quitOnClose, true, "the macOS preference wins");
+  const view = async () => handlers.get(CHANNELS.remoteAccess)(launcher);
 
-    main.context.process.platform = "win32";
-    vm.runInContext("model = selection.setQuitOnClose(model, false);", main.context);
-    assert.equal((await view()).quitOnClose, false, "Windows hides to the tray");
-    vm.runInContext("model = selection.setQuitOnClose(model, true);", main.context);
-    assert.equal((await view()).quitOnClose, true, "the Windows preference wins");
+  main.process.platform = "darwin";
+  main.ctx.model = setQuitOnClose(main.ctx.model, false);
+  assert.equal((await view()).quitOnClose, false, "macOS hides the window");
+  main.ctx.model = setQuitOnClose(main.ctx.model, true);
+  assert.equal((await view()).quitOnClose, true, "the macOS preference wins");
 
-    main.context.process.platform = "linux";
-    vm.runInContext("model = selection.setQuitOnClose(model, false);", main.context);
-    assert.equal((await view()).quitOnClose, true, "Linux always quits with the window");
-    vm.runInContext("model = selection.setQuitOnClose(model, true);", main.context);
-    assert.equal((await view()).quitOnClose, true, "Linux quits with the window");
-  } finally {
-    main.context.process.platform = platform;
-  }
+  main.process.platform = "win32";
+  main.ctx.model = setQuitOnClose(main.ctx.model, false);
+  assert.equal((await view()).quitOnClose, false, "Windows hides to the tray");
+  main.ctx.model = setQuitOnClose(main.ctx.model, true);
+  assert.equal((await view()).quitOnClose, true, "the Windows preference wins");
+
+  main.process.platform = "linux";
+  main.ctx.model = setQuitOnClose(main.ctx.model, false);
+  assert.equal((await view()).quitOnClose, true, "Linux always quits with the window");
+  main.ctx.model = setQuitOnClose(main.ctx.model, true);
+  assert.equal((await view()).quitOnClose, true, "Linux quits with the window");
 });
 
 test("saving relay Remote Access requires a token before touching the model and never echoes it", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const handlers = register(main);
   const launcher = trustedSender(main);
   const modelFile = path.join(main.home, "desktop-space.json");
@@ -393,7 +375,7 @@ test("saving relay Remote Access requires a token before touching the model and 
   );
 
   // Reading the view only reports whether a token exists, never its value.
-  const read = plain(await handlers.get(CHANNELS.remoteAccess)(launcher));
+  const read = await handlers.get(CHANNELS.remoteAccess)(launcher);
   assert.equal(read.hasRelayToken, true);
   assert.equal("relayToken" in read, false);
   assert.equal(JSON.stringify(read).includes("invite-token-secret-123"), false);
@@ -406,29 +388,21 @@ test("saving relay Remote Access requires a token before touching the model and 
 });
 
 test("a relay token change restarts a running relay Space even when the config is identical", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const handlers = register(main);
   const launcher = trustedSender(main);
   let restarts = 0;
-  main.context.__restarts = () => {
+  main.ctx.computerControllers = new Map();
+  main.ctx.spaces = new Map();
+  main.ctx.server = { pid: 1 };
+  main.ctx.activeKey = null;
+  main.ctx.localOrigin = "http://neha-abc.localhost:7337";
+  main.ctx.restartLocalSpace = async () => {
     restarts += 1;
+    main.ctx.server = { pid: 2 };
+    main.ctx.localOrigin = "http://neha-abc.localhost:7337";
+    return true;
   };
-  vm.runInContext(
-    `
-      computerControllers = new Map();
-      spaces = new Map();
-      server = { pid: 1 };
-      activeKey = null;
-      localOrigin = "http://neha-abc.localhost:7337";
-      restartLocalSpace = async () => {
-        __restarts();
-        server = { pid: 2 };
-        localOrigin = "http://neha-abc.localhost:7337";
-        return true;
-      };
-    `,
-    main.context,
-  );
   const save = (relayToken) =>
     handlers.get(CHANNELS.remoteAccessSet)(
       launcher,
@@ -466,7 +440,7 @@ test("a failed relay token write cleans its temporary file and leaves the model 
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
-  const main = loadMain(t, { fs: failingFs });
+  const main = createTestShell(t, { fs: failingFs });
   const handlers = register(main);
   const launcher = trustedSender(main);
 
@@ -506,7 +480,7 @@ test("a failed token removal reports its code and restores the saved setting", a
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
-  const main = loadMain(t, { fs: failingFs });
+  const main = createTestShell(t, { fs: failingFs });
   const handlers = register(main);
   const launcher = trustedSender(main);
   const token = tokenFile(main.home);
@@ -531,12 +505,12 @@ test("a failed token removal reports its code and restores the saved setting", a
 });
 
 test("the Remote Access view exposes live relay fields only for a running relay child", async (t) => {
-  const main = loadMain(t, {
+  const main = createTestShell(t, {
     fetch: async () => new Response("ok", { status: 200 }),
   });
   const handlers = register(main);
   const launcher = trustedSender(main);
-  const view = async () => plain(await handlers.get(CHANNELS.remoteAccess)(launcher));
+  const view = async () => handlers.get(CHANNELS.remoteAccess)(launcher);
 
   const initial = await view();
   assert.equal(initial.hasRelayToken, false);
@@ -546,8 +520,7 @@ test("the Remote Access view exposes live relay fields only for a running relay 
   assert.equal(initial.relayProbeStatus, null);
   assert.equal(initial.relayProbeReason, null);
 
-  main.context.__model = withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY);
-  vm.runInContext("model = __model;", main.context);
+  main.ctx.model = withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY);
   const stopped = await view();
   assert.equal(stopped.enabled, true);
   assert.equal(stopped.mode, "relay");
@@ -555,8 +528,8 @@ test("the Remote Access view exposes live relay fields only for a running relay 
   assert.equal(stopped.relayStatus, null);
   assert.equal(stopped.relayProbeStatus, null);
 
-  vm.runInContext("server = {};", main.context);
-  main.context.relayReporter?.connected("https://abc.relay.example.com");
+  main.ctx.server = {};
+  main.ctx.relayReporter?.connected("https://abc.relay.example.com");
   const connected = await view();
   assert.equal(connected.relayStatus, "connected");
   assert.equal(connected.relayOrigin, "https://abc.relay.example.com");
@@ -572,14 +545,11 @@ test("the Remote Access view exposes live relay fields only for a running relay 
   assert.equal(probed.relayProbeReason, null);
 
   // Switching to proxy mode hides relay state even while the same child runs.
-  vm.runInContext(
-    `model = selection.withRemoteAccess(model, {
-      ...model.remoteAccess,
-      mode: "proxy",
-      externalOrigin: "https://my-pc.tailnet.ts.net",
-    });`,
-    main.context,
-  );
+  main.ctx.model = withRemoteAccess(main.ctx.model, {
+    ...main.ctx.model.remoteAccess,
+    mode: "proxy",
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+  });
   const proxy = await view();
   assert.equal(proxy.mode, "proxy");
   assert.equal(proxy.running, true);
@@ -591,32 +561,25 @@ test("the Remote Access view exposes live relay fields only for a running relay 
 });
 
 test("Space remote-access navigation is only for the Local Space's main frame", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const handlers = register(main);
   const local = spaceSender(main);
   const trusted = trustedSender(main);
   let opened = 0;
-  main.context.__opened = () => {
+  const windowState = { visible: true, destroyed: false };
+  const fakeWindow = {
+    isDestroyed: () => windowState.destroyed,
+    isVisible: () => windowState.visible,
+  };
+  main.ctx.localOrigin = "http://neha-abc.localhost:7337";
+  main.ctx.activeKey = "local";
+  main.ctx.rootActive = false;
+  main.ctx.mainWindow = fakeWindow;
+  main.ctx.showRemoteAccessSettings = () => {
     opened += 1;
   };
-  main.context.__windowState = { visible: true, destroyed: false };
-  vm.runInContext(
-    `
-      localOrigin = "http://neha-abc.localhost:7337";
-      activeKey = "local";
-      rootActive = false;
-      mainWindow = {
-        isDestroyed: () => __windowState.destroyed,
-        isVisible: () => __windowState.visible,
-      };
-      showRemoteAccessSettings = () => __opened();
-    `,
-    main.context,
-  );
 
-  assert.deepEqual(plain(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local)), {
-    ok: true,
-  });
+  assert.deepEqual(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local), { ok: true });
   assert.equal(opened, 1);
 
   // A Hosted Space page is refused even on its main frame.
@@ -632,24 +595,18 @@ test("Space remote-access navigation is only for the Local Space's main frame", 
     getURL: () => hostedFrame.url,
     mainFrame: hostedFrame,
   };
-  main.context.__hosted = hosted;
-  vm.runInContext(
-    `spaces.set("https://space.example.com", {
-      key: "https://space.example.com",
-      url: "https://space.example.com/",
-      origin: "https://space.example.com",
-      online: true,
-      view: { webContents: __hosted },
-    });`,
-    main.context,
-  );
+  main.ctx.spaces.set("https://space.example.com", {
+    key: "https://space.example.com",
+    url: "https://space.example.com/",
+    origin: "https://space.example.com",
+    online: true,
+    view: { webContents: hosted },
+  });
   assert.deepEqual(
-    plain(
-      await handlers.get(CHANNELS.spaceOpenRemoteAccess)({
-        sender: hosted,
-        senderFrame: hostedFrame,
-      }),
-    ),
+    await handlers.get(CHANNELS.spaceOpenRemoteAccess)({
+      sender: hosted,
+      senderFrame: hostedFrame,
+    }),
     { ok: false },
   );
 
@@ -662,58 +619,38 @@ test("Space remote-access navigation is only for the Local Space's main frame", 
     isDestroyed: () => false,
   };
   assert.deepEqual(
-    plain(
-      await handlers.get(CHANNELS.spaceOpenRemoteAccess)({
-        sender: local.sender,
-        senderFrame: subframe,
-      }),
-    ),
+    await handlers.get(CHANNELS.spaceOpenRemoteAccess)({
+      sender: local.sender,
+      senderFrame: subframe,
+    }),
     { ok: false },
   );
-  assert.deepEqual(
-    plain(await handlers.get(CHANNELS.spaceOpenRemoteAccess)({ sender: local.sender })),
-    { ok: false },
-  );
-  assert.deepEqual(plain(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(trusted)), {
+  assert.deepEqual(await handlers.get(CHANNELS.spaceOpenRemoteAccess)({ sender: local.sender }), {
     ok: false,
   });
+  assert.deepEqual(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(trusted), { ok: false });
 
   // A visible Local Space main frame that is not the active view, sits behind
   // a deployment root, lives in a hidden or destroyed window, or navigated
   // off its Space origin is refused too.
-  const restore = vm.runInContext(
-    "({ activeKey: activeKey, rootActive: rootActive })",
-    main.context,
-  );
+  const restore = { activeKey: main.ctx.activeKey, rootActive: main.ctx.rootActive };
   for (const [key, value] of Object.entries({
     activeKey: "https://space.example.com",
     rootActive: true,
   })) {
-    main.context[`__${key}`] = value;
-    vm.runInContext(`${key} = __${key};`, main.context);
-    assert.deepEqual(
-      plain(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local)),
-      { ok: false },
-      key,
-    );
-    main.context[`__${key}`] = restore[key];
-    vm.runInContext(`${key} = __${key};`, main.context);
+    main.ctx[key] = value;
+    assert.deepEqual(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local), { ok: false }, key);
+    main.ctx[key] = restore[key];
   }
-  main.context.__windowState.visible = false;
-  assert.deepEqual(plain(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local)), { ok: false });
-  main.context.__windowState.visible = true;
-  main.context.__windowState.destroyed = true;
-  assert.deepEqual(plain(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local)), { ok: false });
-  main.context.__windowState.destroyed = false;
-  vm.runInContext("mainWindow = null;", main.context);
-  assert.deepEqual(plain(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local)), { ok: false });
-  vm.runInContext(
-    `mainWindow = {
-      isDestroyed: () => __windowState.destroyed,
-      isVisible: () => __windowState.visible,
-    };`,
-    main.context,
-  );
+  windowState.visible = false;
+  assert.deepEqual(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local), { ok: false });
+  windowState.visible = true;
+  windowState.destroyed = true;
+  assert.deepEqual(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local), { ok: false });
+  windowState.destroyed = false;
+  main.ctx.mainWindow = null;
+  assert.deepEqual(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local), { ok: false });
+  main.ctx.mainWindow = fakeWindow;
   const navigatedFrame = {
     url: "https://elsewhere.example.com/",
     processId: local.senderFrame.processId,
@@ -721,44 +658,37 @@ test("Space remote-access navigation is only for the Local Space's main frame", 
     isDestroyed: () => false,
   };
   assert.deepEqual(
-    plain(
-      await handlers.get(CHANNELS.spaceOpenRemoteAccess)({
-        sender: local.sender,
-        senderFrame: navigatedFrame,
-      }),
-    ),
+    await handlers.get(CHANNELS.spaceOpenRemoteAccess)({
+      sender: local.sender,
+      senderFrame: navigatedFrame,
+    }),
     { ok: false },
   );
   assert.equal(opened, 1);
 });
 
 test("only the trusted launcher can ask for the pairing dialog", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const handlers = register(main);
   const trusted = trustedSender(main);
   const local = spaceSender(main);
   let paired = 0;
-  main.context.__paired = () => {
+  let pairingResult = { ok: true };
+  main.ctx.connectPhoneFromMenu = async () => {
     paired += 1;
+    return pairingResult;
   };
-  main.context.__pairingResult = { ok: true };
-  vm.runInContext(
-    "connectPhoneFromMenu = async () => { __paired(); return __pairingResult; };",
-    main.context,
-  );
 
-  assert.deepEqual(plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted)), {
-    ok: true,
-  });
+  assert.deepEqual(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted), { ok: true });
   assert.equal(paired, 1);
   // The handler passes the shell's own result through: a refusal never turns
   // into a fake success.
-  main.context.__pairingResult = {
+  pairingResult = {
     ok: false,
     code: "pairing.relay_unavailable",
     message: "The relay is not connected.",
   };
-  assert.deepEqual(plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted)), {
+  assert.deepEqual(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted), {
     ok: false,
     code: "pairing.relay_unavailable",
     message: "The relay is not connected.",
@@ -766,26 +696,26 @@ test("only the trusted launcher can ask for the pairing dialog", async (t) => {
   assert.equal(paired, 2);
   // A degenerate shell result still reports a refusal code instead of dropping
   // it, and an existing refusal keeps its own code.
-  main.context.__pairingResult = { ok: false, message: "The Local Space is not running." };
-  assert.deepEqual(plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted)), {
+  pairingResult = { ok: false, message: "The Local Space is not running." };
+  assert.deepEqual(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted), {
     ok: false,
     code: "pairing.open_failed",
     message: "The Local Space is not running.",
   });
-  main.context.__pairingResult = undefined;
-  assert.deepEqual(plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted)), {
+  pairingResult = undefined;
+  assert.deepEqual(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted), {
     ok: false,
     code: "pairing.open_failed",
   });
   assert.equal(paired, 4);
 
-  assert.deepEqual(plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(local)), {
+  assert.deepEqual(await handlers.get(CHANNELS.remoteAccessShowPairing)(local), {
     ok: false,
     code: "pairing.forbidden",
   });
   assert.equal(paired, 4);
   assert.deepEqual(
-    plain(await handlers.get(CHANNELS.remoteAccessShowPairing)({ sender: trusted.sender })),
+    await handlers.get(CHANNELS.remoteAccessShowPairing)({ sender: trusted.sender }),
     { ok: false, code: "pairing.forbidden" },
   );
   const subframe = {
@@ -795,12 +725,10 @@ test("only the trusted launcher can ask for the pairing dialog", async (t) => {
     isDestroyed: () => false,
   };
   assert.deepEqual(
-    plain(
-      await handlers.get(CHANNELS.remoteAccessShowPairing)({
-        sender: trusted.sender,
-        senderFrame: subframe,
-      }),
-    ),
+    await handlers.get(CHANNELS.remoteAccessShowPairing)({
+      sender: trusted.sender,
+      senderFrame: subframe,
+    }),
     { ok: false, code: "pairing.forbidden" },
   );
   assert.equal(paired, 4);
@@ -825,7 +753,7 @@ test("a model write refusal rolls the relay token back to its previous state", a
 
   // A first save with no previous token: a failed model write removes the
   // new token so the config and token stay untouched.
-  const fresh = loadMain(t, { fs: guardedFs });
+  const fresh = createTestShell(t, { fs: guardedFs });
   let handlers = register(fresh);
   const launcher = trustedSender(fresh);
   failModelWrite = true;
@@ -871,14 +799,16 @@ test("a model write refusal rolls the relay token back to its previous state", a
   );
 });
 
-test("parseRelayToken bounds length and rejects non-ASCII and control characters", (t) => {
-  const main = loadMain(t);
-  const parse = (value) => {
-    main.context.__tokenValue = value;
-    return plain(vm.runInContext("parseRelayToken(__tokenValue)", main.context));
-  };
-  assert.deepEqual(parse("  invite-token-123  "), { ok: true, token: "invite-token-123" });
-  assert.equal(parse("a".repeat(512)).ok, true, "512 visible ASCII characters are accepted");
+test("parseRelayToken bounds length and rejects non-ASCII and control characters", () => {
+  assert.deepEqual(parseRelayToken("  invite-token-123  "), {
+    ok: true,
+    token: "invite-token-123",
+  });
+  assert.equal(
+    parseRelayToken("a".repeat(512)).ok,
+    true,
+    "512 visible ASCII characters are accepted",
+  );
   for (const [value, pattern, code] of [
     ["a".repeat(513), /512|too long/, "remote_access.token_invalid"],
     ["invite\u00e9", /ASCII|control/, "remote_access.token_invalid"],
@@ -890,7 +820,7 @@ test("parseRelayToken bounds length and rejects non-ASCII and control characters
     ["", /token/, "remote_access.token_empty"],
     [42, /text/, "remote_access.token_invalid"],
   ]) {
-    const result = parse(value);
+    const result = parseRelayToken(value);
     assert.equal(result.ok, false, String(value));
     assert.match(result.message, pattern, String(value));
     assert.equal(result.code, code, String(value));
@@ -903,7 +833,7 @@ test("parseRelayToken bounds length and rejects non-ASCII and control characters
 });
 
 test("a relay address change requires a new token and never reuses the old one", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const handlers = register(main);
   const launcher = trustedSender(main);
   const token = tokenFile(main.home);
@@ -958,7 +888,7 @@ test("a relay address change requires a new token and never reuses the old one",
 });
 
 test("clearRelayToken is write-only and refuses ambiguous or enabled-token states", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const handlers = register(main);
   const launcher = trustedSender(main);
   const token = tokenFile(main.home);
@@ -1007,7 +937,7 @@ test("a failed model write leaves the token in place when clearing", async (t) =
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
-  const main = loadMain(t, { fs: guardedFs });
+  const main = createTestShell(t, { fs: guardedFs });
   const handlers = register(main);
   const launcher = trustedSender(main);
   const token = tokenFile(main.home);
@@ -1062,7 +992,7 @@ test("a token write syncs both the token file and its directory", async (t) => {
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
-  const main = loadMain(t, { fs: trackingFs });
+  const main = createTestShell(t, { fs: trackingFs });
   const handlers = register(main);
   const launcher = trustedSender(main);
   const saved = await handlers.get(CHANNELS.remoteAccessSet)(launcher, {
