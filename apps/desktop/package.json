@@ -15,11 +15,11 @@
     "channels": "node scripts/generate-preload.mjs"
   },
   "devDependencies": {
-    "electron": "45.7.0",
+    "electron": "45.8.1",
     "electron-builder": "26.18.0",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "@types/node": "26.6.12",
-    "@biomejs/biome": "2.6.10"
+    "@biomejs/biome": "2.6.11"
   },
   "engines": {
     "node": ">=22"
