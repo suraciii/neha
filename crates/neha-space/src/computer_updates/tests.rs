@@ -667,7 +667,7 @@ async fn concurrent_first_downloads_share_one_guarded_upstream_fill() {
         3,
         "manifest, signature, one archive"
     );
-    state.open.send(true).unwrap();
+    state.open.send_replace(true);
     for _ in 0..6 {
         let response = until_ready(&space, &artifact_path, &headers).await;
         assert_eq!(response.status(), StatusCode::OK);

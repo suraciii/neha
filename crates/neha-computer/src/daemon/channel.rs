@@ -436,7 +436,7 @@ fn spawn_event_forwarder(
         drop(events);
         if !pending.is_empty() {
             processes.requeue_events(pending);
-            let _ = stop.send(true);
+            stop.send_replace(true);
         }
     })
 }
@@ -1896,7 +1896,7 @@ pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
             (result, panic, 3)
         }
     };
-    let _ = stop.send(true);
+    stop.send_replace(true);
     // Stop any in-flight injection immediately: a long text submission must
     // not keep typing after the channel went away.
     injector.cancel_all();
@@ -2034,7 +2034,7 @@ fn spawn_writer(
                     .await;
                     if !matches!(sent, Ok(Ok(()))) {
                         writer_failed.store(true, Ordering::SeqCst);
-                        let _ = stop.send(true);
+                        stop.send_replace(true);
                         break;
                     }
                     release_bytes(&outbound_bytes, size);
@@ -2052,7 +2052,7 @@ fn spawn_writer(
                         .await;
                         if !matches!(sent, Ok(Ok(()))) {
                             writer_failed.store(true, Ordering::SeqCst);
-                            let _ = stop.send(true);
+                            stop.send_replace(true);
                             failed = true;
                             break;
                         }
@@ -2067,7 +2067,7 @@ fn spawn_writer(
                         }
                         _ => {
                             writer_failed.store(true, Ordering::SeqCst);
-                            let _ = stop.send(true);
+                            stop.send_replace(true);
                             break;
                         }
                     }
@@ -2561,7 +2561,7 @@ fn spawn_reader(
                                             target: "neha::computer::mcp",
                                             "the Computer MCP tool-list answer could not be queued; closing the channel"
                                         );
-                                        let _ = stop.send(true);
+                                        stop.send_replace(true);
                                     }
                                 });
                             }
@@ -2626,7 +2626,7 @@ fn spawn_reader(
                                             target: "neha::computer::mcp",
                                             "the Computer MCP tool-call answer could not be queued; closing the channel"
                                         );
-                                        let _ = stop.send(true);
+                                        stop.send_replace(true);
                                     }
                                 });
                             }
@@ -3025,7 +3025,7 @@ fn spawn_reader(
         // before the channel shuts the native helper connections down.
         releases.abort_all();
         while releases.join_next().await.is_some() {}
-        let _ = stop.send(true);
+        stop.send_replace(true);
 
         result
     })
@@ -3072,7 +3072,7 @@ fn spawn_action_worker(
                             )
                             .await
                             {
-                                let _ = shared.stop.send(true);
+                                shared.stop.send_replace(true);
                                 break;
                             }
                             continue;
@@ -3142,13 +3142,13 @@ fn spawn_action_worker(
                         FrameOutcome::Finished(answer) => *answer,
                     };
                     if !queue_answer(&answers, &shared.outbound_bytes, answer).await {
-                        let _ = shared.stop.send(true);
+                        shared.stop.send_replace(true);
                         break;
                     }
                 }
             }
         }
-        let _ = shared.stop.send(true);
+        shared.stop.send_replace(true);
     })
 }
 

@@ -224,7 +224,7 @@ impl RunningGateway {
             self.refresh.abort();
             let _ = self.refresh.await;
         }
-        let _ = self.state.tunnel_shutdown.send(true);
+        self.state.tunnel_shutdown.send_replace(true);
         let mut tunnels = self
             .state
             .tunnels

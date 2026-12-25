@@ -2069,4 +2069,20 @@ for line in sys.stdin:
         );
         host.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn cancel_token_persists_cancellation_without_active_subscribers() {
+        let token = CancelToken::new();
+        // Cancel while zero watch receivers exist: `send_replace` must persist
+        // `true` so any subscriber racing `is_cancelled()` never blocks forever.
+        token.cancel();
+        let rx = token.sender.subscribe();
+        assert!(
+            *rx.borrow(),
+            "CancelToken::cancel must store `true` even when receiver_count() == 0"
+        );
+        tokio::time::timeout(Duration::from_secs(1), token.cancelled())
+            .await
+            .expect("cancelled() resolves immediately after cancel()");
+    }
 }

@@ -1326,7 +1326,7 @@ pub async fn unsynced_deployment_usage(
         .indexed_by("usage_records_unsynced_deployment")
         .push(" WHERE ")
         .where_space()
-        .push("provider_scope = 'deployment' AND deployment_synced = 0 ORDER BY created_at ASC");
+        .push("provider_scope = 'deployment' AND deployment_synced = 0 ORDER BY created_at ASC, id ASC");
     let rows = exec.fetch_all(q).await?;
     rows.iter().map(usage_record_from_row).collect()
 }
@@ -1491,7 +1491,7 @@ pub async fn unsynced_compute_usage(
         .indexed_by("compute_usage_unsynced_deployment")
         .push(" WHERE ")
         .where_space()
-        .push("billing_scope = 'deployment' AND deployment_synced = 0 ORDER BY created_at ASC");
+        .push("billing_scope = 'deployment' AND deployment_synced = 0 ORDER BY created_at ASC, id ASC");
     let rows = exec.fetch_all(q).await?;
     rows.iter().map(compute_usage_record_from_row).collect()
 }

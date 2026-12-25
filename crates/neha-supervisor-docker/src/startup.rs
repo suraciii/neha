@@ -38,7 +38,7 @@ impl Running {
     ///   exits cleanly without stopping Worker containers or deleting Docker
     ///   networks.
     pub async fn shutdown(self) {
-        let _ = self.shutdown.send(true);
+        self.shutdown.send_replace(true);
         for task in self.tasks {
             let _ = task.await;
         }

@@ -334,7 +334,7 @@ impl ClusterNode {
     #[cfg(any(test, feature = "test-support"))]
     #[allow(dead_code)]
     pub async fn stop_heartbeat_for_test(&self) {
-        let _ = self.heartbeat_stop.send(true);
+        self.heartbeat_stop.send_replace(true);
         let heartbeat = self.heartbeat.lock().expect("Pod heartbeat task").take();
         let watchdog = self.watchdog.lock().expect("Pod watchdog task").take();
         if let Some(watchdog) = &watchdog {

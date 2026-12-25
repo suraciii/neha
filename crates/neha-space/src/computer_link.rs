@@ -2625,9 +2625,8 @@ impl ComputerLinks {
             .store(500, Ordering::Relaxed);
         self.hello_timeout_ms.store(200, Ordering::Relaxed);
         self.mcp_discovery_budget_ms.store(200, Ordering::Relaxed);
-        let _ = self
-            .process_session_sweep_interval
-            .send(Duration::from_millis(250));
+        self.process_session_sweep_interval
+            .send_replace(Duration::from_millis(250));
     }
 
     /// Builds a Space whose Hosted Computers are worker-backed.

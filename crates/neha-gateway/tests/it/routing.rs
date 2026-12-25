@@ -1698,7 +1698,7 @@ async fn slow_membership_refresh_is_single_flight_and_cooled_down() {
     })
     .await
     .expect("the remaining requests wait for the membership refresh");
-    directory.release.send(true).unwrap();
+    directory.release.send_replace(true);
     for request in requests {
         assert_eq!(request.await.unwrap(), "host shell");
     }
@@ -4281,7 +4281,7 @@ impl DeletableDirectory {
     }
 
     fn release(&self) {
-        let _ = self.release.send(true);
+        self.release.send_replace(true);
     }
 }
 

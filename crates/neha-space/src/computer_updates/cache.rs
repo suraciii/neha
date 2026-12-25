@@ -359,7 +359,7 @@ impl ArtifactCache {
             Ok(stored) => (Some(stored), None),
             Err(reason) => (None, Some(reason)),
         };
-        let _ = flight.outcome.send(Some(watch_value));
+        flight.outcome.send_replace(Some(watch_value));
         let mut state = self.state.lock().await;
         state.inflight.remove(key);
         if let Some(reason) = failure_reason {

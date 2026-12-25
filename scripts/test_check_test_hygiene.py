@@ -363,6 +363,107 @@ def test_cli_entry_passes_on_clean_repo_and_fails_on_violation() -> None:
     assert repo.returncode == 0, repo.stdout + repo.stderr
 
 
+def test_detects_dropped_watch_sends_and_exempts_safe_uses() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(
+            root,
+            "crates/demo/src/lib.rs",
+            """
+            use tokio::sync::watch;
+
+            struct Svc {
+                interval: watch::Sender<u64>,
+                shutdown: watch::Sender<bool>,
+                renamed_stop: watch::Sender<bool>,
+                typed_outcome: watch::Sender<Option<()>>,
+                kept: watch::Sender<bool>,
+                _kept_rx: watch::Receiver<bool>,
+                tx: tokio::sync::mpsc::Sender<u8>,
+            }
+
+            impl Svc {
+                fn new(tx: tokio::sync::mpsc::Sender<u8>) -> Self {
+                    let (shutdown, _) = watch::channel(false);
+                    let (local_stop, _) = watch::channel(false);
+                    let (kept, _kept_rx) = watch::channel(false);
+                    Self {
+                        interval: watch::channel(30).0,
+                        shutdown,
+                        renamed_stop: local_stop,
+                        typed_outcome: watch::channel::<Option<()>>(None).0,
+                        kept,
+                        _kept_rx,
+                        tx,
+                    }
+                }
+
+                fn bad(&self) {
+                    let _ = self.interval.send(1);
+                    let _ = self.shutdown.send(true);
+                    let _ = self.renamed_stop.send(true);
+                    let _ = self.typed_outcome.send(Some(()));
+                }
+
+                fn good(&self) {
+                    self.interval.send_replace(1);
+                    self.shutdown.send_replace(true);
+                    self.renamed_stop.send_replace(true);
+                    self.typed_outcome.send_replace(Some(()));
+                    let _ = self.kept.send(true);
+                    let _ = self.tx.send(1);
+                }
+            }
+
+            fn local_bad() {
+                let (gate, _) = watch::channel(false);
+                let _ = gate.send(true);
+                let dot0 = watch::channel::<Option<bool>>(None).0;
+                let _ = dot0.send(Some(true));
+                let (turbo, _) = watch::channel::<Option<String>>(None);
+                let _ = turbo.send(Some("hi".into()));
+            }
+
+            fn same_block_shadowing_and_non_struct_delimiters(flag: u8) {
+                // Earlier same-name oneshot binding must not be flagged by a later watch binding.
+                let (tx, _rx) = tokio::sync::oneshot::channel::<()>();
+                let _ = tx.send(());
+
+                let (tx, _) = watch::channel(false);
+                // Passing `tx` in calls, tuples, arrays, or block arms must NOT promote
+                // `tx` to a struct field and falsely flag `self.tx.send(1)` above.
+                match flag {
+                    0 => { let _ = (1, tx, 2); }
+                    1 => { let _ = [1, tx, 2]; }
+                    2 => { spawn_helper(1, tx, 2); }
+                    _ => { let _ = { tx }; }
+                }
+            }
+            """,
+        )
+        write(
+            root,
+            "crates/demo/tests/it/main.rs",
+            """
+            use tokio::sync::watch;
+            struct Harness { open: watch::Sender<bool> }
+            fn make() -> Harness { Harness { open: watch::channel(false).0 } }
+            fn bad_test(h: &Harness) { h.open.send(true).unwrap(); }
+            """,
+        )
+        findings = check_test_hygiene.find_dropped_watch_sends(root)
+        assert findings == [
+            ("crates/demo/src/lib.rs", 31, "interval"),
+            ("crates/demo/src/lib.rs", 32, "shutdown"),
+            ("crates/demo/src/lib.rs", 33, "renamed_stop"),
+            ("crates/demo/src/lib.rs", 34, "typed_outcome"),
+            ("crates/demo/src/lib.rs", 49, "gate"),
+            ("crates/demo/src/lib.rs", 51, "dot0"),
+            ("crates/demo/src/lib.rs", 53, "turbo"),
+            ("crates/demo/tests/it/main.rs", 5, "open"),
+        ], findings
+
+
 def main() -> int:
     tests = (
         test_detects_unkeyed_mutable_test_statics,
@@ -370,6 +471,7 @@ def main() -> int:
         test_detects_production_timing_durability_and_security_splits,
         test_exempts_benign_cfg_not_test_stubs_reexports_and_test_files,
         test_shrinking_allowlists_pass_matching_and_reject_stale_entries,
+        test_detects_dropped_watch_sends_and_exempts_safe_uses,
         test_cli_entry_passes_on_clean_repo_and_fails_on_violation,
     )
     for test in tests:

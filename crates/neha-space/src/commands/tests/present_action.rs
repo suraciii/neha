@@ -385,6 +385,8 @@ async fn concurrent_present_action_calls_in_one_run_still_cap_at_two_cards() {
 #[tokio::test]
 async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_action() {
     let space = TestSpace::open().await;
+    // Keep the providerless test queue drained so no background Run pump runs.
+    space.plane.runs.begin_drain();
     let (owner, primary, primary_chat, primary_run, members) =
         primary_bot_fixture(&space, Id::new(), "Ada", true, &[("Grace", false)]).await;
     let other = members[0];
@@ -812,6 +814,9 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
 #[tokio::test]
 async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery() {
     let space = TestSpace::open().await;
+    // Drain the providerless test queue so queued Draft/Claimed Runs stay
+    // Queued for inspection instead of racing a background failure and eviction.
+    space.plane.runs.begin_drain();
     let (owner, _primary, _primary_chat, _primary_run, _members) =
         primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
 
@@ -1136,6 +1141,9 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
 #[tokio::test]
 async fn primary_bot_cold_start_creates_group_with_canvas_draft_task_and_chat_card() {
     let space = TestSpace::open().await;
+    // Drain the providerless test queue so the queued Draft alignment Run
+    // stays Queued for inspection instead of racing a background failure and eviction.
+    space.plane.runs.begin_drain();
     let (owner, primary, primary_chat, primary_run, _members) =
         primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
     space
