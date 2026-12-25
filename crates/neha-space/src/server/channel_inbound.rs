@@ -25,8 +25,8 @@ use neha_channel::{ChannelKind, InboundMedia, MediaKind};
 use super::SpaceServer;
 use super::channel_outbound as outbound;
 use crate::channel::batch::{
-    parse_skill_draft_tag_token, parse_control_request_tag_token, parse_vault_tag_token, short_id_hex,
-    control_request_tag, vault_tag,
+    control_request_tag, parse_control_request_tag_token, parse_skill_draft_tag_token,
+    parse_vault_tag_token, short_id_hex, vault_tag,
 };
 use crate::channel::copy::{self, ChannelLocale};
 use crate::channel::{
@@ -1771,7 +1771,8 @@ fn delivered_bare_reply(
             DeliveredCardKind::ControlRequest => {
                 let Some(view) = state.runs.values().find(|view| {
                     view.waiting.as_ref().is_some_and(|waiting| {
-                        outbound::control_request_wait_pending(waiting) && waiting.request == Some(card.id)
+                        outbound::control_request_wait_pending(waiting)
+                            && waiting.request == Some(card.id)
                     })
                 }) else {
                     continue;
@@ -2280,7 +2281,9 @@ async fn status_summary(
             ChannelLocale::En => format!("Pending control requests: {}", attention.takeovers.len()),
         });
         for (run, request, text) in &attention.takeovers {
-            let tag_prefix = request.map(control_request_tag).unwrap_or_else(|| run.to_string());
+            let tag_prefix = request
+                .map(control_request_tag)
+                .unwrap_or_else(|| run.to_string());
             match text {
                 Some(text) if !text.is_empty() => lines.push(format!("{tag_prefix} {text}")),
                 _ => lines.push(tag_prefix),

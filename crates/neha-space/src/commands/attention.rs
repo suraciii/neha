@@ -25,9 +25,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
-use neha::record::{
-    Author, PageCardReference, RunStatus, RunWaitReason, ControlAnswer, TaskState,
-};
+use neha::record::{Author, ControlAnswer, PageCardReference, RunStatus, RunWaitReason, TaskState};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use serde_json::json;
@@ -1152,7 +1150,9 @@ fn control_requests(state: &State, account: Id, items: &mut Vec<AttentionItem>) 
         if run.status != RunStatus::Waiting {
             continue;
         }
-        if wait.reason != RunWaitReason::ControlRequest || wait.answer == Some(ControlAnswer::NotNow) {
+        if wait.reason != RunWaitReason::ControlRequest
+            || wait.answer == Some(ControlAnswer::NotNow)
+        {
             continue;
         }
         if state.control_request_refusal(run, account).is_some() {

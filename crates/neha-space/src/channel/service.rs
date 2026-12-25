@@ -3177,6 +3177,9 @@ mod tests {
             DeliveredCardKind::parse("takeover"),
             Some(DeliveredCardKind::ControlRequest)
         );
-        assert_eq!(DeliveredCardKind::ControlRequest.as_str(), "control_request");
+        assert_eq!(
+            DeliveredCardKind::ControlRequest.as_str(),
+            "control_request"
+        );
     }
 }

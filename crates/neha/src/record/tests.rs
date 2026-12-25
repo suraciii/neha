@@ -1,17 +1,17 @@
 use super::{
     APP_CARD_KIND, APP_CARD_PERMISSION_CLIPBOARD_WRITE, ActionFinished, ActionStatus, Author,
     BotAccess, BotUpdated, CardData, ComputerKind, ComputerSharing, ComputerUpdatePolicy,
-    ComputerUpdated, EventData, EventDataError, EventDraft, EventKind, FileAdded, FileError,
-    GroupCanvasSaved, Handoff, MAX_APP_CONTEXT_ENTRY_BYTES, MAX_CARD_CSP_BYTES,
-    MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES, MAX_DESCRIPTION_CHARS, MAX_GROUP_CANVAS_BYTES,
-    MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES, MAX_MESSAGE_FILES, MAX_PLAN_ENTRIES,
-    MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
-    MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES,
+    ComputerUpdated, ControlAnswer, EventData, EventDataError, EventDraft, EventKind, FileAdded,
+    FileError, GroupCanvasSaved, Handoff, MAX_APP_CONTEXT_ENTRY_BYTES, MAX_CARD_CSP_BYTES,
+    MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES,
+    MAX_DESCRIPTION_CHARS, MAX_GROUP_CANVAS_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES,
+    MAX_MESSAGE_FILES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
+    MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES,
     MemoryAdded, MessageAdded, MessageSourceChannel, PAGE_CARD_KIND, PluginInstalled,
     PluginReported, QUESTION_CARD_KIND, QuestionAnswer, QuestionDecision, QuestionInput,
     RetiredField, RunAccess, RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting,
     ScreenGeometry, SkillAdded, SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall,
-    SpaceReviewModel, ControlAnswer, TaskState, VaultRequested, VaultSaved, VaultUpdated,
+    SpaceReviewModel, TaskState, VaultRequested, VaultSaved, VaultUpdated,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -2873,7 +2873,11 @@ fn a_resumed_run_round_trips_with_its_reason_and_sentence() {
     );
     // The reason is one of the three a resume has, the sentence is
     // required, and it is bounded like every other string the record keeps.
-    for reason in ["control", "control_request_declined", "control_request_accepted"] {
+    for reason in [
+        "control",
+        "control_request_declined",
+        "control_request_accepted",
+    ] {
         assert!(
             EventKind::RunResumed
                 .decode(&serde_json::json!({

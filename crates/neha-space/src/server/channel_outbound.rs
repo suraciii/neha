@@ -32,8 +32,8 @@ use tokio::task::JoinHandle;
 use super::SpaceServer;
 use crate::assist_llm::{AssistKind, AssistPrompt};
 use crate::channel::batch::{
-    TerminalBatch, WAITING_ESCALATION_WINDOW_US, WaitingBatch, question_tag, skill_draft_tag,
-    control_request_tag, vault_tag,
+    TerminalBatch, WAITING_ESCALATION_WINDOW_US, WaitingBatch, control_request_tag, question_tag,
+    skill_draft_tag, vault_tag,
 };
 use crate::channel::copy::{self, ChannelLocale};
 use crate::channel::service::{ChannelConnection, ChannelStatus, SyncMode};

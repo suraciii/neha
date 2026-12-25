@@ -164,9 +164,9 @@ use clap::Parser as _;
 use super::{Cli, Top, automation::AutomationCommand, bot::parse_bot_computer, parse_thinking};
 
 use super::{
-    ApprovalCard, Decision, LastingScope, ControlRequestChoice, control_release_advice,
-    decision_from_input, escape_text, read_decision, read_control_request_choice, control_request_advice,
-    control_request_choice_from_input, waiting_advice, waiting_question_advice,
+    ApprovalCard, ControlRequestChoice, Decision, LastingScope, control_release_advice,
+    control_request_advice, control_request_choice_from_input, decision_from_input, escape_text,
+    read_control_request_choice, read_decision, waiting_advice, waiting_question_advice,
 };
 
 use super::channel::{
@@ -2432,7 +2432,10 @@ fn a_takeover_prompt_reprompts_until_an_offered_answer() {
     // A terminal that closed leaves the request for another client.
     let mut input = std::io::Cursor::new(b"");
     let mut output = Vec::new();
-    assert_eq!(read_control_request_choice(&mut input, &mut output).unwrap(), None);
+    assert_eq!(
+        read_control_request_choice(&mut input, &mut output).unwrap(),
+        None
+    );
 
     // Taking control in the browser is an answer too.
     let mut input = std::io::Cursor::new(b"now\n");

@@ -139,10 +139,7 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
             }),
         ),
         tool("ask_user", json!({"text": "Choose the release channel."})),
-        tool(
-            "request_control",
-            json!({"reason": "Sign in to the bank."}),
-        ),
+        tool("request_control", json!({"reason": "Sign in to the bank."})),
         // Resumed steps read one more reply each.
         text("done"),
         text("done again"),
@@ -244,7 +241,13 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
         .collect();
     assert_eq!(
         kinds,
-        ["question", "approval", "credential", "question", "control_request"]
+        [
+            "question",
+            "approval",
+            "credential",
+            "question",
+            "control_request"
+        ]
     );
     let conversations: Vec<(Id, &str)> = listed
         .iter()
@@ -367,7 +370,9 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
     command(
         &mut owner,
         Id::new(),
-        CommandCall::RunStop { run: control_request_run },
+        CommandCall::RunStop {
+            run: control_request_run,
+        },
     )
     .await;
     assert!(

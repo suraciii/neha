@@ -551,7 +551,8 @@ async fn resume_run_inner(
         ))
         .await;
     }
-    let recovering = matches!(resume_kind, Some(ResumeKind::Recovering)) || recovered_at_control_request;
+    let recovering =
+        matches!(resume_kind, Some(ResumeKind::Recovering)) || recovered_at_control_request;
     if !recovering {
         tracing::warn!(
             target: "neha::runs",

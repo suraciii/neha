@@ -152,13 +152,13 @@ pub(crate) mod questions;
 pub(crate) use providers::{effective_space_default_model_id, load_deployment_catalog};
 pub(crate) mod automation;
 pub(crate) mod automation_loop;
+mod control;
 mod search;
 mod skill;
 pub(crate) mod skill_save;
 pub(crate) mod space_info;
 pub(crate) mod subagents;
 pub(crate) mod suggestions;
-mod control;
 mod vault;
 mod web_search;
 use crate::commands::approvals::{
@@ -251,6 +251,7 @@ use computers::{
     computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop, computer_update,
     computer_wake, desktop_usage, list_computers,
 };
+pub(crate) use control::{control_decide, control_release};
 pub(crate) use file_quota::{FileQuota, FileReservation};
 #[cfg(test)]
 use mcp::mcp_view;
@@ -324,7 +325,6 @@ use providers::{
 use search::search;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
 use skill_save::{skill_draft_confirm, skill_draft_dismiss, skill_draft_show, skill_save_undo};
-pub(crate) use control::{control_release, control_decide};
 #[cfg(test)]
 use vault::vault_entry_readable;
 use vault::{

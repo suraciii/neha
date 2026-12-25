@@ -1809,7 +1809,11 @@ async fn waiting_total(server: &SpaceServer, chat: Id) -> usize {
             .runs
             .values()
             .filter(|view| {
-                view.chat == chat && view.waiting.as_ref().is_some_and(control_request_wait_pending)
+                view.chat == chat
+                    && view
+                        .waiting
+                        .as_ref()
+                        .is_some_and(control_request_wait_pending)
             })
             .count();
         approvals + questions + vault + takeover
@@ -1927,10 +1931,9 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             }
             // The User answered or the Run resumed before delivery: the
             // request is no longer pending.
-            let pending = run
-                .waiting
-                .as_ref()
-                .is_some_and(|wait| control_request_wait_pending(wait) && wait.request == data.request);
+            let pending = run.waiting.as_ref().is_some_and(|wait| {
+                control_request_wait_pending(wait) && wait.request == data.request
+            });
             if !pending {
                 return None;
             }

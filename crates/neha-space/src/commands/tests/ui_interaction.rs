@@ -87,9 +87,13 @@ fn a_voluntary_answer_or_send_marks_ui_interaction_and_a_vault_detour_does_not()
 fn a_decision_names_its_run_and_a_send_names_the_runs_it_steered() {
     let run = Id::new();
     let decided = outcome(json!({"approval": Id::new(), "run": run}), Vec::new());
-    assert_eq!(ui_interaction_runs(UiInteractionKind::Decision, &decided), vec![run]);
+    assert_eq!(
+        ui_interaction_runs(UiInteractionKind::Decision, &decided),
+        vec![run]
+    );
     assert!(
-        ui_interaction_runs(UiInteractionKind::Decision, &outcome(json!({}), Vec::new())).is_empty(),
+        ui_interaction_runs(UiInteractionKind::Decision, &outcome(json!({}), Vec::new()))
+            .is_empty(),
         "a result that names no Run takes nothing over"
     );
     assert!(

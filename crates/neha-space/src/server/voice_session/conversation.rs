@@ -892,7 +892,8 @@ impl Conversation {
             EventKind::RunWaiting if tracked => {
                 let summary = str_at(&event.data, "text")
                     .unwrap_or_else(|| "The Bot waits for the screen.".to_owned());
-                self.begin_wait(Waiting::ControlRequest { run }, summary).await;
+                self.begin_wait(Waiting::ControlRequest { run }, summary)
+                    .await;
             }
             EventKind::RunResumed
             | EventKind::ApprovalDecided

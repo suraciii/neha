@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{
-    Author, EventDraft, EventKind, RunOrigin, RunStatus, RunWaitReason, ControlAnswer, TaskState,
+    Author, ControlAnswer, EventDraft, EventKind, RunOrigin, RunStatus, RunWaitReason, TaskState,
     TaskStateChanged,
 };
 

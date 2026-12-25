@@ -468,9 +468,10 @@ pub async fn record_standing_aside(
 ) -> Result<(), BotError> {
     let (wait_reason, text) = match reason {
         Yield::Control => (neha::record::RunWaitReason::Control, Value::Null),
-        Yield::ControlRequest { reason } => {
-            (neha::record::RunWaitReason::ControlRequest, json!(reason.clone()))
-        }
+        Yield::ControlRequest { reason } => (
+            neha::record::RunWaitReason::ControlRequest,
+            json!(reason.clone()),
+        ),
     };
     // A test pauses here: the move of a Bot whose screen a User holds must
     // not strand the wait it records after that move read the screen.

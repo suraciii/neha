@@ -453,9 +453,12 @@ async fn settle_takeover_wait(server: &Arc<SpaceServer>, event: &Event) {
         return;
     };
     let taken = matches!(answer, neha::record::ControlAnswer::TakeControl);
-    settle_delivered_cards(server, DeliveredCardKind::ControlRequest, request, move |l| {
-        copy::settled_control_request_elsewhere(l, taken).to_owned()
-    })
+    settle_delivered_cards(
+        server,
+        DeliveredCardKind::ControlRequest,
+        request,
+        move |l| copy::settled_control_request_elsewhere(l, taken).to_owned(),
+    )
     .await;
 }
 

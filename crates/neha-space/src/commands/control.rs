@@ -13,7 +13,7 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use crate::screens::control::{control_change_draft, notify_control_change};
 use neha_record::conversation::drafts::MessageDraft;
-use neha_record::state::{StateAccess, ControlRequestRefusal};
+use neha_record::state::{ControlRequestRefusal, StateAccess};
 
 /// Answers one run's takeover request.
 ///

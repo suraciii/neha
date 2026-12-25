@@ -2207,7 +2207,9 @@ async fn a_withdrawal_that_races_a_claim_answers_the_takeover_once() {
     );
     assert_eq!(waits[2].data["answer"], "not_now");
     assert!(
-        waits.iter().all(|event| event.data["reason"] == "control_request"),
+        waits
+            .iter()
+            .all(|event| event.data["reason"] == "control_request"),
         "the claim did not convert the answered request: {waits:?}"
     );
     let mut replayed = neha_record::state::ReplayState::default();

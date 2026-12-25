@@ -13,14 +13,14 @@ use std::time::Duration;
 
 use neha::id::Id;
 use neha::record::{
-    Author, Event, EventDraft, EventKind, RunOrigin, RunResumeReason, RunStatus, RunWaitReason,
-    ControlAnswer,
+    Author, ControlAnswer, Event, EventDraft, EventKind, RunOrigin, RunResumeReason, RunStatus,
+    RunWaitReason,
 };
 use neha::time::Timestamp;
 
 use super::{
-    AFTER_CONTROL_NOTE, ApprovalView, ColdAccess, ColdStore, RunView, RunWaitView, State,
-    StateCollections, CONTROL_REQUEST_DECLINED_NOTE, TaskChain, TaskView, VaultRequestView,
+    AFTER_CONTROL_NOTE, ApprovalView, CONTROL_REQUEST_DECLINED_NOTE, ColdAccess, ColdStore,
+    RunView, RunWaitView, State, StateCollections, TaskChain, TaskView, VaultRequestView,
 };
 
 /// The one active wait a Run is parked on, if any.
@@ -740,8 +740,12 @@ pub fn startup_screen_resume(run: &RunView) -> Option<(RunResumeReason, &'static
             },
             AFTER_CONTROL_NOTE,
         )),
-        RunWaitReason::ControlRequest => (waiting.answer == Some(ControlAnswer::NotNow))
-            .then_some((RunResumeReason::ControlRequestDeclined, CONTROL_REQUEST_DECLINED_NOTE)),
+        RunWaitReason::ControlRequest => {
+            (waiting.answer == Some(ControlAnswer::NotNow)).then_some((
+                RunResumeReason::ControlRequestDeclined,
+                CONTROL_REQUEST_DECLINED_NOTE,
+            ))
+        }
     }
 }
 
@@ -1296,7 +1300,11 @@ impl State {
     /// and the attention projection offers only the requests this rule admits.
     /// A takeover belongs to the User the Run acts for, in a Chat it may use
     /// and in a Group it may post to.
-    pub fn control_request_refusal(&self, run: &RunView, account: Id) -> Option<ControlRequestRefusal> {
+    pub fn control_request_refusal(
+        &self,
+        run: &RunView,
+        account: Id,
+    ) -> Option<ControlRequestRefusal> {
         if run.acting != account {
             return Some(ControlRequestRefusal::Acting);
         }
@@ -1315,8 +1323,8 @@ impl State {
 #[cfg(test)]
 mod tests {
     use neha::record::{
-        ApprovalReason, EventData, QuestionDecision, QuestionInput, RunOrigin, RunStatus,
-        RunWaitReason, ControlAnswer,
+        ApprovalReason, ControlAnswer, EventData, QuestionDecision, QuestionInput, RunOrigin,
+        RunStatus, RunWaitReason,
     };
     use neha::seq::Seq;
     use neha::vault::VaultKind;

@@ -942,7 +942,10 @@ pub(crate) fn settled_vault_elsewhere(locale: ChannelLocale, saved: bool) -> &'s
     }
 }
 
-pub(crate) fn settled_control_request_elsewhere(locale: ChannelLocale, taken: bool) -> &'static str {
+pub(crate) fn settled_control_request_elsewhere(
+    locale: ChannelLocale,
+    taken: bool,
+) -> &'static str {
     match (locale, taken) {
         (ChannelLocale::Zh, true) => "已在 Neha 客户端控制屏幕。",
         (ChannelLocale::Zh, false) => "控制请求已在 Neha 客户端暂不处理。",
