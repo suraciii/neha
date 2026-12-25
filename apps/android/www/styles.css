@@ -250,6 +250,7 @@ body.booting .screen {
 
 button:focus-visible,
 select:focus-visible,
+a:focus-visible,
 input[type="checkbox"]:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -386,10 +387,12 @@ input[type="checkbox"]:focus-visible {
   padding: 10px 15px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-md);
+  color: inherit;
   font-size: 16px;
   font-weight: 500;
   line-height: 1.45;
   text-align: center;
+  text-decoration: none;
   transition:
     background 160ms,
     border-color 160ms,
@@ -946,6 +949,20 @@ input[type="checkbox"]:focus-visible {
   font-size: 13px;
 }
 
+.push-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0 8px;
+}
+
+.push-guide-text {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
 /* --- manage / remove panels ---------------------------------------------- */
 
 .danger-text {
@@ -1202,6 +1219,7 @@ html[lang="zh-CN"] .space-open .row-copy b {
 
   button:focus-visible,
   select:focus-visible,
+  a:focus-visible,
   input[type="checkbox"]:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;

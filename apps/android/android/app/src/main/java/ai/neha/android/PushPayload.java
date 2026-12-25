@@ -162,6 +162,9 @@ final class PushPayload {
         if ("automation_stopped".equals(kind)) {
             return chinese ? "自动化已停止" : "Automation stopped";
         }
+        if ("computer_update".equals(kind)) {
+            return chinese ? "电脑更新" : "Computer update";
+        }
         return title != null && !title.isEmpty() ? title : "Neha";
     }
 
@@ -187,6 +190,12 @@ final class PushPayload {
         }
         if ("automation_stopped".equals(kind)) {
             return chinese ? "你创建的自动化已停止。" : "An Automation you created stopped.";
+        }
+        if ("computer_update".equals(kind)) {
+            if (actor == null) {
+                return chinese ? "有一台电脑需要更新。" : "A Computer needs an update.";
+            }
+            return chinese ? actor + " 需要更新 Neha。" : actor + " needs a Neha update.";
         }
         if ("message".equals(kind)) {
             String group = title != null && !title.isEmpty() ? title : "Neha";

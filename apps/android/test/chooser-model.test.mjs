@@ -16,6 +16,8 @@ const {
   sameSavedState,
   retypeableOrigin,
   hasPush,
+  showNotifications,
+  browserPushSpace,
   formattedSize,
   hasAvailableUpdate,
   describeUpdate,
@@ -208,6 +210,52 @@ test("hasPush requires both at least one distributor and at least one Space", ()
   assert.equal(hasPush({}), false);
   assert.equal(hasPush(null), false);
   assert.equal(hasPush(undefined), false);
+});
+
+test("showNotifications follows saved Spaces so zero distributors still explains the feature", () => {
+  assert.equal(
+    showNotifications({ distributors: [], spaces: [{ origin: "https://a.test" }] }),
+    true,
+  );
+  assert.equal(
+    showNotifications({
+      distributors: [{ pkg: "io.heckel.ntfy" }],
+      spaces: [{ origin: "https://a.test" }],
+    }),
+    true,
+  );
+  assert.equal(showNotifications({ distributors: [], spaces: [] }), false);
+  assert.equal(showNotifications({}), false);
+  assert.equal(showNotifications(null), false);
+  assert.equal(showNotifications(undefined), false);
+});
+
+test("browserPushSpace prefers the active public HTTPS Space and excludes direct or local ones", () => {
+  assert.deepEqual(
+    browserPushSpace([
+      { origin: "https://first.example.com", label: "first.example.com" },
+      { origin: "https://active.example.com", label: "active.example.com", active: true },
+    ]),
+    { origin: "https://active.example.com", label: "active.example.com", active: true },
+  );
+  assert.equal(
+    browserPushSpace([
+      { origin: "https://home.example.com", label: "Home", active: true, direct: true },
+      { origin: "https://public.example.com", label: "public.example.com" },
+    ])?.origin,
+    "https://public.example.com",
+  );
+  assert.equal(
+    browserPushSpace([
+      { origin: "http://127.0.0.1:7612", label: "127.0.0.1:7612" },
+      { origin: "http://neha-abc123.localhost:7612", label: "neha-abc123.localhost:7612" },
+      { origin: "https://abc.p2p.neha.invalid", label: "Direct" },
+    ]),
+    null,
+  );
+  assert.equal(browserPushSpace([]), null);
+  assert.equal(browserPushSpace(null), null);
+  assert.equal(browserPushSpace(undefined), null);
 });
 
 test("formattedSize formats positive byte counts in megabytes and rejects invalid sizes", () => {

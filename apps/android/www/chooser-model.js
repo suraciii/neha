@@ -85,6 +85,44 @@
     return distributors.length > 0 && spaces.length > 0;
   }
 
+  /**
+   * Whether the settings drawer shows the Notifications entry.
+   *
+   * The entry belongs to anyone with a saved Space, even without a UnifiedPush
+   * distributor, so the notification panel can explain the browser and
+   * distributor paths instead of hiding the feature. A first-run screen with
+   * no saved Space keeps opening Version and updates directly.
+   */
+  function showNotifications(pushInfo) {
+    const spaces = Array.isArray(pushInfo?.spaces) ? pushInfo.spaces : [];
+    return spaces.length > 0;
+  }
+
+  /**
+   * The saved Space a browser Web Push link can open: a public HTTPS Hosted
+   * Space, never a direct peer origin or a loopback address. The active Space
+   * wins when it qualifies; otherwise the first qualifying saved Space.
+   */
+  function browserPushSpace(spaces) {
+    const list = Array.isArray(spaces) ? spaces : [];
+    const eligible = list.filter((space) => {
+      if (!space || typeof space.origin !== "string" || space.direct === true) return false;
+      let url;
+      try {
+        url = new URL(space.origin);
+      } catch {
+        return false;
+      }
+      if (url.protocol !== "https:") return false;
+      const host = url.hostname.toLowerCase();
+      if (host === "localhost" || host.endsWith(".localhost")) return false;
+      if (host === "127.0.0.1" || host === "::1" || host === "[::1]") return false;
+      if (host.endsWith(".p2p.neha.invalid")) return false;
+      return true;
+    });
+    return eligible.find((space) => space.active) || eligible[0] || null;
+  }
+
   function formattedSize(bytes, isChinese = false) {
     if (!Number.isFinite(bytes) || bytes <= 0) return "";
     const megabytes = bytes / (1024 * 1024);
@@ -157,6 +195,8 @@
     sameSavedState,
     retypeableOrigin,
     hasPush,
+    showNotifications,
+    browserPushSpace,
     formattedSize,
     hasAvailableUpdate,
     describeUpdate,

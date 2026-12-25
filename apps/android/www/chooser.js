@@ -29,6 +29,8 @@
       sameSavedState,
       retypeableOrigin,
       hasPush: hasPushSupport,
+      showNotifications: showNotificationsSupport,
+      browserPushSpace,
       hasAvailableUpdate,
       describeUpdate,
       pushStatusLabel,
@@ -81,6 +83,10 @@
     const pushDistributorSelect = doc.getElementById("push-distributor");
     const pushSpacesList = doc.getElementById("push-spaces");
     const pushNote = doc.getElementById("push-note");
+    const pushGuide = doc.getElementById("push-guide");
+    const pushGuideBrowser = doc.getElementById("push-guide-browser");
+    const pushGuideAction = doc.getElementById("push-guide-action");
+    const pushGuideDistributor = doc.getElementById("push-guide-distributor");
 
     const manageRemove = doc.getElementById("manage-remove");
     const removeText = doc.getElementById("remove-text");
@@ -178,6 +184,12 @@
           pushFailed: "未连接",
           pushOff: "已关闭",
           pushError: "无法更改通知设置。",
+          pushGuideBrowser:
+            "在系统浏览器中打开这个 Space，可添加到主屏幕并使用 Web Push。部分网络环境下浏览器推送可能不可用。",
+          pushGuideBrowserAction: (label) => `在浏览器中打开 ${label}`,
+          pushGuideLocalOnly: "已保存的 Space 是本机或直连地址，无法使用浏览器 Web Push。",
+          pushGuideDistributor:
+            "也可以安装 UnifiedPush 分发器（例如 ntfy 或 NextPush），装好后返回这里即可选择分发器并按 Space 开启通知。",
         }
       : {
           welcomeLede: "Connect your Space",
@@ -258,6 +270,13 @@
           pushFailed: "Failed",
           pushOff: "Off",
           pushError: "The notification setting could not be changed.",
+          pushGuideBrowser:
+            "Open this Space in your browser to install it to the Home Screen and use Web Push. Browser push may be unavailable on some networks.",
+          pushGuideBrowserAction: (label) => `Open ${label} in browser`,
+          pushGuideLocalOnly:
+            "Saved Spaces here are local or direct addresses, so they cannot use browser Web Push.",
+          pushGuideDistributor:
+            "You can also install a UnifiedPush distributor such as ntfy or NextPush. Once installed, return here to pick it and enable notifications per Space.",
         };
 
     let savedSpaces = [];
@@ -329,6 +348,8 @@
     writeText("update-beta-label", copy.beta);
     writeText("update-beta-hint", copy.betaHint);
     writeText("push-distributor-label", copy.pushDistributor);
+    writeText("push-guide-browser", copy.pushGuideBrowser);
+    writeText("push-guide-distributor", copy.pushGuideDistributor);
     writeText("manage-remove-label", copy.removeThisSpace);
     writeText("remove-confirm", copy.remove);
     writeText("remove-cancel", copy.cancel);
@@ -761,6 +782,10 @@
       return hasPushSupport(pushInfo);
     }
 
+    function notificationsAvailable() {
+      return showNotificationsSupport({ spaces: savedSpaces });
+    }
+
     function renderSettings() {
       const version = update?.currentVersion;
       const newer = hasAvailableUpdate(update);
@@ -774,14 +799,14 @@
         "aria-label",
         newer ? copy.settings + copy.settingsUpdateHint : copy.settings,
       );
-      settingsNotifications.hidden = !hasPush();
+      settingsNotifications.hidden = !notificationsAvailable();
     }
 
     function openSettings(opener) {
       renderSettings();
-      // A shell without a UnifiedPush distributor has exactly one setting left,
-      // so a same-meaning menu would only add a level of navigation.
-      if (!hasPush()) {
+      // A first-run screen with no saved Space has only one setting to offer,
+      // so a same-meaning menu would add a level of navigation for nothing.
+      if (!notificationsAvailable()) {
         openVersion(opener);
         return;
       }
@@ -913,12 +938,16 @@
     }
 
     function renderPush() {
-      pushDistributorRow.hidden = !hasPush();
+      const available = notificationsAvailable();
+      settingsNotifications.hidden = !available;
       pushSpacesList.replaceChildren();
       if (!hasPush()) {
-        settingsNotifications.hidden = !hasPush();
+        pushDistributorRow.hidden = true;
+        renderPushGuide();
         return;
       }
+      pushGuide.hidden = true;
+      pushDistributorRow.hidden = false;
       const distributors = pushInfo.distributors;
       const list = pushInfo.spaces;
       pushDistributorSelect.replaceChildren();
@@ -958,7 +987,26 @@
         row.append(label, status);
         pushSpacesList.append(row);
       }
-      settingsNotifications.hidden = false;
+    }
+
+    function renderPushGuide() {
+      const space = browserPushSpace(savedSpaces);
+      pushGuideAction.replaceChildren();
+      if (space) {
+        const label = space.label || labelFor(space.origin);
+        pushGuideBrowser.textContent = copy.pushGuideBrowser;
+        const link = doc.createElement("a");
+        link.className = "action plain";
+        link.setAttribute("href", space.origin);
+        link.textContent = copy.pushGuideBrowserAction(label);
+        pushGuideAction.append(link);
+        pushGuideAction.hidden = false;
+      } else {
+        pushGuideBrowser.textContent = copy.pushGuideLocalOnly;
+        pushGuideAction.hidden = true;
+      }
+      pushGuideDistributor.textContent = copy.pushGuideDistributor;
+      pushGuide.hidden = false;
     }
 
     async function refreshPush() {
