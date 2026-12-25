@@ -183,7 +183,7 @@ function choose(container: HTMLElement, name: string, value: string) {
   flush(() => fireEvent.change(select, { target: { value } }));
 }
 
-type GroupName = "all" | "login" | "contact" | "secret" | "other";
+type GroupName = "all" | "login" | "card" | "contact" | "secrets";
 
 function group(view: View, name: GroupName): HTMLButtonElement {
   const found = view.baseElement.querySelector<HTMLButtonElement>(
@@ -224,17 +224,18 @@ function pickTemplate(view: View, name: string) {
 }
 
 function openSearch(view: View) {
+  if (view.baseElement.querySelector(".vault__head-search input")) return;
   const trigger = view.baseElement.querySelector<HTMLButtonElement>('[aria-label="Search Vault"]');
   if (!trigger) throw new Error("no search button in the Vault");
   flush(() => fireEvent.click(trigger));
 }
 
 function searchInput(view: View): HTMLInputElement {
-  return element<HTMLInputElement>(view, ".vault-search__input input");
+  return element<HTMLInputElement>(view, ".vault__head-search input, .vault-search__input input");
 }
 
 function searchScope(view: View): HTMLSelectElement {
-  return element<HTMLSelectElement>(view, ".vault-search__scope");
+  return element<HTMLSelectElement>(view, ".vault-toolbar__scope, .vault-search__scope");
 }
 
 // Lets the answers of reads that already started land before counting them.
@@ -331,7 +332,15 @@ describe("App Vault workspace", () => {
       within(element<HTMLElement>(view, ".vault-add__pop"))
         .getAllByRole("menuitem")
         .map((item) => item.textContent?.trim()),
-    ).toEqual(["Website login", "Contact", "API key", "SSH key", "Database", "Custom"]);
+    ).toEqual([
+      "Website login",
+      "Payment card",
+      "Contact",
+      "Environment secret",
+      "SSH key",
+      "Database",
+      "Custom",
+    ]);
     expect(
       within(element<HTMLElement>(view, ".vault-add__pop")).getByRole("separator"),
     ).toBeTruthy();
@@ -379,8 +388,8 @@ describe("App Vault workspace", () => {
     expect(row(view, "Prod bastion").textContent).toContain("10.0.1.5 · 22 · ubuntu");
     // The count updates in the group that holds the new entry.
     expect(groupCount(view, "all")).toBe("1");
-    expect(groupCount(view, "other")).toBe("1");
-    expect(group(view, "other").getAttribute("aria-pressed")).toBe("false");
+    expect(groupCount(view, "secrets")).toBe("1");
+    expect(group(view, "secrets").getAttribute("aria-pressed")).toBe("false");
     expect(view.baseElement.querySelector(".vault-search")).toBeNull();
   });
 
@@ -397,7 +406,7 @@ describe("App Vault workspace", () => {
     flush(() => fireEvent.change(searchScope(view), { target: { value: "b2" } }));
     await waitFor(() => expect(listedLabels(view)).toEqual(["Site login"]));
 
-    pickTemplate(view, "API key");
+    pickTemplate(view, "Environment secret");
     await waitFor(() => expect(pageBody(view, "create")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Cancel")));
     await waitFor(() => expect(view.baseElement.querySelector("[data-vault-create]")).toBeNull());
@@ -406,7 +415,7 @@ describe("App Vault workspace", () => {
     expect(searchScope(view).value).toBe("b2");
     expect(group(view, "login").getAttribute("aria-pressed")).toBe("true");
 
-    pickTemplate(view, "API key");
+    pickTemplate(view, "Environment secret");
     await waitFor(() => expect(pageBody(view, "create")).toBeTruthy());
     const create = pageBody(view, "create");
     typed(create, "vault_create_label", "Work key");
@@ -415,35 +424,31 @@ describe("App Vault workspace", () => {
     submitPage(view);
     await waitFor(() => expect(row(view, "Work key")).toBeTruthy());
     // The saved entry is not hidden by the search, Bot filter, or group.
-    expect(view.baseElement.querySelector(".vault-search")).toBeNull();
+    expect(searchInput(view).value).toBe("");
     expect(group(view, "all").getAttribute("aria-pressed")).toBe("true");
-    expect(groupCount(view, "secret")).toBe("1");
+    expect(groupCount(view, "secrets")).toBe("2");
   });
 
-  it("points to a missing identifier and saves a new credential without granting any Bot", async () => {
+  it("points to a missing identifier and saves a new technical credential without granting any Bot", async () => {
     threeBots();
     const view = await openVault();
-    await waitFor(() => expect(groupCount(view, "secret")).toBe("0"));
-    chooseGroup(view, "secret");
-    await waitFor(() => expect(button(view, "Add API key")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Add API key")));
+    await waitFor(() => expect(groupCount(view, "secrets")).toBe("0"));
+    pickTemplate(view, "Environment secret");
     await waitFor(() => expect(pageBody(view, "create")).toBeTruthy());
     let create = pageBody(view, "create");
     typed(create, "vault_create_label", "工作凭据");
     submitPage(view);
     await waitFor(() => expect(document.activeElement).toBe(field(create, "vault_create_name")));
     create = pageBody(view, "create");
-    expect(field(create, "vault_create_hint").getAttribute("aria-invalid")).toBe("true");
     expect(field(create, "vault-create-field-value").getAttribute("aria-invalid")).toBe("true");
     expect(space.vaultSets).toHaveLength(0);
 
     typed(create, "vault_create_name", "work-key");
-    typed(create, "vault_create_hint", "For work");
     typed(create, "vault-create-field-value", "fixture");
     const draft = field(create, "vault-create-field-value") as HTMLInputElement;
     expect(draft.type).toBe("password");
     const reveal = create.querySelector<HTMLButtonElement>(
-      'button[aria-label="Show entered API key"]',
+      'button[aria-label="Show entered Environment secret"]',
     );
     if (!reveal) throw new Error("missing draft visibility control");
     flush(() => fireEvent.click(reveal));
@@ -452,13 +457,62 @@ describe("App Vault workspace", () => {
     expect(space.vaultSets).toHaveLength(0);
     flush(() => fireEvent.click(reveal));
     expect(draft.type).toBe("password");
-    // A new credential grants no Bot until the User says so.
+    // A new technical credential grants no Bot until the User says so.
     expect(
       within(create).getByRole("button", { name: "Selected Bots", pressed: true }),
     ).toBeTruthy();
     expect(create.textContent).toContain("No Bot can use it yet.");
     submitPage(view);
     await waitFor(() => expect(space.vaultSets[0]?.bots).toEqual({ chosen: [] }));
+    expect(space.vaultSets[0]?.hint).toBe("");
+  });
+
+  it("creates, edits, and replaces a payment card with local validation, derived metadata, and expiry badge", async () => {
+    space.vaultEntries = [];
+    const view = await openVault();
+    chooseGroup(view, "card");
+    await waitFor(() => expect(button(view, "Add Payment card")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Add Payment card")));
+    await waitFor(() => expect(pageBody(view, "create")).toBeTruthy());
+    const create = pageBody(view, "create");
+    // Consumer card form hides the technical identifier field.
+    expect(create.querySelector('[name="vault_create_name"]')).toBeNull();
+    expect(create.textContent).toContain("Card details stay encrypted in your Space.");
+
+    // Bad Luhn card number is rejected locally without sending a command.
+    typed(create, "vault-create-field-card_number", "4242424242424243");
+    typed(create, "vault-create-field-expiry", "0828");
+    submitPage(view);
+    await waitFor(() =>
+      expect(create.textContent).toContain("Check the card number and try again."),
+    );
+    expect(space.vaultSets).toHaveLength(0);
+
+    // Valid card with Chinese nickname auto-generates a valid ASCII slug and defaults to Primary Bot.
+    typed(create, "vault-create-field-card_number", "4242424242424242");
+    expect(create.querySelector(".vault-card-number__brand")?.textContent).toBe("Visa");
+    typed(create, "vault-create-field-cvv", "123");
+    typed(create, "vault_create_label", "旅行卡");
+    submitPage(view);
+
+    await waitFor(() => expect(space.vaultSets).toHaveLength(1));
+    const sent = space.vaultSets[0]!;
+    expect(sent.template).toBe("card");
+    expect(sent.label).toBe("旅行卡");
+    expect(sent.name).toMatch(/^[a-z0-9-]+$/);
+    expect(sent.secrets).toEqual({ card_number: "4242424242424242", cvv: "123" });
+    expect(sent.values).toEqual({ exp_month: 8, exp_year: 2028 });
+    expect(sent.bots).toEqual({ chosen: ["b1"] });
+    await waitFor(() => expect(row(view, "旅行卡")).toBeTruthy());
+    expect(row(view, "旅行卡").textContent).toContain("Visa · •••• 4242 · 08/28");
+    expect(groupCount(view, "card")).toBe("1");
+
+    // Opening the card detail hides the technical slug and shows masked card + expiry.
+    openEntry(view, "旅行卡");
+    await waitFor(() => expect(detail(view)).toBeTruthy());
+    expect(detailValue(view, "Card")).toBe("Visa · •••• 4242");
+    expect(detailValue(view, "Expiry")).toBe("08/28");
+    expect(detail(view).textContent).toContain("Replace card number or security code");
   });
 
   it("creates a custom credential with two fields, one secret", async () => {
@@ -551,7 +605,6 @@ describe("App Vault workspace", () => {
 
     openSearch(view);
     await waitFor(() => expect(searchInput(view)).toBeTruthy());
-    expect(view.baseElement.querySelector(".vault-search .search-input")).toBeTruthy();
     typeInto(searchInput(view), "10.0.1.5");
     await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion"]));
     // Every group counts the entries the search reaches, so a narrow answer
@@ -570,7 +623,7 @@ describe("App Vault workspace", () => {
     expect(searchInput(view).value).toBe("nothing-matches");
     flush(() => fireEvent.click(button(view, "Clear filters")));
     await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion", "Site login"]));
-    expect(view.baseElement.querySelector(".vault-search")).toBeNull();
+    expect(searchInput(view).value).toBe("");
   });
 
   it("narrows by group, Bot scope, and an unreadable row", async () => {
@@ -590,11 +643,11 @@ describe("App Vault workspace", () => {
     const view = await openVault();
     await waitFor(() => expect(rows(view)).toHaveLength(3));
 
-    // SSH keys belong to Other, not to API keys.
-    expect(group(view, "other").getAttribute("aria-pressed")).toBe("false");
-    chooseGroup(view, "other");
+    // SSH keys belong to Secrets.
+    expect(group(view, "secrets").getAttribute("aria-pressed")).toBe("false");
+    chooseGroup(view, "secrets");
     await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion"]));
-    expect(group(view, "other").getAttribute("aria-pressed")).toBe("true");
+    expect(group(view, "secrets").getAttribute("aria-pressed")).toBe("true");
     chooseGroup(view, "login");
     await waitFor(() => expect(listedLabels(view)).toEqual(["Site login", "Paused"]));
     chooseGroup(view, "all");
@@ -624,14 +677,6 @@ describe("App Vault workspace", () => {
     expect(row(view, "Paused").querySelector(".vault-entry__warn")?.textContent).toContain(
       "Needs attention",
     );
-
-    // Escape closes the search, returns focus to its button, and keeps the group.
-    chooseGroup(view, "login");
-    const trigger = element<HTMLButtonElement>(view, '[aria-label="Search Vault"]');
-    flush(() => fireEvent.keyDown(searchInput(view), { key: "Escape" }));
-    await waitFor(() => expect(view.baseElement.querySelector(".vault-search")).toBeNull());
-    expect(document.activeElement).toBe(trigger);
-    expect(listedLabels(view)).toEqual(["Site login", "Paused"]);
   });
 
   it("counts every group the search reaches and clears the search and group together", async () => {
@@ -641,7 +686,7 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(rows(view)).toHaveLength(2));
     expect(group(view, "all").getAttribute("aria-pressed")).toBe("true");
 
-    chooseGroup(view, "other");
+    chooseGroup(view, "secrets");
     await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion"]));
     // The count is of everything the search reaches, not of the rows the
     // chosen group leaves.
@@ -653,7 +698,7 @@ describe("App Vault workspace", () => {
     typeInto(searchInput(view), "site");
     await waitFor(() => expect(view.baseElement.textContent).toContain("No matching credentials"));
     expect(groupCount(view, "all")).toBe("1");
-    expect(groupCount(view, "other")).toBe("0");
+    expect(groupCount(view, "secrets")).toBe("0");
 
     flush(() => fireEvent.click(button(view, "Clear filters")));
     await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion", "Site login"]));
@@ -793,8 +838,8 @@ describe("App Vault workspace", () => {
     space.vaultEntries = [legacy];
     const view = await openVault();
     await waitFor(() => expect(rows(view)).toHaveLength(1));
-    expect(groupCount(view, "secret")).toBe("1");
-    expect(groupCount(view, "other")).toBe("0");
+    expect(groupCount(view, "secrets")).toBe("1");
+    expect(groupCount(view, "card")).toBe("0");
 
     openEntry(view, "Old key");
     await waitFor(() => expect(detail(view)).toBeTruthy());
@@ -900,7 +945,7 @@ describe("App Vault workspace", () => {
     space.vaultEntries = [loginEntry];
     record("neha.vault.saved", loginEntry);
     await waitFor(() => expect(listedLabels(view)).toEqual(["Site login"]));
-    expect(view.baseElement.querySelector(".vault-search")).toBeNull();
+    expect(searchInput(view).value).toBe("");
   });
 
   it("shows the MCP servers that hold a credential and nothing else", async () => {
@@ -911,10 +956,10 @@ describe("App Vault workspace", () => {
     expect(view.baseElement.textContent).toContain("No personal credentials yet");
     // An empty Vault still names all five groups; plugin credentials add to none.
     await waitFor(() => expect(groupCount(view, "all")).toBe("0"));
-    for (const name of ["login", "contact", "secret", "other"] as const) {
+    for (const name of ["login", "card", "contact", "secrets"] as const) {
       expect(groupCount(view, name)).toBe("0");
     }
-    expect(group(view, "secret").textContent).toContain("API keys");
+    expect(group(view, "secrets").textContent).toContain("Secrets");
     expect(view.baseElement.querySelector(".vault-search__scope")).toBeNull();
     expect(view.baseElement.querySelector('[data-vault-mcp="s3"]')).toBeTruthy();
     expect(view.baseElement.querySelector('[data-vault-mcp="s2"]')).toBeNull();
@@ -1260,6 +1305,95 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(view.baseElement.querySelector("[data-vault-edit]")).toBeNull());
     expect(detail(view)).toBeTruthy();
     expect(view.baseElement.querySelector(".dialog.settings")).toBeTruthy();
+  });
+
+  it("allows editing an expired card's metadata and rotating CVV without re-entering card number", async () => {
+    const expiredCard: VaultEntry = {
+      entry: "e-card-exp",
+      kind: "secret",
+      name: "visa-4242",
+      label: "Old travel card",
+      hint: "",
+      bots: { chosen: ["b1"] },
+      template: "card",
+      schema: null,
+      values: {
+        brand: "Visa",
+        last4: "4242",
+        exp_month: 1,
+        exp_year: 2020,
+        cardholder_name: "Ada Lovelace",
+      },
+      variables: [],
+      readable: true,
+      last_used: null,
+      owner: "u1",
+    };
+    space.vaultEntries = [expiredCard];
+    const view = await openVault();
+    await waitFor(() => expect(row(view, "Old travel card")).toBeTruthy());
+    expect(row(view, "Old travel card").textContent).toContain("Expired");
+
+    // Editing nickname on an expired card must not be blocked by the unchanged past expiry.
+    openEntry(view, "Old travel card");
+    await waitFor(() => expect(detail(view)).toBeTruthy());
+    flush(() => fireEvent.click(detailAction(view, "Edit")));
+    await waitFor(() => expect(pageBody(view, "edit")).toBeTruthy());
+    const edit = pageBody(view, "edit");
+    typed(edit, "vault_edit_label", "Archived travel card");
+    submitPage(view);
+    await waitFor(() => expect(space.vaultUpdates).toHaveLength(1));
+    expect(space.vaultUpdates[0]).toEqual({
+      entry: "e-card-exp",
+      label: "Archived travel card",
+      expected_bots: { chosen: ["b1"] },
+    });
+    await waitFor(() => expect(detail(view)).toBeTruthy());
+
+    // Partial replacement on a readable card lets the User update only CVV
+    // without marking card_number required, rejects invalid Luhn, and lets an
+    // explicit CVV clear override an invalid draft.
+    flush(() => fireEvent.click(detailAction(view, "Replace card number or security code")));
+    await waitFor(() => expect(pageBody(view, "replace")).toBeTruthy());
+    const replace = pageBody(view, "replace");
+    expect(
+      field(replace, "vault-replace-field-card_number").getAttribute("aria-required"),
+    ).toBeNull();
+
+    typed(replace, "vault-replace-field-card_number", "4242424242424243");
+    submitPage(view);
+    await waitFor(() =>
+      expect(replace.textContent).toContain("Check the card number and try again."),
+    );
+    expect(space.vaultReplacements).toHaveLength(0);
+
+    typed(replace, "vault-replace-field-card_number", "");
+    typed(replace, "vault-replace-field-cvv", "789");
+    submitPage(view);
+    await waitFor(() => expect(space.vaultReplacements).toHaveLength(1));
+    expect(space.vaultReplacements[0]).toEqual({
+      entry: "e-card-exp",
+      secrets: { cvv: "789" },
+    });
+  });
+
+  it("avoids Space-reserved env prefixes when auto-generating consumer login slugs", async () => {
+    space.vaultEntries = [];
+    const view = await openVault();
+    await waitFor(() =>
+      expect(view.baseElement.textContent).toContain("No personal credentials yet"),
+    );
+    pickTemplate(view, "Website login");
+    await waitFor(() => expect(pageBody(view, "create")).toBeTruthy());
+    const create = pageBody(view, "create");
+    typed(create, "vault-create-field-url", "https://neha.ai/login");
+    typed(create, "vault-create-field-username", "ada");
+    typed(create, "vault-create-field-password", "s3cret");
+    submitPage(view);
+    await waitFor(() => expect(space.vaultSets).toHaveLength(1));
+    expect(space.vaultSets[0]?.name).toBe("login-neha-ai");
+    expect(space.vaultSets[0]?.label).toBe("neha.ai");
+    expect(space.vaultSets[0]?.hint).toBe("");
   });
 
   it("restores a legacy standalone Vault route inside Settings", async () => {

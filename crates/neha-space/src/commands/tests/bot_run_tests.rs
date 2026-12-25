@@ -1546,6 +1546,126 @@ mod approval {
         }
     }
 
+    #[tokio::test]
+    async fn payment_card_blind_fill_always_requires_one_time_human_approval() {
+        use neha::record::ApprovalMode;
+        use neha::vault::{VaultBots, VaultKind, VaultTemplate};
+        use neha_record::state::VaultView;
+
+        let panel = panel_with("local", false, Some("/home/ada")).await;
+        // Connect the Local Computer with screen + app control and lasting
+        // Local execution consent so only the hard card rule can force a card.
+        let (frames, _incoming) = tokio::sync::mpsc::channel(4);
+        panel.space.plane.links.connect_with_version(
+            panel.computer,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration {
+                available: Some(true),
+                local_viewing: true,
+                local_control: true,
+                apps: true,
+                has_app_driver: true,
+                permissions: vec![neha_computer::channel::PlatformPermission {
+                    kind: "accessibility".to_owned(),
+                    state: "granted".to_owned(),
+                }],
+                ..Default::default()
+            },
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        let card_id = Id::new();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.insert_labs_override(
+                (
+                    neha::flags::LabsScope::User,
+                    Some(panel.acting),
+                    "local_app_control".to_owned(),
+                ),
+                neha_record::state::LabsOverrideRecord {
+                    enabled: true,
+                    updated_seq: 1,
+                },
+            );
+            state
+                .computers
+                .get_mut(&panel.computer)
+                .expect("the Local Computer")
+                .execution_policy = Some(LocalExecutionPolicy::Allow);
+            state.insert_first_use_allowed((panel.bot.id, panel.acting, panel.computer));
+            // Even a same-Run ephemeral payment card must still ask once.
+            state.vault.push(VaultView {
+                entry: card_id,
+                owner: panel.acting,
+                kind: VaultKind::Secret,
+                name: "visa-4242".to_owned(),
+                label: "Visa •••• 4242".to_owned(),
+                hint: String::new(),
+                bots: VaultBots::All,
+                sealed: Some(Id::new()),
+                template: Some(VaultTemplate::Card),
+                schema: None,
+                values: Some(std::collections::BTreeMap::from([
+                    ("exp_month".to_owned(), json!(8)),
+                    ("exp_year".to_owned(), json!(2028)),
+                    ("brand".to_owned(), json!("Visa")),
+                    ("last4".to_owned(), json!("4242")),
+                ])),
+                ephemeral_run: Some(panel.run.id),
+                seq: neha::seq::Seq::from_i64(1).unwrap(),
+            });
+        }
+
+        let fill_args = json!({
+            "actions": [{
+                "kind": "type_secret",
+                "target": "@obs-1:e1",
+                "entry": "visa-4242",
+                "field": "card_number",
+            }]
+        });
+
+        // Under Minimal prompts (`NeverAsk`), a payment card blind-fill MUST
+        // still pause with a one-time human card and no lasting scope.
+        set_mode(&panel, ApprovalMode::NeverAsk);
+        match panel.plan("app_act", fill_args.clone()) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::Review);
+                assert_eq!(card.lasting_scope, None);
+                assert!(!card.auto_review);
+            }
+            ApprovalPlan::Allow(_) => {
+                panic!("Minimal prompts must not skip payment card blind-fill")
+            }
+            ApprovalPlan::Refuse(reason) => {
+                panic!("expected one-time Wait card, got Refuse({reason})")
+            }
+        }
+
+        // Even when an explicit Local Ask rule matches `app_act`, the resulting
+        // Rule card must ALSO keep `lasting_scope: None` for a payment card.
+        write_tool_rule_for(&panel, "app_act", panel.computer, RuleEffect::Ask);
+        match panel.plan("app_act", fill_args) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::Rule);
+                assert_eq!(
+                    card.lasting_scope, None,
+                    "a forced card blind-fill must never offer Always allow under an Ask rule"
+                );
+            }
+            ApprovalPlan::Allow(_) => {
+                panic!("explicit Ask rule must not allow payment card blind-fill")
+            }
+            ApprovalPlan::Refuse(reason) => {
+                panic!("expected Rule Wait card, got Refuse({reason})")
+            }
+        }
+    }
+
     /// A write the User already denied is refused by the deterministic plan
     /// before the async entry point could consult a reviewer model.
     #[tokio::test]

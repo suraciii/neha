@@ -12,8 +12,9 @@ use neha::record::{Author, EventDraft, EventKind, VaultRequestGranted};
 use neha::surface::{VaultGrant, VaultSecret, VaultSet, VaultUpdate};
 use neha::vault::{
     MAX_ENTRIES as MAX_VAULT_ENTRIES, SecretString, VaultBots, VaultError, VaultSchema,
-    VaultTemplate, check_bots, check_hint, check_kind_usable, check_label, check_name, check_value,
-    decode_secret_values_clearing, encode_secret_values, entry_variables,
+    VaultTemplate, check_bots, check_card_public_patch, check_hint, check_kind_usable, check_label,
+    check_name, check_value, decode_secret_values_clearing, encode_secret_values, entry_variables,
+    normalize_card_entry,
 };
 use serde_json::{Value, json};
 
@@ -178,12 +179,12 @@ fn shares_with_no_bot(bots: &VaultBots) -> bool {
     matches!(bots, VaultBots::Chosen(chosen) if chosen.is_empty())
 }
 
-/// Validates one structured write against its schema.
-fn check_structured(
+/// Validates and normalizes one structured write against its schema.
+fn prepare_structured(
     name: &str,
     shape: &EntryShape,
-    values: &BTreeMap<String, Value>,
-    secrets: &BTreeMap<String, SecretString>,
+    values: &mut BTreeMap<String, Value>,
+    secrets: &mut BTreeMap<String, SecretString>,
 ) -> Result<(), ApiError> {
     let Some(schema) = shape.schema() else {
         return Err(ApiError::invalid_argument(
@@ -191,7 +192,15 @@ fn check_structured(
         ));
     };
     schema.check().map_err(vault_refusal)?;
-    entry_variables(name, Some(schema)).map_err(vault_refusal)?;
+    if shape
+        .template
+        .is_none_or(VaultTemplate::allows_shell_delivery)
+    {
+        entry_variables(name, Some(schema)).map_err(vault_refusal)?;
+    }
+    if shape.template == Some(VaultTemplate::Card) {
+        normalize_card_entry(values, secrets).map_err(vault_refusal)?;
+    }
     schema
         .check_values_clearing(values, secrets)
         .map_err(vault_refusal)?;
@@ -347,9 +356,12 @@ pub(super) async fn vault_set(
                 "a schema-shaped Vault entry names its secret fields, not one value",
             ));
         }
-        let values = values.unwrap_or_default();
-        let secrets = secret_values(secrets);
-        check_structured(&name, &shape, &values, &secrets)?;
+        let mut values = values.unwrap_or_default();
+        if shape.template == Some(VaultTemplate::Card) {
+            neha::vault::check_card_public_patch(&values).map_err(vault_refusal)?;
+        }
+        let mut secrets = secret_values(secrets);
+        prepare_structured(&name, &shape, &mut values, &mut secrets)?;
         (
             encode_secret_values(shape.schema(), &secrets).map_err(vault_refusal)?,
             values,
@@ -400,7 +412,7 @@ pub(super) async fn vault_set(
     }
     let mut draft =
         EventDraft::new(EventKind::VaultSaved, Author::User(account.id), data).acting(account.id);
-    if structured || no_bots {
+    if structured || no_bots || hint.is_empty() {
         draft = draft.at_version(2);
     }
     let result = json!({"entry": entry, "user": account.id});
@@ -561,7 +573,7 @@ pub(super) async fn vault_update(
         "value_replaced": false,
     });
     let mut draft = EventDraft::new(EventKind::VaultUpdated, Author::User(account.id), data);
-    if no_bots {
+    if no_bots || hint.is_empty() {
         draft = draft.at_version(2);
     }
     if let Some(patch) = values {
@@ -570,6 +582,9 @@ pub(super) async fn vault_update(
                 "a single-value Vault entry has no fields to change",
             ));
         };
+        if shape.template == Some(VaultTemplate::Card) {
+            check_card_public_patch(&patch).map_err(vault_refusal)?;
+        }
         schema.check_public_patch(&patch).map_err(vault_refusal)?;
         let current = view.values.clone().unwrap_or_default();
         let full = schema.apply_public_patch(&current, &patch);
@@ -712,8 +727,8 @@ pub(super) async fn vault_replace(
                 merged.insert(field, value);
             }
         }
-        let public = view.values.clone().unwrap_or_default();
-        check_structured(&view.name, &shape, &public, &merged)?;
+        let mut public = view.values.clone().unwrap_or_default();
+        prepare_structured(&view.name, &shape, &mut public, &mut merged)?;
         let plaintext = encode_secret_values(Some(schema), &merged).map_err(vault_refusal)?;
         (plaintext, Some(public))
     };
@@ -737,7 +752,7 @@ pub(super) async fn vault_replace(
         data["values"] = json!(values);
     }
     let mut draft = EventDraft::new(EventKind::VaultUpdated, Author::User(account.id), data);
-    if structured || no_bots {
+    if structured || no_bots || view.hint.is_empty() {
         draft = draft.at_version(2);
     }
     let result = json!({"entry": view.entry, "user": account.id});
@@ -1040,7 +1055,7 @@ pub(super) async fn vault_submit(
             data["values"] = json!(public);
         }
         let mut draft = EventDraft::new(EventKind::VaultUpdated, Author::User(account.id), data);
-        if structured {
+        if structured || existing.hint.is_empty() {
             draft = draft.at_version(2);
         }
         drafts.push(draft);
@@ -1205,9 +1220,12 @@ async fn submitted_new_value(
             "a schema-shaped credential names its secret fields, not one value",
         ));
     }
-    let values = with_defaults(values.unwrap_or_default(), request.defaults.as_ref());
-    let secrets = secret_values(secrets);
-    check_structured(&request.name, shape, &values, &secrets)?;
+    let mut values = with_defaults(values.unwrap_or_default(), request.defaults.as_ref());
+    if shape.template == Some(VaultTemplate::Card) {
+        neha::vault::check_card_public_patch(&values).map_err(vault_refusal)?;
+    }
+    let mut secrets = secret_values(secrets);
+    prepare_structured(&request.name, shape, &mut values, &mut secrets)?;
     let plaintext = encode_secret_values(shape.schema(), &secrets).map_err(vault_refusal)?;
     Ok((values, plaintext))
 }
@@ -1286,11 +1304,12 @@ fn submitted_replacement(
         let secrets = replacement_secret_patch(schema, value, secrets)?;
         // A save drops the empty secret fields a card left blank, like every
         // other save; a replacement patch keeps them to clear an optional one.
-        let secrets: BTreeMap<String, SecretString> = secrets
+        let mut secrets: BTreeMap<String, SecretString> = secrets
             .into_iter()
             .filter(|(_, value)| !value.as_ref().is_empty())
             .collect();
-        check_structured(&existing.name, shape, &BTreeMap::new(), &secrets)?;
+        let mut empty = BTreeMap::new();
+        prepare_structured(&existing.name, shape, &mut empty, &mut secrets)?;
         let plaintext = encode_secret_values(Some(schema), &secrets).map_err(vault_refusal)?;
         return Ok((None, plaintext));
     }
@@ -1299,17 +1318,21 @@ fn submitted_replacement(
             "a schema-shaped Vault entry names its secret fields, not one value",
         ));
     }
+    let patch = values.unwrap_or_default();
+    if shape.template == Some(VaultTemplate::Card) {
+        neha::vault::check_card_public_patch(&patch).map_err(vault_refusal)?;
+    }
     let mut public = existing.values.clone().unwrap_or_default();
-    for (key, value) in values.unwrap_or_default() {
+    for (key, value) in patch {
         if value.is_null() {
             public.remove(&key);
         } else {
             public.insert(key, value);
         }
     }
-    let public = with_defaults(public, request.defaults.as_ref());
-    let secrets = secret_values(secrets);
-    check_structured(&existing.name, shape, &public, &secrets)?;
+    let mut public = with_defaults(public, request.defaults.as_ref());
+    let mut secrets = secret_values(secrets);
+    prepare_structured(&existing.name, shape, &mut public, &mut secrets)?;
     let plaintext = encode_secret_values(Some(schema), &secrets).map_err(vault_refusal)?;
     Ok((Some(public), plaintext))
 }

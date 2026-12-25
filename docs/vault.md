@@ -21,9 +21,12 @@ An entry's name never changes. It derives the environment variables that carry t
 | `secret` | `value`* (the API key, token, or single password) |
 | `ssh` | `host`*, `port` (default 22), `username`*, `private_key` (multiline secret), `passphrase` (secret), `password` (secret) |
 | `login` | `url`*, `username`*, `password`* (secret) |
+| `card` | `card_number`* (secret, Luhn-checked), `exp_month`*, `exp_year`*, `cvv` (secret), `cardholder_name`, `billing_street`, `billing_city`, `billing_postal`, `billing_country`, plus Space-derived `brand` and `last4` |
 | `database` | `engine`, `host`*, `port`, `database`, `username`, `password`* (secret) |
 | `contact` | `contact`* (the person or place), `phone`, `email`, `address` |
 | `custom` | The fields a Bot's request, the browser form, or your schema file declares |
+
+A `card` entry is validated locally (Luhn checksum, card network, expiry range, and optional 3–4 digit security code) without contacting any external payment gateway. The Space derives `brand` and `last4` from `card_number`, never injects a payment card into shell or skill-script environments, and always asks for a one-time User confirmation before a Bot blindly fills it into a browser, screen, or desktop app.
 
 An `ssh` entry needs at least one secret value, so a key, a passphrase, or a password alone is enough. The other secret fields may stay empty.
 
@@ -49,11 +52,11 @@ The Vault shows five groups, even when you have no personal entries. The count n
 
 - **All** shows all matching personal entries.
 - **Logins** shows website logins.
+- **Payment** shows payment cards.
 - **Contacts** shows contact details.
-- **API keys** shows single values such as API keys, tokens, and passwords.
-- **Other** shows SSH keys, database accounts, and custom entries.
+- **Secrets** shows environment secrets, SSH keys, database accounts, and custom entries.
 
-When **Logins**, **Contacts**, or **API keys** is empty, you can add that type of entry directly from the group. Clear any search text or Bot filter first.
+When **Logins**, **Payment**, or **Contacts** is empty, you can add that type of entry directly from the group. Clear any search text or Bot filter first.
 
 Each row shows the entry's label and a short summary of its readable values. An entry with no readable values names its type. On a wide screen the row also names the Bots that may use it; the entry's own page shows its technical name.
 
@@ -71,11 +74,9 @@ If nothing matches, choose **Clear filters** to see all personal entries again. 
 
 ## Add an entry
 
-Open the add menu and choose **Website login**, **Contact**, **API key**, **SSH key**, **Database**, or **Custom**.
+Open the add menu and choose **Website login**, **Payment card**, **Contact**, **Environment secret**, **SSH key**, **Database**, or **Custom**.
 
-Choose a type to open a full-page form for that type. The form takes a required label, name, and hint, the template's fields, and the Bots that may use the entry. The name starts from the label and updates with it until you change the name; the name and the template never change after you save.
-
-By default, **Selected Bots** is active and no Bot has access. Choose individual Bots, or choose **All Bots** to grant access to every current and future Bot. An entry with no Bot is paused until you grant access.
+Everyday entries (**Website login**, **Payment card**, and **Contact**) open directly on their main fields, generate their internal identifier automatically, leave the label and hint optional, and default access to your Primary Bot inside a collapsible access section. Technical entries (**Environment secret**, **SSH key**, **Database**, and **Custom**) show their identifier explicitly, leave the hint optional, and start with no Bot selected until you grant access.
 
 Choose **Add credential** to save the entry; the Vault returns to the list on **All** and clears the search text and the Bot scope. Choose **Cancel** to leave the form without saving; the search text, Bot scope, and group stay as they were. You do not need a Chat or a waiting request to create an entry.
 

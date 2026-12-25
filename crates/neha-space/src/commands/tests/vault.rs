@@ -8545,3 +8545,168 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
         );
     }
 }
+
+#[tokio::test]
+async fn payment_card_commands_derive_metadata_forbid_spoofing_and_skip_shell_env() {
+    let (space, owner, bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+
+    // Client-supplied derived card fields (`brand`, `last4`) are rejected on `vault_set`.
+    let spoofed = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set-card-spoofed".to_owned(),
+        neha::surface::VaultSet {
+            kind: neha::vault::VaultKind::Secret,
+            name: "travel-card".to_owned(),
+            label: "Travel".to_owned(),
+            hint: String::new(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Card),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("exp_month".to_owned(), json!(8)),
+                ("exp_year".to_owned(), json!(2028)),
+                ("brand".to_owned(), json!("FakeBrand")),
+                ("last4".to_owned(), json!("0000")),
+            ])),
+            secrets: Some(BTreeMap::from([
+                (
+                    "card_number".to_owned(),
+                    "4242 4242 4242 4242".to_owned().into(),
+                ),
+                ("cvv".to_owned(), "123".to_owned().into()),
+            ])),
+            bots: Some(neha::vault::VaultBots::Chosen(vec![bot])),
+        },
+    )
+    .await;
+    assert!(
+        spoofed.is_err(),
+        "vault_set must reject client-supplied brand/last4"
+    );
+
+    // Saving a card with an empty hint derives brand/last4 and omits shell env vars.
+    let saved = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set-card".to_owned(),
+        neha::surface::VaultSet {
+            kind: neha::vault::VaultKind::Secret,
+            name: "travel-card".to_owned(),
+            label: "Travel".to_owned(),
+            hint: String::new(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Card),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("exp_month".to_owned(), json!(8)),
+                ("exp_year".to_owned(), json!(2028)),
+            ])),
+            secrets: Some(BTreeMap::from([
+                (
+                    "card_number".to_owned(),
+                    "4242 4242 4242 4242".to_owned().into(),
+                ),
+                ("cvv".to_owned(), "123".to_owned().into()),
+            ])),
+            bots: Some(neha::vault::VaultBots::Chosen(vec![bot])),
+        },
+    )
+    .await
+    .unwrap();
+    let entry = answered_entry(&saved);
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state.vault_entry(entry).expect("card entry exists");
+        assert_eq!(view.template, Some(neha::vault::VaultTemplate::Card));
+        assert_eq!(view.hint, "");
+        assert!(
+            view.variables().is_empty(),
+            "cards must expose no shell env variables"
+        );
+        let values = view.values.as_ref().expect("card public values");
+        assert_eq!(values.get("brand"), Some(&json!("Visa")));
+        assert_eq!(values.get("last4"), Some(&json!("4242")));
+    }
+
+    // Shell delivery excludes the payment card completely.
+    let (env, unreadable) = super::super::secret_environment(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        space.plane.secrets.as_ref(),
+        owner.id,
+        bot,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(env.is_empty());
+    assert!(unreadable.is_empty());
+
+    // Direct patches to derived metadata are refused; expiry updates work.
+    assert!(
+        super::super::vault_update(
+            &context,
+            &owner,
+            Id::new(),
+            "spoof-brand".to_owned(),
+            neha::surface::VaultUpdate {
+                entry,
+                label: None,
+                hint: None,
+                bots: None,
+                values: Some(BTreeMap::from([("brand".to_owned(), json!("Amex"))])),
+                expected_bots: None,
+            },
+        )
+        .await
+        .is_err()
+    );
+    super::super::vault_update(
+        &context,
+        &owner,
+        Id::new(),
+        "update-expiry".to_owned(),
+        neha::surface::VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: None,
+            values: Some(BTreeMap::from([
+                ("exp_month".to_owned(), json!(11)),
+                ("exp_year".to_owned(), json!(2030)),
+            ])),
+            expected_bots: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Replacing card_number re-derives brand and last4 in the updated entry.
+    super::super::vault_replace(
+        &context,
+        &owner,
+        Id::new(),
+        "replace-card".to_owned(),
+        entry,
+        None,
+        Some(BTreeMap::from([(
+            "card_number".to_owned(),
+            "5555-5555-5555-4444".to_owned().into(),
+        )])),
+    )
+    .await
+    .unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state.vault_entry(entry).expect("card entry exists");
+        let values = view.values.as_ref().expect("card public values");
+        assert_eq!(values.get("brand"), Some(&json!("Mastercard")));
+        assert_eq!(values.get("last4"), Some(&json!("4444")));
+        assert_eq!(values.get("exp_month"), Some(&json!(11)));
+        assert_eq!(values.get("exp_year"), Some(&json!(2030)));
+    }
+}

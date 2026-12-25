@@ -4772,7 +4772,7 @@ user: string, };
 /**
  * A hint that gives one string field a shape a client renders.
  */
-export type VaultFieldFormat = "uri" | "email" | "multiline" | "one_time_code";
+export type VaultFieldFormat = "uri" | "email" | "multiline" | "one_time_code" | "card_number";
 
 /**
  * One field of a Vault schema.
@@ -5051,7 +5051,7 @@ required: Array<string>, };
  * the caller supplies. `secret` keeps the single-value entry every record
  * written before schemas existed holds.
  */
-export type VaultTemplate = "secret" | "ssh" | "login" | "database" | "contact" | "custom";
+export type VaultTemplate = "secret" | "ssh" | "login" | "database" | "contact" | "card" | "custom";
 
 /**
  * The data of `neha.vault.updated`.

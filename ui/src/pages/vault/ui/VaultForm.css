@@ -157,6 +157,60 @@
     border-top: 1px solid var(--line-soft);
   }
 
+  .vault-form__fields--lead {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .vault-bots-disclosure__summary {
+    padding: var(--sp-1) 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  .vault-bots-disclosure__summary .disclosure__summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  .vault-bots-disclosure__text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .vault-bots-disclosure__action {
+    flex: none;
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+
+  .vault-bots-disclosure__body {
+    padding-top: var(--sp-3);
+  }
+
+  /* Calm local-only security note under payment card forms: neutral sunken
+     surface without border or elevation shadow. */
+  .vault-card-note {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .vault-card-note > .icon {
+    flex: none;
+    margin-top: 2px;
+    color: var(--ink-3);
+  }
+
   .vault-form [aria-invalid="true"] {
     scroll-margin-block: var(--sp-8);
   }

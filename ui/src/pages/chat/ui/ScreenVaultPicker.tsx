@@ -1,7 +1,13 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { VaultEntry } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { type VaultFillField, vaultEntryPreview, vaultFillFields } from "@/shared/lib/vault";
+import {
+  isCardExpired,
+  type VaultFillField,
+  vaultEntryPreview,
+  vaultFillFields,
+} from "@/shared/lib/vault";
+import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import SearchInput from "@/shared/ui/SearchInput";
 import ScreenPopover, { type ScreenPopoverDismiss } from "./ScreenPopover";
@@ -68,7 +74,12 @@ export default function ScreenVaultPicker(props: {
           <For each={matches()}>
             {(entry) => (
               <li class="screen__vault-entry">
-                <span class="screen__vault-label">{entry.label}</span>
+                <span class="screen__vault-label">
+                  {entry.label}{" "}
+                  <Show when={entry.template === "card" && isCardExpired(entry.values)}>
+                    <Badge tone="danger">{t("vault.card.expired")}</Badge>
+                  </Show>
+                </span>
                 <Show when={vaultEntryPreview(entry)}>
                   {(preview) => <span class="screen__vault-preview">{preview()}</span>}
                 </Show>

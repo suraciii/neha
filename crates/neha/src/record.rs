@@ -581,12 +581,19 @@ impl EventKind {
                 Self::VaultUpdated => ["values"].as_slice(),
                 _ => [].as_slice(),
             };
-            if let Some(data) = data.as_object()
-                && let Some(key) = added.iter().find(|key| data.contains_key(**key))
-            {
-                return Err(EventDataError::Data(format!(
-                    "a Vault event with {key} requires version 2"
-                )));
+            if let Some(data) = data.as_object() {
+                if let Some(key) = added.iter().find(|key| data.contains_key(**key)) {
+                    return Err(EventDataError::Data(format!(
+                        "a Vault event with {key} requires version 2"
+                    )));
+                }
+                if matches!(self, Self::VaultSaved | Self::VaultUpdated)
+                    && data.get("hint").and_then(serde_json::Value::as_str) == Some("")
+                {
+                    return Err(EventDataError::Data(
+                        "a Vault event with an empty hint requires version 2".to_owned(),
+                    ));
+                }
             }
         }
         if self == Self::ComputerUpdated

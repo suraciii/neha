@@ -12,6 +12,7 @@ import { OTHER_TEMPLATES, PRIMARY_TEMPLATES } from "../model/templates";
 /** The mark a credential carries wherever a row or a menu shows its type. */
 export const templateIcon: Record<VaultTemplate, IconName> = {
   login: "globe",
+  card: "credit-card",
   contact: "users",
   secret: "key",
   ssh: "terminal",

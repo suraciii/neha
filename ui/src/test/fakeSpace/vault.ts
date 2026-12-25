@@ -172,6 +172,54 @@ export const VAULT_DATABASE_SCHEMA: VaultSchema = {
   required: ["host", "password"],
 };
 
+export const VAULT_CARD_SCHEMA: VaultSchema = {
+  type: "object",
+  fields: [
+    {
+      key: "card_number",
+      title: "Card number",
+      type: "string",
+      format: "card_number",
+      "x-secret": true,
+    },
+    { key: "exp_month", title: "Expiration month", type: "integer", format: null },
+    { key: "exp_year", title: "Expiration year", type: "integer", format: null },
+    { key: "cvv", title: "Security code", type: "string", format: null, "x-secret": true },
+    { key: "cardholder_name", title: "Cardholder name", type: "string", format: null },
+    { key: "billing_street", title: "Billing address", type: "string", format: null },
+    { key: "billing_city", title: "City", type: "string", format: null },
+    { key: "billing_postal", title: "Postal code", type: "string", format: null },
+    { key: "billing_country", title: "Country", type: "string", format: null },
+    { key: "brand", title: "Card network", type: "string", format: null },
+    { key: "last4", title: "Last four digits", type: "string", format: null },
+  ],
+  required: ["card_number", "exp_month", "exp_year"],
+};
+
+function fakeCardBrand(digits: string): string {
+  if (digits.startsWith("4")) return "Visa";
+  if (/^3[47]/.test(digits)) return "American Express";
+  if (/^5[1-5]/.test(digits)) return "Mastercard";
+  if (digits.startsWith("62")) return "UnionPay";
+  return "Card";
+}
+
+function withDerivedCardMetadata(
+  template: VaultTemplate | null | undefined,
+  values: Record<string, unknown> | null | undefined,
+  secrets: Record<string, string> | null | undefined,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...(values ?? {}) };
+  if (template === "card" && typeof secrets?.card_number === "string") {
+    const digits = secrets.card_number.replace(/\D+/g, "");
+    if (digits.length >= 4) {
+      next.brand = fakeCardBrand(digits);
+      next.last4 = digits.slice(-4);
+    }
+  }
+  return next;
+}
+
 // The schema a built-in template resolves to, as the real Space's listing
 // answers it. A custom entry carries its own schema instead.
 export function vaultTemplateSchema(
@@ -186,6 +234,8 @@ export function vaultTemplateSchema(
       return VAULT_LOGIN_SCHEMA;
     case "database":
       return VAULT_DATABASE_SCHEMA;
+    case "card":
+      return VAULT_CARD_SCHEMA;
     default:
       return null;
   }
@@ -305,7 +355,7 @@ export function createVaultDomain({
       template: input.template ?? null,
       schema,
       values: input.values ?? {},
-      variables: vaultVariablesFor(input.name, schema),
+      variables: input.template === "card" ? [] : vaultVariablesFor(input.name, schema),
       ephemeral_run: input.ephemeralRun ?? null,
     };
     if (entry.ephemeral_run) space.vaultEphemeral.push(entry);
@@ -341,7 +391,7 @@ export function createVaultDomain({
       hint: asked.hint,
       template: asked.template ?? null,
       schema: asked.schema ?? null,
-      values: asked.values ?? null,
+      values: withDerivedCardMetadata(asked.template, asked.values, asked.secrets),
       bots: chosenBots(asked.bots, ""),
     });
     if (typeof asked.value === "string") space.vaultValues[entry.entry] = asked.value;
@@ -590,6 +640,7 @@ export function createVaultDomain({
               ...(space.vaultSecrets[asked.entry] ?? {}),
               ...asked.secrets,
             };
+            entry.values = withDerivedCardMetadata(entry.template, entry.values, asked.secrets);
           }
           // Replacing the value is the repair a needs-attention entry asked for:
           // the sealed value now opens.

@@ -320,7 +320,7 @@ Data a Bot wrote for itself in its memory.
 _Avoid_: memory, fact, snippet
 
 **Vault**:
-The Space's store of what a Bot needs to act: API keys, SSH access, logins, database accounts, contact details, and custom entries. A secret value in it never enters a Bot's context: it is written once, read back only as metadata, and scrubbed from every result the Bot reads.
+The Space's store of what a Bot needs to act: API keys, SSH access, logins, payment cards, database accounts, contact details, and custom entries. A secret value in it never enters a Bot's context: it is written once, read back only as metadata, and scrubbed from every result the Bot reads.
 _Avoid_: wallet, safe, secret store
 
 **Vault schema**:
@@ -328,7 +328,7 @@ The shape of a Vault entry's fields: a flat JSON Schema object whose ordered `fi
 _Avoid_: field list, form, credential shape
 
 **Vault template**:
-The schema a new Vault entry starts from: one of the built-in `secret`, `ssh`, `login`, `database`, or `contact`, or `custom` for a schema a Bot or the User declares. `secret` is the single-value shape every entry written before schemas existed holds.
+The schema a new Vault entry starts from: one of the built-in `secret`, `ssh`, `login`, `database`, `contact`, or `card`, or `custom` for a schema a Bot or the User declares. `secret` is the single-value shape every entry written before schemas existed holds.
 _Avoid_: entry type, credential type
 
 **Vault entry**:
