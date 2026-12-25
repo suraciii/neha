@@ -484,18 +484,20 @@ mod tests {
             "localhost",
             &host_headers("neha.example")
         ));
+        assert!(
+            over_https(external, loopback, "neha.example", &HeaderMap::new()),
+            "without a Host header, config_domain must match external_origin on a plain-HTTP listener"
+        );
         assert!(!over_https(
             external,
             loopback,
             "localhost",
             &host_headers("localhost")
         ));
-        assert!(!over_https(
-            external,
-            loopback,
-            "localhost",
-            &HeaderMap::new()
-        ));
+        assert!(
+            !over_https(external, loopback, "localhost", &HeaderMap::new()),
+            "without a Host header, a non-matching config_domain must not pin HSTS"
+        );
         assert!(!over_https(
             None,
             loopback,

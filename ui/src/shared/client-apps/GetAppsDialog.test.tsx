@@ -314,6 +314,25 @@ describe("a desktop browser with no desktop installer", () => {
     // page appears exactly once in the whole dialog.
     expect(screen.getAllByRole("link", { name: "All downloads and versions" }).length).toBe(1);
   });
+
+  it("does not repeat the releases link in the footer when only the other desktop platform has an installer", () => {
+    const releases = "https://github.com/suraciii/neha/releases";
+    const windows =
+      "https://github.com/suraciii/neha/releases/download/v2026.12.1/Neha-Setup-2026.12.1.exe";
+    renderDialog({
+      env: macEnv(),
+      downloads: {
+        downloads: { source: "official", windows_x64: windows, releases_url: releases },
+        disabled: false,
+      },
+    });
+
+    const section = screen.getByRole("region", { name: "Desktop app" });
+    expect(
+      within(section).getAllByRole("link", { name: "All downloads and versions" }).length,
+    ).toBe(1);
+    expect(screen.getAllByRole("link", { name: "All downloads and versions" }).length).toBe(1);
+  });
 });
 
 describe("the other-devices block is drawn once", () => {

@@ -691,30 +691,58 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
   /**
    * Reads a deployment's public config from `/api/host/config`.
    *
-   * Returns the parsed object on a 2xx JSON answer, and null when the
-   * deployment answers with an error status or does not expose the endpoint
-   * at all (an older Space, which callers treat as "not a Hosted deployment").
-   * A transport failure, timeout, or unreadable body is thrown: the caller
-   * must be able to tell "the deployment said no" from "the deployment could
-   * not be asked", because saving a Space on a guess is not the same choice.
+   * Returns the parsed object on a 2xx JSON answer, and null only when the
+   * endpoint is absent (`404`, `405`, or `410` on an older Space, which callers
+   * treat as "not a Hosted deployment"). A bare loopback alias to a `neha serve`
+   * Local Space answers `307` to its canonical `neha-<hash>.localhost` host,
+   * which is followed once; every other redirect, transport failure, timeout,
+   * transient or unexpected HTTP status (such as `502`/`503` or `429`), or
+   * unreadable body is thrown so callers never guess a Space into `remotes`.
    */
   /** @param {unknown} origin */
   async function fetchHostConfig(origin) {
     const key = selection.originKey(origin);
     if (key === null) return null;
-    let info;
-    try {
-      info = await sendSpaceRequest(key, {
-        method: "GET",
-        path: "/api/host/config",
-        headers: { accept: "application/json" },
-        timeout: 5_000,
-      });
-    } catch (error) {
-      ctx.log("the deployment config could not be read:", errorMessage(error));
+    /** @param {string} targetOrigin */
+    const requestConfig = async (targetOrigin) => {
+      try {
+        return await sendSpaceRequest(targetOrigin, {
+          method: "GET",
+          path: "/api/host/config",
+          headers: { accept: "application/json" },
+          timeout: 5_000,
+        });
+      } catch (error) {
+        ctx.log("the deployment config could not be read:", errorMessage(error));
+        throw new Error("the deployment config could not be read");
+      }
+    };
+    let info = await requestConfig(key);
+    if (info.status === 307) {
+      const rawLocation = info.headers?.location;
+      const location = Array.isArray(rawLocation) ? rawLocation[0] : rawLocation;
+      if (typeof location === "string" && selection.canonicalLocalRedirect(key, location)) {
+        let redirected = null;
+        try {
+          redirected = new URL(location);
+        } catch {
+          redirected = null;
+        }
+        if (
+          redirected !== null &&
+          redirected.pathname === "/api/host/config" &&
+          redirected.search === "" &&
+          redirected.hash === ""
+        ) {
+          info = await requestConfig(redirected.origin);
+        }
+      }
+    }
+    if (info.status === 404 || info.status === 405 || info.status === 410) return null;
+    if (!(info.status >= 200 && info.status < 300)) {
+      ctx.log("the deployment config could not be read:", `HTTP ${info.status}`);
       throw new Error("the deployment config could not be read");
     }
-    if (!(info.status >= 200 && info.status < 300)) return null;
     try {
       return JSON.parse(info.body);
     } catch {

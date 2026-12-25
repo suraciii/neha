@@ -169,7 +169,63 @@ test("a config answer that is not JSON refuses the bare origin too", async () =>
   assert.deepEqual(ctx.model.remotes, []);
 });
 
-test("a deployment that answers the config with an error status stays an ordinary Space", async () => {
+test("a config endpoint returning a transient server error or remote redirect refuses the bare origin", async () => {
+  // A proxy or overloaded deployment can answer 502/503 or redirect to a login
+  // portal on /api/host/config while `/` still responds 200. None of those are
+  // "older Space without the endpoint", so they fail closed instead of saving.
+  for (const answer of [
+    { status: 500, body: "" },
+    { status: 502, body: "" },
+    { status: 503, body: "" },
+    { status: 302, body: "", headers: { location: "https://portal.example.com/login" } },
+  ]) {
+    const { store, ctx, calls } = remoteStore(null, {
+      realConfig: true,
+      sendSpaceRequest: async () => answer,
+    });
+    await assert.rejects(store.addRemoteSpace(ROOT), /could not be read/);
+    assert.deepEqual(calls, [], `HTTP ${answer.status}: no probe, no write, no show`);
+    assert.deepEqual(ctx.model.remotes, []);
+  }
+});
+
+test("a loopback Local Space's 307 redirect to its canonical *.localhost host is followed once", async () => {
+  const loopback = "http://127.0.0.1:7337";
+  const canonical = "http://neha-0123456789abcdef.localhost:7337";
+  const requested = [];
+  const { store, ctx, calls } = remoteStore(null, {
+    realConfig: true,
+    sendSpaceRequest: async (origin, options) => {
+      requested.push([origin, options.path]);
+      if (origin === loopback) {
+        return {
+          status: 307,
+          body: "",
+          headers: { location: `${canonical}/api/host/config` },
+        };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({ address_mode: "single_origin", deployment_mode: "local" }),
+      };
+    },
+  });
+  await store.addRemoteSpace(loopback);
+  assert.deepEqual(requested, [
+    [loopback, "/api/host/config"],
+    [canonical, "/api/host/config"],
+  ]);
+  assert.deepEqual(
+    calls.map(([step]) => step),
+    ["probe", "bootstrap", "write", "show"],
+  );
+  assert.deepEqual(
+    ctx.model.remotes.map((entry) => entry.url),
+    [`${loopback}/`],
+  );
+});
+
+test("a deployment that answers the config with 404 stays an ordinary Space", async () => {
   // An older Space has no /api/host/config at all; that is an answer, not a
   // failure, and it must keep the pre-existing behavior of adding the Space.
   const { store, ctx, calls } = remoteStore(null, {
