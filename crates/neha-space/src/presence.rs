@@ -292,6 +292,17 @@ impl Presence {
             .contains(&run)
     }
 
+    /// Returns whether a channel-started Run's notice stays quiet because the
+    /// User already took it over in Neha and is looking at its Conversation.
+    ///
+    /// Both facts are required: a takeover with the User elsewhere still
+    /// reaches the channel, and merely viewing the Chat without having acted
+    /// in Neha never suppresses the Run the channel started.
+    #[must_use]
+    pub fn suppresses_channel_run(&self, run: Id, user: Id, chat: Id) -> bool {
+        self.is_run_ui_interacted(run) && self.viewing(user, chat)
+    }
+
     /// Returns how many fresh or stale connection leases a User currently holds.
     #[must_use]
     pub fn lease_count(&self, user: Id) -> usize {
@@ -459,6 +470,42 @@ mod tests {
         presence.mark_run_ui_interacted(newest);
         assert!(!presence.is_run_ui_interacted(oldest));
         assert!(presence.is_run_ui_interacted(newest));
+    }
+
+    /// A channel notice goes quiet only when the User both acted on the Run in
+    /// Neha and is looking at its Conversation; everything else reaches the
+    /// channel.
+    #[test]
+    fn a_channel_run_stays_quiet_only_while_the_user_watches_it() {
+        let clock = ManualClock::default();
+        let presence = Presence::with_clock(Box::new(clock.clone()));
+        let user = Id::new();
+        let session = Id::new();
+        let connection = Id::new();
+        let chat = Id::new();
+        let elsewhere = Id::new();
+        let run = Id::new();
+        let other_run = Id::new();
+        presence.connect(user, session, connection, None);
+        presence.report(user, connection, true, Some(chat));
+
+        // Viewing the Conversation alone is not a takeover: the channel still
+        // hears about the Run the channel started.
+        assert!(!presence.suppresses_channel_run(run, user, chat));
+        // A takeover with the User on another Conversation fails open.
+        presence.mark_run_ui_interacted(run);
+        assert!(presence.suppresses_channel_run(run, user, chat));
+        assert!(!presence.suppresses_channel_run(run, user, elsewhere));
+        // Another Run's takeover never silences this one.
+        assert!(!presence.suppresses_channel_run(other_run, user, chat));
+        // A blurred or closed client stops viewing at once.
+        presence.report(user, connection, false, None);
+        assert!(!presence.suppresses_channel_run(run, user, chat));
+        presence.report(user, connection, true, Some(chat));
+        assert!(presence.suppresses_channel_run(run, user, chat));
+        // A stale lease has already stopped viewing.
+        clock.advance(LEASE_TTL + Duration::from_nanos(1));
+        assert!(!presence.suppresses_channel_run(run, user, chat));
     }
 
     #[test]

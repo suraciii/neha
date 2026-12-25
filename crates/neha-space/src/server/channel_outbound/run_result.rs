@@ -161,8 +161,9 @@ pub(super) async fn result_connection(
         return None;
     };
     if delivery.origin == Some(current.id) {
-        if server.presence.is_run_ui_interacted(delivery.run)
-            && server.presence.viewing(delivery.acting, delivery.chat)
+        if server
+            .presence
+            .suppresses_channel_run(delivery.run, delivery.acting, delivery.chat)
         {
             tracing::debug!(
                 target: "neha::channel",
@@ -332,8 +333,9 @@ async fn deliver_finished_result(
             continue;
         }
         if origin == Some(connection.id)
-            && server.presence.is_run_ui_interacted(data.run)
-            && server.presence.viewing(run.acting, run.chat)
+            && server
+                .presence
+                .suppresses_channel_run(data.run, run.acting, run.chat)
         {
             tracing::debug!(
                 target: "neha::channel",

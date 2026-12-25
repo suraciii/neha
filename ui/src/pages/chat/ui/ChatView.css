@@ -1747,6 +1747,11 @@
   /* The external channel that delivered a User Message: one quiet ink-3 glyph
      beside the bubble or the attachments, never a brand color or a badge. */
 
+  .chat__source-channel-anchor {
+    flex: none;
+    align-self: flex-end;
+  }
+
   .chat__source-channel {
     display: inline-flex;
     flex: none;

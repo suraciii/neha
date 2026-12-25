@@ -715,8 +715,9 @@ async fn deliver_waiting_connection_mode(
             continue;
         }
         if origin == Some(connection.id) {
-            if server.presence.is_run_ui_interacted(entry.run)
-                && server.presence.viewing(entry.user, entry.chat)
+            if server
+                .presence
+                .suppresses_channel_run(entry.run, entry.user, entry.chat)
             {
                 tracing::debug!(
                     target: "neha::channel",
@@ -887,8 +888,9 @@ async fn deliver_waiting_task(
         // opened; every rendered card uses the live cross-Bot answer.
         entry.cross_bot = cross_bot;
         if origin == Some(current.id) {
-            if server.presence.is_run_ui_interacted(entry.run)
-                && server.presence.viewing(entry.user, entry.chat)
+            if server
+                .presence
+                .suppresses_channel_run(entry.run, entry.user, entry.chat)
             {
                 tracing::debug!(
                     target: "neha::channel",

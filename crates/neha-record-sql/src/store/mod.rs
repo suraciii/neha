@@ -271,8 +271,10 @@ pub(crate) async fn usage_totals_readable(
 /// `min_reader_version` is still 71 until `migrate-schema --contract`
 /// advances it. `MessageAdded` refuses unknown fields, so an N-1 reader would
 /// fail to decode the event if a writer named `source_channel` while that old
-/// Pod is still alive. The gate is read in the caller's transaction so a
-/// long-lived Pod never keeps writing after the flip.
+/// Pod is still alive. A writer reads the gate once per command, outside its
+/// append transaction: the floor only ever moves up, so a value read just
+/// before the flip at worst drops one attribution, and no writer keeps naming
+/// the field after `--contract`.
 pub(crate) async fn message_source_channel_writable(
     exec: &mut crate::db::DbExec<'_>,
 ) -> Result<bool, SqlError> {

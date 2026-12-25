@@ -15,6 +15,7 @@ mod bot_template;
 mod bot_template_import;
 mod bot_template_link;
 mod canvas;
+mod channel_origin;
 mod computer_grants;
 mod computer_pairing;
 mod computer_policy;
