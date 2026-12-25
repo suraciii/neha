@@ -143,6 +143,35 @@ impl DelegatedModels for DeploymentRuntime {
     ) -> BoxFuture<'_, Result<AccountCreditSummary, String>> {
         Box::pin(async move { self.cp.delegated_record_compute_debit(&debit).await })
     }
+
+    fn check_or_reserve_credit(
+        &self,
+        space_id: Id,
+        subject: Option<String>,
+        budget: neha::billing::DeploymentBudget,
+        reserve_micro_usd: Option<u64>,
+    ) -> BoxFuture<
+        '_,
+        Option<
+            Result<
+                Option<neha_record::billing::ReservationGuard>,
+                neha_record::billing::QuotaRefusal,
+            >,
+        >,
+    > {
+        Box::pin(async move {
+            Some(
+                self.cp
+                    .delegated_check_or_reserve_credit(
+                        space_id,
+                        subject.as_deref(),
+                        budget,
+                        reserve_micro_usd,
+                    )
+                    .await,
+            )
+        })
+    }
 }
 
 impl neha_space::server::HostedComputePricing for DeploymentRuntime {

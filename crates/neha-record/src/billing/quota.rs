@@ -334,10 +334,23 @@ async fn evaluate_quota(
                 QuotaRefusal::StoreUnavailable
             })?;
         let subject = match ctx.subject_resolver {
-            Some(resolver) => resolver.subject_for_user(ctx.acting_user).await,
+            Some(resolver) => match resolver.subject_for_user(ctx.acting_user).await {
+                Ok(subject) => subject,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::billing",
+                        event = "billing.subject_lookup_failed",
+                        %space_id,
+                        user_id = %ctx.acting_user,
+                        error = %error,
+                        "failing closed because delegated subject could not be read"
+                    );
+                    return Err(QuotaRefusal::StoreUnavailable);
+                }
+            },
             None => None,
         };
-        let credit = match delegated.account_credit(space_id, subject).await {
+        let credit = match delegated.account_credit(space_id, subject.clone()).await {
             Ok(Some(credit)) => credit,
             Ok(None) if free_call => return Ok(None),
             Ok(None) => {
@@ -381,16 +394,22 @@ async fn evaluate_quota(
         {
             return Err(QuotaRefusal::LowBudgetSkipped);
         }
-        let deployment_budget = Some(DeploymentBudget {
+        let deployment_budget = DeploymentBudget {
             user_id: ctx.acting_user,
             granted_micro_usd: credit.granted_micro_usd,
             effective_spent_micro_usd: effective_spent,
             effective_remaining_micro_usd: effective_remaining,
-        });
+        };
         // Deployment Models draw exclusively from the Acting User's Account
         // credit and never consume the Space's per-Member limit on Space keys.
+        if let Some(outcome) = delegated
+            .check_or_reserve_credit(space_id, subject, deployment_budget, reserve_micro_usd)
+            .await
+        {
+            return outcome;
+        }
         if let Some(tracker) = ctx.reservations {
-            return tracker.check_or_reserve(deployment_budget, None, reserve_micro_usd);
+            return tracker.check_or_reserve(Some(deployment_budget), None, reserve_micro_usd);
         }
         return Ok(None);
     }
@@ -546,7 +565,20 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
             return Err(ComputeRefusal::StoreUnavailable);
         };
         let owner_subject = match ctx.subject_resolver {
-            Some(resolver) => resolver.subject_for_user(ctx.owner).await,
+            Some(resolver) => match resolver.subject_for_user(ctx.owner).await {
+                Ok(subject) => subject,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::billing",
+                        event = "billing.subject_lookup_failed",
+                        %space_id,
+                        owner_id = %ctx.owner,
+                        error = %error,
+                        "failing closed because Computer owner delegated subject could not be read"
+                    );
+                    return Err(ComputeRefusal::StoreUnavailable);
+                }
+            },
             None => None,
         };
         // A suspended Account refuses Hosted Compute even when its rate is

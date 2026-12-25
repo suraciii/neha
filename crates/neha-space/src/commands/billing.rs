@@ -35,7 +35,20 @@ async fn load_account_credit(
     user_id: Id,
 ) -> Option<neha::surface::AccountCreditSummary> {
     let (space_id, delegated) = context.delegated_models()?;
-    let subject = crate::model::deployment::subject_for(context.identity, user_id).await;
+    let subject = match context.identity.delegated_subject(user_id).await {
+        Ok(subject) => subject,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.subject_lookup_failed",
+                %space_id,
+                %user_id,
+                error = %error,
+                "cannot resolve delegated subject for Account Deployment credit summary"
+            );
+            return None;
+        }
+    };
     match delegated.account_credit(space_id, subject).await {
         Ok(credit) => credit,
         Err(error) => {
@@ -157,8 +170,11 @@ pub(super) async fn usage_summary(
         .as_ref()
         .is_some_and(|model| model.deployment_calls > 0)
     {
-        let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
-        super::providers::load_deployment_catalog(context.delegated_models(), subject).await
+        super::providers::load_deployment_catalog(
+            context.delegated_models(),
+            Some((context.identity, account.id)),
+        )
+        .await
     } else {
         None
     };

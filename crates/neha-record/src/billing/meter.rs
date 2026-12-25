@@ -523,7 +523,26 @@ impl RunUsageMeter {
                 (self.delegated_models.as_ref(), self.space_id)
         {
             let subject = match self.subject_resolver.as_deref() {
-                Some(resolver) => resolver.subject_for_user(self.acting_user_id).await,
+                Some(resolver) => match resolver.subject_for_user(self.acting_user_id).await {
+                    Ok(subject) => subject,
+                    Err(error) => {
+                        mark_space_unsynced(space_id);
+                        if persisted && let Some(worker) = self.worker_runtime() {
+                            worker.notify_owner_billing_change(self.acting_user_id);
+                        }
+                        tracing::warn!(
+                            target: "neha::billing",
+                            event = "billing.subject_lookup_failed",
+                            %space_id,
+                            run_id = ?self.run_id,
+                            attempt,
+                            user_id = %self.acting_user_id,
+                            error = %error,
+                            "deferred Deployment credit debit because delegated subject lookup failed; will reconcile idempotently"
+                        );
+                        return;
+                    }
+                },
                 None => None,
             };
             let host_key = format!("{space_id}:{idempotency_key}");

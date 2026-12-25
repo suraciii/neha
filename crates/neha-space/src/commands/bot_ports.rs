@@ -1273,9 +1273,24 @@ impl QuotaSeams<'_> {
             });
             (bot_model_id, local_model)
         };
-        let subject = crate::model::deployment::subject_for(self.identity, work.creator).await;
-        let deployment =
-            crate::commands::load_deployment_catalog(self.delegated_models, subject).await;
+        let deployment = if local_model.is_some() {
+            None
+        } else {
+            match crate::model::deployment::try_load_deployment_catalog(
+                self.delegated_models,
+                Some((self.identity, work.creator)),
+            )
+            .await
+            {
+                Ok(catalog) => catalog,
+                Err(_) => {
+                    return Some(neha_bot::run::quota_refusal_text(
+                        neha::billing::QuotaRefusal::StoreUnavailable,
+                        in_group,
+                    ));
+                }
+            }
+        };
         let target: Option<(ProviderScope, String, bool)> = if let Some(local) = local_model {
             Some(local)
         } else if let Some(selected_id) = bot_model_id {
@@ -1634,18 +1649,38 @@ impl PlaneModel {
                 && guard.user_web_search(&acting).is_some();
             !personal && guard.space_web_search().is_none()
         };
-        let subject = crate::model::deployment::subject_for(&self.plane.identity, acting).await;
-        let deployment = if needs_deployment {
-            match self.plane.delegated_models() {
-                Some((space_id, delegated)) => delegated
-                    .catalog(space_id, subject.clone())
-                    .await
-                    .ok()
-                    .map(|catalog| catalog.web_search),
-                None => None,
+        let (delegated_for_search, subject, deployment) = match self.plane.delegated_models() {
+            Some((space_id, delegated)) => {
+                match self.plane.identity.delegated_subject(acting).await {
+                    Ok(subject) => {
+                        let deployment = if needs_deployment {
+                            delegated
+                                .catalog(space_id, subject.clone())
+                                .await
+                                .ok()
+                                .map(|catalog| catalog.web_search)
+                        } else {
+                            None
+                        };
+                        (Some((space_id, delegated)), subject, deployment)
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::billing",
+                            event = "billing.subject_lookup_failed",
+                            %space_id,
+                            user_id = %acting,
+                            error = %error,
+                            "cannot resolve delegated subject for web search plan; withholding Deployment web search"
+                        );
+                        if needs_deployment {
+                            return RunWebSearchPlan::default();
+                        }
+                        (None, None, None)
+                    }
+                }
             }
-        } else {
-            None
+            None => (None, None, None),
         };
         let (solo, effective, scope, can_configure, capability, native_blocked, search_scope) = {
             let Ok(guard) = state.read() else {
@@ -1685,7 +1720,7 @@ impl PlaneModel {
             resolve_client_search(
                 &search_scope,
                 &self.plane.secrets,
-                self.plane.delegated_models(),
+                delegated_for_search,
                 subject,
                 acting,
                 solo,
@@ -1849,8 +1884,24 @@ impl PlaneModel {
                             })?;
                     (model, provider, api_key)
                 } else if let Some((space_id, delegated)) = deployment {
-                    let subject =
-                        crate::model::deployment::subject_for(&self.plane.identity, acting).await;
+                    let subject = self
+                        .plane
+                        .identity
+                        .delegated_subject(acting)
+                        .await
+                        .map_err(|error| {
+                            tracing::warn!(
+                                target: "neha::billing",
+                                event = "billing.subject_lookup_failed",
+                                %space_id,
+                                user_id = %acting,
+                                error = %error,
+                                "failing closed because delegated subject could not be resolved for Deployment default Model"
+                            );
+                            BotError::unavailable(
+                                "the Deployment's hosted Model service is temporarily unavailable; try again later",
+                            )
+                        })?;
                     let catalog = delegated.catalog(space_id, subject).await.ok();
                     let dep_id = catalog
                         .filter(|c| c.funded || c.ever_funded)
@@ -2267,7 +2318,6 @@ impl<'a> ReviewSource<'a> {
         let (configured, space) = self.space_choice();
         let mut catalog = None;
         let mut catalog_loaded = false;
-        let subject = crate::model::deployment::subject_for(self.identity, acting).await;
         match space {
             SpaceChoice::Local(selection) => return self.finish(configured, *selection).await,
             SpaceChoice::Missing(id) => {
@@ -2276,7 +2326,7 @@ impl<'a> ReviewSource<'a> {
                 // another reviewer, so it leaves the choice unresolved.
                 match crate::model::deployment::try_load_deployment_catalog(
                     self.deployment,
-                    subject.clone(),
+                    Some((self.identity, acting)),
                 )
                 .await
                 {
@@ -2311,8 +2361,11 @@ impl<'a> ReviewSource<'a> {
             return self.finish(configured, selection).await;
         }
         if !catalog_loaded {
-            match crate::model::deployment::try_load_deployment_catalog(self.deployment, subject)
-                .await
+            match crate::model::deployment::try_load_deployment_catalog(
+                self.deployment,
+                Some((self.identity, acting)),
+            )
+            .await
             {
                 Ok(found) => catalog = found,
                 // A failed catalog read would hide the Deployment default and

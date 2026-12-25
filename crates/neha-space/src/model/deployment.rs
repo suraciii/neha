@@ -66,26 +66,36 @@ pub(crate) fn review_default_candidates(
     candidates
 }
 
-/// Resolves the delegated Host subject for one local Space User, if bound.
-pub(crate) async fn subject_for(
-    identity: &crate::identity::Identity,
-    user_id: Id,
-) -> Option<String> {
-    identity.delegated_subject(user_id).await.ok().flatten()
-}
-
 /// Reads the Deployment's catalog for a write that must not guess.
 ///
-/// A read failure is not "no hosted Models": a stale policy or a funded
-/// recommendation can only be checked against a real catalog, so writes that
-/// may move the default surface the failure and leave the record alone. Read
-/// commands use `load_deployment_catalog`, which degrades to the local view.
+/// A read failure (either resolving the acting User's delegated subject or
+/// querying the Control Plane catalog) is not "no hosted Models": a stale
+/// policy or a funded recommendation can only be checked against a real
+/// catalog, so writes that may move the default surface the failure and leave
+/// the record alone. Read commands use `load_deployment_catalog`, which
+/// degrades to the local view.
 pub(crate) async fn try_load_deployment_catalog(
     deployment: Option<(Id, &Arc<dyn crate::seam::DelegatedModels>)>,
-    subject: Option<String>,
+    actor: Option<(&crate::identity::Identity, Id)>,
 ) -> Result<Option<DeploymentModelCatalog>, ApiError> {
     let Some((space_id, delegated)) = deployment else {
         return Ok(None);
+    };
+    let subject = match actor {
+        Some((identity, user_id)) => {
+            identity.delegated_subject(user_id).await.map_err(|error| {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.subject_lookup_failed",
+                    %space_id,
+                    %user_id,
+                    error = %error,
+                    "cannot resolve delegated subject for Deployment catalog read"
+                );
+                ApiError::unavailable("the Deployment's hosted Models could not be read; try again")
+            })?
+        }
+        None => None,
     };
     delegated
         .catalog(space_id, subject)
@@ -139,11 +149,31 @@ pub(crate) fn effective_space_default_model_id(
 }
 
 /// Fetches the Deployment Model catalog when this Space runs under a Control Plane.
+///
+/// If resolving the acting User's delegated subject fails, this warns and
+/// returns `None` rather than querying the catalog with `subject: None`.
 pub(crate) async fn load_deployment_catalog(
     deployment: Option<(Id, &Arc<dyn crate::seam::DelegatedModels>)>,
-    subject: Option<String>,
+    actor: Option<(&crate::identity::Identity, Id)>,
 ) -> Option<DeploymentModelCatalog> {
     let (space_id, delegated) = deployment?;
+    let subject = match actor {
+        Some((identity, user_id)) => match identity.delegated_subject(user_id).await {
+            Ok(subject) => subject,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.subject_lookup_failed",
+                    %space_id,
+                    %user_id,
+                    error = %error,
+                    "cannot resolve delegated subject for Deployment hosted Model catalog"
+                );
+                return None;
+            }
+        },
+        None => None,
+    };
     match delegated.catalog(space_id, subject).await {
         Ok(catalog) => Some(catalog),
         Err(error) => {

@@ -1518,8 +1518,12 @@ const app = {
     "Your Account Deployment credit is low: {remaining} remaining of {granted}. Deployment Models and billed Hosted Computers stop at zero.",
   "chat.quotaBanner.creditPausedAdmin": "Deployment Models are paused by the deployment Operator.",
   "chat.quotaBanner.creditPausedMember": "Deployment Models are paused by the deployment Operator.",
+  "chat.quotaBanner.computeOwnerCredit":
+    "This Hosted Computer is stopping because its owner's Deployment credit is used up. Files in its working directory are kept; after the owner adds credit, send a message to resume.",
   "chat.quotaBanner.computeOwnerLimit":
     "This Hosted Computer is stopping because its owner's monthly Space spending limit is used up. Files in its working directory are kept; after the limit is raised or resets, send a message to resume.",
+  "chat.quotaBanner.computeOwnerSuspended":
+    "This Hosted Computer cannot run because its owner's Hosted Compute access is suspended by the deployment Operator. Files in its working directory are kept.",
   "chat.quotaBanner.computeUnavailable":
     "Neha cannot verify this Hosted Computer's spending quota right now, so it is stopping. Files in its working directory are kept; try again shortly.",
   "chat.quotaBanner.computeFilesKept":

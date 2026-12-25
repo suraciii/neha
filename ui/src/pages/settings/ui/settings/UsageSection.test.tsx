@@ -976,3 +976,62 @@ describe("UsageSection web search", () => {
     ).toBe("Web search requests2");
   });
 });
+
+describe("UsageSection monthly Space limit copy", () => {
+  const quota = {
+    month_key: "2026-12",
+    spent_micro_usd: 2_000_000,
+    limit_micro_usd: 10_000_000,
+    mode: "default" as const,
+    resets_at: "2027-01-01T00:00:00Z",
+    low_quota: false,
+    exhausted: false,
+  };
+
+  it("shows Models + Computers copy only on single-Space Hosted deployments", () => {
+    const singleSpaceHosted = renderSection({
+      computeSupported: true,
+      isLocalDeployment: false,
+      summary: summary({ my_quota: quota, deployment_credit: undefined }),
+    });
+    expect(singleSpaceHosted.getByText(/Models \+ Computers/)).toBeTruthy();
+    cleanup();
+
+    const multiSpaceCredit = renderSection({
+      computeSupported: true,
+      isLocalDeployment: false,
+      summary: summary({
+        my_quota: quota,
+        deployment_credit: {
+          granted_micro_usd: 10_000_000,
+          spent_micro_usd: 1_000_000,
+          compute_spent_micro_usd: 0,
+          model_spent_micro_usd: 1_000_000,
+          remaining_micro_usd: 9_000_000,
+          suspended: false,
+          global_paused: false,
+          low_credit: false,
+          exhausted: false,
+        },
+      }),
+    });
+    expect(multiSpaceCredit.queryByText(/Models \+ Computers/)).toBeNull();
+    cleanup();
+
+    const multiSpaceBillingUrl = renderSection({
+      computeSupported: true,
+      isLocalDeployment: false,
+      billingUrl: "https://example.com/console/billing",
+      summary: summary({ my_quota: quota, deployment_credit: undefined }),
+    });
+    expect(multiSpaceBillingUrl.queryByText(/Models \+ Computers/)).toBeNull();
+    cleanup();
+
+    const localDeployment = renderSection({
+      computeSupported: true,
+      isLocalDeployment: true,
+      summary: summary({ my_quota: quota, deployment_credit: undefined }),
+    });
+    expect(localDeployment.queryByText(/Models \+ Computers/)).toBeNull();
+  });
+});

@@ -2310,4 +2310,237 @@ mod proptests {
         assert_eq!(debits[0].cost_micro_usd, 0);
         assert_eq!(debits[0].model_name, "whisper-1");
     }
+
+    #[tokio::test]
+    async fn subject_resolver_error_fails_closed_on_admission_and_defers_debit_without_misbilling_or_caching_none()
+     {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use neha::billing::{QuotaRefusal, UsageMeter};
+        use neha_record::billing::{
+            ComputeBillingScope, ComputeCheckContext, ComputeRefusal, ComputeUsageRecordRow,
+            QuotaCheckContext, SubjectResolver, build_credit_summary, check_and_reserve_quota,
+            check_compute_allowed, reconcile_unsynced_compute_usage,
+            reconcile_unsynced_deployment_usage,
+        };
+        use neha_record::clock::SystemClock;
+
+        struct FlakySubjectResolver {
+            fail: AtomicBool,
+            calls: AtomicUsize,
+            subject: String,
+        }
+
+        impl SubjectResolver for FlakySubjectResolver {
+            fn subject_for_user(
+                &self,
+                _user_id: Id,
+            ) -> neha_record::billing::BoxFuture<'_, Result<Option<String>, String>> {
+                Box::pin(async move {
+                    self.calls.fetch_add(1, Ordering::SeqCst);
+                    if self.fail.load(Ordering::SeqCst) {
+                        Err("simulated identity store outage".to_owned())
+                    } else {
+                        Ok(Some(self.subject.clone()))
+                    }
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let space_id = Id::new();
+        let user_id = Id::new();
+        let now = Timestamp::now();
+
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(build_credit_summary(10_000_000, 0, false, false)))),
+            credit_after_compute_debit: Mutex::new(Some(build_credit_summary(
+                10_000_000, 50_000, false, false,
+            ))),
+            compute_policy: Mutex::new(ComputePolicy::free()),
+            debit_ok: Mutex::new(true),
+            catalog: Mutex::new(neha_space::seam::DeploymentModelCatalog::default()),
+            recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub.clone();
+        let resolver = Arc::new(FlakySubjectResolver {
+            fail: AtomicBool::new(true),
+            calls: AtomicUsize::new(0),
+            subject: "subj-member-a".to_owned(),
+        });
+        let resolver_dyn: Arc<dyn SubjectResolver> = resolver.clone();
+
+        // 1. Free ($0) Deployment Model admission must fail closed with StoreUnavailable
+        //    rather than swallowing the subject error and bypassing suspension checks.
+        let model_err = check_and_reserve_quota(
+            QuotaCheckContext {
+                store: store.as_ref(),
+                delegated_models: Some(&delegated),
+                space_id: Some(space_id),
+                subject_resolver: Some(resolver_dyn.as_ref()),
+                reservations: None,
+                worker_runtime: None,
+                scope: ProviderScope::Deployment,
+                model_name: "hosted-free",
+                model_priced: true,
+                acting_user: user_id,
+                skip_when_low_budget: false,
+                now,
+            },
+            0,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(model_err, QuotaRefusal::StoreUnavailable);
+
+        // 2. Free ($0/hr) Deployment Hosted Compute admission must also fail closed
+        //    with StoreUnavailable (no free-compute suspension bypass and safe
+        //    non-drain for live Computers).
+        let compute_err = check_compute_allowed(ComputeCheckContext {
+            store: store.as_ref(),
+            delegated_models: Some(&delegated),
+            subject_resolver: Some(resolver_dyn.as_ref()),
+            space_id: Some(space_id),
+            owner: user_id,
+            acting_user: user_id,
+            now,
+            fixed_policy: ComputePolicy::free(),
+            pricing: None,
+            worker_runtime: None,
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(compute_err, ComputeRefusal::StoreUnavailable);
+
+        // 3. Model debit via RunUsageMeter defers on subject lookup error instead of
+        //    calling record_debit with `subject: None` (which would misbill Space Owner).
+        let meter = RunUsageMeter::new(
+            store.clone(),
+            Arc::new(SystemClock),
+            Some(delegated.clone()),
+            Some(space_id),
+            user_id,
+            Id::new(),
+            "Bot".to_owned(),
+            Id::new(),
+            UsageCallKind::Chat,
+            ProviderScope::Deployment,
+            Id::new(),
+            "Hosted".to_owned(),
+            Id::new(),
+            "hosted-pro".to_owned(),
+            Some(ModelPricing {
+                input: 1_000_000,
+                output: 1_000_000,
+                cache_read: None,
+                cache_write: None,
+                reasoning: None,
+                context_over_200k: None,
+                audio_input_per_minute: None,
+                tts_per_million_chars: None,
+                web_search_per_1k: None,
+            }),
+        )
+        .with_subject_resolver(resolver_dyn.clone());
+        let usage = Usage {
+            uncached_input: 1_000_000,
+            output: 0,
+            ..Usage::default()
+        };
+        meter.record_attempt(0, usage, None).await;
+        meter.record_attempt(1, usage, None).await;
+        assert!(
+            stub.recorded_debits.lock().unwrap().is_empty(),
+            "debits must be deferred, never sent with subject=None on lookup error"
+        );
+        assert_eq!(store.unsynced_deployment_usage().await.unwrap().len(), 2);
+
+        // 4. Reconciliation during an ongoing subject outage skips both rows and
+        //    does NOT cache `None` (so both rows re-query the resolver).
+        let calls_before = resolver.calls.load(Ordering::SeqCst);
+        reconcile_unsynced_deployment_usage(
+            store.as_ref(),
+            &delegated,
+            space_id,
+            Some(resolver_dyn.as_ref()),
+            None,
+        )
+        .await;
+        assert_eq!(
+            resolver.calls.load(Ordering::SeqCst) - calls_before,
+            2,
+            "failed subject lookup must not be cached as None"
+        );
+        assert!(stub.recorded_debits.lock().unwrap().is_empty());
+        assert_eq!(store.unsynced_deployment_usage().await.unwrap().len(), 2);
+
+        // Also seed an unsynced Hosted Compute row for the same user.
+        let compute_row = ComputeUsageRecordRow {
+            id: Id::new(),
+            idempotency_key: format!("compute:{space_id}:slice:0"),
+            created_at: now.as_microseconds(),
+            month_key: now.utc_month_key(),
+            day_key: now.date(),
+            owner_user_id: user_id,
+            computer_id: Id::new(),
+            computer_name: "Hosted".to_owned(),
+            is_default: false,
+            session_id: "sess-1".to_owned(),
+            slice_index: 0,
+            duration_seconds: 60,
+            rate_micro_usd_per_hour: 60_000,
+            cost_micro_usd: 1_000,
+            billing_scope: ComputeBillingScope::Deployment,
+            deployment_synced: false,
+        };
+        store.record_compute_usage(compute_row).await.unwrap();
+        reconcile_unsynced_compute_usage(
+            store.as_ref(),
+            &delegated,
+            space_id,
+            Some(resolver_dyn.as_ref()),
+        )
+        .await;
+        assert!(stub.recorded_compute_debits.lock().unwrap().is_empty());
+        assert_eq!(store.unsynced_compute_usage().await.unwrap().len(), 1);
+
+        // 5. Once the resolver recovers, both model and compute reconciliations replay
+        //    every row with the real delegated subject and mark them synced.
+        resolver.fail.store(false, Ordering::SeqCst);
+        reconcile_unsynced_deployment_usage(
+            store.as_ref(),
+            &delegated,
+            space_id,
+            Some(resolver_dyn.as_ref()),
+            None,
+        )
+        .await;
+        reconcile_unsynced_compute_usage(
+            store.as_ref(),
+            &delegated,
+            space_id,
+            Some(resolver_dyn.as_ref()),
+        )
+        .await;
+        {
+            let model_debits = stub.recorded_debits.lock().unwrap();
+            assert_eq!(model_debits.len(), 2);
+            assert!(
+                model_debits
+                    .iter()
+                    .all(|debit| debit.subject.as_deref() == Some("subj-member-a"))
+            );
+        }
+        assert!(store.unsynced_deployment_usage().await.unwrap().is_empty());
+
+        {
+            let compute_debits = stub.recorded_compute_debits.lock().unwrap();
+            assert_eq!(compute_debits.len(), 1);
+            assert_eq!(compute_debits[0].subject.as_deref(), Some("subj-member-a"));
+        }
+        assert!(store.unsynced_compute_usage().await.unwrap().is_empty());
+    }
 }

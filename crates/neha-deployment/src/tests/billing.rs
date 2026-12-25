@@ -1900,3 +1900,158 @@ async fn shared_space_bills_each_member_independently_and_isolates_space_usage()
         .expect("space quota");
     assert_eq!(space_quota["deployment_credit"], json!(null));
 }
+
+#[tokio::test]
+async fn account_level_reservations_block_concurrent_overdraft_across_spaces() {
+    use neha::billing::QuotaRefusal;
+    use neha::usage::ProviderScope;
+    use neha_space::seam::DelegatedModels;
+
+    let fixture = Fixture::start().await;
+    let _root_cookie = fixture.set_up().await;
+    let (owner, owner_cookie) = fixture.account_cookie("reserve-owner@example.com", 4).await;
+    let hosting = Arc::clone(&fixture._running.hosting);
+    let _ = hosting
+        .cp
+        .store
+        .grant_account_credit(owner.id, 1_000_000, Some("seed"), owner.id)
+        .await
+        .expect("grant $1.00");
+
+    // Create two Spaces owned by the same HostAccount.
+    let space_1_resp = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&owner_cookie),
+            json!({ "name": "Space One" }),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_1_id: Id = space_1_resp["space"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let space_2_resp = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&owner_cookie),
+            json!({ "name": "Space Two" }),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_2_id: Id = space_2_resp["space"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let server_1 = fixture
+        ._running
+        .space_server_for_test(space_1_id)
+        .await
+        .expect("space 1 open");
+    let server_2 = fixture
+        ._running
+        .space_server_for_test(space_2_id)
+        .await
+        .expect("space 2 open");
+    let local_1 = server_1
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("space 1 owner");
+    let local_2 = server_2
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("space 2 owner");
+    let record_1 = server_1.store.record();
+    let record_2 = server_2.store.record();
+    let delegated: Arc<dyn DelegatedModels> = Arc::clone(&hosting) as Arc<dyn DelegatedModels>;
+    let now = neha::time::Timestamp::now();
+
+    // Space 1 reserves the full $1.00 remaining credit.
+    let guard_1 = neha_record::billing::check_and_reserve_quota(
+        neha_record::billing::QuotaCheckContext {
+            store: record_1.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_1_id),
+            subject_resolver: Some(&server_1.identity),
+            reservations: None,
+            worker_runtime: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: local_1.id,
+            skip_when_low_budget: false,
+            now,
+        },
+        1_000_000,
+    )
+    .await
+    .expect("first reservation in Space 1 succeeds");
+    assert!(guard_1.is_some());
+
+    // While Space 1's reservation is still live, Space 2 must see the shared
+    // Account-level pool and refuse a concurrent overdraft.
+    let refusal = neha_record::billing::check_and_reserve_quota(
+        neha_record::billing::QuotaCheckContext {
+            store: record_2.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_2_id),
+            subject_resolver: Some(&server_2.identity),
+            reservations: None,
+            worker_runtime: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: local_2.id,
+            skip_when_low_budget: false,
+            now,
+        },
+        500_000,
+    )
+    .await
+    .expect_err("concurrent call in Space 2 must be blocked by Account-level reservation");
+    assert!(matches!(
+        refusal,
+        QuotaRefusal::AccountCreditExhausted {
+            granted_micro_usd: 1_000_000,
+            spent_micro_usd: 1_000_000,
+            for_owner: true,
+        }
+    ));
+
+    // Once Space 1's guard drops, Space 2 can reserve again.
+    drop(guard_1);
+    let guard_2 = neha_record::billing::check_and_reserve_quota(
+        neha_record::billing::QuotaCheckContext {
+            store: record_2.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_2_id),
+            subject_resolver: Some(&server_2.identity),
+            reservations: None,
+            worker_runtime: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: local_2.id,
+            skip_when_low_budget: false,
+            now,
+        },
+        500_000,
+    )
+    .await
+    .expect("Space 2 succeeds after Space 1 releases its guard");
+    assert!(guard_2.is_some());
+}

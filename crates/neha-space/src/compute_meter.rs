@@ -977,7 +977,21 @@ impl ComputeMeter {
             return;
         };
         let subject = match &self.subjects {
-            Some(resolver) => resolver.subject_for_user(row.owner_user_id).await,
+            Some(resolver) => match resolver.subject_for_user(row.owner_user_id).await {
+                Ok(subject) => subject,
+                Err(error) => {
+                    self.unsynced_dirty.store(true, Ordering::SeqCst);
+                    tracing::warn!(
+                        target: "neha::compute",
+                        event = "compute.subject_lookup_failed",
+                        computer = %row.computer_id,
+                        owner_id = %row.owner_user_id,
+                        error = %error,
+                        "deferred Hosted Compute credit debit because delegated subject lookup failed; reconciliation retries"
+                    );
+                    return;
+                }
+            },
             None => None,
         };
         let debit = ComputeUsageDebit {

@@ -2067,10 +2067,8 @@ pub async fn account_billing(
     period: &str,
 ) -> Result<AccountBillingOverview> {
     let response = client()
-        .get(format!(
-            "{}/api/host/billing?period={period}",
-            credential.url
-        ))
+        .get(format!("{}/api/host/billing", credential.url))
+        .query(&[("period", period)])
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -2197,7 +2195,7 @@ pub async fn admin_usage(
     account_id: Option<&str>,
     kind: &str,
 ) -> Result<AdminUsageSummary> {
-    let url = admin_usage_url(&credential.url, period, space_id, account_id, kind);
+    let url = admin_usage_url(&credential.url, period, space_id, account_id, kind)?;
     let response = client()
         .get(url)
         .bearer_auth(&credential.token)
@@ -2220,17 +2218,21 @@ fn admin_usage_url(
     space_id: Option<&str>,
     account_id: Option<&str>,
     kind: &str,
-) -> String {
-    let mut url = format!("{deployment}/api/host/admin/usage?period={period}&kind={kind}");
-    if let Some(space_id) = space_id {
-        url.push_str("&space_id=");
-        url.push_str(space_id);
+) -> Result<String> {
+    let mut url = reqwest::Url::parse(&format!("{deployment}/api/host/admin/usage"))
+        .context("invalid deployment URL")?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("period", period);
+        pairs.append_pair("kind", kind);
+        if let Some(space_id) = space_id {
+            pairs.append_pair("space_id", space_id);
+        }
+        if let Some(account_id) = account_id {
+            pairs.append_pair("account_id", account_id);
+        }
     }
-    if let Some(account_id) = account_id {
-        url.push_str("&account_id=");
-        url.push_str(account_id);
-    }
-    url
+    Ok(url.into())
 }
 
 /// Creates an Account invitation and returns its one-time link.
@@ -2654,7 +2656,7 @@ mod tests {
     #[test]
     fn admin_usage_asks_the_deployment_for_one_usage_family() {
         assert_eq!(
-            admin_usage_url("https://neha.example", "month", None, None, "compute"),
+            admin_usage_url("https://neha.example", "month", None, None, "compute").unwrap(),
             "https://neha.example/api/host/admin/usage?period=month&kind=compute"
         );
         assert_eq!(
@@ -2664,8 +2666,20 @@ mod tests {
                 Some("01890a5d-ac96-774b-bcce-b302099a805d"),
                 Some("01890a5d-ac96-774b-bcce-b302099a805e"),
                 "all"
-            ),
+            )
+            .unwrap(),
             "https://neha.example/api/host/admin/usage?period=7d&kind=all&space_id=01890a5d-ac96-774b-bcce-b302099a805d&account_id=01890a5d-ac96-774b-bcce-b302099a805e"
+        );
+        assert_eq!(
+            admin_usage_url(
+                "https://neha.example",
+                "month&admin=1",
+                Some("space#frag"),
+                Some("acct+1&x=2"),
+                "all"
+            )
+            .unwrap(),
+            "https://neha.example/api/host/admin/usage?period=month%26admin%3D1&kind=all&space_id=space%23frag&account_id=acct%2B1%26x%3D2"
         );
     }
 

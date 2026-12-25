@@ -1442,8 +1442,12 @@ const app: Record<AppKey, string> = {
     "你的账号部署额度余额偏少：可用 {remaining} / {granted}。额度归零后部署模型与计费的托管电脑会停止。",
   "chat.quotaBanner.creditPausedAdmin": "部署管理员已暂停部署模型。",
   "chat.quotaBanner.creditPausedMember": "部署管理员已暂停部署模型。",
+  "chat.quotaBanner.computeOwnerCredit":
+    "这台托管电脑因所有者的部署额度已用完，正在暂停，工作目录文件已完整保留；所有者补充额度后发送消息即可恢复。",
   "chat.quotaBanner.computeOwnerLimit":
     "这台托管电脑因所有者的本月 Space 消费限额用完，正在暂停，工作目录文件已完整保留；限额提高或重置后发送消息即可恢复。",
+  "chat.quotaBanner.computeOwnerSuspended":
+    "部署管理员已暂停这台电脑所有者的托管算力访问，这台电脑暂时无法运行。工作目录文件已完整保留。",
   "chat.quotaBanner.computeUnavailable":
     "Neha 暂时无法确认这台托管电脑的消费额度，正在暂停它。工作目录文件已完整保留，请稍后重试。",
   "chat.quotaBanner.computeFilesKept":

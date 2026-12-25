@@ -1025,10 +1025,22 @@ async fn account(credential: HostCredential, command: AccountCommand) -> Result<
 }
 
 async fn account_id(credential: &HostCredential, target: &str) -> Result<String> {
+    let target_trimmed = target.trim();
     let accounts = host::admin_accounts(credential).await?;
     accounts
         .into_iter()
-        .find(|account| host::identifier(&account.account).eq_ignore_ascii_case(target.trim()))
+        .find(|account| {
+            account
+                .account
+                .email
+                .as_deref()
+                .is_some_and(|email| email.eq_ignore_ascii_case(target_trimmed))
+                || account
+                    .account
+                    .username
+                    .as_deref()
+                    .is_some_and(|username| username.eq_ignore_ascii_case(target_trimmed))
+        })
         .map(|account| account.account.id)
         .map(|id| id.to_string())
         .with_context(|| format!("no Account with identifier {target}"))

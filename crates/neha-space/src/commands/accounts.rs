@@ -454,12 +454,9 @@ pub(super) async fn space_settings(
         .ok()
         .flatten();
 
-    let subject = match acting {
-        Some(user_id) => crate::model::deployment::subject_for(context.identity, user_id).await,
-        None => None,
-    };
+    let actor = acting.map(|user_id| (context.identity, user_id));
     let deployment =
-        super::providers::load_deployment_catalog(context.delegated_models(), subject).await;
+        super::providers::load_deployment_catalog(context.delegated_models(), actor).await;
     let policy = context.store.quota_policy().await.unwrap_or_default();
 
     read(context.state, |state| {
