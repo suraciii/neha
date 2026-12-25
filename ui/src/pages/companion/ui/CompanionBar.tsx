@@ -1,6 +1,7 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 
 import { BotAvatar } from "@/entities/bot";
+import type { BotPicture } from "@/shared/api";
 import {
   type CompanionAttachment,
   type CompanionPendingKind,
@@ -46,15 +47,49 @@ function readFileAsBase64(file: File): Promise<CompanionAttachment | null> {
   });
 }
 
+const FALLBACK_BRAND_PICTURE: BotPicture = { engine: "vermilion" };
+
 export default function CompanionBar() {
   const bridge = companionBridge();
   const [state, setState] = createSignal<CompanionState | null>(null);
   const [draft, setDraft] = createSignal("");
+  const [composing, setComposing] = createSignal(false);
+  const [draftingLatched, setDraftingLatched] = createSignal(false);
   const [attachment, setAttachment] = createSignal<CompanionAttachment | null>(null);
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [spaceMenuOpen, setSpaceMenuOpen] = createSignal(false);
   const [sending, setSending] = createSignal(false);
   const [dismissedRequestId, setDismissedRequestId] = createSignal<string | null>(null);
+  let lastReportedDrafting = false;
+
+  createEffect(
+    () => ({ text: draft().trim(), isComposing: composing() }),
+    ({ text, isComposing }) => {
+      if (text.length === 0) {
+        setDraftingLatched(false);
+      } else if (!isComposing) {
+        setDraftingLatched(true);
+      }
+      // Subsequent IME words keep `draftingLatched` true so the orb stays
+      // peacefully in pose 02 instead of snapping back mid-sentence.
+    },
+  );
+
+  createEffect(
+    () => draftingLatched(),
+    (active) => {
+      if (active === lastReportedDrafting) return;
+      lastReportedDrafting = active;
+      void bridge?.act({ type: "setBarDrafting", active });
+    },
+  );
+
+  onCleanup(() => {
+    if (lastReportedDrafting) {
+      lastReportedDrafting = false;
+      void bridge?.act({ type: "setBarDrafting", active: false });
+    }
+  });
 
   let shellRef: HTMLDivElement | undefined;
   let inputRef: HTMLTextAreaElement | undefined;
@@ -117,7 +152,13 @@ export default function CompanionBar() {
   onSettled(() => {
     const stopTheme = watchSystemTheme();
     inputRef?.focus();
-    const onFocus = () => inputRef?.focus();
+    const onFocus = () => {
+      inputRef?.focus();
+      if (draftingLatched()) {
+        lastReportedDrafting = true;
+        void bridge?.act({ type: "setBarDrafting", active: true });
+      }
+    };
     const onGlobalKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -248,18 +289,23 @@ export default function CompanionBar() {
     const requestId = `cmp-${Date.now()}`;
     setSending(true);
     setDismissedRequestId(null);
+    // Dispatch `sendMessage` before clearing the local draft so the desktop
+    // shell atomically transitions `barDrafting` -> `barSubmitting` without
+    // broadcasting an empty gap frame to the companion orb.
+    const sendPromise = bridge.act({
+      type: "sendMessage",
+      botId: bot.id,
+      text,
+      attachment: file,
+      contexts: selectedContexts,
+      requestId,
+    });
     setDraft("");
+    setDraftingLatched(false);
     if (inputRef) inputRef.value = "";
     setAttachment(null);
     try {
-      const res = await bridge.act({
-        type: "sendMessage",
-        botId: bot.id,
-        text,
-        attachment: file,
-        contexts: selectedContexts,
-        requestId,
-      });
+      const res = await sendPromise;
       if (!res?.ok) {
         setSending(false);
         setDraft(text);
@@ -387,7 +433,7 @@ export default function CompanionBar() {
           >
             <BotAvatar
               name={activeBot()?.name ?? "Neha"}
-              picture={activeBot()?.picture ?? null}
+              picture={activeBot() ? (activeBot()?.picture ?? null) : FALLBACK_BRAND_PICTURE}
               state={activeBot()?.state ?? "idle"}
               size="md"
               showDot={false}
@@ -401,6 +447,11 @@ export default function CompanionBar() {
             value={draft()}
             placeholder={placeholder()}
             disabled={bots().length === 0}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={(event) => {
+              setComposing(false);
+              setDraft(event.currentTarget.value);
+            }}
             onInput={(event) => setDraft(event.currentTarget.value)}
             onKeyDown={handleKeyDown}
             onPaste={(event) => void handlePaste(event)}

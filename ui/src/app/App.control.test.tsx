@@ -101,18 +101,18 @@ describe("the takeover Card", () => {
 
   it("shows why the Bot asks and answers Not now", async () => {
     onlyThisTest();
-    space.bot.picture = { engine: "dice", colour: "green", value: 13 };
+    space.bot.picture = { engine: "grokbot", shape: "cloud", gaze: "left", colour: "green" };
     waitingRun("control_request", "Sign in to the bank, then tell me.");
     const view = await openChat();
     await waitFor(() => expect(card(view)).toBeTruthy());
 
     expect(card(view)?.textContent).toContain("Scout");
     expect(card(view)?.textContent).toContain("asks you to take control");
-    // The takeover Card draws the same d20 as the Chat header.
-    expect(card(view)?.querySelector("svg[data-die-value]")?.getAttribute("data-die-value")).toBe(
-      "13",
-    );
-    expect(element(view, ".chat__head .bav svg").getAttribute("data-die-value")).toBe("13");
+    // The takeover Card draws the same avatar as the Chat header.
+    expect(
+      card(view)?.querySelector("svg[data-grokbot-shape]")?.getAttribute("data-grokbot-shape"),
+    ).toBe("cloud");
+    expect(element(view, ".chat__head .bav svg").getAttribute("data-grokbot-shape")).toBe("cloud");
     expect(card(view)?.textContent).toContain("Sign in to the bank, then tell me.");
     expect(cardButtons(view).map((button) => button.textContent)).toEqual([
       "Take control",

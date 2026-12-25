@@ -14,7 +14,6 @@ function snapshot(
     hasContent: false,
     emptyOnboarding: false,
     isGroup: false,
-    botPrimary: true,
     botPictureEngine: "vermilion",
     unavailable: false,
     retiring: false,
@@ -38,11 +37,11 @@ describe("VermilionChatMotionMachine", () => {
     resetVermilionEmptyChatsForTests();
   });
 
-  it("stays completely still for historical raspberry Primary Bots, customized Primary Bots, non-Primary Bots named Neha, and Groups", () => {
+  it("stays completely still for non-vermilion Bots, Groups, unavailable, and retiring views", () => {
     const ineligible: Partial<VermilionChatMotionSnapshot>[] = [
-      { botPrimary: true, botPictureEngine: "gummy" },
-      { botPrimary: true, botPictureEngine: "dice" },
-      { botPrimary: false, botPictureEngine: "vermilion" },
+      { botPictureEngine: "gummy" },
+      { botPictureEngine: "grokbot" },
+      { botPictureEngine: null },
       { isGroup: true },
       { unavailable: true },
       { retiring: true },

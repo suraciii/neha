@@ -43,9 +43,6 @@ export function isValidGummyMaterial(value: unknown): value is GummyMaterial {
 }
 
 export function gummyMaterialForName(name: string): GummyMaterial {
-  if (name.trim().toLowerCase() === "neha") {
-    return "raspberry";
-  }
   return GUMMY_MATERIALS[(hashName(name) >>> 8) % GUMMY_MATERIALS.length] ?? "raspberry";
 }
 

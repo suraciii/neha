@@ -561,10 +561,9 @@ where
     };
     // A future Neha may add an avatar engine this build does not know: the
     // template still imports with the generated default picture.
-    const KNOWN_ENGINES: [&str; 7] = [
+    const KNOWN_ENGINES: [&str; 6] = [
         "vermilion",
         "gummy",
-        "dice",
         "grokbot",
         "cat_ears",
         "cat_coats",
@@ -1797,7 +1796,7 @@ pub fn validate_template_file_reference(file: &str, size: u64) -> Result<(), Tem
 mod tests {
     use super::*;
     use crate::record::{EventDataError, SkillAdded};
-    use crate::surface::{BotPictureColour, GummyMaterial};
+    use crate::surface::GummyMaterial;
 
     fn minimal() -> BotTemplate {
         BotTemplate {
@@ -1968,30 +1967,22 @@ mod tests {
                 material: GummyMaterial::Lime
             })
         );
-        // A complete known engine round-trips.
-        let mut value = serde_json::to_value(minimal()).unwrap();
-        value["picture"] = serde_json::json!({"engine":"dice","colour":"red","value":7});
-        let parsed = parse_bot_template_value(value).unwrap();
-        assert_eq!(
-            parsed.picture,
-            Some(BotPicture::Dice {
-                colour: BotPictureColour::Red,
-                value: 7
-            })
-        );
-        // An engine a newer Neha added is ignored, not refused.
-        let mut value = serde_json::to_value(minimal()).unwrap();
-        value["picture"] = serde_json::json!({"engine":"aurora","phase":3});
-        let parsed = parse_bot_template_value(value).unwrap();
-        assert_eq!(parsed.picture, None);
+        // An unknown or retired engine is ignored, not refused.
+        for unknown in [
+            serde_json::json!({"engine":"aurora","phase":3}),
+            serde_json::json!({"engine":"dice","colour":"red","value":7}),
+        ] {
+            let mut value = serde_json::to_value(minimal()).unwrap();
+            value["picture"] = unknown;
+            let parsed = parse_bot_template_value(value).unwrap();
+            assert_eq!(parsed.picture, None);
+        }
         // A known engine whose values are invalid is refused.
         for invalid in [
-            serde_json::json!({"engine":"dice","colour":"red","value":21}),
-            serde_json::json!({"engine":"dice","colour":"red","value":300}),
-            serde_json::json!({"engine":"dice","colour":"red"}),
-            serde_json::json!({"engine":"dice","colour":"plaid","value":7}),
             serde_json::json!({"engine":"gummy","material":"purple"}),
             serde_json::json!({"engine":"gummy"}),
+            serde_json::json!({"engine":"grokbot","shape":"blob","gaze":"up"}),
+            serde_json::json!({"engine":"grokbot","shape":"blob","gaze":"up","colour":"plaid"}),
             serde_json::json!({}),
             serde_json::json!({"engine":7}),
             serde_json::json!("gummy"),
@@ -2759,13 +2750,6 @@ mod tests {
         let mut many = summary;
         many.soft_warnings = u32::MAX;
         assert!(many.validate().is_ok());
-        // A valid picture is checked by its engine rules.
-        let mut bad = many.clone();
-        bad.picture = Some(BotPicture::Dice {
-            colour: BotPictureColour::Red,
-            value: 21,
-        });
-        assert!(bad.validate().is_err());
     }
 
     #[test]

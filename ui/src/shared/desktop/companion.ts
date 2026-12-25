@@ -123,6 +123,10 @@ export interface CompanionState {
   signedIn: boolean;
   bots: CompanionBot[];
   activeBotId: string | null;
+  /** True while the Quick Ask bar holds confirmed non-empty draft text. */
+  barDrafting?: boolean;
+  /** True while a Quick Ask send has been dispatched and is awaiting Space acceptance. */
+  barSubmitting?: boolean;
   reply: CompanionReply | null;
   voice: CompanionVoice | null;
   picker?: CompanionPickerState;
@@ -141,6 +145,7 @@ export interface CompanionAttachment {
 export type CompanionAction =
   | { type: "openBar" }
   | { type: "closeBar" }
+  | { type: "setBarDrafting"; active: boolean }
   | { type: "openOrbMenu" }
   | { type: "moveOrb"; dx: number; dy: number }
   | { type: "saveOrbPosition"; dx: number; dy: number }

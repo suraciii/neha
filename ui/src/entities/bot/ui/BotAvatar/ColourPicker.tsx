@@ -14,7 +14,7 @@ export default function ColourPicker(props: {
 }) {
   return (
     <fieldset class="bpe__colours">
-      <legend class="bpe__legend">{t(props.legendKey ?? "bots.new.colour")}</legend>
+      <legend class="bpe__legend">{t(props.legendKey ?? "bot.picture.colour")}</legend>
       <For each={BOT_PICTURE_COLOURS}>
         {(colour) => (
           <button

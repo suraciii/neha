@@ -17,7 +17,9 @@ useView();
 
 function pictureOf(
   node: Element,
-): { engine: "gummy"; material: string } | { engine: string; colour: string; value: string } {
+):
+  | { engine: "gummy"; material: string }
+  | { engine: "grokbot"; colour: string; shape: string; gaze: string } {
   const engine = node.getAttribute("data-avatar-engine");
   if (engine === "gummy") {
     const material = node.querySelector(".bav__art--gummy")?.getAttribute("data-gummy-material");
@@ -25,9 +27,13 @@ function pictureOf(
     return { engine: "gummy", material };
   }
   const colour = Array.from(node.classList).find((name) => name.startsWith("bav-c--"));
-  const value = node.querySelector("svg[data-die-value]")?.getAttribute("data-die-value") ?? null;
-  if (!engine || !colour || value === null) throw new Error("the node is not a Bot picture");
-  return { engine, colour, value };
+  const svg = node.querySelector("svg[data-grokbot-shape]");
+  const shape = svg?.getAttribute("data-grokbot-shape") ?? null;
+  const gaze = svg?.getAttribute("data-grokbot-gaze") ?? null;
+  if (engine !== "grokbot" || !colour || shape === null || gaze === null) {
+    throw new Error("the node is not a Bot picture");
+  }
+  return { engine: "grokbot", colour, shape, gaze };
 }
 
 describe("Bot pictures", () => {
@@ -44,26 +50,27 @@ describe("Bot pictures", () => {
   });
 
   it("keeps a chosen picture in the header, row, and empty state", async () => {
-    space.bot.picture = { engine: "dice", colour: "green", value: 13 };
+    space.bot.picture = { engine: "grokbot", shape: "cloud", gaze: "left", colour: "green" };
     const view = await openChat();
 
-    const expected = { engine: "dice", colour: "bav-c--green", value: "13" };
+    const expected = { engine: "grokbot", colour: "bav-c--green", shape: "cloud", gaze: "left" };
     expect(pictureOf(element(view, ".chat__head .bav"))).toEqual(expected);
     expect(pictureOf(element(view, ".roster__row.is-active .bav"))).toEqual(expected);
     expect(pictureOf(element(view, ".chat__empty-avatar .bav"))).toEqual(expected);
   });
 
   it("lets the owner change the picture through the Info dialog and keeps it read-only for a member", async () => {
-    space.bot.picture = { engine: "dice", colour: "violet", value: 13 };
+    space.bot.picture = { engine: "grokbot", shape: "blob", gaze: "up", colour: "violet" };
     const view = await openChat();
     await openBotPanel(view);
 
     expect(pictureOf(element(view, ".bot-settings__photo .bav"))).toEqual({
-      engine: "dice",
+      engine: "grokbot",
       colour: "bav-c--violet",
-      value: "13",
+      shape: "blob",
+      gaze: "up",
     });
-    expect(element(view, "[data-bot-picture-status]").textContent).toBe("Violet");
+    expect(element(view, "[data-bot-picture-status]").textContent).toBe("Violet · Look up");
 
     const changeButton = element<HTMLButtonElement>(view, "[data-bot-picture]");
     flush(() => fireEvent.click(changeButton));
@@ -83,20 +90,21 @@ describe("Bot pictures", () => {
     expect(saveButton()?.disabled).toBe(true);
 
     const green = swatches().find((known) => known.getAttribute("aria-label") === "Green");
-    const rollButton = buttonByText("Roll again");
-    if (!green || !rollButton)
-      throw new Error("the picture dialog has no Green swatch or Roll again");
+    const cloud = dialog()?.querySelector<HTMLButtonElement>('[data-grokbot-shape-option="cloud"]');
+    const left = dialog()?.querySelector<HTMLButtonElement>('[data-grokbot-gaze-option="left"]');
+    if (!green || !cloud || !left) {
+      throw new Error("the picture dialog has no Green swatch or Grok Bot controls");
+    }
 
-    // Picking a colour and rolling updates only the preview until Save is
+    // Picking a colour and shape updates only the preview until Save is
     // clicked, so exploratory edits write a single bot_update event.
     flush(() => fireEvent.click(green));
     expect(green.getAttribute("aria-pressed")).toBe("true");
     expect(space.frames.filter((frame) => frame.name === "bot_update")).toHaveLength(0);
     expect(saveButton()?.disabled).toBe(false);
 
-    vi.spyOn(Math, "random").mockReturnValue(0.5);
-    flush(() => fireEvent.click(rollButton));
-    expect(dialog()?.querySelector("[role='status']")?.textContent).toBe("Green · Pose updated");
+    flush(() => fireEvent.click(cloud));
+    flush(() => fireEvent.click(left));
     expect(space.frames.filter((frame) => frame.name === "bot_update")).toHaveLength(0);
 
     const confirm = saveButton();
@@ -106,32 +114,38 @@ describe("Bot pictures", () => {
       expect(space.frames.filter((frame) => frame.name === "bot_update")).toEqual([
         {
           name: "bot_update",
-          args: { bot: "b1", picture: { engine: "dice", colour: "green", value: 10 } },
+          args: {
+            bot: "b1",
+            picture: { engine: "grokbot", shape: "cloud", gaze: "left", colour: "green" },
+          },
         },
       ]),
     );
     await waitFor(() => expect(dialog()).toBeNull());
     await waitFor(() =>
       expect(pictureOf(element(view, ".bot-settings__photo .bav"))).toEqual({
-        engine: "dice",
+        engine: "grokbot",
         colour: "bav-c--green",
-        value: "10",
+        shape: "cloud",
+        gaze: "left",
       }),
     );
     await waitFor(() =>
       expect(pictureOf(element(view, ".roster__row.is-active .bav"))).toEqual({
-        engine: "dice",
+        engine: "grokbot",
         colour: "bav-c--green",
-        value: "10",
+        shape: "cloud",
+        gaze: "left",
       }),
     );
-    expect(element(view, "[data-bot-picture-status]").textContent).toBe("Green");
+    expect(element(view, "[data-bot-picture-status]").textContent).toBe("Green · Look left");
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() =>
       expect(pictureOf(element(view, ".chat__head .bav"))).toEqual({
-        engine: "dice",
+        engine: "grokbot",
         colour: "bav-c--green",
-        value: "10",
+        shape: "cloud",
+        gaze: "left",
       }),
     );
 
@@ -144,7 +158,7 @@ describe("Bot pictures", () => {
       const settings = element(reader, ".bot-panel .bot-settings");
       expect(settings.querySelector("[data-bot-picture]")).toBeNull();
       expect(settings.querySelector(".bav")).toBeTruthy();
-      expect(element(reader, "[data-bot-picture-status]").textContent).toBe("Green");
+      expect(element(reader, "[data-bot-picture-status]").textContent).toBe("Green · Look left");
     } finally {
       space.bot.owner = "u1";
       space.bot.access = { kind: "owner_only" };
@@ -185,8 +199,8 @@ describe("Bot pictures", () => {
     }
   });
 
-  it("lets the owner switch an existing Bot from dice to Grok Bot and saves a single update", async () => {
-    space.bot.picture = { engine: "dice", colour: "cyan", value: 9 };
+  it("lets the owner switch an existing Bot from Silhouette Cat to Grok Bot and saves a single update", async () => {
+    space.bot.picture = { engine: "cat_ears", cat: "listen", colour: "cyan" };
     const view = await openChat();
     await openBotPanel(view);
 
@@ -202,7 +216,7 @@ describe("Bot pictures", () => {
     if (!grokbotSeries) throw new Error("missing Grok Bot series option");
     flush(() => fireEvent.click(grokbotSeries));
 
-    // Colour is inherited from the previous dice picture.
+    // Colour is inherited from the previous picture.
     expect(dialog()?.querySelector(".bpe__preview .bav")?.classList.contains("bav-c--cyan")).toBe(
       true,
     );
@@ -245,7 +259,7 @@ describe("Bot pictures", () => {
   });
 
   it("lets the owner switch an existing Bot to an illustrated Neha Cat without a coat swatch", async () => {
-    space.bot.picture = { engine: "dice", colour: "violet", value: 4 };
+    space.bot.picture = { engine: "vermilion" };
     const view = await openChat();
     await openBotPanel(view);
 
@@ -293,7 +307,7 @@ describe("Bot pictures", () => {
   });
 
   it("lets the owner switch an existing Bot to a Pixel Guild companion", async () => {
-    space.bot.picture = { engine: "dice", colour: "violet", value: 4 };
+    space.bot.picture = { engine: "vermilion" };
     const view = await openChat();
     await openBotPanel(view);
 
@@ -342,7 +356,7 @@ describe("Bot pictures", () => {
   });
 
   it("lets the owner switch an existing Bot to a Gummy Dice material", async () => {
-    space.bot.picture = { engine: "dice", colour: "violet", value: 4 };
+    space.bot.picture = { engine: "vermilion" };
     const view = await openChat();
     await openBotPanel(view);
 

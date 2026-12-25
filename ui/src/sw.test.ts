@@ -390,6 +390,31 @@ describe("the installed shell worker", () => {
     expect(worker.fetchMock).not.toHaveBeenCalled();
   });
 
+  it("caches chat-die motion atlases on demand and serves cached atlases offline", async () => {
+    const worker = fakeWorker(async () => new Response("atlas-v1"));
+
+    // First fetch populates runtime cache without requiring install precache.
+    const first = await resource(worker.handlers, "/icons/chat-die/empty.webp");
+    expect(await first.text()).toBe("atlas-v1");
+    expect(await (await worker.cacheFor(SHELL).match("/icons/chat-die/empty.webp"))!.text()).toBe(
+      "atlas-v1",
+    );
+
+    // Subsequent fetches serve directly from cache without hitting the network.
+    worker.fetchMock.mockClear();
+    const second = await resource(worker.handlers, "/icons/chat-die/empty.webp");
+    expect(await second.text()).toBe("atlas-v1");
+    expect(worker.fetchMock).not.toHaveBeenCalled();
+
+    // Offline serves the cached atlas without failing.
+    const offline = fakeWorker(async () => {
+      throw new Error("offline");
+    });
+    await offline.cacheFor(SHELL).put("/icons/chat-die/empty.webp", new Response("atlas-v1"));
+    const cached = await resource(offline.handlers, "/icons/chat-die/empty.webp");
+    expect(await cached.text()).toBe("atlas-v1");
+  });
+
   it("skips refetching already-cached assets and redundant shell writes when refreshing the shell", async () => {
     const baseShell = (title: string) =>
       `<!doctype html><title>${title}</title><meta name="neha-client" content="space"><link rel="stylesheet" href="/assets/app-123.css"><link rel="preload" as="image" href="/assets/sprite-123.svg"><div id="root"></div><script src="/assets/app-123.js"></script>`;
@@ -440,7 +465,6 @@ describe("the installed shell worker", () => {
     expect(worker.fetchMock).toHaveBeenCalledTimes(2);
     expect(worker.cachePuts).toEqual([]);
   });
-
   it("does not install an error page as the shell", async () => {
     const worker = fakeWorker(async (input) => {
       if (input === "/") {

@@ -40,7 +40,7 @@ function memberSpace() {
     { id: "u3", display_name: "Linus", role: "member", authenticator: false },
   ];
   space.sharedBot.access = { kind: "named", users: ["u1"] };
-  space.sharedBot.picture = { engine: "dice", colour: "cyan", value: 7 };
+  space.sharedBot.picture = { engine: "grokbot", shape: "cloud", gaze: "up", colour: "cyan" };
   space.extraBots = [space.sharedBot];
 }
 
@@ -183,7 +183,7 @@ describe("a shared Bot", () => {
     );
 
     space.sharedBot.name = "Nova";
-    space.sharedBot.picture = { engine: "dice", colour: "red", value: 11 };
+    space.sharedBot.picture = { engine: "grokbot", shape: "hex", gaze: "left", colour: "red" };
     record("neha.bot.renamed", { bot: space.sharedBot.id, name: "Nova" });
     record("neha.bot.updated", {
       bot: space.sharedBot.id,
@@ -196,8 +196,10 @@ describe("a shared Bot", () => {
       true,
     );
     expect(
-      element(view, '[data-chat-row="h-b4-u1"] svg[data-die-value]').getAttribute("data-die-value"),
-    ).toBe("11");
+      element(view, '[data-chat-row="h-b4-u1"] svg[data-grokbot-shape]').getAttribute(
+        "data-grokbot-shape",
+      ),
+    ).toBe("hex");
     expect(element(view, ".chat__titles h1").textContent).toBe("Nova");
     expect(element(view, ".chat__identity .bav").classList.contains("bav-c--red")).toBe(true);
 

@@ -10,8 +10,8 @@ import {
   BotPictureDialog,
   BotPictureEditor,
   ColourPicker,
-  diceEngine,
   eraseAvatarEngine,
+  grokbotEngine,
   isBotColour,
   loadPreferredEngine,
   pictureColour,
@@ -98,8 +98,8 @@ describe("BotPictureEditor", () => {
     const view = render(() => (
       <BotPictureEditor
         name="Scout"
-        picture={{ engine: "dice", colour: "violet", value: 12 }}
-        engines={[eraseAvatarEngine(diceEngine)]}
+        picture={{ engine: "grokbot", shape: "blob", gaze: "up", colour: "violet" }}
+        engines={[eraseAvatarEngine(grokbotEngine)]}
         onChange={onChange}
       />
     ));
@@ -125,8 +125,8 @@ describe("BotPictureEditor", () => {
     ));
     const series = view.container.querySelectorAll<HTMLButtonElement>("[data-avatar-series]");
     expect(Array.from(series).map((b) => b.getAttribute("data-avatar-series"))).toEqual([
-      "gummy",
       "vermilion",
+      "gummy",
       "grokbot",
       "cat_ears",
       "cat_coats",
@@ -134,7 +134,7 @@ describe("BotPictureEditor", () => {
     ]);
 
     // Switch to Gummy Dice: adapts orange to amber, shows 6 named material tiles with check mark, and shuffles cleanly.
-    const gummySeries = series[0];
+    const gummySeries = series[1];
     if (!gummySeries) throw new Error("missing gummy series button");
     flush(() => fireEvent.click(gummySeries));
     expect(picture()).toEqual({ engine: "gummy", material: "amber" });
@@ -159,8 +159,8 @@ describe("BotPictureEditor", () => {
     flush(() => fireEvent.click(gummyShuffle));
     expect(picture()).not.toEqual({ engine: "gummy", material: "sea_salt" });
 
-    // Switch to Neha Die (vermilion): replaces legacy dice, shows 5 cue preview buttons, no colour swatches.
-    const vermilionSeries = series[1];
+    // Switch to Neha Die (vermilion): shows 5 cue preview buttons, no colour swatches.
+    const vermilionSeries = series[0];
     if (!vermilionSeries) throw new Error("missing vermilion series button");
     flush(() => fireEvent.click(vermilionSeries));
     expect(picture()).toEqual({ engine: "vermilion" });
@@ -274,11 +274,15 @@ describe("BotPictureEditor", () => {
   });
 
   it("switches series cleanly, inherits colour, preserves drafts, and never persists before commit", () => {
-    const engines: readonly AnyAvatarEngine[] = [eraseAvatarEngine(diceEngine), makeSecondEngine()];
+    const engines: readonly AnyAvatarEngine[] = [
+      eraseAvatarEngine(grokbotEngine),
+      makeSecondEngine(),
+    ];
     const [picture, setPicture] = createSignal<BotPicture>({
-      engine: "dice",
+      engine: "grokbot",
+      shape: "cloud",
+      gaze: "left",
       colour: "cyan",
-      value: 17,
     });
 
     const view = render(() => (
@@ -297,17 +301,17 @@ describe("BotPictureEditor", () => {
     expect(seriesButtons[0]?.getAttribute("aria-pressed")).toBe("true");
     expect(seriesButtons[1]?.getAttribute("aria-pressed")).toBe("false");
 
-    // Switching from Dice(cyan, 17) to the second engine inherits cyan and does
+    // Switching from Grokbot(cyan, cloud, left) to the second engine inherits cyan and does
     // not mutate the persisted preferred engine before Save/Create.
     flush(() => fireEvent.click(seriesButtons[1]!));
     expect(picture()).toEqual({ engine: "mock_bot", colour: "cyan", variant: "star" });
-    expect(loadPreferredEngine(engines)).toBe("dice");
+    expect(loadPreferredEngine(engines)).toBe("grokbot");
     expect(
       view.container.querySelector(".bpe__preview .bav")?.getAttribute("data-avatar-engine"),
     ).toBe("mock_bot");
 
     // Customizing the second engine (variant + colour) and switching back to
-    // Dice restores the saved roll (17) while carrying over the new colour.
+    // Grokbot restores the saved shape/gaze while carrying over the new colour.
     const nextVariant = Array.from(view.container.querySelectorAll("button")).find(
       (button) => button.textContent?.trim() === "Next variant",
     );
@@ -320,7 +324,12 @@ describe("BotPictureEditor", () => {
     expect(picture()).toEqual({ engine: "mock_bot", colour: "red", variant: "heart" });
 
     flush(() => fireEvent.click(seriesButtons[0]!));
-    expect(picture()).toEqual({ engine: "dice", colour: "red", value: 17 });
+    expect(picture()).toEqual({
+      engine: "grokbot",
+      shape: "cloud",
+      gaze: "left",
+      colour: "red",
+    });
 
     // Switching back to the second engine restores its chosen variant ("heart").
     flush(() => fireEvent.click(seriesButtons[1]!));
@@ -328,10 +337,10 @@ describe("BotPictureEditor", () => {
   });
 
   it("keeps unvisited series thumbnails stable and matches what clicking them selects", () => {
-    const engines: readonly AnyAvatarEngine[] = [eraseAvatarEngine(diceEngine), makeSecondEngine()];
-    const rolls = [0.2, 0.85];
-    let index = 0;
-    vi.spyOn(Math, "random").mockImplementation(() => rolls[index++] ?? 0.5);
+    const engines: readonly AnyAvatarEngine[] = [
+      eraseAvatarEngine(grokbotEngine),
+      makeSecondEngine(),
+    ];
 
     const [picture, setPicture] = createSignal<BotPicture>({
       engine: "mock_bot",
@@ -349,29 +358,34 @@ describe("BotPictureEditor", () => {
       />
     ));
 
-    const diceThumbValue = () =>
+    const grokbotThumbShape = () =>
       view.container
-        .querySelector('[data-avatar-series="dice"] svg[data-die-value]')
-        ?.getAttribute("data-die-value");
-    const firstShown = diceThumbValue();
-    expect(firstShown).toBe("5");
+        .querySelector('[data-avatar-series="grokbot"] svg[data-grokbot-shape]')
+        ?.getAttribute("data-grokbot-shape");
+    const firstShown = grokbotThumbShape();
+    expect(firstShown).toBeTruthy();
 
-    // Changing colour on the active series updates the unvisited dice thumbnail
-    // colour without re-rolling its number.
+    // Changing colour on the active series updates the unvisited grokbot thumbnail
+    // colour without changing its shape.
     const green = view.container.querySelector<HTMLButtonElement>(
       '[data-colour-swatch][aria-label="Green"]',
     );
     if (!green) throw new Error("missing green swatch");
     flush(() => fireEvent.click(green));
-    expect(diceThumbValue()).toBe("5");
+    expect(grokbotThumbShape()).toBe(firstShown);
 
-    // Clicking the dice series selects the exact value shown on its thumbnail.
-    const diceSeries = view.container.querySelector<HTMLButtonElement>(
-      '[data-avatar-series="dice"]',
+    // Clicking the grokbot series selects the exact shape shown on its thumbnail.
+    const grokbotSeries = view.container.querySelector<HTMLButtonElement>(
+      '[data-avatar-series="grokbot"]',
     );
-    if (!diceSeries) throw new Error("missing dice series button");
-    flush(() => fireEvent.click(diceSeries));
-    expect(picture()).toEqual({ engine: "dice", colour: "green", value: 5 });
+    if (!grokbotSeries) throw new Error("missing grokbot series button");
+    flush(() => fireEvent.click(grokbotSeries));
+    const chosen = picture();
+    expect(chosen.engine).toBe("grokbot");
+    if (chosen.engine === "grokbot") {
+      expect(chosen.colour).toBe("green");
+      expect(chosen.shape).toBe(firstShown);
+    }
   });
 
   it("keeps the dialog open with an error when saving returns false or rejects", async () => {
@@ -380,7 +394,7 @@ describe("BotPictureEditor", () => {
     render(() => (
       <BotPictureDialog
         name="Scout"
-        initial={{ engine: "dice", colour: "violet", value: 5 }}
+        initial={{ engine: "grokbot", shape: "blob", gaze: "up", colour: "violet" }}
         onClose={onClose}
         onSave={onSave}
       />
@@ -406,22 +420,25 @@ describe("BotPictureEditor", () => {
       ),
     );
     expect(onSave).toHaveBeenCalledTimes(1);
-    expect(onSave).toHaveBeenCalledWith({ engine: "dice", colour: "green", value: 5 });
+    expect(onSave).toHaveBeenCalledWith({
+      engine: "grokbot",
+      shape: "blob",
+      gaze: "up",
+      colour: "green",
+    });
     expect(onClose).not.toHaveBeenCalled();
     // Dialog must unlock cleanly after rejection so the User can retry or cancel.
     expect(buttonByText("Cancel")?.disabled).toBe(false);
     expect(buttonByText("Save")?.disabled).toBe(false);
   });
 
-  it("re-announces consecutive rolls and clears stale roll status on external picture changes", () => {
+  it("re-announces consecutive shuffles and clears stale status on external picture changes", () => {
     const [picture, setPicture] = createSignal<BotPicture>({
-      engine: "dice",
+      engine: "grokbot",
+      shape: "blob",
+      gaze: "up",
       colour: "violet",
-      value: 4,
     });
-    const rolls = [0.2, 0.7];
-    let index = 0;
-    vi.spyOn(Math, "random").mockImplementation(() => rolls[index++] ?? 0.5);
 
     const view = render(() => (
       <BotPictureEditor
@@ -433,31 +450,28 @@ describe("BotPictureEditor", () => {
     ));
 
     const status = view.container.querySelector('[role="status"]');
-    const rollButton = Array.from(view.container.querySelectorAll("button")).find(
-      (button) => button.textContent?.trim() === "Roll again",
-    );
-    if (!status || !rollButton) throw new Error("missing status or Roll again button");
+    const shuffleButton = view.getByRole<HTMLButtonElement>("button", { name: "Shuffle" });
+    if (!status) throw new Error("missing status");
 
-    expect(status.textContent).toBe("Violet");
+    expect(status.textContent).toBe("Violet · Look up");
 
-    flush(() => fireEvent.click(rollButton));
-    expect(status.textContent).toBe("Violet · Pose updated");
+    flush(() => fireEvent.click(shuffleButton));
+    expect(status.textContent).toBe("Violet · Look updated");
     const firstTextNode = status.firstChild;
 
-    // A second consecutive roll replaces the live-region child node so screen
+    // A second consecutive shuffle replaces the live-region child node so screen
     // readers re-announce even when the localized text is identical.
-    flush(() => fireEvent.click(rollButton));
-    expect(status.textContent).toBe("Violet · Pose updated");
+    flush(() => fireEvent.click(shuffleButton));
+    expect(status.textContent).toBe("Violet · Look updated");
     expect(status.firstChild).not.toBe(firstTextNode);
 
     // An external colour change (e.g. typing a Bot name in New Bot) clears the
-    // stale roll announcement immediately, and subsequent colour updates keep
-    // flowing into the live region.
+    // stale shuffle announcement immediately.
     const current = picture();
-    const rolledValue = current.engine === "dice" ? current.value : 4;
-    flush(() => setPicture({ engine: "dice", colour: "green", value: rolledValue }));
-    expect(status.textContent).toBe("Green");
-    flush(() => setPicture({ engine: "dice", colour: "red", value: rolledValue }));
-    expect(status.textContent).toBe("Red");
+    if (current.engine !== "grokbot") throw new Error("expected grokbot");
+    flush(() => setPicture({ ...current, colour: "green" }));
+    expect(status.textContent).toContain("Green");
+    flush(() => setPicture({ ...current, colour: "red" }));
+    expect(status.textContent).toContain("Red");
   });
 });

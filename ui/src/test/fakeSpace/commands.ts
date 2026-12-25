@@ -1006,7 +1006,7 @@ export class FakeCommands {
         return {
           bot: {
             ...botView(created),
-            picture: created.picture ?? { engine: "dice", colour: "green", value: 1 },
+            picture: created.picture ?? { engine: "gummy", material: "lime" },
           },
           computer: { ...target },
           // The answer names the Chat by identity, the way the Space does: it

@@ -536,7 +536,7 @@ mod tests {
                                 "name": "Scout",
                                 "description": "Plans trips and compares options.",
                                 "instructions": "Answer in the User's language.",
-                                "picture": {"engine": "dice", "colour": "red", "value": 20},
+                                "picture": {"engine": "vermilion"},
                                 "computer": computer,
                                 "chat": chat,
                             }),
@@ -1035,7 +1035,7 @@ mod tests {
         assert_eq!(value["name"], "Scout");
         assert_eq!(value["description"], "Plans trips and compares options.");
         assert_eq!(value["instructions"], "Answer in the User's language.");
-        assert_eq!(value["picture"]["engine"], "dice");
+        assert_eq!(value["picture"]["engine"], "vermilion");
         assert_eq!(value["guidelines"], json!(["Prefer trains to flights."]));
         assert_eq!(value["excluded_notes"], 2);
         assert_eq!(value["excluded_plugins"], 2);

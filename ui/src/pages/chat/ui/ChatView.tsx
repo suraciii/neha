@@ -1900,7 +1900,6 @@ export default function ChatView(props: ChatViewProps) {
     hasContent: timeline.hasContent(),
     emptyOnboarding: emptyOnboarding() !== null,
     isGroup: Boolean(props.group),
-    botPrimary: props.bot?.primary === true,
     botPictureEngine: props.bot?.picture?.engine ?? null,
     unavailable: unavailable(),
     retiring: props.retiring === true,

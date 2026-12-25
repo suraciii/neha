@@ -12,7 +12,6 @@ import type {
   PixelGuildVariant,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { rollNextD20 } from "@/shared/lib/bots";
 import { createNarrowViewport, dataAttrs } from "@/shared/lib/interaction";
 import { sameJson } from "@/shared/lib/primitives";
 import Button from "@/shared/ui/Button";
@@ -22,7 +21,6 @@ import BotAvatar from "./BotAvatar";
 import ColourPicker from "./ColourPicker";
 import type { BotPictureEngine } from "./engine";
 import {
-  ALL_AVATAR_ENGINES,
   AVATAR_ENGINES,
   CAT_COATS_IDS,
   CAT_EARS_IDS,
@@ -94,7 +92,6 @@ interface PanelSpec {
 const STYLE_PANELS: Record<BotPictureEngine, readonly PanelSpec[]> = {
   vermilion: [{ id: "looks", labelKey: "bot.picture.vermilion.motion" }],
   gummy: [{ id: "looks", labelKey: "bot.picture.gummy.material" }],
-  dice: [{ id: "colour", labelKey: "bot.picture.colour" }],
   grokbot: [
     { id: "looks", labelKey: "bot.picture.grokbot.shape" },
     { id: "colour", labelKey: "bot.picture.colour" },
@@ -144,7 +141,6 @@ const LOOK_OPTIONS: Record<BotPictureEngine, readonly PictureOption[]> = {
     value: material,
     attribute: "data-gummy-material-option",
   })),
-  dice: [],
   grokbot: GROKBOT_SHAPES.map((shape) => ({
     value: shape,
     attribute: "data-grokbot-shape-option",
@@ -162,7 +158,6 @@ const LOOK_OPTIONS: Record<BotPictureEngine, readonly PictureOption[]> = {
 const VARIANT_OPTIONS: Record<BotPictureEngine, readonly PictureOption[]> = {
   vermilion: [],
   gummy: [],
-  dice: [],
   grokbot: GROKBOT_GAZES.map((gaze) => ({ value: gaze, attribute: "data-grokbot-gaze-option" })),
   cat_ears: [],
   cat_coats: [],
@@ -240,8 +235,6 @@ function randomPicture(picture: BotPicture): BotPicture {
       return picture;
     case "gummy":
       return { engine: "gummy", material: nextGummyMaterial(picture.material) };
-    case "dice":
-      return { ...picture, value: rollNextD20(picture.value) };
     case "grokbot": {
       const look = nextGrokbotLook(picture);
       return { ...picture, shape: look.shape, gaze: look.gaze };
@@ -296,7 +289,7 @@ function seedState(
   name: string,
   draft: NewBotPictureDraft | undefined,
 ): EditorState {
-  const resolved = resolvePicture(current, name, ALL_AVATAR_ENGINES);
+  const resolved = resolvePicture(current, name);
   const trimmed = name.trim();
   const picked = {} as EditorPicked;
   const pictures = {} as EditorPictures;
@@ -354,8 +347,7 @@ export function NewBotPictureDialog(props: NewBotPictureDialogProps) {
     const active = activePanel();
     return panels().find((panel) => panel.id === active)?.labelKey ?? "bot.picture.adjust";
   };
-  const showsRandom = () =>
-    state().id === "dice" || (state().id !== "vermilion" && activePanel() === "looks");
+  const showsRandom = () => state().id !== "vermilion" && activePanel() === "looks";
   const canUndo = () => history().length > 0;
 
   const playing = () => motion() >= 0;
@@ -473,11 +465,9 @@ export function NewBotPictureDialog(props: NewBotPictureDialogProps) {
   function shuffle() {
     const next = randomPicture(current());
     commit(next);
-    // A new pose or shape can leave the engine's colour and gaze summary unchanged.
-    if (next.engine === "dice" || next.engine === "grokbot") {
-      const key =
-        next.engine === "dice" ? "bot.picture.dice.updated" : "bot.picture.grokbot.updated";
-      setAnnouncement(t(key, { colour: botColourLabel(next.colour) }));
+    // A new shape can leave the engine's colour and gaze summary unchanged.
+    if (next.engine === "grokbot") {
+      setAnnouncement(t("bot.picture.grokbot.updated", { colour: botColourLabel(next.colour) }));
     }
   }
 
@@ -663,7 +653,7 @@ export function NewBotPictureDialog(props: NewBotPictureDialogProps) {
                 data-picture-random
                 onClick={shuffle}
               >
-                {state().id === "dice" ? t("bots.new.roll") : t("bot.picture.random")}
+                {t("bot.picture.random")}
               </Button>
             </Show>
             <button

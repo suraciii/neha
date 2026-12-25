@@ -134,14 +134,6 @@ function sanitizePicture(raw) {
       clean[field] = pic[field];
     }
   }
-  if (
-    typeof pic.value === "number" &&
-    Number.isInteger(pic.value) &&
-    pic.value >= 1 &&
-    pic.value <= 20
-  ) {
-    clean.value = pic.value;
-  }
   return clean;
 }
 
@@ -372,6 +364,9 @@ function createCompanionShell({ ctx, electron, lib }) {
   /** @type {Map<string, ReturnType<typeof sanitizeCompanionSnapshot>>} */
   const snapshots = new Map();
   let barHeight = BAR_MIN_HEIGHT;
+  let barDrafting = false;
+  /** @type {string | null} */
+  let barSubmittingRequestId = null;
 
   const picker = createPointAndChatController({
     ctx,
@@ -469,6 +464,8 @@ function createCompanionShell({ ctx, electron, lib }) {
       signedIn: snapshot.signedIn,
       bots: snapshot.bots,
       activeBotId,
+      barDrafting,
+      barSubmitting: barSubmittingRequestId !== null,
       reply: snapshot.reply,
       voice: snapshot.voice,
       ...picker.stateView(),
@@ -519,7 +516,9 @@ function createCompanionShell({ ctx, electron, lib }) {
   /** @param {string} spaceKey */
   function forgetCompanionSnapshot(spaceKey) {
     if (typeof spaceKey !== "string" || spaceKey === "") return;
-    if (snapshots.delete(spaceKey)) {
+    const removed = snapshots.delete(spaceKey);
+    if (removed) {
+      if (spaceKey === activeSpaceKey()) barSubmittingRequestId = null;
       broadcastCompanionState();
     }
   }
@@ -732,7 +731,13 @@ function createCompanionShell({ ctx, electron, lib }) {
         }
       });
       win.on("closed", () => {
-        if (barWindow === win) barWindow = null;
+        if (barWindow === win) {
+          barWindow = null;
+          if (barDrafting) {
+            barDrafting = false;
+            broadcastCompanionState();
+          }
+        }
       });
     }
     if (typeof win.webContents?.on === "function") {
@@ -844,8 +849,14 @@ function createCompanionShell({ ctx, electron, lib }) {
 
   function closeCompanionBar() {
     picker.stop();
-    if (!barWindow || barWindow.isDestroyed()) return;
-    barWindow.hide();
+    const clearedDrafting = barDrafting;
+    barDrafting = false;
+    if (barWindow && !barWindow.isDestroyed()) {
+      barWindow.hide();
+    }
+    if (clearedDrafting) {
+      broadcastCompanionState();
+    }
   }
 
   function toggleCompanionBar() {
@@ -888,6 +899,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
     ctx.writeModel(selection.setCompanion(ctx.model, nextPatch));
     if (!isEnabled()) {
+      barSubmittingRequestId = null;
       closeCompanionBar();
     }
     syncGlobalShortcut();
@@ -903,8 +915,16 @@ function createCompanionShell({ ctx, electron, lib }) {
    */
   function updateCompanionSnapshot(spaceKey, rawSnapshot) {
     if (typeof spaceKey !== "string" || spaceKey === "") return;
-    snapshots.set(spaceKey, sanitizeCompanionSnapshot(rawSnapshot));
+    const clean = sanitizeCompanionSnapshot(rawSnapshot);
+    snapshots.set(spaceKey, clean);
     if (spaceKey === activeSpaceKey()) {
+      if (
+        barSubmittingRequestId !== null &&
+        (!clean.signedIn ||
+          (clean.reply?.requestId === barSubmittingRequestId && clean.reply.status !== "sending"))
+      ) {
+        barSubmittingRequestId = null;
+      }
       broadcastCompanionState();
     }
   }
@@ -961,6 +981,15 @@ function createCompanionShell({ ctx, electron, lib }) {
 
     if (type === "closeBar") {
       closeCompanionBar();
+      return { ok: true };
+    }
+    if (type === "setBarDrafting") {
+      const visible = Boolean(barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.());
+      const next = action.active === true && visible;
+      if (barDrafting !== next) {
+        barDrafting = next;
+        broadcastCompanionState();
+      }
       return { ok: true };
     }
     if (type === "pickerStop") {
@@ -1043,6 +1072,8 @@ function createCompanionShell({ ctx, electron, lib }) {
         requestId,
       });
       if (ok) {
+        barDrafting = false;
+        barSubmittingRequestId = requestId;
         picker.stop({ keepContexts: false });
       }
       broadcastCompanionState();
@@ -1181,6 +1212,7 @@ function createCompanionShell({ ctx, electron, lib }) {
           ? ctx.model?.local != null
           : selection.addressOf(ctx.model, key) !== null;
       if (!saved) return { ok: false };
+      barSubmittingRequestId = null;
       void ctx
         .showSpace(key)
         .then(() => broadcastCompanionState())

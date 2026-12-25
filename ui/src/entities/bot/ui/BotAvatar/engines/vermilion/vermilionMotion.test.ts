@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  ALL_AVATAR_ENGINES,
   AVATAR_ENGINES,
   resolvePicture,
   VERMILION_CLIPS,
@@ -12,20 +11,29 @@ import {
 } from "../../index";
 
 describe("vermilion brand die engine and motion math", () => {
-  it("replaces legacy dice in the active picker while keeping legacy dice readable", () => {
+  it("lists vermilion first among active engines and falls back safely for retired dice", () => {
     const pickerIds = AVATAR_ENGINES.map((engine) => engine.id);
-    expect(pickerIds).toContain("vermilion");
-    expect(pickerIds).not.toContain("dice");
-    expect(ALL_AVATAR_ENGINES.map((engine) => engine.id)).toContain("dice");
+    expect(pickerIds).toEqual([
+      "vermilion",
+      "gummy",
+      "grokbot",
+      "cat_ears",
+      "cat_coats",
+      "pixel_guild",
+    ]);
 
     const vermilion = resolvePicture({ engine: "vermilion" }, "Neha");
     expect(vermilion.engine.id).toBe("vermilion");
     expect(vermilion.picture).toEqual({ engine: "vermilion" });
 
-    // Persisted historical dice avatars keep rendering without losing colour or roll value.
-    const legacyDice = resolvePicture({ engine: "dice", colour: "violet", value: 13 }, "Ada");
-    expect(legacyDice.engine.id).toBe("dice");
-    expect(legacyDice.picture).toEqual({ engine: "dice", colour: "violet", value: 13 });
+    // Unknown or retired engine objects safely fall back to the default engine.
+    const retired = resolvePicture(
+      { engine: "dice", colour: "violet", value: 13 } as unknown as Parameters<
+        typeof resolvePicture
+      >[0],
+      "Ada",
+    );
+    expect(retired.engine.id).toBe("gummy");
   });
 
   it("validates only exact vermilion picture objects", () => {

@@ -79,7 +79,7 @@ test("snapshot sanitization bounds Bots, pins Primary Bot first, and resolves se
       {
         id: "b1",
         name: "Neha",
-        picture: { engine: "gummy", material: "raspberry" },
+        picture: { engine: "vermilion" },
         state: "waiting",
         waiting: 2,
         primary: true,
@@ -408,6 +408,19 @@ test("companion locks window navigation/popups and refuses switching to unsaved 
   shell.openCompanionBar();
   assert.equal(createdWindows.length, 3);
   assert.equal(createdWindows[1].visible, true);
+
+  // Quick Ask drafting state reaches the orb only while visible and clears automatically on close.
+  assert.deepEqual(shell.handleCompanionAction({ type: "setBarDrafting", active: true }), {
+    ok: true,
+  });
+  assert.equal(shell.companionStateView().barDrafting, true);
+  assert.deepEqual(shell.handleCompanionAction({ type: "closeBar" }), { ok: true });
+  assert.equal(shell.companionStateView().barDrafting, false);
+  assert.deepEqual(shell.handleCompanionAction({ type: "setBarDrafting", active: true }), {
+    ok: true,
+  });
+  assert.equal(shell.companionStateView().barDrafting, false);
+  shell.openCompanionBar();
 
   // Disabling while bar and picker are open hides them immediately.
   shell.setCompanionSettings({ enabled: false });

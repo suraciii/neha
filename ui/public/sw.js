@@ -385,8 +385,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Content-named assets, fonts, and icons serve from cache first; dynamic
-  // shell files such as `/manifest.webmanifest` revalidate against the Space.
+  // Content-named assets, fonts, and icons (including `/icons/chat-die/*`
+  // motion atlases) serve from cache first; dynamic shell files such as
+  // `/manifest.webmanifest` revalidate against the Space.
   const cacheableStatic =
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/fonts/") ||

@@ -56,7 +56,7 @@ export default function LoadErrorView() {
       <PageHeader
         class="launcher__head"
         measure="full"
-        start={<Brand wordmarkOnly />}
+        start={<Brand />}
         actions={<LocaleSwitch />}
       />
       <section class="launcher__body">

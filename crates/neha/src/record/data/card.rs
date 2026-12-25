@@ -1866,7 +1866,7 @@ mod tests {
             ("soft_warnings", serde_json::json!(u32::MAX)),
             (
                 "picture",
-                serde_json::json!({"engine":"dice","colour":"red","value":21}),
+                serde_json::json!({"engine":"gummy","material":"unknown"}),
             ),
         ] {
             let mut input = bot_template_input();

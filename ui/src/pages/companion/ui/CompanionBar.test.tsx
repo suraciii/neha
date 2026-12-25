@@ -18,7 +18,7 @@ function sampleState(overrides: Partial<CompanionState> = {}): CompanionState {
       {
         id: "b1",
         name: "Neha",
-        picture: { engine: "gummy", material: "raspberry" },
+        picture: { engine: "vermilion" },
         state: "idle",
         waiting: 0,
         primary: true,
@@ -99,8 +99,29 @@ describe("CompanionBar", () => {
     await waitFor(() => expect(input.placeholder).toContain("Dev"));
     expect(actions).toContainEqual({ type: "selectBot", botId: "b2" });
 
-    // Enter sends directly to the selected Bot.
-    fireEvent.input(input, { target: { value: "Summarize the latest build" } });
+    // Enter sends directly to the selected Bot, emitting drafting cues after IME commit
+    // and staying latched across subsequent IME words.
+    fireEvent.compositionStart(input);
+    fireEvent.input(input, { target: { value: "ni" } });
+    expect(actions).not.toContainEqual({ type: "setBarDrafting", active: true });
+    fireEvent.compositionEnd(input, { target: { value: "你好" } });
+    await waitFor(() => expect(actions).toContainEqual({ type: "setBarDrafting", active: true }));
+    const clearCountBeforeSecondWord = actions.filter(
+      (a) => a.type === "setBarDrafting" && a.active === false,
+    ).length;
+    fireEvent.compositionStart(input);
+    fireEvent.input(input, { target: { value: "你好shijie" } });
+    fireEvent.compositionEnd(input, { target: { value: "Summarize the latest build" } });
+    expect(actions.filter((a) => a.type === "setBarDrafting" && a.active === false).length).toBe(
+      clearCountBeforeSecondWord,
+    );
+
+    // Focusing the bar again with an existing draft re-syncs drafting state after a hide/reopen.
+    fireEvent.focus(window);
+    expect(
+      actions.filter((a) => a.type === "setBarDrafting" && a.active === true).length,
+    ).toBeGreaterThanOrEqual(2);
+
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() =>
       expect(actions.some((a) => a.type === "sendMessage" && a.botId === "b2")).toBe(true),
