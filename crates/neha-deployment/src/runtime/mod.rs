@@ -3322,7 +3322,9 @@ mod tests;
 
 /// Whether the local `config.toml` supplied no Deployment plugin seed.
 fn plugin_seed_is_empty(seed: &neha_space::config::DeploymentPluginSeed) -> bool {
-    seed.plugins == neha::config::PluginsConfig::default() && seed.oauth_clients.is_empty()
+    seed.plugins == neha::config::PluginsConfig::default()
+        && seed.oauth_clients.is_empty()
+        && seed.allowed_mcp_domains.is_empty()
 }
 
 #[cfg(test)]

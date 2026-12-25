@@ -87,6 +87,7 @@ fn example_seed() -> DeploymentPluginSeed {
     DeploymentPluginSeed {
         plugins,
         oauth_clients,
+        allowed_mcp_domains: Vec::new(),
     }
 }
 

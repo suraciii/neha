@@ -16,6 +16,15 @@ pub trait Telemetry: Send + Sync + 'static {
 
     /// Records the outcome (`"ok"` or `"failed"`) of one MCP tool call.
     fn record_mcp_call(&self, _outcome: &'static str) {}
+
+    /// Records the duration of one MCP JSON-RPC call with bounded labels.
+    fn record_mcp_call_duration(
+        &self,
+        _method: &'static str,
+        _outcome: &'static str,
+        _seconds: f64,
+    ) {
+    }
 }
 
 static TELEMETRY: OnceLock<&'static dyn Telemetry> = OnceLock::new();
@@ -43,5 +52,12 @@ pub fn inject_json_meta(params: &mut serde_json::Value) {
 pub fn record_mcp_call(outcome: &'static str) {
     if let Some(hook) = TELEMETRY.get() {
         hook.record_mcp_call(outcome);
+    }
+}
+
+/// Records one MCP call duration when a hook is installed.
+pub fn record_mcp_call_duration(method: &'static str, outcome: &'static str, seconds: f64) {
+    if let Some(hook) = TELEMETRY.get() {
+        hook.record_mcp_call_duration(method, outcome, seconds);
     }
 }

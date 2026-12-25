@@ -5432,6 +5432,7 @@ async fn a_deployment_snapshot_controls_the_builtin_directory_live() {
                 ..PluginsConfig::default()
             },
             oauth_clients: Vec::new(),
+            allowed_mcp_domains: Vec::new(),
         },
     ));
     space.set_deployment_plugins(seam.clone());
@@ -5470,6 +5471,7 @@ async fn a_deployment_snapshot_controls_the_builtin_directory_live() {
             ..PluginsConfig::default()
         },
         oauth_clients: Vec::new(),
+        allowed_mcp_domains: Vec::new(),
     });
     let browsed = super::super::plugin_browse(&context, &member, false)
         .await

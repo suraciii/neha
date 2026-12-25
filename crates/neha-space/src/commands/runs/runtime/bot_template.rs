@@ -1712,6 +1712,7 @@ mod tests {
             crate::config::SecurityPolicy::default(),
             &oauth,
             &deployment,
+            Some(&harness.space.plane.mcp_tools),
             &harness.space.plane.secrets,
             bot,
             harness.owner,

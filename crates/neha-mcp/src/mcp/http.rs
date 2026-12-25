@@ -414,6 +414,7 @@ impl McpClient {
     /// negotiated, opens a fresh session, and retries the request once under
     /// the new id, so a cached session survives a server restart transparently.
     async fn rpc(&mut self, method: &str, params: Option<Value>) -> Result<Reply, McpError> {
+        let started = std::time::Instant::now();
         let span = tracing::info_span!(
             target: "neha::mcp",
             "mcp.call",
@@ -421,7 +422,9 @@ impl McpClient {
             transport = "http",
             otel.kind = "client",
         );
-        let mut outcome = self.rpc_attempt(method, params.as_ref(), &span).await;
+        let mut outcome = self
+            .rpc_attempt(method, params.as_ref(), &span, self.timeout)
+            .await;
         if self.session_id.is_some()
             && method != "initialize"
             && matches!(&outcome, Err(ExchangeError::SessionExpired))
@@ -430,18 +433,55 @@ impl McpClient {
             // The handshake sends its own `initialize` through `rpc`, so box
             // this rare re-handshake to keep the async future sized.
             outcome = match Box::pin(self.open_details()).await {
-                Ok(_) => self.rpc_attempt(method, params.as_ref(), &span).await,
-                Err(error) => Err(ExchangeError::Failed(error)),
+                Ok(_) => {
+                    let remaining = self.timeout.saturating_sub(started.elapsed());
+                    if remaining.is_zero() {
+                        Err(ExchangeError::failed(unreachable_error(
+                            "the server did not answer in time",
+                        )))
+                    } else {
+                        self.rpc_attempt(method, params.as_ref(), &span, remaining)
+                            .await
+                    }
+                }
+                Err(error) => Err(ExchangeError::failed(error)),
             };
+        } else if let Err(ExchangeError::Failed {
+            ref error,
+            retry_after_unparsed,
+        }) = outcome
+            && !retry_after_unparsed
+            && let Some(delay) = read_only_probe_retry_delay(method, error)
+            && let Some(remaining) = self.timeout.checked_sub(started.elapsed())
+            && remaining > delay
+        {
+            // Only read-only discovery probes (`initialize`, `tools/list`) get
+            // a single short retry; `tools/call` and `resources/read` are never
+            // retried automatically.
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let budget = self.timeout.saturating_sub(started.elapsed());
+            if !budget.is_zero() {
+                outcome = self
+                    .rpc_attempt(method, params.as_ref(), &span, budget)
+                    .await;
+            }
         }
         let result = match outcome {
             Ok(reply) => Ok(reply),
             Err(ExchangeError::SessionExpired) => {
                 Err(protocol_error("the MCP server answered with HTTP 404"))
             }
-            Err(ExchangeError::Failed(error)) => Err(error),
+            Err(ExchangeError::Failed { error, .. }) => Err(error),
         };
-        crate::telemetry::record_mcp_call(if result.is_ok() { "ok" } else { "failed" });
+        let label_outcome = if result.is_ok() { "ok" } else { "failed" };
+        crate::telemetry::record_mcp_call(label_outcome);
+        crate::telemetry::record_mcp_call_duration(
+            bounded_mcp_method(method),
+            label_outcome,
+            started.elapsed().as_secs_f64(),
+        );
         span.in_scope(|| match &result {
             Ok(_) => tracing::debug!(target: "neha::mcp", event = "mcp.call", outcome = "ok", "an MCP call answered"),
             Err(error) => tracing::warn!(target: "neha::mcp", event = "mcp.call", outcome = "failed", error_kind = mcp_error_kind(error), "an MCP call failed"),
@@ -455,6 +495,7 @@ impl McpClient {
         method: &str,
         params: Option<&Value>,
         span: &tracing::Span,
+        budget: Duration,
     ) -> Result<Reply, ExchangeError> {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
@@ -464,12 +505,12 @@ impl McpClient {
             span.in_scope(|| crate::telemetry::inject_json_meta(&mut params));
             message["params"] = params;
         }
-        match tokio::time::timeout(self.timeout, self.exchange(&message, id))
+        match tokio::time::timeout(budget, self.exchange(&message, id))
             .instrument(span.clone())
             .await
         {
             Ok(result) => result,
-            Err(_) => Err(ExchangeError::Failed(unreachable_error(
+            Err(_) => Err(ExchangeError::failed(unreachable_error(
                 "the server did not answer in time",
             ))),
         }
@@ -488,7 +529,11 @@ impl McpClient {
     async fn notify(&self, method: &str) -> Result<(), McpError> {
         let message = json!({"jsonrpc": "2.0", "method": method});
         match tokio::time::timeout(self.timeout, self.send(&message)).await {
-            Ok(response) => ensure_success(response?.status().as_u16()),
+            Ok(response) => {
+                let response = response?;
+                let (retry_after_secs, _) = parse_retry_after(&response);
+                ensure_success(response.status().as_u16(), retry_after_secs)
+            }
             Err(_) => Err(unreachable_error("the server did not answer in time")),
         }
     }
@@ -516,19 +561,23 @@ impl McpClient {
 
     /// Sends one request and reads the answer to its id.
     async fn exchange(&self, message: &Value, id: u64) -> Result<Reply, ExchangeError> {
-        let response = self.send(message).await.map_err(ExchangeError::Failed)?;
+        let response = self.send(message).await.map_err(ExchangeError::failed)?;
         let status = response.status().as_u16();
         if status == 404 {
             return Err(ExchangeError::SessionExpired);
         }
-        ensure_success(status).map_err(ExchangeError::Failed)?;
+        let (retry_after_secs, retry_after_unparsed) = parse_retry_after(&response);
+        ensure_success(status, retry_after_secs).map_err(|error| ExchangeError::Failed {
+            error,
+            retry_after_unparsed,
+        })?;
         // Read the headers before the body consumes the response.
         let session_id = header(&response, SESSION_ID_HEADER);
         let content_type = header(&response, CONTENT_TYPE);
         let result = self
             .read_answer(response, content_type.as_deref(), id)
             .await
-            .map_err(ExchangeError::Failed)?;
+            .map_err(ExchangeError::failed)?;
 
         Ok(Reply { session_id, result })
     }
@@ -795,7 +844,22 @@ enum ExchangeError {
     /// The server answered HTTP 404: the session the request carried is gone.
     SessionExpired,
     /// Any other failure the caller reports.
-    Failed(McpError),
+    Failed {
+        error: McpError,
+        /// Whether a `Retry-After` header was present but not a whole number of
+        /// seconds (for example an HTTP-date), in which case short automatic
+        /// probe retries must be skipped.
+        retry_after_unparsed: bool,
+    },
+}
+
+impl ExchangeError {
+    fn failed(error: McpError) -> Self {
+        Self::Failed {
+            error,
+            retry_after_unparsed: false,
+        }
+    }
 }
 
 /// The answer to one JSON-RPC request.
@@ -806,11 +870,64 @@ struct Reply {
     result: Value,
 }
 
+/// Maps an MCP JSON-RPC method name to a closed low-cardinality metric label.
+fn bounded_mcp_method(method: &str) -> &'static str {
+    match method {
+        "initialize" => "initialize",
+        "tools/list" => "tools/list",
+        "tools/call" => "tools/call",
+        "resources/read" => "resources/read",
+        _ => "other",
+    }
+}
+
+/// Returns the bounded backoff delay for a single retry of a read-only
+/// discovery probe (`initialize` or `tools/list`), or `None` when the method
+/// or error must not be retried automatically.
+fn read_only_probe_retry_delay(method: &str, error: &McpError) -> Option<Duration> {
+    if !matches!(method, "initialize" | "tools/list") {
+        return None;
+    }
+    match error {
+        McpError::RateLimited {
+            retry_after_secs, ..
+        } => match *retry_after_secs {
+            Some(secs) if secs <= 2 => Some(Duration::from_secs(secs)),
+            Some(_) => None,
+            None => Some(Duration::from_millis(250)),
+        },
+        McpError::UpstreamUnavailable {
+            status: 502..=504, ..
+        } => Some(Duration::from_millis(250)),
+        _ => None,
+    }
+}
+
+/// Parses a numeric `Retry-After` header in whole seconds, distinguishing an
+/// absent header (`(None, false)`) from a present non-numeric header such as an
+/// RFC 9110 HTTP-date (`(None, true)`).
+fn parse_retry_after(response: &reqwest::Response) -> (Option<u64>, bool) {
+    let Some(raw) = response.headers().get(reqwest::header::RETRY_AFTER) else {
+        return (None, false);
+    };
+    match raw
+        .to_str()
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+    {
+        Some(secs) => (Some(secs), false),
+        None => (None, true),
+    }
+}
+
 /// Names an MCP failure without its display text.
 fn mcp_error_kind(error: &McpError) -> &'static str {
     match error {
+        McpError::Unreachable(message) if message.contains("in time") => "timeout",
         McpError::Unreachable(_) => "unreachable",
-        McpError::NotConnected { .. } => "not_connected",
+        McpError::NotConnected { .. } => "auth_required",
+        McpError::RateLimited { .. } => "rate_limited",
+        McpError::UpstreamUnavailable { .. } => "upstream_5xx",
         McpError::Protocol(_) => "protocol",
     }
 }
@@ -829,11 +946,21 @@ fn header<K: reqwest::header::AsHeaderName>(
 }
 
 /// Rejects an HTTP status that is not a success.
-fn ensure_success(status: u16) -> Result<(), McpError> {
+fn ensure_success(status: u16, retry_after_secs: Option<u64>) -> Result<(), McpError> {
     if (200..300).contains(&status) {
         Ok(())
     } else if matches!(status, 401 | 403) {
         Err(McpError::NotConnected { status })
+    } else if status == 429 {
+        Err(McpError::RateLimited {
+            retry_after_secs,
+            message: "the MCP server rate-limited the request (HTTP 429)".to_owned(),
+        })
+    } else if (500..=599).contains(&status) {
+        Err(McpError::UpstreamUnavailable {
+            status,
+            message: format!("the MCP server answered with HTTP {status}"),
+        })
     } else {
         Err(protocol_error(&format!(
             "the MCP server answered with HTTP {status}"

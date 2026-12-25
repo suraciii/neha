@@ -56,12 +56,29 @@ async fn mcp_reachable(
     })?
 }
 
+/// Refuses a remote MCP URL whose host is not permitted by
+/// `[mcp] allowed_domains` / `NEHA_ALLOWED_MCP_DOMAINS`.
+pub(super) fn check_mcp_allowed_domain(
+    allowed_domains: &[String],
+    url: &str,
+) -> Result<(), ApiError> {
+    if crate::config::mcp_url_matches_allowed_domains(url, allowed_domains) {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(
+            "this Deployment does not allow connecting to that MCP server domain",
+        ))
+    }
+}
+
 /// The fixed reason an HTTP row shows for one failed handshake.
 fn mcp_http_failure_reason(error: crate::mcp::McpError) -> String {
     match error {
         crate::mcp::McpError::NotConnected { .. } => "auth_required",
         crate::mcp::McpError::Unreachable(_) => "unreachable",
-        crate::mcp::McpError::Protocol(_) => "failed",
+        crate::mcp::McpError::RateLimited { .. }
+        | crate::mcp::McpError::UpstreamUnavailable { .. }
+        | crate::mcp::McpError::Protocol(_) => "failed",
     }
     .to_owned()
 }
@@ -357,6 +374,7 @@ pub(super) async fn mcp_preview_url(
             "an MCP server URL uses https:// (or http:// on loopback) with no query or fragment",
         ));
     }
+    check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
     if !deployment.plugins.allow_custom_mcp_urls {
         super::plugins::verify_directory_provenance(
             context,
@@ -476,23 +494,24 @@ pub(super) async fn mcp_add(
         // server. Another member's private server under the same name and
         // address is not an exemption, so guessing its pair triggers no
         // request and answers the same refusal as any unknown address.
-        if !deployment.plugins.allow_custom_mcp_urls {
-            let known = {
-                let state = context
-                    .state
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                state.mcp_named(&name).is_some_and(|server| {
-                    server.url.as_deref() == Some(url.as_str())
-                        && (server.scope == neha::record::McpScope::Space
-                            || server.user == Some(account.id))
-                })
-            };
-            if !known {
-                return Err(ApiError::forbidden(
-                    "this Deployment does not allow probing a custom MCP URL",
-                ));
-            }
+        let known_for_probe = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state.mcp_named(&name).is_some_and(|server| {
+                server.url.as_deref() == Some(url.as_str())
+                    && (server.scope == neha::record::McpScope::Space
+                        || server.user == Some(account.id))
+            })
+        };
+        if !deployment.plugins.allow_custom_mcp_urls && !known_for_probe {
+            return Err(ApiError::forbidden(
+                "this Deployment does not allow probing a custom MCP URL",
+            ));
+        }
+        if !known_for_probe {
+            check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
         }
         let connection = mcp_reachable(
             &url,
@@ -545,15 +564,16 @@ pub(super) async fn mcp_add(
     // a URL and stays available. Only a Space server is exempt here: a personal
     // server is not something this write path may reuse or reveal, even for
     // its owner.
-    if !deployment.plugins.allow_custom_mcp_urls
-        && !existing.as_ref().is_some_and(|server| {
-            server.scope == neha::record::McpScope::Space
-                && server.url.as_deref() == Some(url.as_str())
-        })
-    {
+    let attaching_existing_space_server = existing.as_ref().is_some_and(|server| {
+        server.scope == neha::record::McpScope::Space && server.url.as_deref() == Some(url.as_str())
+    });
+    if !deployment.plugins.allow_custom_mcp_urls && !attaching_existing_space_server {
         return Err(ApiError::forbidden(
             "this Deployment does not allow adding a custom MCP URL",
         ));
+    }
+    if !attaching_existing_space_server {
+        check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
     }
     // A User who adds an existing Space server with their own credential
     // connects it for themselves; the Admin adding it for the Space attaches

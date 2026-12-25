@@ -189,10 +189,138 @@ pub fn url_is_loopback(url: &Url) -> bool {
 /// no credential that belongs to one User, so every Space member reaches the
 /// server through the client the Operator registered. A Space Admin may still
 /// configure the Space's own client for one server; that one wins.
+///
+/// `allowed_domains` optionally restricts which hostnames new remote MCP server
+/// URLs may target (exact host such as `mcp.stripe.com` or wildcard subdomain
+/// such as `*.corp.example.com`). An empty list keeps the default unrestricted
+/// behavior.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct McpConfig {
     /// The OAuth clients the Operator preconfigured, matched by server URL.
     pub oauth_clients: Vec<OAuthClientConfig>,
+    /// Optional domain allowlist for new remote MCP server URLs.
+    pub allowed_domains: Vec<String>,
+}
+
+/// The most domain rules `[mcp] allowed_domains` may list.
+pub const MAX_ALLOWED_MCP_DOMAINS: usize = 64;
+
+impl McpConfig {
+    /// Returns whether a remote MCP server URL is permitted by
+    /// [`Self::allowed_domains`].
+    #[must_use]
+    pub fn allows_url(&self, url: &str) -> bool {
+        mcp_url_matches_allowed_domains(url, &self.allowed_domains)
+    }
+}
+
+/// Returns whether a remote MCP server URL is permitted by `allowed_domains`.
+///
+/// An empty allowlist admits every URL that already passes transport and
+/// egress checks. When non-empty, the URL's canonical host must match at least
+/// one exact host, IP literal, or `*.suffix` wildcard rule (case-insensitively).
+#[must_use]
+pub fn mcp_url_matches_allowed_domains(url: &str, allowed_domains: &[String]) -> bool {
+    if allowed_domains.is_empty() {
+        return true;
+    }
+    let Ok(parsed) = Url::parse(url.trim()) else {
+        return false;
+    };
+    let host = match parsed.host() {
+        Some(url::Host::Domain(domain)) => domain
+            .strip_suffix('.')
+            .unwrap_or(domain)
+            .to_ascii_lowercase(),
+        Some(url::Host::Ipv4(addr)) => addr.to_string(),
+        Some(url::Host::Ipv6(addr)) => addr.to_string(),
+        None => return false,
+    };
+    if host.is_empty() {
+        return false;
+    }
+    allowed_domains.iter().any(|rule| {
+        if let Some(suffix) = rule.strip_prefix("*.") {
+            host.len() > suffix.len() + 1
+                && host.ends_with(suffix)
+                && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+        } else {
+            host == *rule
+        }
+    })
+}
+
+/// Parses and normalizes one `[mcp] allowed_domains` entry.
+///
+/// Accepts an exact lowercase hostname (for example `mcp.stripe.com` or
+/// `localhost`), an IP literal (for example `127.0.0.1`), or a wildcard
+/// subdomain (`*.corp.example.com`). Rejects bare wildcards (`*`), schemes,
+/// paths, ports, and control characters.
+pub fn parse_allowed_mcp_domain(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 253 || trimmed.chars().any(char::is_control) {
+        return Err("is a 1 to 253 byte hostname or *.domain rule".to_owned());
+    }
+    let bare = trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return Ok(ip.to_string());
+    }
+    let normalized = trimmed
+        .strip_suffix('.')
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    if let Some(suffix) = normalized.strip_prefix("*.") {
+        if !valid_mcp_domain_host(suffix) || !suffix.contains('.') {
+            return Err(format!(
+                "invalid wildcard MCP domain `{trimmed}` (use `*.example.com`)"
+            ));
+        }
+        return Ok(format!("*.{suffix}"));
+    }
+    if !valid_mcp_domain_host(&normalized) {
+        return Err(format!("invalid MCP domain `{trimmed}`"));
+    }
+    Ok(normalized)
+}
+
+/// Validates, normalizes, and deduplicates a list of `[mcp] allowed_domains`.
+pub fn validate_allowed_mcp_domains(
+    entries: impl IntoIterator<Item = String>,
+) -> Result<Vec<String>, ConfigError> {
+    let mut allowed = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in entries {
+        if allowed.len() >= MAX_ALLOWED_MCP_DOMAINS {
+            return Err(ConfigError::Invalid(format!(
+                "mcp.allowed_domains names at most {MAX_ALLOWED_MCP_DOMAINS} domains"
+            )));
+        }
+        let normalized = parse_allowed_mcp_domain(&raw).map_err(|reason| {
+            ConfigError::Invalid(format!("a mcp.allowed_domains entry {reason}"))
+        })?;
+        if seen.insert(normalized.clone()) {
+            allowed.push(normalized);
+        }
+    }
+    Ok(allowed)
+}
+
+/// Whether `host` is a valid lowercase DNS hostname without wildcards or ports.
+fn valid_mcp_domain_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    host.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    })
 }
 
 /// One OAuth client an Operator preconfigured for a remote MCP server.
@@ -539,6 +667,8 @@ pub struct DeploymentPluginSeed {
     pub plugins: PluginsConfig,
     /// The Deployment OAuth clients the Deployment starts with.
     pub oauth_clients: Vec<OAuthClientConfig>,
+    /// Optional domain allowlist for new remote MCP server URLs.
+    pub allowed_mcp_domains: Vec<String>,
 }
 
 #[cfg(test)]
@@ -624,5 +754,50 @@ mod tests {
             duplicate.to_string().contains("more than once"),
             "{duplicate}"
         );
+    }
+
+    #[test]
+    fn allowed_mcp_domains_matches_exact_wildcard_and_rejects_broad_rules() {
+        use super::{McpConfig, parse_allowed_mcp_domain, validate_allowed_mcp_domains};
+
+        assert_eq!(
+            parse_allowed_mcp_domain("MCP.Stripe.COM.").unwrap(),
+            "mcp.stripe.com"
+        );
+        assert_eq!(
+            parse_allowed_mcp_domain("*.Corp.Example.com").unwrap(),
+            "*.corp.example.com"
+        );
+        assert_eq!(parse_allowed_mcp_domain("127.0.0.1").unwrap(), "127.0.0.1");
+        assert!(parse_allowed_mcp_domain("*").is_err());
+        assert!(parse_allowed_mcp_domain("*.com").is_err());
+        assert!(parse_allowed_mcp_domain("https://mcp.stripe.com").is_err());
+        assert!(parse_allowed_mcp_domain("mcp.stripe.com/mcp").is_err());
+        assert!(parse_allowed_mcp_domain("mcp.stripe.com:443").is_err());
+
+        let unrestricted = McpConfig::default();
+        assert!(unrestricted.allows_url("https://anywhere.example.com/mcp"));
+
+        let restricted = McpConfig {
+            oauth_clients: Vec::new(),
+            allowed_domains: validate_allowed_mcp_domains([
+                "mcp.stripe.com".to_owned(),
+                "*.corp.example.com".to_owned(),
+            ])
+            .unwrap(),
+        };
+        assert!(restricted.allows_url("https://mcp.stripe.com/v1/mcp"));
+        assert!(restricted.allows_url("https://MCP.STRIPE.COM/mcp"));
+        assert!(restricted.allows_url("https://docs.corp.example.com/mcp"));
+        assert!(restricted.allows_url("https://a.b.corp.example.com/mcp"));
+        assert!(!restricted.allows_url("https://corp.example.com/mcp"));
+        assert!(!restricted.allows_url("https://evilcorp.example.com/mcp"));
+        assert!(!restricted.allows_url("https://other.example.com/mcp"));
+
+        let ipv6_mapped = McpConfig {
+            oauth_clients: Vec::new(),
+            allowed_domains: validate_allowed_mcp_domains(["::ffff:127.0.0.1".to_owned()]).unwrap(),
+        };
+        assert!(ipv6_mapped.allows_url("http://[::ffff:127.0.0.1]:8080/mcp"));
     }
 }
