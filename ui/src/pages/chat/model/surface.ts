@@ -199,8 +199,10 @@ export interface ChatPageSurface {
 
   catalog: {
     vendors: ChatRuntime["vendors"];
+    vendorsLoaded: ChatRuntime["vendorsLoaded"];
     boards: Accessor<BoardView[]>;
   };
+  billingUrl?: Accessor<string | null>;
 
   events: {
     page: ChatRuntime["pageEvents"];
@@ -312,6 +314,7 @@ export interface ChatPageDeps {
   inFlightMode: Accessor<InFlightMode>;
   vaultEntries: Accessor<VaultEntry[]>;
   boards: Accessor<BoardView[]>;
+  billingUrl?: Accessor<string | null>;
   // The signed-in Account, for the digest projection when the shell did not
   // hand its shared projection down.
   account?: Accessor<Account | null>;
@@ -351,8 +354,10 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
     },
     catalog: {
       vendors: runtime.vendors,
+      vendorsLoaded: runtime.vendorsLoaded,
       boards: deps.boards,
     },
+    billingUrl: deps.billingUrl,
     events: {
       page: runtime.pageEvents,
       file: runtime.fileEvents,

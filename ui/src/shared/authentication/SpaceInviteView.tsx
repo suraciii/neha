@@ -39,6 +39,7 @@ export interface SpaceInviteViewProps {
   token: string;
   register?: boolean;
   onAuthed?: (account: HostAccount) => void | Promise<void>;
+  onSignedOut?: () => void | Promise<void>;
 }
 
 // Which way the person last continued with an invitation. The first visit
@@ -87,24 +88,32 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   const deviceCode = new URLSearchParams(window.location.search).get("device")?.trim() ?? "";
   const deviceReturnTo = () =>
     deviceCode === "" ? undefined : `/device?code=${encodeURIComponent(deviceCode)}`;
+  const clientEnv = currentClientEnvironment();
   // The preference is cosmetic and never authority: a failed write keeps the
-  // first-visit desktop offer.
+  // first-visit desktop offer on platforms that have a desktop app.
   const storedPreference = readPreference();
   const [prefersDesktop, setPrefersDesktop] = createSignal(
-    storedPreference === "desktop" || (storedPreference !== "browser" && !isLikelyMobileBrowser()),
+    storedPreference === "desktop" ||
+      (storedPreference !== "browser" &&
+        !isLikelyMobileBrowser() &&
+        (clientEnv.platform === "macos" || clientEnv.platform === "windows")),
   );
   // Which action is in flight, so only the button the person used reports it.
-  const [pendingAction, setPendingAction] = createSignal<"desktop" | "browser" | null>(null);
+  const [pendingAction, setPendingAction] = createSignal<"desktop" | "browser" | "signout" | null>(
+    null,
+  );
   const [desktopOpened, setDesktopOpened] = createSignal(false);
   // The reader who has no desktop app yet gets the same Get the app dialog the
   // signed-in pages open. A signed-out page knows its Deployment only through
   // the config the Control Plane answered, so that is every fact it hands on.
   const [appsOpen, setAppsOpen] = createSignal(false);
-  const clientEnv = currentClientEnvironment();
   const pageLocation = {
     origin: window.location.origin,
     protocol: window.location.protocol,
     hostname: window.location.hostname,
+    get href() {
+      return window.location.href;
+    },
   };
   const downloads = createMemo(() => appDownloadStateFrom(props.config));
   const appGuide = createMemo(() =>
@@ -185,6 +194,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   // A join stays on the browser page the desktop opened when that page asked
   // for it; without a pending approval, the Space's own handoff is the target.
   function finishJoin(url: string): void {
+    clearFragment();
     if (deviceCode === "") {
       openAnswer(url);
       return;
@@ -229,7 +239,6 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
     if (pending() || props.token === "") return;
     setPending(true);
     setError(null);
-    clearFragment();
     try {
       finishJoin((await api.acceptSpaceInvitation(props.token)).url);
     } catch (reason) {
@@ -238,6 +247,26 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
         return;
       }
       if (recoverName(reason, provisionAccount() ?? props.config?.account)) return;
+      setError(entryError(reason, "space-invite", props.config?.require_email));
+    } finally {
+      setPending(false);
+      setPendingAction(null);
+    }
+  }
+
+  async function switchAccount() {
+    if (pending()) return;
+    setPending(true);
+    setPendingAction("signout");
+    setError(null);
+    try {
+      await api.logout(false);
+      if (props.onSignedOut) {
+        await props.onSignedOut();
+      } else {
+        browserLocation.reload();
+      }
+    } catch (reason) {
       setError(entryError(reason, "space-invite", props.config?.require_email));
     } finally {
       setPending(false);
@@ -330,7 +359,6 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
     if (pending() || props.token === "") return;
     setPending(true);
     setError(null);
-    clearFragment();
     try {
       const answer = await api.registerSpaceInvitation({
         token: props.token,
@@ -363,7 +391,6 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
     if (pending() || props.token === "") return;
     setPending(true);
     setError(null);
-    clearFragment();
     try {
       const answer = await api.registerSpaceInvitation({
         token: props.token,
@@ -498,7 +525,15 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                   }}
                 >
                   <p class="auth__hint">
-                    {t("auth.spaceInvite.signedIn", { account: accountLabel(account()) })}
+                    {t("auth.spaceInvite.signedIn", { account: accountLabel(account()) })}{" "}
+                    <Button
+                      variant="link"
+                      type="button"
+                      disabled={pending()}
+                      onClick={() => void switchAccount()}
+                    >
+                      {t("auth.spaceInvite.switchAccount")}
+                    </Button>
                   </p>
                   <Show when={error()}>
                     {(message) => <Banner tone="error">{message()}</Banner>}
@@ -601,60 +636,69 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                 <Show
                   when={props.config?.require_email === true}
                   fallback={
-                    <form
-                      class="form"
-                      aria-busy={pending() ? "true" : "false"}
-                      onSubmit={(event) => void register(event)}
+                    <Show
+                      when={!provisionPending()}
+                      fallback={
+                        <div class="form" aria-busy={pending() ? "true" : "false"}>
+                          <Show when={error()}>
+                            {(message) => <Banner tone="error">{message()}</Banner>}
+                          </Show>
+                          <p class="auth__hint" role="status">
+                            {t("auth.spaceInvite.provisionPending")}
+                          </p>
+                          <Button
+                            variant="primary"
+                            wide
+                            type="button"
+                            disabled={pending()}
+                            onClick={() => void accept()}
+                          >
+                            {t("auth.spaceInvite.provisionRetry")}
+                          </Button>
+                        </div>
+                      }
                     >
-                      <Field label={t("auth.identifier.username")}>
-                        <Input
-                          name="username"
-                          autocomplete="username"
-                          autocapitalize="none"
-                          spellcheck={false}
-                          required
-                          disabled={pending()}
-                          value={identifier()}
-                          onInput={(event) => setIdentifier(event.currentTarget.value)}
-                        />
-                      </Field>
-                      <Field label={t("auth.password")}>
-                        <PasswordInput
-                          name="password"
-                          autocomplete="new-password"
-                          minlength={8}
-                          required
-                          disabled={pending()}
-                          value={password()}
-                          onInput={(event) => setPassword(event.currentTarget.value)}
-                          showLabel={t("common.showSecret")}
-                          hideLabel={t("common.hideSecret")}
-                        />
-                      </Field>
-                      <Show when={error()}>
-                        {(message) => <Banner tone="error">{message()}</Banner>}
-                      </Show>
-                      <Show when={provisionPending()}>
-                        <p class="auth__hint" role="status">
-                          {t("auth.spaceInvite.provisionPending")}
-                        </p>
-                        <Button
-                          variant="primary"
-                          wide
-                          type="button"
-                          disabled={pending()}
-                          onClick={() => void accept()}
-                        >
-                          {t("auth.spaceInvite.provisionRetry")}
+                      <form
+                        class="form"
+                        aria-busy={pending() ? "true" : "false"}
+                        onSubmit={(event) => void register(event)}
+                      >
+                        <Field label={t("auth.identifier.username")}>
+                          <Input
+                            name="username"
+                            autocomplete="username"
+                            autocapitalize="none"
+                            spellcheck={false}
+                            required
+                            disabled={pending()}
+                            value={identifier()}
+                            onInput={(event) => setIdentifier(event.currentTarget.value)}
+                          />
+                        </Field>
+                        <Field label={t("auth.password")}>
+                          <PasswordInput
+                            name="password"
+                            autocomplete="new-password"
+                            minlength={8}
+                            required
+                            disabled={pending()}
+                            value={password()}
+                            onInput={(event) => setPassword(event.currentTarget.value)}
+                            showLabel={t("common.showSecret")}
+                            hideLabel={t("common.hideSecret")}
+                          />
+                        </Field>
+                        <Show when={error()}>
+                          {(message) => <Banner tone="error">{message()}</Banner>}
+                        </Show>
+                        <Button variant="primary" wide type="submit" disabled={pending()}>
+                          {pending() ? t("auth.working") : t("auth.spaceInvite.createAccount")}
                         </Button>
-                      </Show>
-                      <Button variant="primary" wide type="submit" disabled={pending()}>
-                        {pending() ? t("auth.working") : t("auth.spaceInvite.createAccount")}
-                      </Button>
-                      <Button variant="link" href={loginHref()} class="auth__link">
-                        {t("auth.spaceInvite.haveAccount")}
-                      </Button>
-                    </form>
+                        <Button variant="link" href={loginHref()} class="auth__link">
+                          {t("auth.spaceInvite.haveAccount")}
+                        </Button>
+                      </form>
+                    </Show>
                   }
                 >
                   <Show
@@ -670,116 +714,131 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                       </div>
                     }
                   >
-                    <form
-                      class="form"
-                      aria-busy={pending() ? "true" : "false"}
-                      onSubmit={(event) => void registerHosted(event)}
-                    >
-                      <Field
-                        label={t("auth.identifier.email")}
-                        hint={
-                          props.config?.email_delivery === true
-                            ? t("auth.verification.hint")
-                            : undefined
-                        }
-                      >
-                        <div class="auth__email-row">
-                          <Input
-                            class="auth__email-input"
-                            name="email"
-                            type="email"
-                            autocomplete="email"
-                            required
-                            disabled={pending()}
-                            value={identifier()}
-                            onInput={(event) => setIdentifier(event.currentTarget.value)}
-                          />
-                          <Show when={props.config?.email_delivery === true}>
-                            <Button
-                              class="auth__email-send"
-                              variant={codeSent() ? "quiet" : "soft"}
-                              type="button"
-                              disabled={
-                                pending() || cooldown.active() || identifier().trim() === ""
-                              }
-                              onClick={() => void sendCode()}
-                            >
-                              {sendCodeLabel()}
-                            </Button>
+                    <Show
+                      when={!provisionPending()}
+                      fallback={
+                        <div class="form" aria-busy={pending() ? "true" : "false"}>
+                          <Show when={error()}>
+                            {(message) => <Banner tone="error">{message()}</Banner>}
                           </Show>
+                          <p class="auth__hint" role="status">
+                            {t("auth.spaceInvite.provisionPending")}
+                          </p>
+                          <Button
+                            variant="primary"
+                            wide
+                            type="button"
+                            disabled={pending()}
+                            onClick={() => void accept()}
+                          >
+                            {t("auth.spaceInvite.provisionRetry")}
+                          </Button>
                         </div>
-                      </Field>
-                      <Show when={codeSent()}>
-                        <Field label={t("auth.verification.code")}>
+                      }
+                    >
+                      <form
+                        class="form"
+                        aria-busy={pending() ? "true" : "false"}
+                        onSubmit={(event) => void registerHosted(event)}
+                      >
+                        <Field
+                          label={t("auth.identifier.email")}
+                          hint={
+                            props.config?.email_delivery === true
+                              ? t("auth.verification.hint")
+                              : undefined
+                          }
+                        >
+                          <div class="auth__email-row">
+                            <Input
+                              class="auth__email-input"
+                              name="email"
+                              type="email"
+                              autocomplete="email"
+                              required
+                              disabled={pending()}
+                              value={identifier()}
+                              onInput={(event) => {
+                                setIdentifier(event.currentTarget.value);
+                                setCodeSent(false);
+                                setVerificationRequired(false);
+                                setCode("");
+                                cooldown.reset();
+                              }}
+                            />
+                            <Show when={props.config?.email_delivery === true}>
+                              <Button
+                                class="auth__email-send"
+                                variant={codeSent() ? "quiet" : "soft"}
+                                type="button"
+                                disabled={
+                                  pending() || cooldown.active() || identifier().trim() === ""
+                                }
+                                onClick={() => void sendCode()}
+                              >
+                                {sendCodeLabel()}
+                              </Button>
+                            </Show>
+                          </div>
+                        </Field>
+                        <Show when={codeSent()}>
+                          <Field label={t("auth.verification.code")}>
+                            <Input
+                              class="mono"
+                              name="verification_code"
+                              inputmode="numeric"
+                              autocomplete="one-time-code"
+                              pattern="[0-9]{6}"
+                              maxlength={6}
+                              required
+                              disabled={pending()}
+                              value={code()}
+                              onInput={(event) => setCode(normalizeCode(event.currentTarget.value))}
+                            />
+                          </Field>
+                        </Show>
+                        <Field label={t("auth.displayName")}>
                           <Input
-                            class="mono"
-                            name="verification_code"
-                            inputmode="numeric"
-                            autocomplete="one-time-code"
-                            pattern="[0-9]{6}"
-                            maxlength={6}
+                            name="display_name"
+                            autocomplete="name"
+                            maxlength={64}
                             required
                             disabled={pending()}
-                            value={code()}
-                            onInput={(event) => setCode(normalizeCode(event.currentTarget.value))}
+                            value={displayName()}
+                            onInput={(event) => setDisplayName(event.currentTarget.value)}
                           />
                         </Field>
-                      </Show>
-                      <Field label={t("auth.displayName")}>
-                        <Input
-                          name="display_name"
-                          autocomplete="name"
-                          maxlength={64}
-                          required
-                          disabled={pending()}
-                          value={displayName()}
-                          onInput={(event) => setDisplayName(event.currentTarget.value)}
-                        />
-                      </Field>
-                      <Field label={t("auth.password")}>
-                        <PasswordInput
-                          name="password"
-                          autocomplete="new-password"
-                          minlength={8}
-                          required
-                          disabled={pending()}
-                          value={password()}
-                          onInput={(event) => setPassword(event.currentTarget.value)}
-                          showLabel={t("common.showSecret")}
-                          hideLabel={t("common.hideSecret")}
-                        />
-                      </Field>
-                      <Show when={error()}>
-                        {(message) => <Banner tone="error">{message()}</Banner>}
-                      </Show>
-                      <Show when={provisionPending()}>
-                        <p class="auth__hint" role="status">
-                          {t("auth.spaceInvite.provisionPending")}
-                        </p>
+                        <Field label={t("auth.password")}>
+                          <PasswordInput
+                            name="password"
+                            autocomplete="new-password"
+                            minlength={8}
+                            required
+                            disabled={pending()}
+                            value={password()}
+                            onInput={(event) => setPassword(event.currentTarget.value)}
+                            showLabel={t("common.showSecret")}
+                            hideLabel={t("common.hideSecret")}
+                          />
+                        </Field>
+                        <Show when={error()}>
+                          {(message) => <Banner tone="error">{message()}</Banner>}
+                        </Show>
                         <Button
                           variant="primary"
                           wide
-                          type="button"
-                          disabled={pending()}
-                          onClick={() => void accept()}
+                          type="submit"
+                          disabled={
+                            pending() || (props.config?.email_delivery === true && !codeSent())
+                          }
                         >
-                          {t("auth.spaceInvite.provisionRetry")}
+                          {pending() ? t("auth.working") : t("auth.spaceInvite.createAccount")}
                         </Button>
-                      </Show>
-                      <Button
-                        variant="primary"
-                        wide
-                        type="submit"
-                        disabled={
-                          pending() || (props.config?.email_delivery === true && !codeSent())
-                        }
-                      >
-                        {pending() ? t("auth.working") : t("auth.spaceInvite.createAccount")}
-                      </Button>
-                      <Button variant="link" href={loginHref()} class="auth__link">
-                        {t("auth.spaceInvite.haveAccount")}
-                      </Button>
-                    </form>
+                        <Button variant="link" href={loginHref()} class="auth__link">
+                          {t("auth.spaceInvite.haveAccount")}
+                        </Button>
+                      </form>
+                    </Show>
                   </Show>
                 </Show>
               </Show>

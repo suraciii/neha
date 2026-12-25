@@ -134,6 +134,7 @@ const core = {
   "auth.spaceInvite.role": "Role",
   "auth.spaceInvite.role.member": "Member",
   "auth.spaceInvite.signedIn": "Signed in as {account}",
+  "auth.spaceInvite.switchAccount": "Use another account",
   "auth.spaceInvite.space": "Space",
   "auth.spaceInvite.title": "Join this Space",
   "auth.spaceInvite.used": "This invitation has already been used. Ask for a new link.",

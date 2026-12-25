@@ -1175,7 +1175,11 @@ export default function App() {
       if (code === undefined) return;
       const normalized = code === null ? "" : normalizeDeviceCode(code);
       const target = `/device${normalized === "" ? "" : `?code=${encodeURIComponent(normalized)}`}`;
-      history.replaceState(null, "", `/login?return_to=${encodeURIComponent(target)}`);
+      history.replaceState(
+        null,
+        "",
+        `/login?return_to=${encodeURIComponent(target)}${location.hash}`,
+      );
       setPendingDeviceCode(undefined);
       setAuthMode("login");
     },
@@ -1406,8 +1410,29 @@ export default function App() {
       `${location.pathname}${rest === "" ? "" : `?${rest}`}${location.hash}`,
     );
     const target = parseLandingQuery(landing);
-    if (target !== null) {
-      void openLandingTarget(target);
+    if (landing !== null) {
+      const openFallback = () => {
+        if (
+          !route.isMobile() &&
+          chatState.activeChat === null &&
+          chatState.activeGroup === null &&
+          route.view() === "chats"
+        ) {
+          const primaryChat = chatState.bots.find((bot) => bot.primary === true)?.viewer_chat;
+          const fallback =
+            (primaryChat
+              ? chatState.chats.find((candidate) => candidate.id === primaryChat)
+              : undefined) ?? chatState.chats[0];
+          if (fallback) void chatRuntime.selectChat(fallback);
+        }
+      };
+      if (target === null) {
+        openFallback();
+        return;
+      }
+      void openLandingTarget(target).then((opened) => {
+        if (!opened) openFallback();
+      });
       return;
     }
     const parsed = action === null ? null : parseActionDsl(action);
@@ -1471,6 +1496,7 @@ export default function App() {
     inFlightMode: () => settingsState.inFlightMode,
     vaultEntries: () => settingsState.vault,
     boards: () => [...boards.active(), ...boards.archived()],
+    billingUrl: () => consoleLinks()?.billing ?? null,
     account: () => shellState.account,
     attentionGroups: () => attentionGroups(),
     taskEvents: route.taskEvents,
@@ -1711,6 +1737,11 @@ export default function App() {
                             : undefined
                         }
                         onAuthed={afterAuthed}
+                        onSignedOut={() => {
+                          setDeployment((current) =>
+                            current ? { ...current, account: null } : current,
+                          );
+                        }}
                       />
                     </Loading>
                   }

@@ -430,6 +430,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       updateShell({ workspace: "ready" });
       const query = new URLSearchParams(location.search);
       const requested = query.get("chat");
+      const requestedLanding = query.get("landing");
       const requestedApproval = query.get("approval");
       const requestedMessage = query.get("message");
       const requestedThread = query.get("thread");
@@ -466,12 +467,19 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         : undefined;
       // A refresh reads the Chat that is open again. A wide window then follows
       // a link, opens the Primary Bot's Chat, or falls back to the first Chat.
-      // On a phone's very first entry with no default Model yet and no restored
+      // On a phone's very first entry with no default Model yet (including a
+      // hosted Space whose Deployment credit is not yet active) and no restored
       // screen in history, open the Primary Bot's Chat directly so onboarding
-      // happens in-chat; Back returns cleanly to the roster.
+      // happens in-chat; Back returns cleanly to the Roster and preserves the
+      // Android root-screen contract once a Model is ready.
       const hasDefaultModel = models.some((model) => model.is_default);
-      const mobileFirstRunOnboarding =
-        isMobile() && firstSuccess && !hasDefaultModel && !requested && history.state == null;
+      const mobileFirstRun =
+        isMobile() &&
+        firstSuccess &&
+        !hasDefaultModel &&
+        !requested &&
+        !requestedLanding &&
+        history.state == null;
       const matchedConversation = requested
         ? [...chats, ...groups].find((chat) => chat.id === requested)
         : undefined;
@@ -493,12 +501,14 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         ? undefined
         : (active ??
           matchedConversation ??
-          (!isMobile() || mobileFirstRunOnboarding ? (defaultChat ?? orderedChats[0]) : undefined));
-      // The Chat a link or mobile first-run onboarding names is a step of its
-      // own the way choosing one is, so the entry it landed on records it
-      // before it opens: the restore that follows reads it there rather than
-      // closing the Chat.
-      if ((requested || mobileFirstRunOnboarding) && target) {
+          (!requestedLanding && (!isMobile() || mobileFirstRun)
+            ? (defaultChat ?? orderedChats[0])
+            : undefined));
+      // The Chat a link or mobile first-run entry names is a step of its own
+      // the way choosing one is, so the entry it landed on records it before
+      // it opens: the restore that follows reads it there rather than closing
+      // the Chat.
+      if ((requested || mobileFirstRun) && target) {
         remember({
           chat: target.id,
           view: "chats",

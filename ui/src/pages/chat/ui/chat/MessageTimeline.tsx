@@ -198,6 +198,8 @@ type MessageTimelineProps = Pick<
   | "providerBusy"
   | "error"
   | "readFailed"
+  | "vendorsLoading"
+  | "billingUrl"
   | "onRetryWorkspace"
   | "onRecheckWorkspace"
   | "onConnectVendor"
@@ -237,6 +239,7 @@ type MessageTimelineProps = Pick<
   playback?: AudioPlaybackController;
   // The Operator contact link a Space Owner or Admin may use for more credit.
   billingSupportUrl?: string | null;
+  deploymentCreditBlocked?: boolean;
   privateOwnBot?: boolean;
   allowPersonalProviders?: boolean;
   personalModelDisabled?: boolean;
@@ -1694,6 +1697,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   personalModelDisabled={props.personalModelDisabled === true}
                   hasMessages={false}
                   vendors={props.vendors ?? []}
+                  vendorsLoading={props.vendorsLoading}
+                  deploymentCreditBlocked={props.deploymentCreditBlocked}
+                  billingUrl={props.billingUrl ?? null}
+                  billingSupportUrl={props.billingSupportUrl ?? null}
                   providerBusy={props.providerBusy === true}
                   providerError={props.error}
                   readFailed={props.readFailed}
@@ -2678,6 +2685,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 personalModelDisabled={props.personalModelDisabled === true}
                 hasMessages={true}
                 vendors={props.vendors ?? []}
+                vendorsLoading={props.vendorsLoading}
+                deploymentCreditBlocked={props.deploymentCreditBlocked}
+                billingUrl={props.billingUrl ?? null}
+                billingSupportUrl={props.billingSupportUrl ?? null}
                 providerBusy={props.providerBusy === true}
                 providerError={props.error}
                 readFailed={props.readFailed}

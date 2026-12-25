@@ -18,23 +18,23 @@ export const CN_DIRECT_VENDOR_IDS = [
   "tencent-tokenhub",
 ] as const;
 
-// The familiar international order the English popular grid has always shown.
+// The familiar international order the English popular grid leads with.
 export const POPULAR_VENDOR_ORDER = [
   "openai",
   "anthropic",
+  "google",
+  "openrouter",
   "deepseek",
+  "xai",
+  "groq",
+  "mistral",
+  "fireworks-ai",
   "siliconflow",
   "alibaba",
   "moonshotai",
   "zhipuai",
   "volcengine",
-  "fireworks-ai",
   "minimax",
-  "openrouter",
-  "google",
-  "xai",
-  "groq",
-  "mistral",
 ];
 
 // Chinese readers see the domestic direct endpoints first, then the common

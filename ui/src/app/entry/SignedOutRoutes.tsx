@@ -10,6 +10,7 @@ export default function SignedOutRoutes(props: {
   returnTo: string;
   invitationToken?: string;
   onAuthed: () => void;
+  onSignedOut?: () => void | Promise<void>;
 }) {
   return (
     <>
@@ -24,6 +25,7 @@ export default function SignedOutRoutes(props: {
           config={props.config}
           token={props.token}
           register={props.mode === "register"}
+          onSignedOut={props.onSignedOut}
         />
       </Show>
       <Show when={props.mode === "login"}>

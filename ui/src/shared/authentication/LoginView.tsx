@@ -57,6 +57,8 @@ export interface LoginViewProps {
    * page leaves a new invited Account with no way in.
    */
   inviteRegisterHref?: string;
+  /** Switches back to an in-page invitation registration view (e.g. JoinView). */
+  onInviteRegister?: () => void;
   onAuthed?: (account: HostAccount) => void | Promise<void>;
 }
 
@@ -184,9 +186,9 @@ export default function LoginView(props: LoginViewProps) {
     const deviceCode = new URLSearchParams(window.location.search).get("device")?.trim() ?? "";
     restoreReturn();
     if (props.invitationToken) {
-      clearFragment();
       try {
         const answer = await api.acceptSpaceInvitation(props.invitationToken);
+        clearFragment();
         if (deviceCode !== "") {
           browserLocation.assign(`/device?code=${encodeURIComponent(deviceCode)}`);
           return;
@@ -195,6 +197,7 @@ export default function LoginView(props: LoginViewProps) {
         return;
       } catch (reason) {
         if (reason instanceof ApiError && reason.code === "name_taken") {
+          clearFragment();
           const body = reason.body;
           const responseAccount =
             body && typeof body === "object" && "account" in body
@@ -206,6 +209,7 @@ export default function LoginView(props: LoginViewProps) {
         throw reason;
       }
     }
+    if (props.clearFragmentOnSubmit) clearFragment();
     if (spaceUrl && !props.returnTo) {
       openAnswer(spaceUrl);
       return;
@@ -249,10 +253,6 @@ export default function LoginView(props: LoginViewProps) {
     event.preventDefault();
     if (pending()) return;
     if (!passwordLogin() && mode() !== "otp") return;
-    const sendingOtpOnly = !needsCode() && mode() === "otp" && !emailCodeSent();
-    if (!sendingOtpOnly && (props.invitationToken || props.clearFragmentOnSubmit)) {
-      clearFragment();
-    }
     setError(null);
     setNote(null);
     setPending(true);
@@ -337,7 +337,6 @@ export default function LoginView(props: LoginViewProps) {
 
   async function signInWithPasskey() {
     if (pending()) return;
-    if (props.invitationToken || props.clearFragmentOnSubmit) clearFragment();
     setPending(true);
     setError(null);
     setNote(null);
@@ -701,6 +700,18 @@ export default function LoginView(props: LoginViewProps) {
             <Show when={props.inviteRegisterHref}>
               {(href) => (
                 <Button variant="link" href={href()} class="auth__link auth__link--invite">
+                  {t("auth.login.inviteRegister")}
+                </Button>
+              )}
+            </Show>
+            <Show when={!props.inviteRegisterHref && props.onInviteRegister}>
+              {(onBack) => (
+                <Button
+                  variant="link"
+                  type="button"
+                  class="auth__link auth__link--invite"
+                  onClick={() => onBack()()}
+                >
                   {t("auth.login.inviteRegister")}
                 </Button>
               )}

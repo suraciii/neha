@@ -283,6 +283,32 @@ describe("ChatModelOnboarding first-run language switch", () => {
     expect(view.container.querySelector(".chat-onboarding--welcome")).toBeTruthy();
     const zone = view.container.querySelector(".chat-onboarding__locale");
     expect(zone).not.toBeNull();
-    expect(zone?.querySelector("select.locale-switch__select")).not.toBeNull();
+    const select = zone?.querySelector("select.locale-switch__select");
+    expect(select).not.toBeNull();
+  });
+
+  it("shows an Open Billing link beside inline BYOK setup when Deployment credit is blocked", () => {
+    const view = render(() => (
+      <ChatModelOnboarding
+        bot={bot}
+        readiness="needs_setup"
+        account={account(true)}
+        privateOwnBot
+        allowPersonalProviders
+        hasMessages={false}
+        vendors={[]}
+        deploymentCreditBlocked
+        billingUrl="https://neha.example/console/billing"
+        providerBusy={false}
+        providerError={null}
+        onConnectVendor={async () => true}
+        onProvider={async () => true}
+      />
+    ));
+    expect(view.container.textContent).toContain(
+      "No Deployment credit is active on this Account yet.",
+    );
+    const link = view.getByRole<HTMLAnchorElement>("link", { name: "Open Billing" });
+    expect(link.getAttribute("href")).toBe("https://neha.example/console/billing");
   });
 });

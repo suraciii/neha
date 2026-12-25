@@ -155,6 +155,19 @@ describe("Console navigation", () => {
     window.history.replaceState(null, "", "/console/spaces");
     const fetchSpy = mockHostApi({
       account,
+      spaces: {
+        items: [
+          {
+            id: "s1",
+            owner_account_id: account.id,
+            name: "Work",
+            address: "work",
+            owner_email: account.email,
+            status: "active",
+            role: "owner",
+          },
+        ],
+      },
       auth: {
         consoleCapabilities: consoleCapabilitiesOf({
           billing: { visible: true },
@@ -282,6 +295,75 @@ describe("Console navigation", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     expect(window.location.pathname).toBe("/console/spaces");
+  });
+
+  it("lands a zero-quota user with pending invitations on /console/invitations after signing in from /", async () => {
+    window.history.replaceState(null, "", "/");
+    let signedIn = false;
+    const invitedMember: TestAccount = {
+      ...account,
+      id: "a-invited",
+      email: "invited@example.test",
+      display_name: "Invited",
+      space_quota: 0,
+      is_operator: false,
+    };
+    mockHostApi({
+      account: null,
+      auth: {
+        loginAccount: invitedMember,
+      },
+      routes: [
+        ({ path }) => {
+          if (path === "/api/host/login") {
+            signedIn = true;
+            return new Response(JSON.stringify(invitedMember), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          if (path === "/api/host/config") {
+            return new Response(
+              JSON.stringify({
+                initialized: true,
+                ux_mode: "multi",
+                address_mode: "subdomain",
+                deployment_mode: "standalone",
+                require_email: true,
+                email_delivery: false,
+                email_otp_enabled: false,
+                registration_mode: "invite_only",
+                default_space_quota: 1,
+                initial_credit_enabled: false,
+                passkey_enabled: false,
+                password_login: true,
+                external_providers: [],
+                default_space_id: null,
+                root_origin: "http://localhost:3000",
+                domain: "example.test",
+                account: signedIn ? invitedMember : null,
+                console: consoleCapabilitiesOf(
+                  signedIn
+                    ? {
+                        default_section: "invitations",
+                        invitations: { received: true, can_join_by_link: true, pending_count: 1 },
+                      }
+                    : {},
+                ),
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return undefined;
+        },
+      ],
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await submitLogin(view.container, "invited@example.test");
+
+    await waitFor(() => expect(window.location.pathname).toBe("/console/invitations"));
+    await waitFor(() => expect(view.getByRole("heading", { name: "Invitations" })).toBeTruthy());
   });
 
   it("lands on the default Console section after completing setup on /setup", async () => {

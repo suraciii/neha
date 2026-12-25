@@ -544,6 +544,25 @@ impl ControlPlane {
                 .check_email_code(EMAIL_OTP_PURPOSE, email, code.unwrap_or_default())
                 .await?
         {
+            // When an existing active Account requests a verification code from
+            // the open-registration form, `request_email_otp` issues a code
+            // scoped to that Account's ID to preserve anti-enumeration. If the
+            // caller proves inbox ownership with that Account's valid code,
+            // tell them the email is already registered instead of looping on
+            // `invalid_email_code`.
+            if let Some((existing, _)) = self.store.account_by_email(email).await?
+                && existing.status == "active"
+                && self
+                    .store
+                    .check_email_code(
+                        &store::email_otp_code_purpose(existing.id),
+                        email,
+                        code.unwrap_or_default(),
+                    )
+                    .await?
+            {
+                return Err(HostingError::Host(HostError::EmailTaken));
+            }
             return Err(Self::invalid_email_code());
         }
         let permit = Arc::clone(&self.password_work)

@@ -1282,6 +1282,10 @@ const app: Record<AppKey, string> = {
   "chat.offline": "离线",
   "chat.online": "在线",
   "chat.onboarding.admin": "先连接一个模型，我们就能开始聊天。",
+  "chat.onboarding.creditNeededAdmin":
+    "当前账号暂无可用部署额度。你可以前往控制台账单查看，或在下方连接自己的模型。",
+  "chat.onboarding.creditNeededMember":
+    "当前账号暂无可用部署额度。你可以前往控制台账单查看，或在下方连接个人模型。",
   "chat.onboarding.checking": "正在检查…",
   "chat.onboarding.connectPersonal": "连接我的个人模型",
   "chat.onboarding.member": "当前 Space 还没有可用的模型。请联系 Space 管理员接入模型。",
@@ -1446,6 +1450,7 @@ const app: Record<AppKey, string> = {
     "这台托管电脑已暂停，工作目录文件已完整保留；补充额度后发送消息即可恢复。",
   "chat.quotaBanner.computePaused": "部署管理员已暂停托管算力，恢复前这台电脑无法唤醒。",
   "chat.quotaBanner.dismiss": "关闭",
+  "chat.quotaBanner.openBilling": "查看账单",
   "chat.quotaBanner.personalModelHint": "也可以切换到自己的模型。",
   "chat.quotaBanner.memberExhausted":
     "已达到本月 Space 限额（{spent} / {limit}）。模型与托管电脑会停止，请联系 Space 管理员。",
@@ -2281,6 +2286,7 @@ const app: Record<AppKey, string> = {
   "roster.account": "账号",
   "roster.accountSecurity": "账号与安全",
   "roster.administration": "部署管理",
+  "roster.billing": "账单与额度",
   "roster.invitations": "邀请",
   "roster.yourSpaces": "你的 Space",
   "roster.accountFor": "{name} 的账号",

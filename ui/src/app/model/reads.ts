@@ -143,9 +143,14 @@ export function createAppReads(inputs: AppReadsInputs) {
         : (config.console?.invitations.pending_count ?? 0);
     const invitations =
       received || invitationsPending > 0 ? consoleUrl(config, "invitations") : null;
+    const billing =
+      config.address_mode === "subdomain" || config.console?.billing?.visible === true
+        ? consoleUrl(config, "billing")
+        : null;
     return {
       account,
       spaces,
+      billing,
       invitations,
       invitationsPending,
       admin: isOperator() ? consoleUrl(config, "admin") : null,

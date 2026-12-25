@@ -35,7 +35,7 @@ export interface GetAppsDialogProps {
   /** The installers the server offers, or the Operator's off switch. */
   downloads: AppDownloadState;
   /** The page's own address, so the dialog can decide reachability. */
-  location: { origin: string; protocol: string; hostname: string };
+  location: { origin: string; protocol: string; hostname: string; href?: string };
   /** The browser facts this page runs in. */
   env: ClientEnvironment;
   /** Platform explicitly picked by the reader (e.g. from the login platform row). */
@@ -180,8 +180,30 @@ function IosSafariGuide(props: { guide: AppGuide }) {
   );
 }
 
+function browserOpenAddress(
+  location: { origin: string; href?: string },
+  fallback: string = location.origin,
+): string {
+  const href = location.href?.trim() ?? "";
+  if (href !== "") {
+    try {
+      const parsed = new URL(href);
+      if (
+        parsed.origin === location.origin &&
+        /^\/(invite|space-invite|register|connect)(\/|$)/.test(parsed.pathname) &&
+        (parsed.hash !== "" || parsed.search !== "")
+      ) {
+        return href;
+      }
+    } catch {
+      // Fall back to the default browser URL.
+    }
+  }
+  return fallback;
+}
+
 // iOS behind a browser that cannot add a Home Screen app.
-function IosOtherGuide(props: { guide: AppGuide; location: { origin: string } }) {
+function IosOtherGuide(props: { guide: AppGuide; location: { origin: string; href?: string } }) {
   const browserUrl = () =>
     props.guide.consoleRoot ? `${props.location.origin}/console` : props.location.origin;
   return (
@@ -194,7 +216,10 @@ function IosOtherGuide(props: { guide: AppGuide; location: { origin: string } })
         <li>{t("clientApps.ios.otherStep1")}</li>
         <li>{t("clientApps.ios.otherStep2")}</li>
       </ol>
-      <CopyableValue value={browserUrl()} class="get-apps__copy" />
+      <CopyableValue
+        value={browserOpenAddress(props.location, browserUrl())}
+        class="get-apps__copy"
+      />
     </section>
   );
 }
@@ -396,7 +421,7 @@ function DesktopHandoff(props: { guide: AppGuide; platform: "macos" | "windows" 
 // what the reader should do inside a third-party browser first.
 function AndroidGuide(props: {
   guide: AppGuide;
-  location: { origin: string };
+  location: { origin: string; href?: string };
   onOpenConnect?: () => void;
 }) {
   const inApp = () => props.guide.branch === "android-inapp";
@@ -413,7 +438,10 @@ function AndroidGuide(props: {
           {t("clientApps.android.inappTitle")}
         </h3>
         <p class="get-apps__text">{t("clientApps.android.inappBody")}</p>
-        <CopyableValue value={inAppBrowserUrl()} class="get-apps__copy" />
+        <CopyableValue
+          value={browserOpenAddress(props.location, inAppBrowserUrl())}
+          class="get-apps__copy"
+        />
       </Show>
       <Show when={!inApp()}>
         <h3 class="get-apps__primary-title" id="get-apps-primary-title">

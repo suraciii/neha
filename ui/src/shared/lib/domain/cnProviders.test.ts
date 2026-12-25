@@ -47,10 +47,10 @@ describe("cnProviders", () => {
     expect(POPULAR_VENDOR_ORDER.slice(0, 6)).toEqual([
       "openai",
       "anthropic",
+      "google",
+      "openrouter",
       "deepseek",
-      "siliconflow",
-      "alibaba",
-      "moonshotai",
+      "xai",
     ]);
     for (const id of ["alibaba", "moonshotai", "siliconflow", "minimax", "openrouter"]) {
       expect(POPULAR_VENDOR_ORDER).toContain(id);

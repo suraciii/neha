@@ -350,6 +350,7 @@ const console = {
   "console.invitations.title": "Invitations",
   "console.billing.balance.detail": "{spent} spent of {granted} granted",
   "console.billing.balance.exhausted": "Your Account Deployment credit is used up.",
+  "console.billing.balance.notActive": "No Deployment credit is active on this Account yet.",
   "console.billing.balance.granted": "Granted",
   "console.billing.balance.low": "Balance is running low.",
   "console.billing.balance.paused": "Deployment hosted Models are paused by the Operator.",

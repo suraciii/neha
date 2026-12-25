@@ -516,9 +516,9 @@ describe("ProviderConnectForm", () => {
       "OpenAI",
       "Anthropic",
       "DeepSeek",
+      "Fireworks AI",
       "SiliconFlow",
       "Alibaba",
-      "Moonshot AI",
     ]);
   });
 
@@ -567,18 +567,18 @@ describe("ProviderConnectForm", () => {
     expect(ids().slice(0, 6)).toEqual([
       "vendor:openai",
       "vendor:anthropic",
+      "vendor:google",
+      "vendor:openrouter",
       "vendor:deepseek",
-      "vendor:siliconflow",
-      "vendor:alibaba",
-      "vendor:moonshotai",
+      "vendor:xai",
     ]);
     expect(names().slice(0, 6)).toEqual([
       "OpenAI",
       "Anthropic",
+      "Google",
+      "OpenRouter",
       "DeepSeek",
-      "SiliconFlow",
-      "Alibaba",
-      "Moonshot AI",
+      "xAI",
     ]);
   });
 
@@ -1590,6 +1590,25 @@ describe("ProviderConnectForm in Settings", () => {
   it("falls back to the custom endpoint when the catalog names nothing", () => {
     const view = form({ vendors: [], connectedProviders: [] });
     expect(view.container.querySelector(".provider-directory")).toBeNull();
+    expect(view.container.querySelector('input[name="base_url"]')).not.toBeNull();
+  });
+
+  it("shows a calm loading state while vendorsLoading is true instead of flashing custom endpoint", () => {
+    const [loading, setLoading] = createSignal(true);
+    const view = render(() => (
+      <ProviderConnectForm
+        vendors={[]}
+        vendorsLoading={loading()}
+        busy={false}
+        submitLabel="Connect"
+        onConnect={async () => true}
+        onProvider={async () => true}
+      />
+    ));
+    expect(view.container.querySelector('input[name="base_url"]')).toBeNull();
+    expect(view.getByText("Loading…")).toBeTruthy();
+
+    flush(() => setLoading(false));
     expect(view.container.querySelector('input[name="base_url"]')).not.toBeNull();
   });
 

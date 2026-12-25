@@ -201,15 +201,32 @@ export function botModelReadiness(
   models: readonly Model[],
   providers: readonly Provider[],
   allowPersonalProviders = true,
+  deploymentCreditBlocked = false,
 ): BotModelReadiness {
   const resolved = resolvedBotModel(bot, models);
   if (resolved !== undefined) {
-    if ((resolved.scope ?? "space") === "personal" && !allowPersonalProviders) {
+    const scope = resolved.scope ?? "space";
+    if (scope === "personal" && !allowPersonalProviders) {
+      return "model_unavailable";
+    }
+    if (scope === "deployment" && deploymentCreditBlocked) {
       return "model_unavailable";
     }
     if (modelUsable(resolved, providers)) return "ready";
   }
   if (bot.model === null && providers.length === 0 && models.length === 0) {
+    return "needs_setup";
+  }
+  if (
+    bot.model === null &&
+    deploymentCreditBlocked &&
+    !models.some(
+      (model) =>
+        (model.scope ?? "space") !== "deployment" &&
+        ((model.scope ?? "space") !== "personal" || allowPersonalProviders) &&
+        modelUsable(model, providers),
+    )
+  ) {
     return "needs_setup";
   }
   return "model_unavailable";

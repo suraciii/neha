@@ -4,6 +4,8 @@
 export interface ConsoleLinks {
   account: string;
   spaces: string;
+  // Absent when the deployment offers no Console Billing page.
+  billing?: string | null;
   // Absent when the deployment offers no received-invitation page.
   invitations: string | null;
   // The invitations waiting for this Account, shown as the menu's count.

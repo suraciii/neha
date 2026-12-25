@@ -1345,6 +1345,10 @@ const app = {
   "chat.offline": "Offline",
   "chat.online": "Online",
   "chat.onboarding.admin": "Connect a model and we can start chatting.",
+  "chat.onboarding.creditNeededAdmin":
+    "No Deployment credit is active on this Account yet. Open Billing in Console, or connect your own model below.",
+  "chat.onboarding.creditNeededMember":
+    "No Deployment credit is active on this Account yet. Open Billing in Console, or connect a personal model below.",
   "chat.onboarding.checking": "Checking…",
   "chat.onboarding.connectPersonal": "Connect my personal model",
   "chat.onboarding.member":
@@ -1523,6 +1527,7 @@ const app = {
   "chat.quotaBanner.computePaused":
     "Hosted Compute is paused by the deployment Operator. This Computer cannot wake until it resumes.",
   "chat.quotaBanner.dismiss": "Dismiss",
+  "chat.quotaBanner.openBilling": "Open Billing",
   "chat.quotaBanner.personalModelHint": "You can also switch to your own model.",
   "chat.quotaBanner.memberExhausted":
     "Monthly Space quota reached ({spent} of {limit}). Models and Hosted Computers stop; ask a Space Admin for more room.",
@@ -2402,6 +2407,7 @@ const app = {
   "roster.account": "Account menu",
   "roster.accountSecurity": "Account & security",
   "roster.administration": "Administration",
+  "roster.billing": "Billing",
   "roster.invitations": "Invitations",
   "roster.yourSpaces": "Your Spaces",
   "roster.accountFor": "Account menu for {name}",

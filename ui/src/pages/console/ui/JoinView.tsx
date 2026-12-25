@@ -288,16 +288,16 @@ export default function JoinView(props: JoinViewProps) {
                       {props.busy ? t("console.join.creating") : t("console.join.create")}
                     </Button>
                   </form>
-                  <div class="host__join-switch">
-                    <Button
-                      variant="quiet"
-                      onClick={() => props.switchInviteMode(true)}
-                      disabled={props.busy}
-                    >
-                      {t("console.join.login_switch")}
-                    </Button>
-                  </div>
                 </Show>
+                <div class="host__join-switch">
+                  <Button
+                    variant="quiet"
+                    onClick={() => props.switchInviteMode(true)}
+                    disabled={props.busy}
+                  >
+                    {t("console.join.login_switch")}
+                  </Button>
+                </div>
               </>
             }
           >
