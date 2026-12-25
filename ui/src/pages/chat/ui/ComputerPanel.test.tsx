@@ -1941,7 +1941,7 @@ describe("ComputerPanel Subagents", () => {
     const command = vi.fn(async (name: string) => {
       if (name === "computer_capabilities") {
         return {
-          desktops: true,
+          hosted_computers: true,
           limit: 3,
           used: 0,
           space_limit: 5,
@@ -2004,7 +2004,7 @@ describe("ComputerPanel Hosted Compute controls", () => {
     const command = vi.fn(async (name: string) => {
       if (name === "computer_capabilities") {
         return {
-          desktops: true,
+          hosted_computers: true,
           limit: 3,
           used: 1,
           space_limit: 5,
@@ -2632,7 +2632,7 @@ describe("ComputerPanel background processes", () => {
       if (name === "subagent_list") return { subagents: [] };
       if (name === "computer_capabilities") {
         return {
-          desktops: true,
+          hosted_computers: true,
           limit: 3,
           used: 0,
           space_limit: 5,
@@ -2677,7 +2677,7 @@ describe("ComputerPanel background processes", () => {
       if (name === "subagent_list") return { subagents: [] };
       if (name === "computer_capabilities") {
         return {
-          desktops: true,
+          hosted_computers: true,
           limit: 3,
           used: 0,
           space_limit: 5,
@@ -2722,7 +2722,7 @@ describe("ComputerPanel background processes", () => {
       if (name === "subagent_list") return { subagents: [] };
       if (name === "computer_capabilities") {
         return {
-          desktops: true,
+          hosted_computers: true,
           limit: 3,
           used: 0,
           space_limit: 5,

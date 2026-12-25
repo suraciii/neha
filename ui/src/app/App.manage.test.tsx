@@ -2130,7 +2130,7 @@ describe("App management", () => {
 
   it("lists every current Computer and opens the machine a reader names", async () => {
     space.bot.computer = "p1";
-    space.computersCapability.desktops = true;
+    space.computersCapability.hosted_computers = true;
     space.otherBot.computer = "p9";
     const view = await openSettings("Computers", "computers");
 

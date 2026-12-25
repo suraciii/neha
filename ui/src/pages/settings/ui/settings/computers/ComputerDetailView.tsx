@@ -300,7 +300,7 @@ export default function ComputerDetailView(props: {
     sectionProps.onNote(null);
     if (await sectionProps.onDelete(target)) {
       setArmedDesktopDelete(null);
-      sectionProps.onNote("settings.computers.desktop.delete.done");
+      sectionProps.onNote("settings.computers.hosted.delete.done");
     }
   }
 
@@ -372,7 +372,7 @@ export default function ComputerDetailView(props: {
         <Show when={canStop(target())}>
           <InlineConfirm
             armed={armedDesktopStop() === target().id}
-            label={t("settings.computers.desktop.stop")}
+            label={t("settings.computers.hosted.stop")}
             confirmLabel={stopConfirmCopy(target())}
             hint={stopHintCopy(target())}
             hiddenTrigger
@@ -496,8 +496,8 @@ export default function ComputerDetailView(props: {
       ...(canWake(target)
         ? [
             {
-              label: t("settings.computers.desktop.wake"),
-              ariaLabel: rowActionLabel(t("settings.computers.desktop.wake"), name),
+              label: t("settings.computers.hosted.wake"),
+              ariaLabel: rowActionLabel(t("settings.computers.hosted.wake"), name),
               disabled: sectionProps.busy,
               onSelect: () => void sectionProps.onWake(target.id),
             },
@@ -506,8 +506,8 @@ export default function ComputerDetailView(props: {
       ...(canStop(target)
         ? [
             {
-              label: t("settings.computers.desktop.stop"),
-              ariaLabel: rowActionLabel(t("settings.computers.desktop.stop"), name),
+              label: t("settings.computers.hosted.stop"),
+              ariaLabel: rowActionLabel(t("settings.computers.hosted.stop"), name),
               disabled: sectionProps.busy,
               onSelect: () => ctx.armDesktopStop(target.id),
             },

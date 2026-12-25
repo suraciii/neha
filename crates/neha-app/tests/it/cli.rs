@@ -4679,7 +4679,7 @@ async fn a_chat_send_follows_every_resumed_target() {
     space.abort();
 }
 
-// The Cards a Run stages (an invitation from `space_create_invite`, a step
+// The Cards a Run stages (an invitation from `space_create_invitation`, a step
 // handed back by `present_action`) are their own Messages under the Run,
 // written before a cardless final reply; a terminal lists them under the
 // reply text: where to open in the app and the CLI commands that reach the

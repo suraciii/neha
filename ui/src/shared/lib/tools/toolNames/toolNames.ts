@@ -71,7 +71,9 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   space_update_computer: "tool.spaceUpdateComputer",
   space_attention_summary: "tool.spaceAttentionSummary",
   space_list_members: "tool.spaceListMembers",
-  space_create_invite: "tool.spaceCreateInvite",
+  space_create_invitation: "tool.spaceCreateInvitation",
+  // A recorded call from before the rename keeps its label.
+  space_create_invite: "tool.spaceCreateInvitation",
   present_action: "tool.presentAction",
   present_card: "tool.presentCard",
   app_windows: "tool.appWindows",

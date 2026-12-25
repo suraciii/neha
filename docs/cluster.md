@@ -330,10 +330,10 @@ they are recommendations, not changes to the default render.
 | Host | `NEHA_REGISTRATION_MODE` | `invite_only` | New Accounts need an invitation |
 | Host | `NEHA_MAX_SPACES` | `100` | Deployment-wide active Space cap, separate from each Account's quota; `0` or unset means no cap |
 | Host | `NEHA_BILLING_SUPPORT_URL` | `https://support.example.com/credits` or `mailto:ops@example.com` | Optional support link for hosted quota errors; only `https://` without userinfo or `mailto:` is accepted |
-| Space | `NEHA_DESKTOPS_PER_USER` | `2` | Default Hosted Computers per User |
-| Space | `NEHA_DESKTOPS_PER_SPACE` | `5` | Default Hosted Computers per Space |
-| Space | `NEHA_MAX_DESKTOPS_PER_USER` | `2` | Platform ceiling for per-User Hosted Computer quotas |
-| Space | `NEHA_MAX_DESKTOPS_PER_SPACE` | `5` | Platform ceiling for per-Space Hosted Computer quotas |
+| Space | `NEHA_HOSTED_COMPUTERS_PER_USER` | `2` | Default Hosted Computers per User |
+| Space | `NEHA_HOSTED_COMPUTERS_PER_SPACE` | `5` | Default Hosted Computers per Space |
+| Space | `NEHA_MAX_HOSTED_COMPUTERS_PER_USER` | `2` | Platform ceiling for per-User Hosted Computer quotas |
+| Space | `NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE` | `5` | Platform ceiling for per-Space Hosted Computer quotas |
 | Space | `NEHA_MAX_SPACE_FILE_BYTES` | `10737418240` | Per-Space File safety limit in bytes (10 GiB); `0` or unset means unlimited |
 | Space | `NEHA_WORKER_IDLE_SECONDS` | `300` | Stop a Worker after five minutes without demand |
 | Space | `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | `7` | Archive a silent Hosted Computer workspace to S3 and release its volume |

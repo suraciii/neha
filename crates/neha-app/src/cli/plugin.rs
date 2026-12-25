@@ -7,27 +7,27 @@ use anyhow::{Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::plugin::{
-    DirectoryEntryView, DirectorySearchView, IndexEntryView, PackageBrowseView, PackageIndexView,
+    DirectoryEntryView, DirectorySearchView, IndexEntryView, PluginBrowseView, PluginIndexView,
     UrlInstallRequest, UrlPluginInput, UrlPreviewRequest, UrlPreviewView,
 };
 use neha::surface::CommandCall;
 use neha_space::commands::responses::{
-    InstalledPackage, PluginEnabledResult, PluginInstallResult, PluginRemoveResult,
+    InstalledPlugin, PluginEnabledResult, PluginInstallResult, PluginRemoveResult,
 };
-use neha_space::plugins::{PackageServerView, PackageView, builtin_update_needed, newer_version};
+use neha_space::plugins::{PluginServerView, PluginView, builtin_update_needed, newer_version};
 
 use super::{CleanupStyle, escape_text, print_cleanup};
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
 pub(super) enum PluginCommand {
-    /// Install a package from a source the Admin allows.
+    /// Install a Plugin from a source the Admin allows.
     ///
     /// A repository source is <url>@<40-or-64-hex-commit>[#<subdir>]: the
     /// commit is the 40- or 64-character lowercase hexadecimal object id of
     /// the commit to read, and a branch or tag is not a commit. #<subdir>
-    /// optionally names the package directory inside the repository, such as
-    /// plugins/weekly: a relative path with no `..` component. The package is
+    /// optionally names the Plugin directory inside the repository, such as
+    /// plugins/weekly: a relative path with no `..` component. The Plugin is
     /// read from that directory after the archive's wrapper directory is
     /// stripped; a missing or empty subdirectory is refused. A directory
     /// source is a plain path to a directory that holds plugin.json, read
@@ -38,35 +38,35 @@ pub(super) enum PluginCommand {
     /// in the Space's config.toml; a source the list does not allow is
     /// refused.
     ///
-    /// A package is at most 200 files, 1024 entries in all (files and
-    /// directories), 256 KiB per file, and 4 MiB per package; a package above
+    /// A Plugin archive is at most 200 files, 1024 entries in all (files and
+    /// directories), 256 KiB per file, and 4 MiB per Plugin; a Plugin above
     /// one of those is refused with a report.
     ///
-    /// The command first prints what the package brings, as `plugin show`
+    /// The command first prints what the Plugin brings, as `plugin show`
     /// does, and installs it only when that read succeeds.
     Install {
-        /// The source the package comes from.
+        /// The source the Plugin comes from.
         source: String,
     },
-    /// Print what a package brings, before or after installing it.
+    /// Print what a Plugin brings, before or after installing it.
     ///
-    /// An identifier names an installed package, read back from the bytes the
+    /// An identifier names an installed Plugin, read back from the bytes the
     /// install pinned. Anything else is a source, read without installing it;
     /// a source follows the install command's rules.
     Show {
-        /// The package identifier, or the source the package comes from.
+        /// The Plugin identifier, or the source the Plugin comes from.
         target: String,
-        /// Print the package details as JSON.
+        /// Print the Plugin details as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// List the installed packages and what they brought.
+    /// List the installed Plugins and what they brought.
     List {
-        /// Print the installed packages as JSON.
+        /// Print the installed Plugins as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// List the configured package indexes and the packages they offer.
+    /// List the configured Plugin indexes and the Plugins they offer.
     ///
     /// The built-in official directory comes first when the Operator enabled
     /// it, followed by the configured indexes in their configured order. A
@@ -74,7 +74,7 @@ pub(super) enum PluginCommand {
     /// again.
     ///
     /// An index that does not answer is listed as unavailable with its reason,
-    /// and the packages the other indexes offer are still shown. Every
+    /// and the Plugins the other indexes offer are still shown. Every
     /// signed-in member may browse.
     Browse {
         /// Read each configured index again instead of using a cached copy.
@@ -97,30 +97,30 @@ pub(super) enum PluginCommand {
         /// What to search for; at least three characters.
         query: String,
     },
-    /// Install a package an index offers, showing what it brings first.
+    /// Install a Plugin an index offers, showing what it brings first.
     ///
-    /// The command reads the package's preview, prints it as `plugin show`
+    /// The command reads the Plugin's preview, prints it as `plugin show`
     /// does, and installs it only when the preview succeeds. The digest and
     /// source the preview stated are passed to the install, so an index entry,
     /// or an archive, that changes between the two reads is refused rather
     /// than installed.
     ///
-    /// A newer package already installed from the same index under the same
+    /// A newer Plugin already installed from the same index under the same
     /// name is updated in place: its installed digest is passed as a
     /// precondition, so a concurrent change is refused rather than overwritten.
     ///
     /// The index must be the built-in official directory or one the Operator
-    /// configured; only the Admin may install a package.
+    /// configured; only the Admin may install a Plugin.
     InstallIndex {
         /// The configured index base URL, or `builtin://official`.
         index: String,
-        /// The package name in the index.
+        /// The Plugin name in the index.
         name: String,
     },
     /// Read one inline MCP server URL and print what installing it would bring.
     ///
     /// The Space probes the server for its name, description, homepage, icon,
-    /// and public tools, then synthesizes the exact package an install would
+    /// and public tools, then synthesizes the exact Plugin an install would
     /// add. Nothing is recorded. Only the Admin may preview, and the
     /// Deployment's custom MCP URL policy refuses a manual URL when the
     /// Operator disables it. Pass `--from-public-directory` for an address
@@ -145,7 +145,7 @@ pub(super) enum PluginCommand {
     ///
     /// The command reads the URL's preview, prints it as `plugin show` does,
     /// and installs only the exact inputs and digest the preview stated, so a
-    /// changed URL or metadata is refused rather than installed. The package
+    /// changed URL or metadata is refused rather than installed. The Plugin
     /// takes the standard plugin pipeline and enters the Add flow.
     ///
     /// A terminal is asked to confirm; `--yes` is the explicit answer for a
@@ -172,24 +172,24 @@ pub(super) enum PluginCommand {
         #[arg(long)]
         yes: bool,
     },
-    /// Remove a package and everything it brought.
+    /// Remove a Plugin and everything it brought.
     Remove {
-        /// The package identifier.
+        /// The Plugin identifier.
         plugin: Id,
     },
-    /// Let the Space offer a package's servers and skills again.
+    /// Let the Space offer a Plugin's servers and skills again.
     Enable {
-        /// The package identifier.
+        /// The Plugin identifier.
         plugin: Id,
     },
-    /// Stop the Space offering a package's servers and skills.
+    /// Stop the Space offering a Plugin's servers and skills.
     Disable {
-        /// The package identifier.
+        /// The Plugin identifier.
         plugin: Id,
     },
 }
 
-/// Installs and manages Agent Plugins packages.
+/// Installs and manages Plugins.
 pub(super) async fn run(command: PluginCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
@@ -198,7 +198,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             // the report precedes the change. The digest it read is passed to
             // the install, so a source that changes between the two reads is
             // refused instead of recorded after another report.
-            let preview: PackageView = client::command_typed(
+            let preview: PluginView = client::command_typed(
                 &credential,
                 CommandCall::PluginPreview {
                     source: source.clone(),
@@ -220,7 +220,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
                 print!("{delta}");
             }
             println!(
-                "Installed package {} ({}{}).",
+                "Installed Plugin {} ({}{}).",
                 result.plugin,
                 result.name,
                 result
@@ -236,13 +236,13 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             let is_source = target.contains(['/', '\\'])
                 || target.starts_with('.')
                 || target.parse::<Id>().is_err();
-            let result: PackageView = if is_source {
+            let result: PluginView = if is_source {
                 client::command_typed(&credential, CommandCall::PluginPreview { source: target })
                     .await?
             } else {
                 let plugin = target
                     .parse::<Id>()
-                    .map_err(|_| anyhow::anyhow!("a package identifier"))?;
+                    .map_err(|_| anyhow::anyhow!("a Plugin identifier"))?;
                 client::command_typed(&credential, CommandCall::PluginDetail { plugin }).await?
             };
             if json {
@@ -252,7 +252,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             }
         }
         PluginCommand::List { json } => {
-            let list: Vec<InstalledPackage> =
+            let list: Vec<InstalledPlugin> =
                 client::command_typed(&credential, CommandCall::PluginList).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&list)?);
@@ -263,7 +263,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             }
         }
         PluginCommand::Browse { refresh } => {
-            let view: PackageBrowseView =
+            let view: PluginBrowseView =
                 client::command_typed(&credential, CommandCall::PluginBrowse { refresh }).await?;
             for line in browse_lines(&view) {
                 println!("{line}");
@@ -282,7 +282,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             // brings, then install the exact digest and source the preview
             // stated. A newer same-index installed package is an update, so its
             // installed digest goes along as the update precondition.
-            let preview: PackageView = client::command_typed(
+            let preview: PluginView = client::command_typed(
                 &credential,
                 CommandCall::PluginPreviewIndex {
                     index: index.clone(),
@@ -290,7 +290,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
                 },
             )
             .await?;
-            let installed: Vec<InstalledPackage> =
+            let installed: Vec<InstalledPlugin> =
                 client::command_typed(&credential, CommandCall::PluginList).await?;
             println!("Will install:");
             print!("{}", package_report(&preview));
@@ -303,7 +303,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
                 print!("{delta}");
             }
             println!(
-                "Installed package {} ({}{}).",
+                "Installed Plugin {} ({}{}).",
                 result.plugin,
                 result.name,
                 result
@@ -391,7 +391,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
                 &mut stdin.lock(),
                 &mut std::io::stdout(),
             )?;
-            let installed: Vec<InstalledPackage> =
+            let installed: Vec<InstalledPlugin> =
                 client::command_typed(&credential, CommandCall::PluginList).await?;
             let call = url_install_call(&preview, &installed);
             let result: PluginInstallResult = client::command_typed(&credential, call).await?;
@@ -400,7 +400,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
                 print!("{delta}");
             }
             println!(
-                "Installed package {} ({}{}).",
+                "Installed Plugin {} ({}{}).",
                 result.plugin,
                 result.name,
                 result
@@ -413,7 +413,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
         PluginCommand::Remove { plugin } => {
             let result: PluginRemoveResult =
                 client::command_typed(&credential, CommandCall::PluginRemove { plugin }).await?;
-            println!("Removed package {}.", result.name);
+            println!("Removed Plugin {}.", result.name);
             print_cleanup(result.cleanup.as_deref(), CleanupStyle::Retry);
         }
         PluginCommand::Enable { plugin } | PluginCommand::Disable { plugin } => {
@@ -425,7 +425,7 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             };
             let _: PluginEnabledResult = client::command_typed(&credential, call).await?;
             println!(
-                "Package {plugin} is {}.",
+                "Plugin {plugin} is {}.",
                 if enabled { "enabled" } else { "disabled" }
             );
         }
@@ -439,19 +439,19 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
 /// The Space's answer is the source of truth: the same fields are shown for an
 /// installed package and for a source the install would read, so a reader
 /// compares them without learning two shapes.
-fn package_report(view: &PackageView) -> String {
+fn package_report(view: &PluginView) -> String {
     use std::fmt::Write as _;
 
     let mut out = String::new();
     match &view.version {
         Some(version) => writeln!(
             out,
-            "Package {} {}",
+            "Plugin {} {}",
             escape_text(&view.name),
             escape_text(version)
         )
         .unwrap(),
-        None => writeln!(out, "Package {}", escape_text(&view.name)).unwrap(),
+        None => writeln!(out, "Plugin {}", escape_text(&view.name)).unwrap(),
     }
     if let Some(description) = view.description.as_deref() {
         writeln!(out, "  {}", escape_text(description)).unwrap();
@@ -509,7 +509,7 @@ fn package_report(view: &PackageView) -> String {
 }
 
 /// The way one package server states where it is reached.
-fn package_server_reach(server: &PackageServerView) -> String {
+fn package_server_reach(server: &PluginServerView) -> String {
     if server.transport != "stdio" {
         return escape_text(server.url.as_deref().unwrap_or_default());
     }
@@ -541,7 +541,7 @@ fn install_server_reach(server: &neha_space::commands::responses::PluginInstallS
 /// library lock, so another client's change can make the accepted servers,
 /// skills, or skipped parts differ. The answer states the difference rather
 /// than leaving the earlier report as the last word.
-fn install_delta(preview: &PackageView, result: &PluginInstallResult) -> Option<String> {
+fn install_delta(preview: &PluginView, result: &PluginInstallResult) -> Option<String> {
     let mut preview_servers: Vec<(String, String, String)> = preview
         .servers
         .iter()
@@ -613,7 +613,7 @@ fn install_delta(preview: &PackageView, result: &PluginInstallResult) -> Option<
 
 /// One row per package: package, name, version, commit, digest, enabled, and
 /// what it brought.
-fn plugin_rows(list: &[InstalledPackage]) -> Vec<String> {
+fn plugin_rows(list: &[InstalledPlugin]) -> Vec<String> {
     list.iter()
         .map(|row| {
             let names = |names: Vec<&str>| -> String {
@@ -648,7 +648,7 @@ fn plugin_rows(list: &[InstalledPackage]) -> Vec<String> {
 /// Every field an index or package supplies is escaped: a name, description,
 /// or error may hold a newline or a terminal escape, and each row stays one
 /// line the reader's terminal cannot rewrite.
-fn browse_lines(view: &PackageBrowseView) -> Vec<String> {
+fn browse_lines(view: &PluginBrowseView) -> Vec<String> {
     let mut lines = Vec::new();
     for (position, index) in view.indexes.iter().enumerate() {
         lines.push(format!(
@@ -670,14 +670,14 @@ fn browse_lines(view: &PackageBrowseView) -> Vec<String> {
         lines.push(format!("  {}", browse_package_row(entry)));
     }
     if view.truncated {
-        lines.push("The list is truncated; some packages are not shown.".to_owned());
+        lines.push("The list is truncated; some Plugins are not shown.".to_owned());
     }
 
     lines
 }
 
 /// The readiness one index row states, with the reason it is unavailable.
-fn index_state_label(index: &PackageIndexView) -> String {
+fn index_state_label(index: &PluginIndexView) -> String {
     match (index.state.as_str(), index.error.as_deref()) {
         ("ready", _) => "ready".to_owned(),
         (state, Some(error)) => format!("{} ({})", escape_text(state), escape_text(error)),
@@ -781,8 +781,8 @@ fn browse_package_row(entry: &IndexEntryView) -> String {
 fn install_index_call(
     index: String,
     name: String,
-    preview: &PackageView,
-    installed: &[InstalledPackage],
+    preview: &PluginView,
+    installed: &[InstalledPlugin],
 ) -> CommandCall {
     CommandCall::PluginInstallIndex {
         expected_digest: preview.digest.clone(),
@@ -807,7 +807,7 @@ fn install_index_call(
 /// a changed digest updates unless the installed version is newer. A package
 /// from any other index updates only when the offered version is newer.
 fn installed_update_digest(
-    installed: &[InstalledPackage],
+    installed: &[InstalledPlugin],
     index: &str,
     name: &str,
     offered_digest: &str,
@@ -960,7 +960,7 @@ fn parse_url_headers(raw: &[String]) -> Result<BTreeMap<String, String>> {
 /// name is an update, so its installed digest travels as the update
 /// precondition; a same-name package from another source is a replacement,
 /// whose old digest would be refused as a stale update.
-fn url_install_call(preview: &UrlPreviewView, installed: &[InstalledPackage]) -> CommandCall {
+fn url_install_call(preview: &UrlPreviewView, installed: &[InstalledPlugin]) -> CommandCall {
     let identity = neha_space::plugins::url_source_identity(&preview.plugin.url);
     let expected_installed_digest = installed
         .iter()
@@ -1063,7 +1063,7 @@ fn confirm_url_install(
     }
     if !interactive {
         bail!(
-            "installing a URL package is not confirmed: stdin is not a terminal; pass --yes to install without a prompt"
+            "installing a URL Plugin is not confirmed: stdin is not a terminal; pass --yes to install without a prompt"
         );
     }
     write!(
@@ -1075,7 +1075,7 @@ fn confirm_url_install(
     output.flush()?;
     let mut answer = String::new();
     if input.read_line(&mut answer)? == 0 || answer.trim() != "yes" {
-        bail!("installing the URL package is not confirmed: answer yes to install it");
+        bail!("installing the URL Plugin is not confirmed: answer yes to install it");
     }
 
     Ok(())
@@ -1088,13 +1088,13 @@ mod tests {
     use clap::{CommandFactory as _, Parser as _};
     use neha::id::Id;
     use neha::plugin::{DirectoryEntryView, DirectorySearchView, UrlPluginInput, UrlPreviewView};
-    use neha::plugin::{IndexEntryView, PackageBrowseView, PackageIndexView};
+    use neha::plugin::{IndexEntryView, PluginBrowseView, PluginIndexView};
     use neha::surface::CommandCall;
     use neha_space::commands::responses::{
-        InstalledPackage, InstalledPackageServer, InstalledPackageSkill, PluginInstallResult,
+        InstalledPlugin, InstalledPluginServer, InstalledPluginSkill, PluginInstallResult,
         PluginInstallServer, PluginInstallSkill,
     };
-    use neha_space::plugins::{PackageServerView, PackageSkillView, PackageView};
+    use neha_space::plugins::{PluginServerView, PluginSkillView, PluginView};
     use serde_json::json;
 
     use super::super::Cli;
@@ -1106,8 +1106,8 @@ mod tests {
     use crate::cli::Top;
 
     /// A package with every field a report reads, in the default state.
-    fn package(name: &str) -> PackageView {
-        PackageView {
+    fn package(name: &str) -> PluginView {
+        PluginView {
             plugin: None,
             enabled: None,
             name: name.to_owned(),
@@ -1151,8 +1151,8 @@ mod tests {
         name: &str,
         source_identity: Option<&str>,
         digest: &str,
-    ) -> InstalledPackage {
-        InstalledPackage {
+    ) -> InstalledPlugin {
+        InstalledPlugin {
             plugin: Id::new(),
             name: name.to_owned(),
             version: Some("1.2.0".to_owned()),
@@ -1185,7 +1185,7 @@ mod tests {
             "200 files",
             "1024 entries in all (files and directories)",
             "256 KiB per file",
-            "4 MiB per package",
+            "4 MiB per Plugin",
             "<url>@<40-or-64-hex-commit>",
             "#<subdir>",
             "after the archive's wrapper directory is stripped",
@@ -1194,7 +1194,7 @@ mod tests {
             "supported only on Linux",
             "install from a repository",
             "[plugins] sources",
-            "first prints what the package brings",
+            "first prints what the Plugin brings",
         ] {
             assert!(
                 help.contains(stated),
@@ -1217,7 +1217,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         for stated in [
-            "An identifier names an installed package",
+            "An identifier names an installed Plugin",
             "read back from the bytes the install pinned",
             "Anything else is a source, read without installing it",
             "a source follows the install command's rules",
@@ -1385,8 +1385,8 @@ mod tests {
             (
                 "browse",
                 &[
-                    "configured package indexes",
-                    "packages they offer",
+                    "configured Plugin indexes",
+                    "Plugins they offer",
                     "--refresh",
                     "unavailable",
                 ][..],
@@ -1455,8 +1455,8 @@ mod tests {
         use neha_space::commands::responses::CommandResultMap;
 
         for (command, ty) in [
-            ("plugin_browse", std::any::type_name::<PackageBrowseView>()),
-            ("plugin_preview_index", std::any::type_name::<PackageView>()),
+            ("plugin_browse", std::any::type_name::<PluginBrowseView>()),
+            ("plugin_preview_index", std::any::type_name::<PluginView>()),
             (
                 "plugin_install_index",
                 std::any::type_name::<PluginInstallResult>(),
@@ -1484,23 +1484,23 @@ mod tests {
 
     #[test]
     fn browse_lines_list_indexes_with_their_packages_and_state() {
-        let view = PackageBrowseView {
+        let view = PluginBrowseView {
             indexes: vec![
-                PackageIndexView {
+                PluginIndexView {
                     url: "builtin://official".to_owned(),
                     state: "ready".to_owned(),
                     error: None,
                     fetched_at: None,
                     trusted: false,
                 },
-                PackageIndexView {
+                PluginIndexView {
                     url: "https://index.example.com".to_owned(),
                     state: "ready".to_owned(),
                     error: None,
                     fetched_at: None,
                     trusted: true,
                 },
-                PackageIndexView {
+                PluginIndexView {
                     url: "https://down.example.com".to_owned(),
                     state: "unavailable".to_owned(),
                     error: Some("the index did not answer\nwith a line break".to_owned()),
@@ -1548,7 +1548,7 @@ mod tests {
                 "  reports  1.3.0  installed 1.2.0  update available  Weekly reports.".to_owned(),
                 "https://down.example.com  unavailable (the index did not answer\\nwith a line break)"
                     .to_owned(),
-                "The list is truncated; some packages are not shown.".to_owned(),
+                "The list is truncated; some Plugins are not shown.".to_owned(),
             ]
         );
         assert!(
@@ -1732,14 +1732,14 @@ mod tests {
         view.source = format!("https://github.com/acme/reports@{commit}");
         view.engines = Some("^0.1.0".to_owned());
         view.servers = vec![
-            PackageServerView {
+            PluginServerView {
                 server: Some(Id::new()),
                 name: "reports-docs".to_owned(),
                 transport: "streamable-http".to_owned(),
                 url: Some("https://mcp.example.com/docs".to_owned()),
                 command: None,
             },
-            PackageServerView {
+            PluginServerView {
                 server: Some(Id::new()),
                 name: "reports-local".to_owned(),
                 transport: "stdio".to_owned(),
@@ -1747,7 +1747,7 @@ mod tests {
                 command: Some("./bin/reports".to_owned()),
             },
         ];
-        view.skills = vec![PackageSkillView {
+        view.skills = vec![PluginSkillView {
             skill: Some(Id::new()),
             name: "weekly-report".to_owned(),
             description: "Write the weekly report.".to_owned(),
@@ -1756,7 +1756,7 @@ mod tests {
         let report = package_report(&view);
 
         for stated in [
-            "Package reports 1.2.0",
+            "Plugin reports 1.2.0",
             "  Weekly reports\\nfrom the record",
             "  author: Ada",
             "  homepage: https://example.com/reports",
@@ -1786,7 +1786,7 @@ mod tests {
         view.version = Some("1.2.0\nnot a new line\u{1b}[31m".to_owned());
         let report = package_report(&view);
         assert!(
-            report.starts_with("Package reports 1.2.0\\nnot a new line\\u{001b}[31m"),
+            report.starts_with("Plugin reports 1.2.0\\nnot a new line\\u{001b}[31m"),
             "{report}"
         );
         assert_eq!(report.lines().count(), report.matches('\n').count());
@@ -1808,14 +1808,14 @@ mod tests {
     #[test]
     fn the_install_report_states_a_plan_that_changed() {
         let mut preview = package("reports");
-        preview.servers = vec![PackageServerView {
+        preview.servers = vec![PluginServerView {
             server: None,
             name: "reports".to_owned(),
             transport: "streamable-http".to_owned(),
             url: Some("https://example.com/mcp".to_owned()),
             command: None,
         }];
-        preview.skills = vec![PackageSkillView {
+        preview.skills = vec![PluginSkillView {
             skill: None,
             name: "weekly".to_owned(),
             description: "Write it.".to_owned(),
@@ -1854,14 +1854,14 @@ mod tests {
     fn an_install_delta_ignores_the_order_of_the_same_set() {
         let mut preview = package("reports");
         preview.servers = vec![
-            PackageServerView {
+            PluginServerView {
                 server: None,
                 name: "alpha".to_owned(),
                 transport: "streamable-http".to_owned(),
                 url: Some("https://example.com/alpha".to_owned()),
                 command: None,
             },
-            PackageServerView {
+            PluginServerView {
                 server: None,
                 name: "beta".to_owned(),
                 transport: "stdio".to_owned(),
@@ -1870,12 +1870,12 @@ mod tests {
             },
         ];
         preview.skills = vec![
-            PackageSkillView {
+            PluginSkillView {
                 skill: None,
                 name: "first".to_owned(),
                 description: String::new(),
             },
-            PackageSkillView {
+            PluginSkillView {
                 skill: None,
                 name: "second".to_owned(),
                 description: String::new(),
@@ -1920,7 +1920,7 @@ mod tests {
         let skill = Id::new();
         let digest = "a".repeat(64);
         let commit = "3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b";
-        let list = vec![InstalledPackage {
+        let list = vec![InstalledPlugin {
             plugin,
             name: "reports".to_owned(),
             version: Some("1.2.0".to_owned()),
@@ -1929,14 +1929,14 @@ mod tests {
             source: format!("https://github.com/acme/reports@{commit}"),
             source_identity: None,
             enabled: true,
-            servers: vec![InstalledPackageServer {
+            servers: vec![InstalledPluginServer {
                 server,
                 name: "reports-docs".to_owned(),
                 transport: None,
                 url: None,
                 command: None,
             }],
-            skills: vec![InstalledPackageSkill {
+            skills: vec![InstalledPluginSkill {
                 skill,
                 name: "weekly-report".to_owned(),
             }],
@@ -1949,7 +1949,7 @@ mod tests {
             )]
         );
         // A package that brought nothing, and a disabled one with no version.
-        let bare = vec![InstalledPackage {
+        let bare = vec![InstalledPlugin {
             plugin,
             name: "bare".to_owned(),
             version: None,
@@ -2017,7 +2017,7 @@ mod tests {
         let report = url_preview_report(&view);
 
         for stated in [
-            "Package drawio 1.3.0",
+            "Plugin drawio 1.3.0",
             "  source: https://mcp.example.com/mcp",
             "  digest: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "  icon: provided",

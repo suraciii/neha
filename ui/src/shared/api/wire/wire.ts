@@ -180,15 +180,15 @@ import type {
   ModelOverrides,
   ModelSet,
   ModelSource,
-  PackageBrowseView,
-  PackageIndexView,
-  PackageSetup,
-  PackageView,
   PageLibraryView,
   PageSummary,
   PageView,
   PixelGuildCompanion,
   PixelGuildVariant,
+  PluginBrowseView,
+  PluginIndexView,
+  PluginSetup,
+  PluginView,
   ProviderAdd,
   ProviderDiscoveryMode,
   ProviderProtocol,
@@ -396,10 +396,6 @@ export type {
   OutgoingDraftBinding,
   OutgoingDraftKind,
   OutgoingDraftValues,
-  PackageBrowseView,
-  PackageIndexView,
-  PackageSetup,
-  PackageView,
   PageAccess,
   PageCardReference,
   PageLibraryView,
@@ -410,6 +406,10 @@ export type {
   PlanEntry,
   PlanState,
   PlatformPermission,
+  PluginBrowseView,
+  PluginIndexView,
+  PluginSetup,
+  PluginView,
   PricingStatus,
   ProviderAdd,
   ProviderDiscoveryMode,
@@ -589,7 +589,7 @@ export function computerOffersScreen(computer: ComputerView | null | undefined):
 export function computerComputeSupported(
   capability: ComputerCapability | null | undefined,
 ): boolean {
-  return capability?.compute_supported === true || capability?.desktops === true;
+  return capability?.compute_supported === true || capability?.hosted_computers === true;
 }
 
 export type Account = GeneratedAccount & {
@@ -1046,7 +1046,7 @@ export type Preview =
 export interface PushStatus {
   // The public VAPID key, and the Space's current mute.
   key: string;
-  space_muted: boolean;
+  muted: boolean;
 }
 
 // One browser subscription's address and encryption keys.
@@ -1138,7 +1138,7 @@ export type {
   DigestSnapshotResult,
   DigestSummarySource,
   EffectiveReviewModel,
-  InstalledPackage,
+  InstalledPlugin,
   McpAppCallResult,
   McpAppResourceResult,
   McpServer,

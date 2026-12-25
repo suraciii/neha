@@ -22,7 +22,7 @@ export function computersState() {
     // Whether this Space runs managed Desktops. The fake starts without them so
     // the many Settings tests keep their Computers section.
     computersCapability: {
-      desktops: false,
+      hosted_computers: false,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -38,8 +38,8 @@ export function computersState() {
     computerAdds: [] as { code: string; grant_primary?: boolean }[],
     computerRenames: [] as { computer: string; name: string }[],
     spaceQuotasUpdates: [] as {
-      desktops_per_user: number;
-      desktops_per_space: number;
+      hosted_computers_per_user: number;
+      hosted_computers_per_space: number;
     }[],
     computerWakes: [] as string[],
     computerStops: [] as string[],
@@ -163,7 +163,7 @@ export function resetComputers(space: FakeSpace): void {
   delete space.hostedComputer.mcp_servers;
   delete space.hostedComputer.mcp_error;
   space.computersCapability = {
-    desktops: false,
+    hosted_computers: false,
     limit: 3,
     used: 0,
     space_limit: 10,
@@ -202,7 +202,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
           "only the Space Owner or an Admin lists managed Computers",
         );
       }
-      const computers = space.computersCapability.desktops
+      const computers = space.computersCapability.hosted_computers
         ? space.adminComputers.map((known) => ({
             ...known,
             bots: known.bots.map((bot) => ({ ...bot })),
@@ -217,7 +217,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
           "only the Space Owner or an Admin stops managed Computers",
         );
       }
-      if (!space.computersCapability.desktops) {
+      if (!space.computersCapability.hosted_computers) {
         throw refuseCommand("invalid_argument", "this Space does not run managed Computers");
       }
       if (space.computersCapability.always_on) {
@@ -236,7 +236,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
     }
     case "computer_wake": {
       const asked = args as { computer: string };
-      if (!space.computersCapability.desktops) {
+      if (!space.computersCapability.hosted_computers) {
         throw refuseCommand("invalid_argument", "this Space does not run managed Desktops");
       }
       const known = space.computers.find((entry) => entry.id === asked.computer);
@@ -255,7 +255,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
     }
     case "computer_stop": {
       const asked = args as { computer: string };
-      if (!space.computersCapability.desktops) {
+      if (!space.computersCapability.hosted_computers) {
         throw refuseCommand("invalid_argument", "this Space does not run managed Desktops");
       }
       const known = space.computers.find((entry) => entry.id === asked.computer);
@@ -399,7 +399,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
         id: `p${space.computers.length + 10}`,
         owner: "u1",
         kind: "hosted",
-        online: !space.computersCapability.desktops,
+        online: !space.computersCapability.hosted_computers,
         workspace: `/hosted/${asked.name}`,
         name: asked.name,
         sharing: asked.sharing,
@@ -407,7 +407,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
         screen: true,
         app_control: false,
         permissions: [],
-        asleep: space.computersCapability.desktops,
+        asleep: space.computersCapability.hosted_computers,
         starting: false,
         supports_grants: false,
         supports_full_access: false,
@@ -548,7 +548,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
       }
       const hostedWorkers =
         space.computersCapability.compute_supported === true ||
-        space.computersCapability.desktops === true;
+        space.computersCapability.hosted_computers === true;
       if (known.kind === "ssh" || (known.kind === "hosted" && !hostedWorkers)) {
         throw refuseCommand("invalid_argument", "Computer MCP is not available here");
       }
@@ -577,7 +577,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
       }
       const hostedWorkers =
         space.computersCapability.compute_supported === true ||
-        space.computersCapability.desktops === true;
+        space.computersCapability.hosted_computers === true;
       if (known.kind === "ssh" || (known.kind === "hosted" && !hostedWorkers)) {
         throw refuseCommand("invalid_argument", "Computer MCP is not available here");
       }
@@ -614,7 +614,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
       }
       const hostedWorkers =
         space.computersCapability.compute_supported === true ||
-        space.computersCapability.desktops === true;
+        space.computersCapability.hosted_computers === true;
       if (known.kind === "ssh" || (known.kind === "hosted" && !hostedWorkers)) {
         throw refuseCommand("invalid_argument", "Computer MCP is not available here");
       }

@@ -7,7 +7,7 @@ import type {
   Computer,
   DirectoryEntryView,
   IndexEntryView,
-  PackageView,
+  PluginView,
   UrlPreviewRequest,
   UrlPreviewView,
   VaultEntry,
@@ -357,11 +357,11 @@ export default function LibraryPage(props: LibraryPageProps) {
     },
   );
 
-  const detailServers = (page: PackageView) => {
+  const detailServers = (page: PluginView) => {
     const ids = new Set(packageServerIds(page));
     return library.servers().filter((server) => ids.has(server.server));
   };
-  const detailUpdateAvailable = (page: PackageView) => {
+  const detailUpdateAvailable = (page: PluginView) => {
     const installed = library.packages().find((pkg) => pkg.plugin === page.plugin);
     return installed === undefined
       ? false
@@ -585,7 +585,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     installSubmitting = true;
     setInstalling(true);
     setInstallError(null);
-    let installed: PackageView | null = null;
+    let installed: PluginView | null = null;
     try {
       if (target.kind === "directory") {
         const preview = await actions.previewEntry(target.entry);
@@ -645,7 +645,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     focusHeaderBack();
   }
 
-  function openRemove(page: PackageView) {
+  function openRemove(page: PluginView) {
     if (page.plugin === null) return;
     setRemoveError(null);
     setRemoveConfirm({
@@ -800,7 +800,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     );
   }
 
-  function detailView(page: Accessor<PackageView>) {
+  function detailView(page: Accessor<PluginView>) {
     return (
       <PackageDetailView
         package={page()}
@@ -845,7 +845,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     );
   }
 
-  function botsView(page: Accessor<PackageView>) {
+  function botsView(page: Accessor<PluginView>) {
     const owned = () => ownedBots(bots(), account().id);
     return (
       <PluginBotAccessView
@@ -860,7 +860,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     );
   }
 
-  function previewView(page: Accessor<PackageView>, source: boolean) {
+  function previewView(page: Accessor<PluginView>, source: boolean) {
     const installed = () => library.packages().find((pkg) => pkg.name === page().name);
     const updateAvailable = () => {
       const held = installed();
@@ -1409,7 +1409,7 @@ export default function LibraryPage(props: LibraryPageProps) {
           <ConfirmDialog
             title={t("plugins.install.confirmTitle", { name: target().name })}
             message={t("plugins.install.confirmMessage")}
-            confirmLabel={installing() ? t("package.installing") : t("package.install.confirm")}
+            confirmLabel={installing() ? t("plugin.installing") : t("plugin.install.confirm")}
             cancelLabel={t("common.cancel")}
             busy={installing()}
             error={installError() ?? undefined}

@@ -327,19 +327,19 @@ async fn quotas(command: Option<SpaceQuotasCommand>) -> Result<()> {
             let result: SpaceQuotasUpdateResult = client::command_typed(
                 &credential,
                 CommandCall::SpaceQuotasUpdate {
-                    desktops_per_user: per_user,
-                    desktops_per_space: per_space,
+                    hosted_computers_per_user: per_user,
+                    hosted_computers_per_space: per_space,
                 },
             )
             .await?;
             let mut output = std::io::stdout().lock();
             writeln!(output, "Hosted Computer limits saved.")?;
-            writeln!(output, "  per User: {}", result.desktops_per_user)?;
-            writeln!(output, "  per Space: {}", result.desktops_per_space)?;
+            writeln!(output, "  per User: {}", result.hosted_computers_per_user)?;
+            writeln!(output, "  per Space: {}", result.hosted_computers_per_space)?;
             write_desktop_limit_ceilings(
                 &mut output,
-                result.max_desktops_per_user,
-                result.max_desktops_per_space,
+                result.max_hosted_computers_per_user,
+                result.max_hosted_computers_per_space,
             )?;
             Ok(())
         }
@@ -356,7 +356,7 @@ pub(super) fn write_space_quotas(
     capability: &ComputerCapability,
 ) -> Result<()> {
     writeln!(output, "Space quotas:")?;
-    if !capability.desktops {
+    if !capability.hosted_computers {
         writeln!(
             output,
             "  Hosted Computers: this Space runs none, so no limit applies"
@@ -375,8 +375,8 @@ pub(super) fn write_space_quotas(
     )?;
     write_desktop_limit_ceilings(
         output,
-        capability.max_desktops_per_user,
-        capability.max_desktops_per_space,
+        capability.max_hosted_computers_per_user,
+        capability.max_hosted_computers_per_space,
     )?;
 
     Ok(())
@@ -1796,15 +1796,15 @@ mod tests {
                 .contains("  automations paused: yes")
         );
 
-        let capability = |desktops: bool| ComputerCapability {
-            desktops,
+        let capability = |hosted_computers: bool| ComputerCapability {
+            hosted_computers,
             limit: 3,
             used: 1,
             space_limit: 10,
             space_used: 4,
             always_on: false,
-            max_desktops_per_user: None,
-            max_desktops_per_space: None,
+            max_hosted_computers_per_user: None,
+            max_hosted_computers_per_space: None,
             compute_supported: None,
             compute_rate_micro_usd_per_hour: None,
             compute_paused: None,
@@ -1832,8 +1832,8 @@ mod tests {
         );
 
         let mut capped = capability(true);
-        capped.max_desktops_per_user = Some(2);
-        capped.max_desktops_per_space = Some(5);
+        capped.max_hosted_computers_per_user = Some(2);
+        capped.max_hosted_computers_per_space = Some(5);
         let mut output = Vec::new();
         write_space_quotas(&mut output, &capped).unwrap();
         assert_eq!(
@@ -1859,25 +1859,54 @@ mod tests {
             "always_on": false,
         }))
         .unwrap();
-        assert_eq!(capability.max_desktops_per_user, None);
-        assert_eq!(capability.max_desktops_per_space, None);
+        assert_eq!(capability.max_hosted_computers_per_user, None);
+        assert_eq!(capability.max_hosted_computers_per_space, None);
         let serialized = serde_json::to_value(&capability).unwrap();
         let object = serialized.as_object().expect("a capability object");
-        assert!(!object.contains_key("max_desktops_per_user"));
-        assert!(!object.contains_key("max_desktops_per_space"));
+        assert!(!object.contains_key("max_hosted_computers_per_user"));
+        assert!(!object.contains_key("max_hosted_computers_per_space"));
 
         let updated: SpaceQuotasUpdateResult = serde_json::from_value(serde_json::json!({
-            "desktops_per_user": 2,
-            "desktops_per_space": 5,
+            "hosted_computers_per_user": 2,
+            "hosted_computers_per_space": 5,
             "user": Id::new(),
         }))
         .unwrap();
-        assert_eq!(updated.max_desktops_per_user, None);
-        assert_eq!(updated.max_desktops_per_space, None);
+        assert_eq!(updated.max_hosted_computers_per_user, None);
+        assert_eq!(updated.max_hosted_computers_per_space, None);
         let serialized = serde_json::to_value(&updated).unwrap();
         let object = serialized.as_object().expect("an update object");
-        assert!(!object.contains_key("max_desktops_per_user"));
-        assert!(!object.contains_key("max_desktops_per_space"));
+        assert!(!object.contains_key("max_hosted_computers_per_user"));
+        assert!(!object.contains_key("max_hosted_computers_per_space"));
+
+        // Legacy N-1 desktop quota and platform ceiling field names still decode.
+        let legacy_capability: ComputerCapability = serde_json::from_value(serde_json::json!({
+            "desktops": true,
+            "limit": 3,
+            "used": 1,
+            "space_limit": 10,
+            "space_used": 4,
+            "max_desktops_per_user": 5,
+            "max_desktops_per_space": 20,
+            "always_on": false,
+        }))
+        .unwrap();
+        assert!(legacy_capability.hosted_computers);
+        assert_eq!(legacy_capability.max_hosted_computers_per_user, Some(5));
+        assert_eq!(legacy_capability.max_hosted_computers_per_space, Some(20));
+
+        let legacy_updated: SpaceQuotasUpdateResult = serde_json::from_value(serde_json::json!({
+            "desktops_per_user": 2,
+            "desktops_per_space": 6,
+            "max_desktops_per_user": 4,
+            "max_desktops_per_space": 12,
+            "user": Id::new(),
+        }))
+        .unwrap();
+        assert_eq!(legacy_updated.hosted_computers_per_user, 2);
+        assert_eq!(legacy_updated.hosted_computers_per_space, 6);
+        assert_eq!(legacy_updated.max_hosted_computers_per_user, Some(4));
+        assert_eq!(legacy_updated.max_hosted_computers_per_space, Some(12));
     }
 
     #[test]

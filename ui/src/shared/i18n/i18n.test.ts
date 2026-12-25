@@ -501,7 +501,7 @@ describe("i18n", () => {
       // The Primary Bot is 主 Bot and a credential is 凭证: the retired
       // 主助手 / 凭据 wording and a bare 助手 for the Bot never come back.
       expect(value, key).not.toMatch(/主助手|凭据/);
-      if (key !== "package.keywords.coding") expect(value, key).not.toContain("助手");
+      if (key !== "plugin.keywords.coding") expect(value, key).not.toContain("助手");
     }
   });
 
@@ -590,13 +590,12 @@ describe("i18n", () => {
 
   it("names the plugin screens' object a plugin in both locales", () => {
     // CONTEXT.md retires "package": the reader browses and installs plugins,
-    // and an index or an archive is a plugin's. Key names keep their history;
-    // the values do not. Chinese keeps 包 for other words (包括, 面包), so its
-    // gate covers the plugin screens' keys only.
+    // and an index or an archive is a plugin's. Chinese keeps 包 for other
+    // words (包括, 面包), so its gate covers the plugin screens' keys only.
     const english = catalogs["en-US"] as Record<string, string>;
     const chinese = catalogs["zh-CN"] as Record<string, string>;
     for (const [key, value] of Object.entries(chinese)) {
-      if (/^(?:browse|package|plugins)\./.test(key)) expect(value, key).not.toContain("包");
+      if (/^(?:browse|plugin|plugins)\./.test(key)) expect(value, key).not.toContain("包");
     }
     for (const [key, value] of Object.entries(english)) {
       expect(value.replace(/\bpackage managers?\b/gi, ""), key).not.toMatch(/\bpackages?\b/i);

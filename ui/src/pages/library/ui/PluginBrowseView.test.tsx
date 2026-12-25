@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DirectoryEntryView,
   IndexEntryView,
-  InstalledPackage,
-  PackageBrowseView,
+  InstalledPlugin,
+  PluginBrowseView as PluginBrowseData,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { type BrowseFilter, browseFilterStart } from "../model/browseFilter";
@@ -27,10 +27,7 @@ function entry(overrides: Partial<IndexEntryView> = {}): IndexEntryView {
   };
 }
 
-function installedPackage(
-  name: string,
-  overrides: Partial<InstalledPackage> = {},
-): InstalledPackage {
+function installedPackage(name: string, overrides: Partial<InstalledPlugin> = {}): InstalledPlugin {
   return {
     plugin: name,
     name,
@@ -45,7 +42,7 @@ function installedPackage(
   };
 }
 
-function browse(packages: IndexEntryView[]): PackageBrowseView {
+function browse(packages: IndexEntryView[]): PluginBrowseData {
   return {
     indexes: [
       { url: "builtin://official", state: "ready", error: null, fetched_at: null, trusted: false },

@@ -1455,8 +1455,8 @@ export function createSettings(deps: SettingsDeps) {
     const fail = beginWrite();
     try {
       await commands.command("space_quotas_update", {
-        desktops_per_user: perUser,
-        desktops_per_space: perSpace,
+        hosted_computers_per_user: perUser,
+        hosted_computers_per_space: perSpace,
       });
       await refreshDesktopCapability();
       patch({ managing: false });

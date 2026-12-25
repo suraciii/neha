@@ -234,7 +234,7 @@ use crate::commands::runs::{load_resume_continuation, verify_recovered_action};
 #[cfg(test)]
 use crate::commands::runs::{record_recovered_action, run_access, unrecoverable_action_reply};
 #[cfg(test)]
-use crate::plugins::PackageView;
+use crate::plugins::PluginView;
 use accounts::{
     space_quotas_update, space_settings, space_update, user_list, user_set_role, user_transfer,
 };
@@ -1962,16 +1962,16 @@ async fn execute_inner(
             .await
         }
         CommandCall::SpaceQuotasUpdate {
-            desktops_per_user,
-            desktops_per_space,
+            hosted_computers_per_user,
+            hosted_computers_per_space,
         } => {
             space_quotas_update(
                 context,
                 account,
                 command_id,
                 fingerprint,
-                desktops_per_user,
-                desktops_per_space,
+                hosted_computers_per_user,
+                hosted_computers_per_space,
             )
             .await
         }
@@ -2682,11 +2682,11 @@ async fn computer_capabilities(
         },
         |worker| desktop_usage(&state, worker.limits(), worker.limit_ceilings(), account.id),
     );
-    let (max_desktops_per_user, max_desktops_per_space) = context
+    let (max_hosted_computers_per_user, max_hosted_computers_per_space) = context
         .worker
         .map_or((None, None), |worker| worker.limit_ceilings());
     let mut result = json!({
-        "desktops": context.hosted.is_worker(),
+        "hosted_computers": context.hosted.is_worker(),
         "limit": limit,
         "used": used,
         "space_limit": space_limit,
@@ -2696,11 +2696,11 @@ async fn computer_capabilities(
         "compute_paused": compute_paused,
         "compute_supported": compute_supported,
     });
-    if let Some(max) = max_desktops_per_user {
-        result["max_desktops_per_user"] = json!(max);
+    if let Some(max) = max_hosted_computers_per_user {
+        result["max_hosted_computers_per_user"] = json!(max);
     }
-    if let Some(max) = max_desktops_per_space {
-        result["max_desktops_per_space"] = json!(max);
+    if let Some(max) = max_hosted_computers_per_space {
+        result["max_hosted_computers_per_space"] = json!(max);
     }
     Ok(Outcome {
         committed: None,

@@ -1130,7 +1130,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     return source?.editable && source.model.id === target?.modelId ? source : null;
   }
   const hasSpaceComputers = () =>
-    props.state.computersCapability.desktops || props.state.adminComputers.length > 0;
+    props.state.computersCapability.hosted_computers || props.state.adminComputers.length > 0;
   // Hosted Deployments keep the Account and its security in the Console, so the
   // navigation links there instead of managing it inline here. A Local
   // Deployment has no Console and keeps the Account pane this dialog renders.

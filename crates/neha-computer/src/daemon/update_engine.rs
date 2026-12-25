@@ -64,7 +64,7 @@ pub const MAX_MANIFEST_ATTEMPTS: usize = 200;
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// The environment variable that makes this machine trust the Space's own
-/// build (`source_kind == self_binary`).
+/// build (`source_kind == trusted_space_build`).
 pub const TRUST_SPACE_BUILDS_ENV: &str = "NEHA_COMPUTER_TRUST_SPACE_BUILDS";
 
 /// The environment variable that names an operator release's Ed25519 public
@@ -283,7 +283,7 @@ fn transport(what: &str, error: &reqwest::Error) -> UpdateError {
 /// The local trust roots and opt-ins used to verify an update.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrustPolicy {
-    /// Accept `source_kind == self_binary` when the update pins its digest.
+    /// Accept `source_kind == trusted_space_build` when the update pins its digest.
     pub trust_space_builds: bool,
     /// The configured operator key. `None` means no operator key was set and
     /// the built-in official key is the fallback; a present but invalid key
@@ -758,7 +758,7 @@ impl UpdateEngine {
                     ))
                 })?;
             }
-            UpdateSourceKind::SelfBinary => {
+            UpdateSourceKind::TrustedSpaceBuild => {
                 if !self.trust.trust_space_builds {
                     return Err(UpdateError::Refused(
                         "the Space offers its own build, which this machine does not trust; \
@@ -818,9 +818,9 @@ impl UpdateEngine {
         // requires the request's expected_sha256.
         let resolved = self.resolve_inner(manifest_path, None, false).await?;
         let current_build_id = neha::build_info::build_id().map(str::to_owned).or_else(|| {
-            (resolved.source_kind == UpdateSourceKind::SelfBinary
+            (resolved.source_kind == UpdateSourceKind::TrustedSpaceBuild
                 && resolved.manifest.build_id.starts_with("self-"))
-            .then(|| self_binary_build_id(&self.current_exe))
+            .then(|| trusted_space_build_id(&self.current_exe))
             .flatten()
         });
         let update_needed = neha::computer::classify_computer_build(
@@ -1959,8 +1959,8 @@ fn bundled_ui_relative_path(parts: &[String]) -> Option<PathBuf> {
 
 /// Derives the content-based build identifier (`self-<12 hex>`) for an
 /// untagged dev executable so `neha update --check --trust-space-builds`
-/// compares against a Space's `self_binary` build accurately.
-fn self_binary_build_id(path: &Path) -> Option<String> {
+/// compares against a Space's `trusted_space_build` build accurately.
+fn trusted_space_build_id(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
@@ -2802,7 +2802,7 @@ mod tests {
     async fn a_space_build_needs_explicit_trust_and_a_pinned_digest() {
         let home = tempfile::tempdir().unwrap();
         fake_neha(home.path(), "exit 0");
-        let self_build = release(UpdateSourceKind::SelfBinary, false);
+        let self_build = release(UpdateSourceKind::TrustedSpaceBuild, false);
         let (space_url, seen) = mock_space(Arc::new(self_build.clone()), 0, None).await;
         let engine = test_engine(
             &source(space_url.clone()),
@@ -2825,7 +2825,7 @@ mod tests {
             },
         );
         let report = engine.check("/api/computer/update/manifest").await.unwrap();
-        assert_eq!(report.source_kind, UpdateSourceKind::SelfBinary);
+        assert_eq!(report.source_kind, UpdateSourceKind::TrustedSpaceBuild);
         assert_eq!(
             report.artifact_sha256,
             self_build.manifest.artifacts[&format!("{TARGET}/cli")].sha256
@@ -2843,7 +2843,10 @@ mod tests {
             .prepare(&request(&self_build, true), &Recorder::default(), never())
             .await
             .unwrap();
-        assert_eq!(prepared.resolved.source_kind, UpdateSourceKind::SelfBinary);
+        assert_eq!(
+            prepared.resolved.source_kind,
+            UpdateSourceKind::TrustedSpaceBuild
+        );
     }
 
     #[tokio::test]

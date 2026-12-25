@@ -1342,7 +1342,7 @@ pub fn space_management_summary(
                 to
             )
         }
-        Management::CreateInvite(arguments) => {
+        Management::CreateInvitation(arguments) => {
             let target = match (arguments.landing_kind.as_deref(), arguments.landing_id) {
                 (Some(kind), Some(_)) => match named {
                     Some(name) => {

@@ -141,7 +141,7 @@ pub fn url_source_identity(url: &str) -> Option<String> {
 use thiserror::Error;
 
 pub use crate::package_index::{builtin_digest, builtin_update_needed, newer_version};
-pub use neha::plugin::{PackageServerView, PackageSkillView, PackageView};
+pub use neha::plugin::{PluginServerView, PluginSkillView, PluginView};
 
 /// Why a package cannot be read.
 ///

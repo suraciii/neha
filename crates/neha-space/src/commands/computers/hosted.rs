@@ -631,7 +631,7 @@ mod tests {
                 vec![EventDraft::new(
                     EventKind::SpaceQuotasUpdated,
                     Author::User(owner),
-                    json!({"desktops_per_user": 3, "desktops_per_space": 10}),
+                    json!({"hosted_computers_per_user": 3, "hosted_computers_per_space": 10}),
                 )],
                 json!({}),
             )

@@ -1,6 +1,6 @@
 import { createRoot, createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Bot, McpServer, PackageView } from "@/shared/api";
+import type { Bot, McpServer, PluginView } from "@/shared/api";
 import { createDetailSession } from "./detailSession";
 
 function bot(id: string, mcps: string[] = [], skills: string[] = []): Bot {
@@ -21,7 +21,7 @@ function server(connected: boolean): McpServer {
   } as McpServer;
 }
 
-function page(overrides: Partial<PackageView> = {}): PackageView {
+function page(overrides: Partial<PluginView> = {}): PluginView {
   return {
     plugin: "g1",
     enabled: true,
@@ -60,7 +60,7 @@ async function settle() {
 function harness(initialBots: Bot[], initialServers: McpServer[] = [server(true)]) {
   const [bots, setBotsSignal] = createSignal(initialBots);
   const [servers, setServers] = createSignal(initialServers);
-  const [packageView, setPackageView] = createSignal<PackageView | null>(page());
+  const [packageView, setPackageView] = createSignal<PluginView | null>(page());
   const [libraryBusy, setLibraryBusy] = createSignal(false);
   const setBot = vi.fn(async () => true);
   const setBots = vi.fn(async () => true);

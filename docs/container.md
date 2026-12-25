@@ -121,8 +121,8 @@ Edit `.env`:
 | `NEHA_IMAGE_TAG` | `latest` for Stable, `beta` for the preview channel, `nightly` for daily `main` builds, or one exact release or Nightly snapshot tag |
 | `NEHA_WORKER_IMAGE` | Optional worker image override; it defaults to the registry, tag, and `neha-worker`, or `neha-worker:dev` in the dev override |
 | `NEHA_WORKER_PULL_MISSING` | `true` by default in `compose.yml`: the Supervisor pulls a missing Worker image when a Hosted Computer wakes. Set `false` only when every Worker image is pre-pulled |
-| `NEHA_DESKTOPS_PER_USER` | Default Hosted Computers per User, `3`; an Admin may override it |
-| `NEHA_DESKTOPS_PER_SPACE` | Default Hosted Computers per Space, `10`; an Admin may override it |
+| `NEHA_HOSTED_COMPUTERS_PER_USER` | Default Hosted Computers per User, `3`; an Admin may override it |
+| `NEHA_HOSTED_COMPUTERS_PER_SPACE` | Default Hosted Computers per Space, `10`; an Admin may override it |
 | `NEHA_WORKER_CPUS` | vCPUs per Worker; `2.0` by default, sized for the Screen a Worker runs |
 | `NEHA_WORKER_MEMORY` | Memory per worker; `2g` by default |
 | `NEHA_WORKER_PIDS` | Processes and threads per worker; `2048` by default, because Chromium alone holds about a hundred threads and the cgroup `pids` counter counts threads |
@@ -141,7 +141,7 @@ Edit `.env`:
 | `NEHA_ENV` | The `deployment_environment` value on each line; `production` by default |
 | `NEHA_METRICS_TOKEN` | A 32+ character token that enables `GET /metrics`; empty keeps it closed |
 
-`NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` set the deployment defaults; an Admin may override both in Settings → Computers → Hosted Computers. `NEHA_WORKER_IMAGE` is the image the Space asks the Supervisor to run.
+`NEHA_HOSTED_COMPUTERS_PER_USER` and `NEHA_HOSTED_COMPUTERS_PER_SPACE` set the deployment defaults; an Admin may override both in Settings → Computers → Hosted Computers. `NEHA_WORKER_IMAGE` is the image the Space asks the Supervisor to run.
 
 The Supervisor's `GET /metrics` serves Prometheus text to an Operator holding its Bearer token: `neha_supervisor_workers_active`, `neha_supervisor_workers_limit` (0 means unlimited), `neha_supervisor_queue_depth{priority}`, `neha_supervisor_queue_wait_seconds`, and `neha_supervisor_queue_rejections_total`. The Space's own `GET /metrics` (enabled by `NEHA_METRICS_TOKEN`) reports `neha_space_worker_pressure_evictions_total` for hot-idle Workers it stopped under capacity pressure.
 

@@ -1195,7 +1195,7 @@ fn write_process_stream(
 /// Returns whether this Space runs worker-backed Hosted Computers, whose rows
 /// carry a Worker phase.
 fn worker_backed(capabilities: &ComputerCapability) -> bool {
-    capabilities.compute_supported.unwrap_or(false) || capabilities.desktops
+    capabilities.compute_supported.unwrap_or(false) || capabilities.hosted_computers
 }
 
 /// Returns the rate every row shows, when this Space runs worker-backed
@@ -1494,16 +1494,20 @@ mod tests {
     }
 
     /// One capabilities answer for the footer.
-    fn capability(desktops: bool, rate: Option<u64>, paused: Option<bool>) -> ComputerCapability {
+    fn capability(
+        hosted_computers: bool,
+        rate: Option<u64>,
+        paused: Option<bool>,
+    ) -> ComputerCapability {
         ComputerCapability {
-            desktops,
+            hosted_computers,
             limit: 1,
             used: 0,
             space_limit: 1,
             space_used: 0,
             always_on: false,
-            max_desktops_per_user: None,
-            max_desktops_per_space: None,
+            max_hosted_computers_per_user: None,
+            max_hosted_computers_per_space: None,
             compute_supported: None,
             compute_rate_micro_usd_per_hour: rate,
             compute_paused: paused,

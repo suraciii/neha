@@ -365,22 +365,32 @@ pub struct SpaceUpdateResult {
     pub user: Id,
 }
 
-/// The Desktop quotas an update recorded.
+/// The Hosted Computer quotas an update recorded.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 pub struct SpaceQuotasUpdateResult {
-    /// How many Desktops one User may create.
-    pub desktops_per_user: u32,
-    /// How many the Space may create.
-    pub desktops_per_space: u32,
-    /// The deployment's maximum per-User Desktop quota, when configured.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// How many Hosted Computers one User may create.
+    #[serde(alias = "desktops_per_user")]
+    pub hosted_computers_per_user: u32,
+    /// How many Hosted Computers the Space may create.
+    #[serde(alias = "desktops_per_space")]
+    pub hosted_computers_per_space: u32,
+    /// The deployment's maximum per-User Hosted Computer quota, when configured.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "max_desktops_per_user"
+    )]
     #[ts(optional)]
-    pub max_desktops_per_user: Option<u32>,
-    /// The deployment's maximum per-Space Desktop quota, when configured.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hosted_computers_per_user: Option<u32>,
+    /// The deployment's maximum per-Space Hosted Computer quota, when configured.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "max_desktops_per_space"
+    )]
     #[ts(optional)]
-    pub max_desktops_per_space: Option<u32>,
+    pub max_hosted_computers_per_space: Option<u32>,
     /// The User who asked.
     pub user: Id,
 }

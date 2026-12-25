@@ -26,7 +26,7 @@ import type {
   ChatStatus,
   Commands,
   Computer,
-  InstalledPackage,
+  InstalledPlugin,
   McpServer,
   MemoryList,
   Model,
@@ -306,7 +306,7 @@ interface BotPanelProps {
   // lets the owner toggle them directly for this Bot.
   skills: Skill[];
   mcps: McpServer[];
-  packages?: InstalledPackage[];
+  packages?: InstalledPlugin[];
   /** Whether this Space runs worker-backed Hosted Computers with a daemon. */
   computeSupported?: boolean;
   // What the Bot's Chat is doing now, and the Run the page follows.
@@ -1172,13 +1172,13 @@ export default function BotPanel(props: BotPanelProps) {
   const hasToggleableTools = () =>
     installedPackages().length > 0 || standaloneMcps().length > 0 || standaloneSkills().length > 0;
 
-  function packageServerIdsOf(pkg: InstalledPackage): string[] {
+  function packageServerIdsOf(pkg: InstalledPlugin): string[] {
     return pkg.servers.map((entry) => entry.server);
   }
-  function packageSkillIdsOf(pkg: InstalledPackage): string[] {
+  function packageSkillIdsOf(pkg: InstalledPlugin): string[] {
     return pkg.skills.map((entry) => entry.skill);
   }
-  function botUsesPackage(bot: Bot, pkg: InstalledPackage): boolean {
+  function botUsesPackage(bot: Bot, pkg: InstalledPlugin): boolean {
     const servers = packageServerIdsOf(pkg);
     const skills = packageSkillIdsOf(pkg);
     if (servers.length === 0 && skills.length === 0) return false;
@@ -1186,7 +1186,7 @@ export default function BotPanel(props: BotPanelProps) {
       servers.every((id) => bot.mcps.includes(id)) && skills.every((id) => bot.skills.includes(id))
     );
   }
-  function packageSummaryOf(pkg: InstalledPackage): string {
+  function packageSummaryOf(pkg: InstalledPlugin): string {
     const serverNames = pkg.servers.map(
       (entry) => props.mcps.find((known) => known.server === entry.server)?.name ?? entry.name,
     );
@@ -1196,7 +1196,7 @@ export default function BotPanel(props: BotPanelProps) {
     return [...serverNames, ...skillNamesInPkg].join(", ");
   }
   function packageConnectionIssue(
-    pkg: InstalledPackage,
+    pkg: InstalledPlugin,
   ): "auth_required" | "failed" | "not_connected" | null {
     const ids = new Set(packageServerIdsOf(pkg));
     let sawFailed = false;
@@ -2584,7 +2584,7 @@ export default function BotPanel(props: BotPanelProps) {
                                         <span class="bot-tools__meta">{packageSummaryOf(pkg)}</span>
                                       </Show>
                                       <Show when={!pkg.enabled}>
-                                        <StatePill state="idle" label={t("package.disabled")} />
+                                        <StatePill state="idle" label={t("plugin.disabled")} />
                                       </Show>
                                       <Show when={issue() !== null}>
                                         <StatePill

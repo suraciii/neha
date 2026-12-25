@@ -17,9 +17,9 @@ It needs no configuration and is enabled by default. Its initial entries are
 Coding, Context7, draw.io, Email, Excalidraw, Fastmail, GitHub, Gmail, Linear,
 Notion, Office, and Sentry.
 
-Each entry is an official first-party package: a remote Streamable HTTP MCP
-server, or a pure Skill package with no server. Coding, Email, and Office are
-pure Skill packages. Coding is in the Development category and adds the
+Each entry is an official first-party Plugin: a remote Streamable HTTP MCP
+server, or a pure Skill Plugin with no server. Coding, Email, and Office are
+pure Skill Plugins. Coding is in the Development category and adds the
 `coding` Skill for installing, configuring, and running local coding-agent
 CLIs. Email is in the Communication category and adds the `email` Skill with
 `mail-read` and `mail-send` scripts for any IMAP/SMTP mailbox through
@@ -27,13 +27,13 @@ CLIs. Email is in the Communication category and adds the `email` Skill with
 draft card. Office is in the Productivity category and adds the `office` Skill
 with `pptx.md`, `docx.md`, `xlsx.md`, and `pdf.md` references for creating,
 editing, and validating Word, PowerPoint, Excel, and PDF files with Python.
-Before the Office package is installed, a Bot still sees the read-only
+Before the Office Plugin is installed, a Bot still sees the read-only
 `office` Skill on demand unless an enabled Skill has the same name; installing
-the package records its own `office` Skill, while the embedded fallback stays
-available until that recorded Skill is enabled for the Bot. The package's
+the Plugin records its own `office` Skill, while the embedded fallback stays
+available until that recorded Skill is enabled for the Bot. The Plugin's
 ordinary Bot enablement then decides which Bots use the recorded Skill;
-disabling the package hides the fallback for the Space so the explicit choice
-stands. Removing the package restores the built-in fallback. draw.io and
+disabling the Plugin hides the fallback for the Space so the explicit choice
+stands. Removing the Plugin restores the built-in fallback. draw.io and
 Excalidraw are in the Design category. Built-in entries use the same
 validation, digest, preview, and installation path as external entries. They
 need no network request, and external archive rules do not apply to them.
@@ -41,7 +41,7 @@ need no network request, and external archive rules do not apply to them.
 GitHub is in the Development category and brings the official GitHub remote MCP
 server at `https://api.githubcopilot.com/mcp/` for issues, pull requests,
 reviews, checks, and repositories, plus the `github` Skill for reading,
-triaging, and summarizing them. The package pins the server to the
+triaging, and summarizing them. The Plugin pins the server to the
 `context`, `repos`, `issues`, `pull_requests`, and `users` toolsets, and the
 Skill forbids the file-editing, pull-request creation, and Copilot delegation
 tools: code work —
@@ -68,7 +68,7 @@ trusted_indexes = ["https://plugins.example.com/neha"]
 sources = ["https://github.com/acme/"]
 ```
 
-`hidden_builtins` keeps named built-in packages out of Discover and out of
+`hidden_builtins` keeps named built-in Plugins out of Discover and out of
 installation from the built-in directory without disabling the rest.
 Disabling `builtin_index` hides the whole built-in directory. Either setting
 leaves already installed Plugins unchanged.
@@ -88,9 +88,9 @@ its version is the Neha release version; the embedded manifests omit the
 optional manifest `version` field. When the new content removes a Skill or a
 server, changes a server address, or cannot be applied, the Plugin keeps its
 current content and an Admin sees **Update** for a manual decision. Setting
-`builtin_index = false` skips the sync for every built-in package, and a
-`hidden_builtins` entry skips it for that package. The sync installs no
-built-in package that is not installed and leaves an external Plugin with
+`builtin_index = false` skips the sync for every built-in Plugin, and a
+`hidden_builtins` entry skips it for that Plugin. The sync installs no
+built-in Plugin that is not installed and leaves an external Plugin with
 the same name alone.
 
 ## Allow a source
@@ -144,16 +144,16 @@ hexadecimal characters. A branch or tag is not a commit, and is refused. The
 Space downloads `{url}/archive/{commit}.tar.gz`. The commit and the Plugin's
 digest are what the record keeps.
 
-`#<subdir>` optionally names a package directory inside the repository, as in
+`#<subdir>` optionally names a Plugin directory inside the repository, as in
 `https://github.com/acme/repo@<commit>#plugins/weekly`. The subdirectory is a
 non-empty relative path of `/`-separated components of letters, digits, `.`,
 `_`, and `-`, with no empty, `.`, or `..` component and no backslash;
-components may repeat, so `plugins/github/github` names a package. Anything
+components may repeat, so `plugins/github/github` names a Plugin. Anything
 else is refused. The Space streams the archive, strips the one wrapper
 directory the archive shares, and then reads only the files under the
-subdirectory, re-rooted at the package root. Entries outside the subdirectory
+subdirectory, re-rooted at the Plugin root. Entries outside the subdirectory
 are neither buffered in memory nor reported in the skipped list; only entries
-under it count toward the package limits (200 files, 256 KiB per file, 1024
+under it count toward the Plugin limits (200 files, 256 KiB per file, 1024
 entries, and 4 MiB in total). The whole archive stream is bounded at 32 MiB
 and 10,000 entries, so a large monorepo does not fail or exhaust memory
 because of its siblings. A subdirectory the archive does not hold is refused
@@ -189,32 +189,32 @@ version as the `plugin.json` manifest: a 1.0.0 manifest pairs with 1.0.0
 only MCP and is reported as skipped. Fields outside the manifest's version are
 reported and ignored, as before.
 
-When the package has no root `plugin.json`, the Space reads
+When the Plugin has no root `plugin.json`, the Space reads
 `.claude-plugin/plugin.json` or `.cursor-plugin/plugin.json` as read-only data
 compatibility. When both exist, Claude comes first and Cursor is reported as
 skipped. Their conventional `name`, `version`, `description`, `author` (a
 string, or an object whose `name` is the author), `homepage`, and `keywords`
 fields become the same manifest, keeping the same name, version, and text
 validation rules. Every other manifest field is reported as an unknown field,
-and every file outside the Neha package shape — `skills/` and `mcp.json` — is
+and every file outside the Neha Plugin shape — `skills/` and `mcp.json` — is
 reported in skipped. That includes host-only `hooks/`, `rules/`, `.lsp.json`,
 `commands/`, `agents/`, and other data: none of it is executed or registered.
-The package still loads Skills from `skills/` and MCP servers from `mcp.json`;
+The Plugin still loads Skills from `skills/` and MCP servers from `mcp.json`;
 either supported `mcp.json` version is accepted for a host manifest. When a host
-manifest is used and the package has no root `mcp.json`, a root `.mcp.json` in
+manifest is used and the Plugin has no root `mcp.json`, a root `.mcp.json` in
 the Claude/Cursor style is read as data: its `mcpServers` entries use the same
 safe URL and header rules and need no `$schema`; unknown fields and invalid
 entries are reported in skipped, and a `stdio` entry is skipped with the fixed
 migration guidance below. Host hooks and commands remain reported and are never
 read or executed. When a
 root `plugin.json` exists, it wins and a host manifest beside it is reported
-and ignored. A package with no manifest at any of those locations is refused.
+and ignored. A Plugin with no manifest at any of those locations is refused.
 
 `neha plugin show <source>` prints the same report without installing anything;
 only an Admin may read a source. `neha plugin show <plugin-id>` prints the page
 of an installed Plugin.
 
-The Space stores each installed Plugin's package in its File store as
+The Space stores each installed Plugin's archive in its File store as
 `plugins/<digest>.tar.gz` and pins that digest in the record. The limits
 are 200 files, 256 KiB per file, 1024 entries in all (files and directories),
 and 4 MiB for the Plugin; a Plugin above any of them is refused with a
@@ -232,7 +232,7 @@ directory, external index base, repository source, or directory source.
 Matching components keep their Vault credentials, Bot bindings, and Approval
 rules. A source change removes every old component and adds every new component.
 A server whose connection identity changes is also removed and added again. A
-historical `stdio` server is never matched by a new package: the new HTTP
+historical `stdio` server is never matched by a new Plugin: the new HTTP
 server is a different server and takes a new id.
 
 The old credentials, Bot bindings, and Approval rules do not migrate to
@@ -275,7 +275,7 @@ most two redirects on the same registrable domain. Server cards and metadata
 are read up to 64 KiB, homepages up to 256 KiB, and icons up to 128 KiB. An
 icon is validated as an image; a hostile SVG is refused.
 
-The preview synthesizes the package the install would add and states it: the
+The preview synthesizes the Plugin the install would add and states it: the
 name, version, description, homepage, icon, digest, target address, the fixed
 headers (never their values), the tool summaries, the sign-in requirement, and
 the protected resource's name and documentation link. `--name` overrides the
@@ -285,14 +285,14 @@ you install.
 `plugin install-url` reads the preview, prints the same facts, asks a terminal
 to confirm, and installs the exact inputs and digest the preview stated. For a
 script, `--yes` is the explicit answer; with no terminal and no `--yes` the
-command refuses before anything is recorded. The installed package is the same
+command refuses before anything is recorded. The installed Plugin is the same
 standard Agent Plugin an index or archive yields, so the Admin sees it in
 Plugin details, connects its sign-in, and enables it for Bots as usual. Its
 source is the MCP address and its identity is `url:<normalized address>`, so a
 newer version from the same address updates it in place and a same-name
-package from another source replaces its components. `plugin preview-url`
+Plugin from another source replaces its components. `plugin preview-url`
 prints the same preview without installing anything. Only an Admin may preview
-or install a URL package.
+or install a URL Plugin.
 
 The Deployment's `allow_custom_mcp_urls` policy (default on) gates this flow.
 When an Operator turns it off, a manual URL preview or install is refused with
@@ -301,7 +301,7 @@ Space re-runs the enabled public directory's search — for at most three
 candidate queries: the search hint the browser carried, the address's host,
 and the plugin name — and finds an entry with the same normalized address and
 the same fixed headers. A URL or other headers the directory did not return
-are refused. Packages from configured indexes stay available, and the browser
+are refused. Plugins from configured indexes stay available, and the browser
 client hides the custom URL form. Members can still click any public directory
 result to preview its published tools and sign-in requirements; when
 `allow_custom_mcp_urls` is on they may add it personally, and when it is off
@@ -349,7 +349,7 @@ Every signed-in member may search the public directory and preview a result.
 An Admin previews a result through the URL plugin flow with the directory's
 published version, description, homepage, headers, and sign-in flag as hints,
 states the live probe's facts, and installs only the pinned digest the Admin
-confirmed; the installed package's source is the MCP address and its identity
+confirmed; the installed Plugin's source is the MCP address and its identity
 is `url:<normalized address>`. A Member previews a result through
 `mcp_preview_url` and may add it personally when `allow_custom_mcp_urls` is on,
 or reads an Admin-required notice when `allow_custom_mcp_urls` is off. A
@@ -385,7 +385,7 @@ credential there. Once attached, the token reaches the server with the
 configured headers and never comes from the Plugin.
 
 A skipped `stdio` entry is never registered, and its report names none of the
-package's command, arguments, environment, or entry key. The report carries the
+Plugin's command, arguments, environment, or entry key. The report carries the
 same fixed sentence the Space shows for a historical `stdio` server: connect a
 cloud service with a remote HTTP or OAuth MCP server, use Skill scripts for a
 stateless short script, or use Computer MCP for a long-running local tool. A
@@ -530,7 +530,7 @@ It requires both `credential` and `prompt` and accepts no other field:
 
 The client uses the declaration to show whether the credential is configured
 and to offer an action that opens the prompt in the User's Primary Bot Chat. A
-`setup` on a package that carries MCP servers is reported as a skipped part and
+`setup` on a Plugin that carries MCP servers is reported as a skipped part and
 ignored, since those connections use their own settings. A
 `setup` that is not an object, misses a field, has an unknown field, or carries
 an invalid value is reported as a skipped part and ignored; the Plugin still
@@ -627,10 +627,10 @@ unchanged.
 An inline `mcp` entry is synthesized into the same standard Agent Plugin an
 archive yields: a `plugin.json` manifest, an `mcp.json` with one server named
 `mcp`, and the icon as `assets/icon.<ext>` when it has one. Its URL and
-headers follow the same server rules as a package's `mcp.json`: HTTPS (or
+headers follow the same server rules as a Plugin's `mcp.json`: HTTPS (or
 loopback HTTP), no credentials, query, or fragment, and no credential-bearing
 or Space-generated headers. `auth_required` declares a server whose tools need
-a sign-in. The preview computes the package's content digest from the entry's
+a sign-in. The preview computes the Plugin's content digest from the entry's
 fields; the install pins that digest and the entry's URL, so an index that
 changes the URL, headers, icon, or any other field between the two reads is
 refused rather than installed.
@@ -643,13 +643,13 @@ event attribute, and no `javascript:` or `data:` reference inside it. An icon
 that breaks a rule, or a path that leaves the index base, is refused with a
 report for the entry. One index read fetches at most 32 relative icon paths
 and retains at most 2 MiB of icon bytes in all, fetching at most four at once;
-entries past either budget keep their package and lose only the icon.
+entries past either budget keep their Plugin and lose only the icon.
 `homepage` is shown as a link only when it is an HTTPS address with a host, or
 an HTTP address on a loopback host, with no credentials or whitespace, and at
 most 2048 bytes.
 
 A browse entry and index install show the icon the entry resolved; the
-installed package keeps the same synthesized bytes.
+installed Plugin keeps the same synthesized bytes.
 
 ## Manage the Deployment catalog
 
@@ -703,13 +703,13 @@ a custom server or Skill opens its management controls in place, with its
 connection and removal and, for a Space Skill or the owner's Bot Skill,
 **Edit Skill**. Back returns to the Installed list you came from.
 
-An icon beside an installed Plugin is read back from its stored package. One
-list reads at most 32 packages' archives and 2 MiB of icon bytes; rows past
+An icon beside an installed Plugin is read back from its stored archive. One
+list reads at most 32 Plugins' archives and 2 MiB of icon bytes; rows past
 either budget keep their facts and show the placeholder glyph instead.
 
 Every signed-in User can browse Discover and read installed Plugin details. An
 Admin sees **Install** and **Update**; another User sees no install action.
-Only an Admin installs, updates, removes, or enables a package. In a preview,
+Only an Admin installs, updates, removes, or enables a Plugin. In a preview,
 another User sees “Added by an Admin.”
 
 Installing a Plugin asks for confirmation in place, whether it starts from a
@@ -717,20 +717,20 @@ row or from the Plugin's preview page: **Install “Name” in this Space?** sta
 that installing does not run the Plugin's code; if it needs an account, connect
 it first, then choose which Bots can use it; with one Bot it is enabled once
 automatically and that can be undone. **Cancel** writes nothing; confirming
-once installs once. Built-in and trusted index packages go straight to this
+once installs once. Built-in and trusted index Plugins go straight to this
 confirmation. An untrusted index, a repository, a manual URL, or a public
-directory result previews first: the preview states the package's real source
+directory result previews first: the preview states the Plugin's real source
 and content digest before you confirm, and the install pins them. When the
-installed-package list could not be read, install is blocked: the list carries
-the error and a **Try again** action, and a preview says the installed packages
+installed-Plugin list could not be read, install is blocked: the list carries
+the error and a **Try again** action, and a preview says the installed Plugins
 could not be confirmed instead of offering **Install**.
 
 A Plugin's page is the same before and after installation. The top of the page
-shows the package icon and name, the author Neha alone for an official
-built-in Plugin or author · version for any other package, and either
+shows the Plugin icon and name, the author Neha alone for an official
+built-in Plugin or author · version for any other Plugin, and either
 **Install** or **✓ Installed**. **Features** lists what the Plugin does as a
-flat set of icon, short title, and one sentence; built-in packages use Neha's
-own copy for those features, and another package falls back to the Skills,
+flat set of icon, short title, and one sentence; built-in Plugins use Neha's
+own copy for those features, and another Plugin falls back to the Skills,
 servers, or description it really carries. The homepage is one line. Source,
 version, identifier, servers, Skills, skipped lines, and content digest sit in
 the collapsed **Technical details**; the Skills inside stay read-only. A
@@ -744,15 +744,15 @@ connection, the view asks you to connect the server to view its tools.
 
 Installing a Plugin in the Space does not connect it or enable it for a Bot.
 When the Plugin needs a connection, the page offers the connection entry below
-Features. Once every package server is connected, or at once when it brings no
+Features. Once every Plugin server is connected, or at once when it brings no
 server, the page shows one **Available Bots** row: its summary names one or two
 Bots, shows up to three stacked pictures and a count for more, says **All N**
 when every owned Bot already has it, or says **Choose Bots** when none does.
 With no Bot of your own, the row leads to the next step. Choosing the row opens
 the same-level **Available Bots** page, which lists only your own Bots; each
-switch enables or disables the whole package for that Bot immediately, with no
+switch enables or disables the whole Plugin for that Bot immediately, with no
 separate save. **Enable all** appears only when you own more than one Bot and
-some Bot is still missing the package; it hides once all are on or while a
+some Bot is still missing the Plugin; it hides once all are on or while a
 search filters the list. Search appears past seven Bots. A fresh install that
 becomes ready while you own exactly one Bot enables it once and offers
 **Undo**; undoing does not turn it back on. When a write fails or only part
@@ -769,12 +769,12 @@ An Admin adds a Space server or Space Skill; a Bot's owner adds a personal
 server or Bot Skill. An Admin's Space MCP entry (including a personal Local
 Deployment) asks only for the server's address and an optional name: **Preview
 & Add** reads the server's published facts, shows the name, icon, description,
-public tools, and sign-in requirement, and adds the synthesized package after
+public tools, and sign-in requirement, and adds the synthesized Plugin after
 confirmation. A Member's personal server (and an Admin choosing personal scope)
 also probes the URL first to show its suggested name, public tools, and sign-in
 requirement before choosing anonymous add, browser sign-in, or an access token.
 When the Deployment disables custom MCP URLs, the form is hidden with a note
-that directory and index packages remain available.
+that directory and index Plugins remain available.
 
 Only an Admin sees installation from a repository or URL. Members can connect
 their own credentials and enable components for Bots they own from Installed
@@ -783,11 +783,11 @@ or Plugin details.
 When the Deployment enables a public MCP directory, Discover shows **Search
 public MCP directory**. The search asks for at least three characters and runs
 only when submitted. Results carry their verification label; choosing one
-previews the live server and, for an Admin, adds the package after
+previews the live server and, for an Admin, adds the Plugin after
 confirmation.
 
 A public server skips sign-in. Removing an installed Plugin from the More
-actions menu names the package and asks for confirmation; when it brought
+actions menu names the Plugin and asks for confirmation; when it brought
 servers, the confirmation says that its saved credentials are cleared.
 
 An OAuth server opens the browser once and then refreshes its credential in the
@@ -834,7 +834,7 @@ and a completed removal leaves no pending credential cleanup.
 
 ## Feishu and Lark through the official MCP tool
 
-There is no built-in Feishu package. Feishu/Lark is served by its official
+There is no built-in Feishu Plugin. Feishu/Lark is served by its official
 [`@larksuiteoapi/lark-mcp`](https://github.com/larksuite/lark-openapi-mcp)
 OpenAPI MCP tool, which authenticates with your own Feishu/Lark application's
 App ID and App Secret (or a user access token). A public one-click OAuth entry

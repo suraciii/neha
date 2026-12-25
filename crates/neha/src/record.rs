@@ -1669,10 +1669,12 @@ const fn default_true() -> bool {
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct SpaceQuotasUpdated {
-    /// How many Desktops one User may hold.
-    pub desktops_per_user: u32,
-    /// How many Desktops the whole Space may hold.
-    pub desktops_per_space: u32,
+    /// How many Hosted Computers one User may hold.
+    #[serde(alias = "desktops_per_user")]
+    pub hosted_computers_per_user: u32,
+    /// How many Hosted Computers the whole Space may hold.
+    #[serde(alias = "desktops_per_space")]
+    pub hosted_computers_per_space: u32,
 }
 
 /// The data of `neha.space.review_model`.

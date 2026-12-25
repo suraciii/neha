@@ -426,7 +426,7 @@ mod space_management_boundaries {
     use neha::role::Role;
     use neha_loop::RecordedCall as LoopCall;
     use neha_loop::tools::{
-        SPACE_CREATE_BOT, SPACE_CREATE_INVITE, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER,
+        SPACE_CREATE_BOT, SPACE_CREATE_INVITATION, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER,
         SPACE_MOVE_BOT, SPACE_UPDATE_BOT, SPACE_UPDATE_COMPUTER, space_management_call,
     };
     use neha_record::state::{
@@ -1861,16 +1861,17 @@ mod space_management_boundaries {
     fn create_invite_always_asks_and_its_summary_names_target_uses_and_expiry() {
         let mut fixture = new_fixture(true);
         let created = HashSet::new();
-        fixture.add_rule(RuleEffect::Allow, SPACE_CREATE_INVITE);
+        fixture.add_rule(RuleEffect::Allow, SPACE_CREATE_INVITATION);
         for mode in [
             ApprovalMode::Standard,
             ApprovalMode::NeverAsk,
             ApprovalMode::Auto,
         ] {
             fixture.state.insert_approval_mode(fixture.acting, mode);
-            let ManagementGate::Ask(card) = fixture.gate(SPACE_CREATE_INVITE, json!({}), &created)
+            let ManagementGate::Ask(card) =
+                fixture.gate(SPACE_CREATE_INVITATION, json!({}), &created)
             else {
-                panic!("space_create_invite always asks");
+                panic!("space_create_invitation always asks");
             };
             assert!(card.lasting_scope.is_none());
             assert!(!card.reviewable, "Auto review never judges an invite");
@@ -1878,7 +1879,7 @@ mod space_management_boundaries {
         }
         let group = new_fixture(false);
         let call = space_management_call(
-            SPACE_CREATE_INVITE,
+            SPACE_CREATE_INVITATION,
             &json!({"landing_kind": "group", "landing_id": group.run.chat, "max_uses": 3}),
         )
         .unwrap();
@@ -1886,7 +1887,7 @@ mod space_management_boundaries {
         assert!(summary.contains("Team"), "{summary}");
         assert!(summary.contains("3 uses"), "{summary}");
         assert!(summary.contains("7 days"), "{summary}");
-        let plain = space_management_call(SPACE_CREATE_INVITE, &json!({})).unwrap();
+        let plain = space_management_call(SPACE_CREATE_INVITATION, &json!({})).unwrap();
         let summary = space_management_summary(&fixture.state, fixture.acting, &plain, None);
         assert!(summary.contains("1 use"), "{summary}");
         assert!(summary.contains("7 days"), "{summary}");

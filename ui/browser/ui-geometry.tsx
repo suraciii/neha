@@ -3,7 +3,7 @@ import { createSignal } from "solid-js";
 import VaultFieldForm from "@/entities/vault";
 import PluginBrowseView from "@/pages/library/ui/PluginBrowseView";
 import ComputerMcpSection from "@/pages/settings/ui/settings/computers/ComputerMcpSection";
-import type { Computer, PackageBrowseView, VaultSchema } from "@/shared/api";
+import type { Computer, PluginBrowseView as PluginBrowseData, VaultSchema } from "@/shared/api";
 import { setLocale as applyLocale, loadAllCatalogs } from "@/shared/i18n";
 import { setTheme as applyTheme } from "@/shared/lib/interaction";
 import "@/shared/styles/base.css";
@@ -47,7 +47,7 @@ const COMPUTER: Computer = {
   ],
 };
 
-const BROWSE_DATA: PackageBrowseView = {
+const BROWSE_DATA: PluginBrowseData = {
   indexes: [],
   packages: [],
   public_directory_kind: "mcp_registry",

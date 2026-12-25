@@ -64,10 +64,10 @@ Each Space has a single dollar credit balance (`granted`, `spent`, `remaining`) 
 An Operator can set optional deployment-wide safety limits without changing
 the defaults for self-hosted installations:
 
-- `NEHA_MAX_DESKTOPS_PER_USER` and `NEHA_MAX_DESKTOPS_PER_SPACE` cap the Hosted
+- `NEHA_MAX_HOSTED_COMPUTERS_PER_USER` and `NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE` cap the Hosted
   Computer quotas an Admin may assign. Unset ceilings preserve the existing
-  behavior; the default quotas (`NEHA_DESKTOPS_PER_USER`, default `3`, and
-  `NEHA_DESKTOPS_PER_SPACE`, default `10`) must not exceed their ceilings.
+  behavior; the default quotas (`NEHA_HOSTED_COMPUTERS_PER_USER`, default `3`, and
+  `NEHA_HOSTED_COMPUTERS_PER_SPACE`, default `10`) must not exceed their ceilings.
   Lowering a ceiling blocks new allocations above it without deleting an
   existing Computer.
 - `NEHA_MAX_SPACE_FILE_BYTES` caps the File bytes a running Space writes for

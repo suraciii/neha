@@ -2588,13 +2588,13 @@ fn worker_desktop_limit_ceilings_are_validated_during_startup() {
     use super::{DeploymentMode, WorkerPlan};
 
     for (variable, value) in [
-        ("NEHA_MAX_DESKTOPS_PER_USER", "0"),
-        ("NEHA_MAX_DESKTOPS_PER_SPACE", "invalid"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_USER", "0"),
+        ("NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE", "invalid"),
     ] {
         let error =
             WorkerPlan::from_env_lookup(DeploymentMode::Standalone, true, |name| match name {
                 "NEHA_WORKER_SUPERVISOR_URL" => Some("http://supervisor:8787".into()),
-                "NEHA_MAX_DESKTOPS_PER_USER" | "NEHA_MAX_DESKTOPS_PER_SPACE" => {
+                "NEHA_MAX_HOSTED_COMPUTERS_PER_USER" | "NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE" => {
                     (name == variable).then(|| value.into())
                 }
                 _ => None,
@@ -2606,8 +2606,8 @@ fn worker_desktop_limit_ceilings_are_validated_during_startup() {
     let workers =
         WorkerPlan::from_env_lookup(DeploymentMode::Standalone, true, |name| match name {
             "NEHA_WORKER_SUPERVISOR_URL" => Some("http://supervisor:8787".into()),
-            "NEHA_DESKTOPS_PER_SPACE" => Some("4".into()),
-            "NEHA_MAX_DESKTOPS_PER_SPACE" => Some("4".into()),
+            "NEHA_HOSTED_COMPUTERS_PER_SPACE" => Some("4".into()),
+            "NEHA_MAX_HOSTED_COMPUTERS_PER_SPACE" => Some("4".into()),
             _ => None,
         })
         .unwrap();

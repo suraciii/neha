@@ -16,43 +16,43 @@ const CATEGORY_KEYS: Record<string, MessageKey> = {
 // Built-in packages carry one manifest description. These are product
 // copy, so a Chinese client reads Chinese instead of the manifest's English.
 const DESCRIPTION_KEYS: Record<string, MessageKey> = {
-  coding: "package.description.coding",
-  context7: "package.description.context7",
-  drawio: "package.description.drawio",
-  email: "package.description.email",
-  excalidraw: "package.description.excalidraw",
-  fastmail: "package.description.fastmail",
-  gmail: "package.description.gmail",
-  github: "package.description.github",
-  linear: "package.description.linear",
-  notion: "package.description.notion",
-  office: "package.description.office",
-  sentry: "package.description.sentry",
+  coding: "plugin.description.coding",
+  context7: "plugin.description.context7",
+  drawio: "plugin.description.drawio",
+  email: "plugin.description.email",
+  excalidraw: "plugin.description.excalidraw",
+  fastmail: "plugin.description.fastmail",
+  gmail: "plugin.description.gmail",
+  github: "plugin.description.github",
+  linear: "plugin.description.linear",
+  notion: "plugin.description.notion",
+  office: "plugin.description.office",
+  sentry: "plugin.description.sentry",
 };
 
 // Built-in packages search under the words a reader in their own language
 // would type, not only the manifest's English keywords.
 const KEYWORDS_KEYS: Record<string, MessageKey> = {
-  coding: "package.keywords.coding",
-  context7: "package.keywords.context7",
-  drawio: "package.keywords.drawio",
-  email: "package.keywords.email",
-  excalidraw: "package.keywords.excalidraw",
-  fastmail: "package.keywords.fastmail",
-  gmail: "package.keywords.gmail",
-  github: "package.keywords.github",
-  linear: "package.keywords.linear",
-  notion: "package.keywords.notion",
-  office: "package.keywords.office",
-  sentry: "package.keywords.sentry",
+  coding: "plugin.keywords.coding",
+  context7: "plugin.keywords.context7",
+  drawio: "plugin.keywords.drawio",
+  email: "plugin.keywords.email",
+  excalidraw: "plugin.keywords.excalidraw",
+  fastmail: "plugin.keywords.fastmail",
+  gmail: "plugin.keywords.gmail",
+  github: "plugin.keywords.github",
+  linear: "plugin.keywords.linear",
+  notion: "plugin.keywords.notion",
+  office: "plugin.keywords.office",
+  sentry: "plugin.keywords.sentry",
 };
 
 // A package whose name is a product term carries localized copy instead of one
 // fixed spelling.
 const NAME_KEYS: Record<string, MessageKey> = {
-  coding: "package.name.coding",
-  email: "package.name.email",
-  office: "package.name.office",
+  coding: "plugin.name.coding",
+  email: "plugin.name.email",
+  office: "plugin.name.office",
 };
 
 // Built-in packages carry one official spelling. Every other source keeps the

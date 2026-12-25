@@ -94,6 +94,7 @@ pub(crate) fn visible_tool(tool: &str, server: Option<Id>) -> bool {
         || tools::is_control_request(tool)
         // Historical runs recorded before the rename keep their visible process step.
         || tool == "request_takeover"
+        || tool == "space_create_invite"
         || matches!(
             tool,
             tools::RUN_SKILL_SCRIPT

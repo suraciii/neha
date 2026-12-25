@@ -1179,11 +1179,11 @@ fn cached_document(
     document.map(|document| (document, fetched_at_wall))
 }
 
-pub use neha::plugin::{IndexEntryView, PackageBrowseView, PackageIndexView};
+pub use neha::plugin::{IndexEntryView, PluginBrowseView, PluginIndexView};
 
 /// What the Space holds under one package name, for Browse's derived fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InstalledPackage {
+pub struct InstalledPlugin {
     /// The installed package's name.
     pub name: String,
     /// The version its record holds, when it names one.
@@ -1223,12 +1223,12 @@ pub async fn browse(
     indexes: &[String],
     trusted_indexes: &[String],
     cache: &PackageIndexCache,
-    installed: &[InstalledPackage],
+    installed: &[InstalledPlugin],
     builtin: bool,
     hidden_builtins: &[String],
     refresh: bool,
     security: crate::SecurityPolicy,
-) -> PackageBrowseView {
+) -> PluginBrowseView {
     let answers = join_all(indexes.iter().map(|base| {
         let security = security.clone();
         async move {
@@ -1243,7 +1243,7 @@ pub async fn browse(
     let mut truncated = false;
     let mut position = 0;
     if builtin {
-        views.push(PackageIndexView {
+        views.push(PluginIndexView {
             url: crate::builtin_plugins::OFFICIAL.to_owned(),
             state: "ready".to_owned(),
             error: None,
@@ -1296,7 +1296,7 @@ pub async fn browse(
         match answer {
             Ok((document, fetched_at)) => {
                 let source_identity = crate::plugins::index_source_identity(&base);
-                views.push(PackageIndexView {
+                views.push(PluginIndexView {
                     url: base,
                     state: "ready".to_owned(),
                     error: None,
@@ -1329,7 +1329,7 @@ pub async fn browse(
                     });
                 }
             }
-            Err(reason) => views.push(PackageIndexView {
+            Err(reason) => views.push(PluginIndexView {
                 url: base,
                 state: "unavailable".to_owned(),
                 error: Some(reason),
@@ -1340,7 +1340,7 @@ pub async fn browse(
         position += 1;
     }
 
-    PackageBrowseView {
+    PluginBrowseView {
         indexes: views,
         packages,
         truncated,

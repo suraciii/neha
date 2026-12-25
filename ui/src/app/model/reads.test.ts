@@ -36,7 +36,7 @@ const sampleInvitation: SpaceInvitation = {
   use_count: 0,
 };
 const sampleCapability: ComputerCapability = {
-  desktops: true,
+  hosted_computers: true,
   limit: 3,
   used: 1,
   space_limit: 10,
@@ -245,7 +245,7 @@ describe("createAppReads shared settings reads", () => {
     pendingCapability.resolve(sampleCapability);
     await read;
 
-    expect(settingsState.computersCapability.desktops).toBe(false);
+    expect(settingsState.computersCapability.hosted_computers).toBe(false);
     expect(settingsState.computersCapability.limit).toBe(0);
   });
 

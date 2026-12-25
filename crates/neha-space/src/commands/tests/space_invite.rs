@@ -1,4 +1,4 @@
-//! `space_list_members` and the Hosted `space_create_invite` tool path.
+//! `space_list_members` and the Hosted `space_create_invitation` tool path.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use neha::id::Id;
 use neha::record::EventKind;
 use neha::role::Role;
-use neha_loop::tools::{CreateInviteArguments, SpaceManagementCall};
+use neha_loop::tools::{CreateInvitationArguments, SpaceManagementCall};
 use neha_space_api::directory::{
     DepartureImpact, SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated,
     SpaceDirectoryMember,
@@ -283,7 +283,7 @@ async fn space_list_members_is_bounded_sorted_and_never_names_private_fields() {
 }
 
 #[tokio::test]
-async fn space_create_invite_refuses_a_local_space_before_any_directory_call() {
+async fn space_create_invitation_refuses_a_local_space_before_any_directory_call() {
     let directory = Arc::new(MockDirectory::default());
     let space = TestSpace::builder()
         .deployment(DeploymentMode::Local)
@@ -297,7 +297,7 @@ async fn space_create_invite_refuses_a_local_space_before_any_directory_call() {
         &space.plane,
         &log,
         action,
-        SpaceManagementCall::CreateInvite(CreateInviteArguments {
+        SpaceManagementCall::CreateInvitation(CreateInvitationArguments {
             landing_kind: None,
             landing_id: None,
             label: None,
@@ -313,7 +313,7 @@ async fn space_create_invite_refuses_a_local_space_before_any_directory_call() {
 }
 
 #[tokio::test]
-async fn space_create_invite_returns_secret_free_metadata_and_stages_the_card() {
+async fn space_create_invitation_returns_secret_free_metadata_and_stages_the_card() {
     let directory = Arc::new(MockDirectory::default());
     let space = TestSpace::builder()
         .deployment(DeploymentMode::Standalone)
@@ -345,7 +345,7 @@ async fn space_create_invite_returns_secret_free_metadata_and_stages_the_card() 
         &space.plane,
         &log,
         Id::new(),
-        SpaceManagementCall::CreateInvite(CreateInviteArguments {
+        SpaceManagementCall::CreateInvitation(CreateInvitationArguments {
             landing_kind: Some("board".to_owned()),
             landing_id: Some(other_board),
             label: None,
@@ -363,7 +363,7 @@ async fn space_create_invite_returns_secret_free_metadata_and_stages_the_card() 
         &space.plane,
         &log,
         action,
-        SpaceManagementCall::CreateInvite(CreateInviteArguments {
+        SpaceManagementCall::CreateInvitation(CreateInvitationArguments {
             landing_kind: Some("board".to_owned()),
             landing_id: Some(board),
             label: Some(" For Li ".to_owned()),
@@ -440,7 +440,7 @@ async fn space_create_invite_returns_secret_free_metadata_and_stages_the_card() 
         &space.plane,
         &log,
         refused_action,
-        SpaceManagementCall::CreateInvite(CreateInviteArguments {
+        SpaceManagementCall::CreateInvitation(CreateInvitationArguments {
             landing_kind: None,
             landing_id: None,
             label: None,

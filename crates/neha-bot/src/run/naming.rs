@@ -5,7 +5,7 @@
 
 use neha::id::Id;
 use neha::record::{GroupMemberRef, GroupPrincipal};
-use neha_loop::tools::{CreateInviteArguments, SpaceManagementCall, UpdateBoardArguments};
+use neha_loop::tools::{CreateInvitationArguments, SpaceManagementCall, UpdateBoardArguments};
 
 use neha_record::state::{HasGrants, State};
 
@@ -134,7 +134,7 @@ pub fn summary_names(
         SpaceManagementCall::AddComputer(_) | SpaceManagementCall::AddSshComputer(_) => {
             (None, None)
         }
-        SpaceManagementCall::CreateInvite(arguments) => {
+        SpaceManagementCall::CreateInvitation(arguments) => {
             invite_summary_name(state, acting, arguments)
         }
         SpaceManagementCall::UpdateComputer(arguments) => {
@@ -160,7 +160,7 @@ pub fn summary_names(
 fn invite_summary_name(
     state: &State,
     acting: Id,
-    arguments: &CreateInviteArguments,
+    arguments: &CreateInvitationArguments,
 ) -> (Option<String>, Option<String>) {
     match (arguments.landing_kind.as_deref(), arguments.landing_id) {
         (Some("board"), Some(board)) => (

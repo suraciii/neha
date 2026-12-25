@@ -150,7 +150,7 @@ pub struct Package {
     /// of the package instead of silently dropping the gate.
     pub mcp_outgoing_drafts_forced: bool,
     /// How the User's Bot sets up the package's credential, when it declares it.
-    pub setup: Option<neha::plugin::PackageSetup>,
+    pub setup: Option<neha::plugin::PluginSetup>,
     /// What was reported and ignored while loading, one line each.
     pub skipped: Vec<String>,
 }
@@ -485,7 +485,7 @@ struct ClientExtension {
     /// Per-script safety and outgoing-draft declarations.
     scripts: std::collections::BTreeMap<String, ScriptDeclaration>,
     /// The credential setup the package declares, when it declares one.
-    setup: Option<neha::plugin::PackageSetup>,
+    setup: Option<neha::plugin::PluginSetup>,
     /// Per-MCP-tool outgoing-draft declarations.
     mcp_outgoing_drafts: (std::collections::BTreeMap<String, OutgoingDraftSpec>, bool),
 }
@@ -725,7 +725,7 @@ fn read_script_declarations(
 fn read_setup(
     extension: &serde_json::Map<String, serde_json::Value>,
     skipped: &mut Vec<String>,
-) -> Option<neha::plugin::PackageSetup> {
+) -> Option<neha::plugin::PluginSetup> {
     let value = extension.get("setup")?;
     let Some(object) = value.as_object() else {
         skipped.push(format!(
@@ -805,7 +805,7 @@ fn read_setup(
         return None;
     }
 
-    Some(neha::plugin::PackageSetup {
+    Some(neha::plugin::PluginSetup {
         credential: credential.to_owned(),
         prompt: prompt.to_owned(),
     })

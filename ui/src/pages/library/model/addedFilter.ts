@@ -1,8 +1,8 @@
 import type {
   IndexEntryView,
-  InstalledPackage,
+  InstalledPlugin,
   McpServer,
-  PackageBrowseView,
+  PluginBrowseView,
   Skill,
 } from "@/shared/api";
 import { type BrowseFilter, matchesBrowseFilter } from "./browseFilter";
@@ -13,8 +13,8 @@ import { displayPackageName, packageKeywords } from "./text";
 // from a repository, or an older record, may have no entry; it is then an item
 // outside the directory, not a package with the directory's copy.
 export function browseEntryFor(
-  pkg: InstalledPackage,
-  browse: PackageBrowseView | null,
+  pkg: InstalledPlugin,
+  browse: PluginBrowseView | null,
 ): IndexEntryView | null {
   return updateEntry(pkg, browse);
 }
@@ -32,7 +32,7 @@ function plainText(fields: readonly (string | null | undefined)[], query: string
 export function matchesAdded(
   entry: IndexEntryView | null,
   fields: readonly (string | null | undefined)[],
-  browse: PackageBrowseView | null,
+  browse: PluginBrowseView | null,
   filter: BrowseFilter,
 ): boolean {
   if (entry !== null) return matchesBrowseFilter(entry, browse, filter);
@@ -41,7 +41,7 @@ export function matchesAdded(
 }
 
 export interface AddedMatches {
-  packages: InstalledPackage[];
+  packages: InstalledPlugin[];
   servers: McpServer[];
   skills: Skill[];
 }
@@ -50,8 +50,8 @@ export interface AddedMatches {
 // An official built-in without a directory entry keeps its localized search
 // keywords; every other package narrows by its own name and display name.
 export function addedPackageFields(
-  pkg: InstalledPackage,
-  browse: PackageBrowseView | null,
+  pkg: InstalledPlugin,
+  browse: PluginBrowseView | null,
 ): (string | null | undefined)[] {
   const entry = browseEntryFor(pkg, browse);
   const keywords =
@@ -60,8 +60,8 @@ export function addedPackageFields(
 }
 
 export function matchesAddedPackage(
-  pkg: InstalledPackage,
-  browse: PackageBrowseView | null,
+  pkg: InstalledPlugin,
+  browse: PluginBrowseView | null,
   filter: BrowseFilter,
 ): boolean {
   return matchesAdded(browseEntryFor(pkg, browse), addedPackageFields(pkg, browse), browse, filter);
@@ -71,10 +71,10 @@ export function matchesAddedPackage(
 // filter still matches, in the order Added lists them. Both the overview's
 // count and its rows read this, so a row and the count cannot disagree.
 export function addedMatches(
-  packages: InstalledPackage[],
+  packages: InstalledPlugin[],
   servers: McpServer[],
   skills: Skill[],
-  browse: PackageBrowseView | null,
+  browse: PluginBrowseView | null,
   filter: BrowseFilter,
 ): AddedMatches {
   return {
@@ -92,10 +92,10 @@ export function addedMatches(
 // filter: at least one matching item. An empty Added list stays reachable
 // through its Manage action even when this is false.
 export function hasAddedResults(
-  packages: InstalledPackage[],
+  packages: InstalledPlugin[],
   servers: McpServer[],
   skills: Skill[],
-  browse: PackageBrowseView | null,
+  browse: PluginBrowseView | null,
   filter: BrowseFilter,
 ): boolean {
   const matched = addedMatches(packages, servers, skills, browse, filter);

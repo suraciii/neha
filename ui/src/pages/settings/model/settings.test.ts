@@ -804,7 +804,7 @@ describe("Desktop quotas", () => {
     const refusal = new ApiError(
       400,
       "invalid_argument",
-      "the per-User Desktop quota cannot exceed the platform limit of 2",
+      "the per-User Hosted Computer quota cannot exceed the platform limit of 2",
     );
     const { settings, state } = harness(account, config, (name) => {
       if (name === "space_quotas_update") throw refusal;

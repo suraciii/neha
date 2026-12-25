@@ -135,8 +135,8 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
           <span class="field__hint">
             {t(
               sectionProps.computersCapability.limit === 1
-                ? "settings.computers.desktop.quota.one"
-                : "settings.computers.desktop.quota",
+                ? "settings.computers.hosted.quota.one"
+                : "settings.computers.hosted.quota",
               {
                 used: sectionProps.computersCapability.used,
                 limit: sectionProps.computersCapability.limit,
@@ -147,7 +147,7 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
             when={sectionProps.computersCapability.used >= sectionProps.computersCapability.limit}
           >
             <span class="field__error" role="alert">
-              {t("settings.computers.desktop.userFull")}
+              {t("settings.computers.hosted.userFull")}
             </span>
           </Show>
           <Show
@@ -158,7 +158,7 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
             }
           >
             <span class="field__error" role="alert">
-              {t("settings.computers.desktop.full")}
+              {t("settings.computers.hosted.full")}
             </span>
           </Show>
           <Show when={sectionProps.computersCapability.always_on}>

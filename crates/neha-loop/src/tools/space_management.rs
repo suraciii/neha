@@ -72,7 +72,7 @@ pub const SPACE_ATTENTION_SUMMARY: &str = "space_attention_summary";
 /// Lists the active members of the Space without any contact details.
 pub const SPACE_LIST_MEMBERS: &str = "space_list_members";
 /// Creates a restricted Space invitation link and shows it as a Card.
-pub const SPACE_CREATE_INVITE: &str = "space_create_invite";
+pub const SPACE_CREATE_INVITATION: &str = "space_create_invitation";
 /// Updates the acting User's own Local Computer to this Space's version.
 pub const SPACE_UPDATE_COMPUTER: &str = "space_update_computer";
 
@@ -110,7 +110,7 @@ pub const SPACE_MANAGEMENT_NAMES: [&str; 31] = [
     SPACE_MOVE_BOT,
     SPACE_ATTENTION_SUMMARY,
     SPACE_LIST_MEMBERS,
-    SPACE_CREATE_INVITE,
+    SPACE_CREATE_INVITATION,
     SPACE_UPDATE_COMPUTER,
 ];
 
@@ -163,7 +163,7 @@ impl SpaceManagementCall {
             Self::Info => SPACE_INFO,
             Self::AttentionSummary => SPACE_ATTENTION_SUMMARY,
             Self::ListMembers => SPACE_LIST_MEMBERS,
-            Self::CreateInvite(_) => SPACE_CREATE_INVITE,
+            Self::CreateInvitation(_) => SPACE_CREATE_INVITATION,
             Self::CreateBot(_) => SPACE_CREATE_BOT,
             Self::UpdateBot(_) => SPACE_UPDATE_BOT,
             Self::DeleteBot { .. } => SPACE_DELETE_BOT,
@@ -276,7 +276,7 @@ impl SpaceManagementCall {
             | Self::Info
             | Self::AttentionSummary
             | Self::ListMembers
-            | Self::CreateInvite(_)
+            | Self::CreateInvitation(_)
             | Self::CreateBot(_)
             | Self::UpdateGroup(_)
             | Self::DeleteBoard { .. }
@@ -542,7 +542,7 @@ pub fn space_management_tool_always_asks(name: &str) -> bool {
             | SPACE_ADD_COMPUTER
             | SPACE_ADD_SSH_COMPUTER
             | SPACE_UNGRANT_COMPUTER
-            | SPACE_CREATE_INVITE
+            | SPACE_CREATE_INVITATION
     )
 }
 
@@ -701,7 +701,7 @@ pub enum SpaceManagementCall {
     /// Lists the active members of the Space without contact details.
     ListMembers,
     /// Creates a restricted Space invitation link and shows it as a Card.
-    CreateInvite(CreateInviteArguments),
+    CreateInvitation(CreateInvitationArguments),
     /// Creates a Bot with management off and optional Plugins and Skills.
     CreateBot(CreateBotArguments),
     /// Changes a Bot's fields, or enables or disables its Plugins and Skills.
@@ -823,10 +823,10 @@ pub struct MoveBotArguments {
     pub computer: Id,
 }
 
-/// The arguments of `space_create_invite`.
+/// The arguments of `space_create_invitation`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct CreateInviteArguments {
+pub struct CreateInvitationArguments {
     /// The kind of container the invitation lands its recipient in.
     #[serde(default)]
     pub landing_kind: Option<String>,
@@ -1620,7 +1620,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
         ToolSpec {
-            name: SPACE_CREATE_INVITE.to_owned(),
+            name: SPACE_CREATE_INVITATION.to_owned(),
             description: "Create a restricted Space invitation link in a Hosted Space, optionally landing the invited member in a Board or Group you manage. The link is never returned here; the User copies it from the invitation card. This always asks once and can never be covered by a lasting allow."
                 .to_owned(),
             parameters: json!({
@@ -1707,7 +1707,7 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
                 _ => SpaceManagementCall::Info,
             });
         }
-        SPACE_CREATE_INVITE => SpaceManagementCall::CreateInvite(parse_value(arguments)?),
+        SPACE_CREATE_INVITATION => SpaceManagementCall::CreateInvitation(parse_value(arguments)?),
         SPACE_UPDATE_COMPUTER => SpaceManagementCall::UpdateComputer(parse_value(arguments)?),
         SPACE_READ_BOARD => SpaceManagementCall::ReadBoard(parse_value(arguments)?),
         SPACE_READ_CONTEXT => SpaceManagementCall::ReadContext(parse_value(arguments)?),
@@ -2002,7 +2002,7 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
         {
             return Err("a Board route names either Canvas content or one Task".to_owned());
         }
-        SpaceManagementCall::CreateInvite(arguments) => {
+        SpaceManagementCall::CreateInvitation(arguments) => {
             match (&arguments.landing_kind, arguments.landing_id) {
                 (None, None) => {}
                 (Some(kind), Some(_)) => {
@@ -2586,7 +2586,7 @@ mod tests {
                 SPACE_MOVE_BOT,
                 SPACE_ATTENTION_SUMMARY,
                 SPACE_LIST_MEMBERS,
-                SPACE_CREATE_INVITE,
+                SPACE_CREATE_INVITATION,
                 SPACE_UPDATE_COMPUTER,
             ]
         );
@@ -3494,21 +3494,21 @@ mod tests {
             (json!({"token": "secret"}), false),
         ] {
             assert_eq!(
-                space_management_call(SPACE_CREATE_INVITE, &arguments).is_ok(),
+                space_management_call(SPACE_CREATE_INVITATION, &arguments).is_ok(),
                 valid,
-                "space_create_invite {arguments}"
+                "space_create_invitation {arguments}"
             );
         }
         let invite = space_management_call(
-            SPACE_CREATE_INVITE,
+            SPACE_CREATE_INVITATION,
             &json!({"landing_kind": "board", "landing_id": board, "max_uses": 2}),
         )
         .unwrap();
-        assert_eq!(invite.name(), SPACE_CREATE_INVITE);
+        assert_eq!(invite.name(), SPACE_CREATE_INVITATION);
         assert!(!invite.is_read());
         assert!(invite.named_bots().is_empty());
-        assert!(space_management_tool_always_asks(SPACE_CREATE_INVITE));
-        assert!(space_management_tool_never_covered(SPACE_CREATE_INVITE));
+        assert!(space_management_tool_always_asks(SPACE_CREATE_INVITATION));
+        assert!(space_management_tool_never_covered(SPACE_CREATE_INVITATION));
         for approval in [
             clean_private(),
             unattended(),
@@ -3520,7 +3520,7 @@ mod tests {
             assert_eq!(
                 space_management_risk(&invite, approval),
                 SpaceManagementRisk::Ask,
-                "space_create_invite cannot be skipped by context"
+                "space_create_invitation cannot be skipped by context"
             );
             assert!(space_management_always_asks(&invite, approval));
             assert!(!space_management_rule_may_cover(&invite, approval));
@@ -3528,7 +3528,7 @@ mod tests {
         assert!(space_management_lasting_scope(&invite).is_none());
         let spec = space_management_specs()
             .into_iter()
-            .find(|spec| spec.name == SPACE_CREATE_INVITE)
+            .find(|spec| spec.name == SPACE_CREATE_INVITATION)
             .expect("the create invite tool has a schema");
         assert_eq!(spec.parameters["additionalProperties"], false);
         assert_eq!(

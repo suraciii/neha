@@ -58,7 +58,7 @@ impl SpaceServer {
 pub(super) struct PushStatusBody {
     key: String,
     /// The signed-in User's recorded Space-wide mute.
-    space_muted: bool,
+    muted: bool,
 }
 
 #[derive(Deserialize)]
@@ -89,7 +89,7 @@ pub(super) async fn push_status(
         .await
         .ok_or_else(|| ApiError::unavailable("notifications are not configured"))?;
 
-    let space_muted = server
+    let muted = server
         .state
         .read()
         .map(|state| state.muted(account.id, neha::record::NotificationScope::Space))
@@ -97,7 +97,7 @@ pub(super) async fn push_status(
 
     Ok(Json(PushStatusBody {
         key: status.key,
-        space_muted,
+        muted,
     }))
 }
 

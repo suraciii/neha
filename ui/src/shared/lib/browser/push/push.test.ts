@@ -124,7 +124,7 @@ describe("push sync coordinator", () => {
 
   it("skips a duplicate subscribe POST on Settings open and re-posts on forced retry", async () => {
     stubBrowser();
-    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
     const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const coordinator = createPushSyncCoordinator();
 
@@ -150,14 +150,14 @@ describe("push sync coordinator", () => {
 
   it("aborts an in-flight startup sync when the user changes the push setting", async () => {
     stubBrowser();
-    const status = deferred<{ key: string; space_muted: boolean }>();
+    const status = deferred<{ key: string; muted: boolean }>();
     vi.spyOn(api, "pushStatus").mockReturnValueOnce(status.promise);
     const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
     const coordinator = createPushSyncCoordinator();
 
     const startupSync = coordinator.syncExisting(environment());
     coordinator.beginChange();
-    status.resolve({ key: "BOr", space_muted: false });
+    status.resolve({ key: "BOr", muted: false });
     await startupSync;
 
     expect(subscribe).not.toHaveBeenCalled();

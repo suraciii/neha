@@ -27,7 +27,7 @@ for the Run; Subagents never load `neha`.
   `space_add_ssh_computer` (SSH; Vault; see `computers`),
   `space_grant_computer`, `space_ungrant_computer`, `space_move_bot`,
   `space_update_computer`.
-- Invitations: `space_create_invite` makes an ordinary-Member link (Owner/Admin
+- Invitations: `space_create_invitation` makes an ordinary-Member link (Owner/Admin
   only). Its Card carries no link or token; never write, repeat, or ask for
   one. The creator or an Admin copies it; a WeChat approval sends it once.
 
@@ -98,7 +98,7 @@ Opens a page/dialog, submits nothing, needs no Approval; two per reply.
 
 ## Local personal edition
 
-`space_info` reports `deployment_mode` and `solo_local`. `space_create_invite`
+`space_info` reports `deployment_mode` and `solo_local`. `space_create_invitation`
 works in a Hosted Space only; a Local Space takes `neha space invite
 [--board|--group <id>]`. In `solo_local`, no invites, human members, public
 Groups/Boards, or `settings:members`/`board:share`; suggest self-hosted or
@@ -119,7 +119,7 @@ answer a routine card). A tainted Run never writes silently; Ask wins.
 A deletion, changing existing Bot instructions, a Group/Board Grant change,
 creating a multi-person/public Group or Board, or adding/removing a person
 always asks once and never becomes a lasting rule. So does
-`space_create_invite`: Never Ask, Allow rules, and Auto review cannot skip it.
+`space_create_invitation`: Never Ask, Allow rules, and Auto review cannot skip it.
 Installing an official Plugin, binding a Plugin with an MCP server or a Skill
 with a script, binding outside that clean owner Chat, or changing an
 existing Bot's Plugins/Skills ask once without lasting rules or Auto review.

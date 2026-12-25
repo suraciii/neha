@@ -168,14 +168,14 @@ async fn space_policy_quota_and_review_model_commands_read_and_send_the_named_ch
             "review_model_effective": {"id": model, "name": "Reviewer", "source": "space"},
         })),
         CommandCall::ComputerCapabilities => Ok(json!({
-            "desktops": true,
+            "hosted_computers": true,
             "limit": 3,
             "used": 1,
             "space_limit": 10,
             "space_used": 4,
             "always_on": false,
-            "max_desktops_per_user": 2,
-            "max_desktops_per_space": 5,
+            "max_hosted_computers_per_user": 2,
+            "max_hosted_computers_per_space": 5,
         })),
         CommandCall::SpaceUpdate {
             welcome_bot,
@@ -192,13 +192,13 @@ async fn space_policy_quota_and_review_model_commands_read_and_send_the_named_ch
             }))
         }
         CommandCall::SpaceQuotasUpdate {
-            desktops_per_user,
-            desktops_per_space,
+            hosted_computers_per_user,
+            hosted_computers_per_space,
         } => Ok(json!({
-            "desktops_per_user": desktops_per_user,
-            "desktops_per_space": desktops_per_space,
-            "max_desktops_per_user": 2,
-            "max_desktops_per_space": 5,
+            "hosted_computers_per_user": hosted_computers_per_user,
+            "hosted_computers_per_space": hosted_computers_per_space,
+            "max_hosted_computers_per_user": 2,
+            "max_hosted_computers_per_space": 5,
             "user": Id::new(),
         })),
         CommandCall::SpaceReviewModelSet { model } => Ok(json!({"model": model})),

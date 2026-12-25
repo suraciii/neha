@@ -6,7 +6,7 @@ import {
   type Commands,
   type Computer,
   computerComputeSupported,
-  type InstalledPackage,
+  type InstalledPlugin,
   type McpServer,
   type Model,
   type Rule,
@@ -41,9 +41,7 @@ export function createBotPageDeps(deps: BotPageWiringDeps): BotPageDeps {
             deps.commands.command("user_list"),
             owner ? deps.commands.command("skill_list", {}) : Promise.resolve([] as Skill[]),
             owner ? deps.commands.command("mcp_list") : Promise.resolve([] as McpServer[]),
-            owner
-              ? deps.commands.command("plugin_list")
-              : Promise.resolve([] as InstalledPackage[]),
+            owner ? deps.commands.command("plugin_list") : Promise.resolve([] as InstalledPlugin[]),
             owner
               ? deps.commands.command("computer_capabilities").catch(() => null)
               : Promise.resolve(null),

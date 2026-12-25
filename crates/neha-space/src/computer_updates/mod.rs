@@ -40,14 +40,14 @@ use crate::secrets::Secrets;
 use self::cache::{ArtifactCache, CacheError, CacheKey, Flight, Lookup};
 use self::source::{
     MAX_CLI_ARTIFACT_BYTES, MAX_DESKTOP_FILE_BYTES, MAX_FEED_DOCUMENT_BYTES, Official, Operator,
-    SelfBinary, SignedRelease, Upstream, UpstreamError, digest_file, expected_of,
-    self_binary_release,
+    SignedRelease, TrustedSpaceBuild, Upstream, UpstreamError, digest_file, expected_of,
+    trusted_space_build_release,
 };
 
 pub(crate) use self::cache::CachedArtifact;
 pub(crate) use self::source::ReadStream;
 pub use self::source::{
-    ALLOW_SELF_BINARY_ENV, CACHE_DIR_ENV, DEFAULT_ARTIFACT_TIMEOUT, DEFAULT_MANIFEST_TTL,
+    ALLOW_TRUSTED_SPACE_BUILD_ENV, CACHE_DIR_ENV, DEFAULT_ARTIFACT_TIMEOUT, DEFAULT_MANIFEST_TTL,
     DEFAULT_UPSTREAM_TEMPLATE, DEFAULT_UPSTREAM_TIMEOUT, RELEASES_DIR_ENV, UPDATE_PUBKEY_ENV,
     UPDATE_UPSTREAM_ENV, UpstreamRefusal, validate_upstream_url,
 };
@@ -175,7 +175,7 @@ enum FillError {
 pub struct ComputerUpdates {
     operator: Option<Operator>,
     official: Option<Official>,
-    self_binary: Option<SelfBinary>,
+    trusted_space_build: Option<TrustedSpaceBuild>,
     /// The Space's own release once its executable is packed.
     self_release: Arc<OnceCell<Result<Arc<SignedRelease>, UpdateError>>>,
     cache: Arc<ArtifactCache>,
@@ -221,11 +221,11 @@ impl ComputerUpdates {
         record: Arc<dyn RecordBackend>,
         target_triple: &str,
     ) -> Result<Arc<Self>, ConfigError> {
-        let exe = match config.allow_self_binary {
+        let exe = match config.allow_trusted_space_build {
             false => None,
             true => Some(std::env::current_exe().map_err(|error| {
                 ConfigError::Invalid(format!(
-                    "{ALLOW_SELF_BINARY_ENV}=1 but the Space executable cannot be located: {error}"
+                    "{ALLOW_TRUSTED_SPACE_BUILD_ENV}=1 but the Space executable cannot be located: {error}"
                 ))
             })?),
         };
@@ -275,14 +275,14 @@ impl ComputerUpdates {
             .operator_key
             .zip(config.releases_dir)
             .map(|(key, dir)| Operator::new(dir, key));
-        let self_binary = match (config.allow_self_binary, exe) {
-            (true, Some(exe)) => Some(SelfBinary::new(target_triple.to_owned(), exe)),
+        let trusted_space_build = match (config.allow_trusted_space_build, exe) {
+            (true, Some(exe)) => Some(TrustedSpaceBuild::new(target_triple.to_owned(), exe)),
             _ => None,
         };
         let this = Arc::new(Self {
             operator,
             official,
-            self_binary: self_binary.clone(),
+            trusted_space_build: trusted_space_build.clone(),
             self_release: Arc::new(OnceCell::new()),
             cache,
             tickets: TicketAuthority {
@@ -300,10 +300,10 @@ impl ComputerUpdates {
             fills_running: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             closed: Arc::new(AtomicBool::new(false)),
         });
-        if let Some(self_binary) = this.self_binary.clone() {
+        if let Some(trusted_space_build) = this.trusted_space_build.clone() {
             this.fill_started();
-            tokio::spawn(pack_self_binary(
-                self_binary,
+            tokio::spawn(pack_trusted_space_build(
+                trusted_space_build,
                 Arc::clone(&this.cache),
                 Arc::clone(&this.self_release),
                 Arc::clone(&this.closed),
@@ -352,7 +352,7 @@ impl ComputerUpdates {
                 }
             }
         }
-        if self.self_binary.is_some() {
+        if self.trusted_space_build.is_some() {
             return match self.self_release.get() {
                 Some(result) => result.clone(),
                 None => Err(UpdateError::Preparing),
@@ -547,7 +547,7 @@ impl ComputerUpdates {
                 None => return Err(UpdateError::Preparing),
             }
         }
-        if self.self_binary.is_some() {
+        if self.trusted_space_build.is_some() {
             return match self.self_release.get() {
                 Some(result) => result.clone(),
                 None => Err(UpdateError::Preparing),
@@ -885,12 +885,15 @@ impl ComputerUpdates {
                 })??;
                 Ok(stored)
             }
-            neha_crypto::release_manifest::UpdateSourceKind::SelfBinary => {
+            neha_crypto::release_manifest::UpdateSourceKind::TrustedSpaceBuild => {
                 // The packed archive was evicted; the same executable packs
                 // to the same bytes, so the manifest digest still matches.
-                let self_binary = self.self_binary.clone().ok_or(UpdateError::NoSource)?;
+                let trusted_space_build = self
+                    .trusted_space_build
+                    .clone()
+                    .ok_or(UpdateError::NoSource)?;
                 let cache = Arc::clone(&self.cache);
-                let packed = tokio::task::spawn_blocking(move || self_binary.pack(&cache))
+                let packed = tokio::task::spawn_blocking(move || trusted_space_build.pack(&cache))
                     .await
                     .map_err(|_| {
                         UpdateError::Source("the Space executable could not be packed".to_owned())
@@ -949,7 +952,7 @@ impl ComputerUpdates {
                 })??;
                 Ok(stored)
             }
-            neha_crypto::release_manifest::UpdateSourceKind::SelfBinary => {
+            neha_crypto::release_manifest::UpdateSourceKind::TrustedSpaceBuild => {
                 Err(UpdateError::NoArtifact {
                     target: DESKTOP_ARTIFACT_KIND.to_owned(),
                     kind: "feed".to_owned(),
@@ -1004,7 +1007,7 @@ impl ComputerUpdates {
                     .await
                     .map_err(UpstreamError::into_update_error)?
             }
-            neha_crypto::release_manifest::UpdateSourceKind::SelfBinary => {
+            neha_crypto::release_manifest::UpdateSourceKind::TrustedSpaceBuild => {
                 return Err(UpdateError::NoArtifact {
                     target: DESKTOP_ARTIFACT_KIND.to_owned(),
                     kind: "feed".to_owned(),
@@ -1035,7 +1038,7 @@ impl ComputerUpdates {
                     )
                 })
             }
-            neha_crypto::release_manifest::UpdateSourceKind::SelfBinary => None,
+            neha_crypto::release_manifest::UpdateSourceKind::TrustedSpaceBuild => None,
         }
         .ok_or_else(|| UpdateError::NoArtifact {
             target: DESKTOP_ARTIFACT_KIND.to_owned(),
@@ -1084,28 +1087,28 @@ impl TicketAuthority {
 
 /// Packs the Space's own executable once and publishes the release it
 /// makes, or the reason it could not.
-async fn pack_self_binary(
-    self_binary: SelfBinary,
+async fn pack_trusted_space_build(
+    trusted_space_build: TrustedSpaceBuild,
     cache: Arc<ArtifactCache>,
     release: Arc<OnceCell<Result<Arc<SignedRelease>, UpdateError>>>,
     closed: Arc<AtomicBool>,
     fills_running: Arc<std::sync::atomic::AtomicUsize>,
 ) {
-    let outcome = pack_self_binary_into(&self_binary, &cache, &closed).await;
+    let outcome = pack_trusted_space_build_into(&trusted_space_build, &cache, &closed).await;
     let _ = release.set(outcome);
     fills_running.fetch_sub(1, Ordering::SeqCst);
 }
 
-async fn pack_self_binary_into(
-    self_binary: &SelfBinary,
+async fn pack_trusted_space_build_into(
+    trusted_space_build: &TrustedSpaceBuild,
     cache: &Arc<ArtifactCache>,
     closed: &Arc<AtomicBool>,
 ) -> Result<Arc<SignedRelease>, UpdateError> {
     let source = "the Space's own executable could not be packed: ";
     let packed = tokio::task::spawn_blocking({
         let cache = Arc::clone(cache);
-        let self_binary = self_binary.clone();
-        move || self_binary.pack(&cache)
+        let trusted_space_build = trusted_space_build.clone();
+        move || trusted_space_build.pack(&cache)
     })
     .await
     .unwrap_or_else(|_| {
@@ -1132,7 +1135,7 @@ async fn pack_self_binary_into(
         sha256: digest.0,
         size: digest.1,
     };
-    let release = Arc::new(self_binary_release(&packed, &artifact));
+    let release = Arc::new(trusted_space_build_release(&packed, &artifact));
     let key = release.artifact_key(&packed.target_triple, CLI_ARTIFACT_KIND, &artifact);
     let stored = match tokio::fs::File::open(&packed.incoming).await {
         Ok(file) => {
@@ -1155,7 +1158,7 @@ async fn pack_self_binary_into(
         Ok(stored) => {
             tracing::info!(
                 target: "neha::computer",
-                event = "computer.update.self_binary_packed",
+                event = "computer.update.trusted_space_build_packed",
                 size = stored.size,
                 "the Space's own executable was packed for Computers on its architecture"
             );

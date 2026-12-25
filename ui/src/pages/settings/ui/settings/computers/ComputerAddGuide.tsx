@@ -338,7 +338,7 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
             <Icon name="chevron-right" size="sm" class="computer-guide__chevron" />
           </span>
         </button>
-        <Show when={sectionProps.computersCapability.desktops}>
+        <Show when={sectionProps.computersCapability.hosted_computers}>
           <button
             class="computer-guide__option"
             type="button"

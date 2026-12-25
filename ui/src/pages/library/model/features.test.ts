@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
-import type { PackageView } from "@/shared/api";
+import type { PluginView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { featuresForPackage } from "./features";
 
@@ -8,7 +8,7 @@ afterEach(() => {
   flush(() => setLocale("en-US"));
 });
 
-function view(overrides: Partial<PackageView> = {}): PackageView {
+function view(overrides: Partial<PluginView> = {}): PluginView {
   return {
     plugin: null,
     enabled: null,

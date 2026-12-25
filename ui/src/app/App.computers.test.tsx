@@ -131,7 +131,7 @@ describe("App computer management", () => {
   useView();
 
   it("lists each current machine once, with its state and a way in", async () => {
-    space.computersCapability.desktops = true;
+    space.computersCapability.hosted_computers = true;
     const view = await openSettings("Computers", "computers");
 
     await waitFor(() => expect(listRows(view)).toHaveLength(3));
@@ -398,7 +398,7 @@ describe("App computer management", () => {
   });
 
   it("creates a shared Hosted Computer and opens its details", async () => {
-    space.computersCapability.desktops = true;
+    space.computersCapability.hosted_computers = true;
     const view = await openSettings("Computers", "computers");
 
     // The form asks for a name and who may use it, and waits for the name.
@@ -479,7 +479,7 @@ describe("App computer management", () => {
 
   it("lets an Admin set the Space's Hosted Computer quotas", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -529,7 +529,9 @@ describe("App computer management", () => {
       key: "Enter",
     });
     await waitFor(() =>
-      expect(space.spaceQuotasUpdates).toEqual([{ desktops_per_user: 1, desktops_per_space: 2 }]),
+      expect(space.spaceQuotasUpdates).toEqual([
+        { hosted_computers_per_user: 1, hosted_computers_per_space: 2 },
+      ]),
     );
     await waitFor(() => expect(anyPanelText(view, "Hosted Computers")).toContain("1 computer"));
     await waitFor(() => expect(anyPanelText(view, "Hosted Computers")).toContain("2 computers"));
@@ -546,7 +548,7 @@ describe("App computer management", () => {
       user.id === space.account.id ? { ...user, role: "member" } : user,
     );
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -575,7 +577,7 @@ describe("App computer management", () => {
 
   it("reads Hosted Computer quotas again when another Admin changes them", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -588,7 +590,10 @@ describe("App computer management", () => {
 
     space.computersCapability.limit = 1;
     space.computersCapability.space_limit = 2;
-    record("neha.space.quotas_updated", { desktops_per_user: 1, desktops_per_space: 2 });
+    record("neha.space.quotas_updated", {
+      hosted_computers_per_user: 1,
+      hosted_computers_per_space: 2,
+    });
 
     await waitFor(() => expect(anyPanelText(view, "Hosted Computers")).toContain("1 computer"));
     await waitFor(() => expect(anyPanelText(view, "Hosted Computers")).toContain("2 computers"));
@@ -596,7 +601,7 @@ describe("App computer management", () => {
 
   it("force-stops a managed Computer after a second press", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -645,7 +650,7 @@ describe("App computer management", () => {
 
   it("refreshes the Admin inventory alongside the personal list on the unified Computers page", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -700,7 +705,7 @@ describe("App computer management", () => {
 
   it("refreshes Managed Computers when another client changes one", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -741,7 +746,7 @@ describe("App computer management", () => {
 
   it("reloads Managed Computers when the section opens again", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -793,7 +798,7 @@ describe("App computer management", () => {
     };
     space.computers = [desktop];
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -865,7 +870,7 @@ describe("App computer management", () => {
     };
     space.computers = [desktop];
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -922,7 +927,7 @@ describe("App computer management", () => {
     };
     space.computers = [desktop];
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -953,7 +958,7 @@ describe("App computer management", () => {
     space.hostedComputer.space = false;
     space.bot.computer = "p5";
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,

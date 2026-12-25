@@ -10,7 +10,7 @@ import type {
   CommandArgs,
   CommandCall,
   Computer,
-  InstalledPackage,
+  InstalledPlugin,
   McpServer,
   MemoryList,
   Model,
@@ -34,7 +34,7 @@ export interface BotPageRead {
     pageUsers: User[];
     pageSkills: Skill[];
     pageMcps: McpServer[];
-    pagePackages: InstalledPackage[];
+    pagePackages: InstalledPlugin[];
     pageComputeSupported: boolean;
   };
   memories: MemoryList;

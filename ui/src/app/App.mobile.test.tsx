@@ -244,7 +244,7 @@ describe("the mobile client", () => {
     space.hostedComputer.online = true;
     space.bot.computer = "p5";
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -504,7 +504,7 @@ describe("the mobile client", () => {
 
   it("restores the Space Computers history without adding a step", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 1,
       space_limit: 10,
@@ -1066,7 +1066,7 @@ describe("the mobile client", () => {
     };
     space.computers = [desktop];
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,

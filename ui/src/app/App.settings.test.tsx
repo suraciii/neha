@@ -655,7 +655,7 @@ describe("the Settings dialog", () => {
   it("opens every section it lists, with no dead panel", async () => {
     // The dialog's list is the whole navigation: each item it shows opens a
     // section with its own heading and content.
-    space.computersCapability.desktops = true;
+    space.computersCapability.hosted_computers = true;
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
@@ -679,7 +679,7 @@ describe("the Settings dialog", () => {
   });
 
   it("groups the section list by the context each section serves", async () => {
-    space.computersCapability.desktops = true;
+    space.computersCapability.hosted_computers = true;
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
@@ -770,7 +770,7 @@ describe("the Settings dialog", () => {
 
   it("refreshes the Personal list and the Space inventory together on the unified Computers page", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -815,7 +815,7 @@ describe("the Settings dialog", () => {
 
   it("drops a Space inventory response that lands after leaving Computers", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -871,7 +871,7 @@ describe("the Settings dialog", () => {
 
   it("keeps only the newest overlapping Space inventory response", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 0,
       space_limit: 10,
@@ -1033,7 +1033,7 @@ describe("the Settings dialog", () => {
 
   it("keeps Computers on the personal list and forgets the inventory after a role downgrade", async () => {
     space.computersCapability = {
-      desktops: true,
+      hosted_computers: true,
       limit: 3,
       used: 1,
       space_limit: 10,

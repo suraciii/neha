@@ -1711,7 +1711,7 @@ fn reads_the_setup_declaration_and_trims_its_prompt() {
 
     assert_eq!(
         loaded.setup,
-        Some(neha::plugin::PackageSetup {
+        Some(neha::plugin::PluginSetup {
             credential: "himalaya-password".to_owned(),
             prompt: "Connect my mailbox for the email plugin.".to_owned(),
         })

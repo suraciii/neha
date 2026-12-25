@@ -7,7 +7,7 @@ use crate::plugins::{index_source_identity, repository_source_identity};
 
 use super::{
     CachedIndex, INDEX_CACHE_TTL, IndexDocument, IndexIcon, IndexPayload, InlineMcpServer,
-    InstalledPackage, MAX_BROWSE_PACKAGES, MAX_ICON_BYTES, MAX_ICON_FETCHES, MAX_ICON_TOTAL_BYTES,
+    InstalledPlugin, MAX_BROWSE_PACKAGES, MAX_ICON_BYTES, MAX_ICON_FETCHES, MAX_ICON_TOTAL_BYTES,
     MAX_INDEX_PACKAGES, PackageIndexCache, base_key, base_parts, browse, builtin_digest,
     builtin_update_needed, fetch_index, parse_base, parse_document, resolve_archive,
     resolve_icons_within,
@@ -400,7 +400,7 @@ async fn browsing_keeps_configured_order_and_merges_the_indexes_that_answered() 
     let cache = cache_with(&[("a base no URL names", ready, Instant::now())]);
     let indexes = ["not a base".to_owned(), "a base no URL names".to_owned()];
 
-    let installed = [InstalledPackage {
+    let installed = [InstalledPlugin {
         name: "beta".to_owned(),
         version: Some("1.0.0".to_owned()),
         digest: "a".repeat(64),
@@ -519,7 +519,7 @@ async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
     .unwrap();
     let cache = cache_with(&[(BASE, ready, Instant::now())]);
     let held = |name: &str, version: Option<&str>, source: &str, identity: Option<String>| {
-        InstalledPackage {
+        InstalledPlugin {
             name: name.to_owned(),
             version: version.map(str::to_owned),
             digest: "a".repeat(64),
@@ -774,7 +774,7 @@ async fn nested_indexes_do_not_share_an_update_identity() {
         (PARENT, document.clone(), Instant::now()),
         (CHILD, document, Instant::now()),
     ]);
-    let installed = [InstalledPackage {
+    let installed = [InstalledPlugin {
         name: "reports".to_owned(),
         version: Some("1.0.0".to_owned()),
         digest: "a".repeat(64),
@@ -813,7 +813,7 @@ async fn nested_indexes_do_not_share_an_update_identity() {
 async fn repository_and_index_identities_do_not_cross_match() {
     const BASE: &str = "https://packages.example.com/catalog";
     let cache = cache_with(&[(BASE, valid_package("reports"), Instant::now())]);
-    let installed = |source: String, identity: String| InstalledPackage {
+    let installed = |source: String, identity: String| InstalledPlugin {
         name: "reports".to_owned(),
         version: Some("1.0.0".to_owned()),
         digest: "a".repeat(64),
@@ -1493,7 +1493,7 @@ async fn browsing_marks_trusted_indexes_and_shows_version_two_icons() {
     reports["icon"] = json!(icon_data_url("image/png", PNG));
     let document = parse_v2(vec![sketch, reports]).unwrap();
     let cache = cache_with(&[(BASE, document, Instant::now())]);
-    let installed = [InstalledPackage {
+    let installed = [InstalledPlugin {
         name: "sketch".to_owned(),
         version: Some("1.0.0".to_owned()),
         digest: "a".repeat(64),

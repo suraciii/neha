@@ -1085,7 +1085,7 @@ async fn desktops_have_a_lifecycle() {
     assert_eq!(
         capabilities,
         json!({
-            "desktops": true,
+            "hosted_computers": true,
             "limit": 3,
             "used": 0,
             "space_limit": 10,
@@ -2146,7 +2146,7 @@ async fn capabilities_report_a_space_that_keeps_desktops_awake() {
     assert_eq!(
         capabilities,
         json!({
-            "desktops": true,
+            "hosted_computers": true,
             "limit": 3,
             "used": 0,
             "space_limit": 10,
@@ -2192,19 +2192,19 @@ async fn capabilities_and_quota_updates_report_the_platform_ceilings() {
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(capabilities["limit"], 1);
     assert_eq!(capabilities["space_limit"], 2);
-    assert_eq!(capabilities["max_desktops_per_user"], 1);
-    assert_eq!(capabilities["max_desktops_per_space"], 2);
+    assert_eq!(capabilities["max_hosted_computers_per_user"], 1);
+    assert_eq!(capabilities["max_hosted_computers_per_space"], 2);
 
     let updated = command(
         &mut socket,
         CommandCall::SpaceQuotasUpdate {
-            desktops_per_user: 1,
-            desktops_per_space: 2,
+            hosted_computers_per_user: 1,
+            hosted_computers_per_space: 2,
         },
     )
     .await;
-    assert_eq!(updated["max_desktops_per_user"], 1);
-    assert_eq!(updated["max_desktops_per_space"], 2);
+    assert_eq!(updated["max_hosted_computers_per_user"], 1);
+    assert_eq!(updated["max_hosted_computers_per_space"], 2);
 
     running.shutdown().await;
 }
@@ -2218,19 +2218,19 @@ async fn desktop_quotas_are_a_space_setting() {
     let updated = command(
         &mut socket,
         CommandCall::SpaceQuotasUpdate {
-            desktops_per_user: 1,
-            desktops_per_space: 2,
+            hosted_computers_per_user: 1,
+            hosted_computers_per_space: 2,
         },
     )
     .await;
-    assert_eq!(updated["desktops_per_user"], 1);
-    assert_eq!(updated["desktops_per_space"], 2);
+    assert_eq!(updated["hosted_computers_per_user"], 1);
+    assert_eq!(updated["hosted_computers_per_space"], 2);
 
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(
         capabilities,
         json!({
-            "desktops": true,
+            "hosted_computers": true,
             "limit": 1,
             "used": 0,
             "space_limit": 2,
@@ -2289,8 +2289,8 @@ async fn desktop_quotas_are_a_space_setting() {
     let error = try_command(
         &mut member,
         CommandCall::SpaceQuotasUpdate {
-            desktops_per_user: 1,
-            desktops_per_space: 2,
+            hosted_computers_per_user: 1,
+            hosted_computers_per_space: 2,
         },
     )
     .await
@@ -2298,12 +2298,12 @@ async fn desktop_quotas_are_a_space_setting() {
     assert_eq!(error, ErrorCode::Forbidden);
     member.close(None).await.unwrap();
 
-    for (desktops_per_user, desktops_per_space) in [(0, 2), (3, 2)] {
+    for (hosted_computers_per_user, hosted_computers_per_space) in [(0, 2), (3, 2)] {
         let error = try_command(
             &mut socket,
             CommandCall::SpaceQuotasUpdate {
-                desktops_per_user,
-                desktops_per_space,
+                hosted_computers_per_user,
+                hosted_computers_per_space,
             },
         )
         .await
@@ -2322,8 +2322,8 @@ async fn desktop_space_quota_counts_every_user() {
     command(
         &mut socket,
         CommandCall::SpaceQuotasUpdate {
-            desktops_per_user: 1,
-            desktops_per_space: 1,
+            hosted_computers_per_user: 1,
+            hosted_computers_per_space: 1,
         },
     )
     .await;
@@ -3048,7 +3048,7 @@ async fn a_process_local_space_has_no_desktops() {
     assert_eq!(
         capabilities,
         json!({
-            "desktops": false,
+            "hosted_computers": false,
             "limit": 0,
             "used": 0,
             "space_limit": 0,
@@ -3072,7 +3072,7 @@ async fn a_process_local_space_has_no_desktops() {
     assert_eq!(
         capabilities,
         json!({
-            "desktops": false,
+            "hosted_computers": false,
             "limit": 0,
             "used": 0,
             "space_limit": 0,
@@ -3088,12 +3088,12 @@ async fn a_process_local_space_has_no_desktops() {
     let updated = command(
         &mut socket,
         CommandCall::SpaceQuotasUpdate {
-            desktops_per_user: 2,
-            desktops_per_space: 4,
+            hosted_computers_per_user: 2,
+            hosted_computers_per_space: 4,
         },
     )
     .await;
-    assert_eq!(updated["desktops_per_space"], 4);
+    assert_eq!(updated["hosted_computers_per_space"], 4);
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(capabilities["space_limit"], 0);
     assert_eq!(capabilities["space_used"], 0);

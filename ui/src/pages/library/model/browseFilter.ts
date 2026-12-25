@@ -1,4 +1,4 @@
-import type { IndexEntryView, PackageBrowseView } from "@/shared/api";
+import type { IndexEntryView, PluginBrowseView } from "@/shared/api";
 import { locale } from "@/shared/i18n";
 import { browseBase } from "./selectors";
 import { categoryLabel, packageDescription, packageKeywords, packageName } from "./text";
@@ -21,14 +21,14 @@ export const browseFilterStart: BrowseFilter = {
 
 export function isBuiltinBrowseEntry(
   entry: IndexEntryView,
-  data: PackageBrowseView | null,
+  data: PluginBrowseView | null,
 ): boolean {
   return browseBase(entry, data) === "builtin://official";
 }
 
 function matchesSource(
   entry: IndexEntryView,
-  data: PackageBrowseView | null,
+  data: PluginBrowseView | null,
   source: BrowseSource,
 ): boolean {
   if (source === "all") return true;
@@ -40,11 +40,7 @@ function matchesCategory(entry: IndexEntryView, category: string): boolean {
   return (entry.category?.trim() ?? "") === category;
 }
 
-function matchesText(
-  entry: IndexEntryView,
-  data: PackageBrowseView | null,
-  query: string,
-): boolean {
+function matchesText(entry: IndexEntryView, data: PluginBrowseView | null, query: string): boolean {
   const needle = query.trim().toLowerCase();
   if (needle === "") return true;
   const official = isBuiltinBrowseEntry(entry, data);
@@ -95,7 +91,7 @@ function zhBuiltinRank(entry: IndexEntryView): number {
 // the catalog returned.
 export function orderBrowseEntries(
   entries: readonly IndexEntryView[],
-  data: PackageBrowseView | null,
+  data: PluginBrowseView | null,
 ): IndexEntryView[] {
   if (locale() !== "zh-CN") return [...entries];
   return entries
@@ -120,7 +116,7 @@ export function orderBrowseEntries(
 // source is unknown, which passes "all" and "remote" and fails "builtin".
 export function matchesBrowseFilter(
   entry: IndexEntryView,
-  data: PackageBrowseView | null,
+  data: PluginBrowseView | null,
   filter: BrowseFilter,
 ): boolean {
   return (

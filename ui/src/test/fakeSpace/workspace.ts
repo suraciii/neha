@@ -563,21 +563,21 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
         );
       }
       const asked = args as {
-        desktops_per_user: number;
-        desktops_per_space: number;
+        hosted_computers_per_user: number;
+        hosted_computers_per_space: number;
       };
-      if (asked.desktops_per_user < 1 || asked.desktops_per_space < 1) {
-        throw refuseCommand("invalid_argument", "Desktop quotas must be at least 1");
+      if (asked.hosted_computers_per_user < 1 || asked.hosted_computers_per_space < 1) {
+        throw refuseCommand("invalid_argument", "Hosted Computer quotas must be at least 1");
       }
-      if (asked.desktops_per_user > asked.desktops_per_space) {
+      if (asked.hosted_computers_per_user > asked.hosted_computers_per_space) {
         throw refuseCommand(
           "invalid_argument",
-          "the per-User Desktop quota cannot exceed the per-Space quota",
+          "the per-User Hosted Computer quota cannot exceed the per-Space quota",
         );
       }
       space.spaceQuotasUpdates.push(asked);
-      space.computersCapability.limit = asked.desktops_per_user;
-      space.computersCapability.space_limit = asked.desktops_per_space;
+      space.computersCapability.limit = asked.hosted_computers_per_user;
+      space.computersCapability.space_limit = asked.hosted_computers_per_space;
       return { ...asked, user: account.id } satisfies CommandResultMap["space_quotas_update"];
     }
     case "user_set_role": {

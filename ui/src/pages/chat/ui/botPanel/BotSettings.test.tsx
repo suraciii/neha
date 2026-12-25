@@ -8,7 +8,7 @@ import type {
   ChannelSummary,
   Commands,
   Computer,
-  InstalledPackage,
+  InstalledPlugin,
   McpServer,
   MemoryList,
   Model,
@@ -62,7 +62,7 @@ interface Options {
   automationSupported?: boolean;
   channelsEnabled?: boolean;
   onOpenChannels?: () => void;
-  packages?: InstalledPackage[];
+  packages?: InstalledPlugin[];
   mcps?: McpServer[];
   skills?: Skill[];
   computeSupported?: boolean;
