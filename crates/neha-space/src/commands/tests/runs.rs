@@ -11095,6 +11095,15 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
         ),
         neha_loop::model::Message::assistant("saved dashboard"),
         neha_loop::model::Message::user("after cut"),
+        neha_loop::model::Message::assistant_with_calls(
+            None,
+            vec![neha_loop::model::ToolCall {
+                id: "call-tool-tail".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: r#"{"path":"notes.txt"}"#.to_owned(),
+            }],
+        ),
+        neha_loop::model::Message::tool_result("call-tool-tail", "file contents"),
     ];
     let compacted = deep_cut_recorder
         .compact(
@@ -11143,6 +11152,26 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
         combined_projection.contains("running | session: sess-live | label: integration build")
     );
     assert!(combined_projection.contains("exited(0) | session: sess-old | label: done build"));
+    assert_eq!(
+        compacted.messages.last().map(|m| m.role),
+        Some(neha_loop::model::Role::Tool),
+        "mid-run compaction must never push a User turn after a Tool turn: {:?}",
+        compacted
+            .messages
+            .iter()
+            .map(|m| m.role)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(compacted.messages[0].role, neha_loop::model::Role::User);
+    assert!(
+        compacted.messages[0]
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("[Background processes & coding sessions in this conversation]"),
+        "background-sessions note must attach to projection[0]: {:?}",
+        compacted.messages[0].content
+    );
 
     // Mid-run compaction where the retained tail already carries the
     // background-sessions block must NOT duplicate it (advancing the boundary
@@ -11648,6 +11677,51 @@ async fn group_compaction_references_enforce_container_page_acl() {
         !enriched.contains(&other_group_page.to_string())
             && !enriched.contains("Beta Group Roadmap"),
         "other-Group page must not leak into shared Group compaction: {enriched}"
+    );
+
+    // Saving a new version of `this_group_page` without posting a second Page
+    // Card must still emit the authoritative live `PageView.current_version`
+    // (`v2`) rather than the stale creation-card version (`v1`).
+    space
+        .record(
+            Id::new(),
+            "compaction-page-v2-without-card",
+            vec![
+                EventDraft::new(
+                    EventKind::PageSaved,
+                    Author::Bot(bot),
+                    json!({
+                        "page": this_group_page,
+                        "version": 2,
+                        "media_type": "text/html",
+                        "size": 90,
+                        "sha256": "0000000000000000000000000000000000000000000000000000000000000022",
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let enriched_v2 = neha_bot::run::journal::append_compacted_references(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        group_a,
+        Some(thread_root),
+        owner,
+        up_to_seq,
+        "Group summary.".to_owned(),
+    )
+    .await;
+    assert!(
+        enriched_v2.contains(&format!(
+            "- page:{this_group_page} (v2) \"Alpha Shared Spec\""
+        )),
+        "expected authoritative PageView.current_version (v2), got: {enriched_v2}"
+    );
+    assert!(
+        !enriched_v2.contains(&format!("- page:{this_group_page} (v1)")),
+        "stale creation-card version (v1) must not appear: {enriched_v2}"
     );
 
     // Missing thread in a threaded container fails closed.

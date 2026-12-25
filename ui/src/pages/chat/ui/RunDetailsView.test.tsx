@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ActionDetail,
@@ -364,6 +364,32 @@ describe("RunDetailsView", () => {
     expect(row.querySelector(".run-details__step-note")).toBeNull();
     expect(row.textContent).toContain("exit 2");
     expect(row.textContent).toContain("128 B");
+  });
+
+  it("renders a plain truncation notice when truncated with zero omitted bytes", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          step: 1,
+          actions: [
+            action({
+              action: "a-cap",
+              tool: "read_file",
+              summary: "Read big.txt",
+              truncated: true,
+              omitted_bytes: 0,
+            }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial);
+
+    const dialog = within(h.view.baseElement);
+    const toggle = await dialog.findByRole("button", { name: /Read big\.txt/ });
+    fireEvent.click(toggle);
+    expect(await dialog.findByText("Output truncated.")).toBeTruthy();
+    expect(h.view.baseElement.textContent).not.toContain("0 B");
   });
 
   it("groups contiguous Actions by Computer once and keeps each call's machine accessible", async () => {

@@ -538,8 +538,8 @@ impl SshRuntime {
                 "new_string is larger than {MAX_WRITE_BYTES} bytes"
             ));
         }
-        let deadline = tokio::time::Instant::now() + self.timeout;
-        let acquired = tokio::time::timeout_at(deadline, self.lease()).await;
+        let read_deadline = tokio::time::Instant::now() + self.timeout;
+        let acquired = tokio::time::timeout_at(read_deadline, self.lease()).await;
         let lease = match acquired {
             Ok(Ok(lease)) => lease,
             Ok(Err(error)) => return ActionResult::failed(error.message().to_owned()),
@@ -547,22 +547,33 @@ impl SshRuntime {
         };
         let path = self.path(path);
         let read_result =
-            tokio::time::timeout_at(deadline, self.read_editable_bytes_on(&lease, &path)).await;
-        let bytes = match read_result {
-            Ok(Ok(bytes)) => bytes,
+            tokio::time::timeout_at(read_deadline, self.read_editable_bytes_on(&lease, &path))
+                .await;
+        let (bytes, snapshot) = match read_result {
+            Ok(Ok(result)) => result,
             Ok(Err(result)) => return result,
             Err(_) => {
                 lease.disconnect();
                 return action_timed_out(self.timeout);
             }
         };
-        let edited = match apply_text_edit(&bytes, &path, old_string, new_string, replace_all) {
-            Ok(edited) => edited,
-            Err(error) => return ActionResult::failed(error),
+        let edit_path = path.clone();
+        let old = old_string.to_owned();
+        let new = new_string.to_owned();
+        // Run literal replacement off the Tokio worker, matching `read_file`.
+        let edited = match tokio::task::spawn_blocking(move || {
+            apply_text_edit(&bytes, &edit_path, &old, &new, replace_all)
+        })
+        .await
+        {
+            Ok(Ok(edited)) => edited,
+            Ok(Err(error)) => return ActionResult::failed(error),
+            Err(error) => return ActionResult::failed(format!("cannot edit {path}: {error}")),
         };
+        let write_deadline = tokio::time::Instant::now() + self.timeout;
         let write_result = tokio::time::timeout_at(
-            deadline,
-            self.write_path(&lease, &path, edited.updated.as_bytes(), false),
+            write_deadline,
+            self.replace_edited_path(&lease, &path, edited.updated.as_bytes(), snapshot),
         )
         .await;
         match write_result {
@@ -581,7 +592,7 @@ impl SshRuntime {
         &self,
         lease: &SshLease,
         path: &str,
-    ) -> Result<Vec<u8>, ActionResult> {
+    ) -> Result<(Vec<u8>, SshEditSnapshot), ActionResult> {
         let session = self
             .sftp(lease)
             .await
@@ -602,6 +613,36 @@ impl SshRuntime {
             evict_on_sftp_failure(lease, &error);
             sftp_read_failure("read", path, &error)
         })?;
+        let handle_meta = match file.metadata().await {
+            Ok(meta) => meta,
+            Err(error) => {
+                if !evict_on_sftp_failure(lease, &error)
+                    && let Err(close_error) = file.close().await
+                {
+                    evict_on_sftp_io_failure(lease, &close_error);
+                }
+                return Err(sftp_read_failure("read", path, &error));
+            }
+        };
+        if !handle_meta.is_regular() {
+            if let Err(close_error) = file.close().await {
+                evict_on_sftp_io_failure(lease, &close_error);
+            }
+            return Err(ActionResult::failed(format!("{path} is not a file")));
+        }
+        if handle_meta.len() > MAX_READ_BYTES as u64 {
+            if let Err(close_error) = file.close().await {
+                evict_on_sftp_io_failure(lease, &close_error);
+            }
+            return Err(ActionResult::failed(format!(
+                "the file is larger than {MAX_READ_BYTES} bytes"
+            )));
+        }
+        let snapshot = SshEditSnapshot {
+            size: handle_meta.size,
+            mtime: handle_meta.mtime,
+            permissions: handle_meta.permissions.map(|perms| perms & 0o777),
+        };
         let mut bytes = Vec::new();
         if let Err(error) = (&mut file)
             .take(MAX_READ_BYTES as u64 + 1)
@@ -623,7 +664,137 @@ impl SshRuntime {
                 "the file is larger than {MAX_READ_BYTES} bytes"
             )));
         }
-        Ok(bytes)
+        Ok((bytes, snapshot))
+    }
+
+    /// Commits an edited file over SFTP: verifies the read-time `(size, mtime)`
+    /// fingerprint, resolves a remote symlink to its target so atomic rename
+    /// preserves the symlink, writes a sibling temporary file with preserved
+    /// permissions, re-verifies the target, and atomically replaces it via
+    /// `posix-rename@openssh.com`. Falls back to an in-place overwrite (never
+    /// recreating a deleted file) if symlink resolution fails or the server
+    /// refuses `posix_rename` with `OpUnsupported`/`PermissionDenied` or
+    /// refuses sibling temp creation with `PermissionDenied`.
+    async fn replace_edited_path(
+        &self,
+        lease: &SshLease,
+        path: &str,
+        bytes: &[u8],
+        snapshot: SshEditSnapshot,
+    ) -> Result<(), ByteError> {
+        let session = self
+            .raw_sftp(lease)
+            .await
+            .map_err(|error| ByteError::Failed(error.message().to_owned()))?;
+        verify_ssh_edit_target(lease, &session, path, snapshot).await?;
+
+        // Resolve a remote symlink before creating a sibling temp file and
+        // calling `posix_rename`, so atomic replacement updates the real target
+        // instead of replacing the symlink itself with a detached regular file.
+        let commit_path = match session.lstat(path).await {
+            Ok(reply) if reply.attrs.is_symlink() => match session.realpath(path).await {
+                Ok(name) => match name.files.first().map(|entry| entry.filename.clone()) {
+                    Some(resolved) if !resolved.is_empty() => resolved,
+                    _ => {
+                        return write_edited_in_place(lease, &session, path, bytes, snapshot).await;
+                    }
+                },
+                Err(error) => {
+                    if evict_on_sftp_failure(lease, &error) {
+                        return Err(byte_refusal("edit", path, &error));
+                    }
+                    return write_edited_in_place(lease, &session, path, bytes, snapshot).await;
+                }
+            },
+            Ok(_) => path.to_owned(),
+            Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
+                return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+            }
+            Err(error) => {
+                if evict_on_sftp_failure(lease, &error) {
+                    return Err(byte_refusal("edit", path, &error));
+                }
+                return write_edited_in_place(lease, &session, path, bytes, snapshot).await;
+            }
+        };
+
+        let tmp_path = sibling_temp_path(&commit_path);
+        let mut tmp_attrs = FileAttributes::empty();
+        if let Some(perms) = snapshot.permissions {
+            tmp_attrs.permissions = Some(perms);
+        }
+        let tmp_handle = match session
+            .open(
+                &tmp_path,
+                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+                tmp_attrs.clone(),
+            )
+            .await
+        {
+            Ok(opened) => opened.handle,
+            Err(SftpError::Status(status))
+                if status.status_code == StatusCode::PermissionDenied =>
+            {
+                return write_edited_in_place(lease, &session, &commit_path, bytes, snapshot).await;
+            }
+            Err(error) => {
+                evict_on_sftp_failure(lease, &error);
+                return Err(byte_refusal("edit", path, &error));
+            }
+        };
+
+        let mut offset = 0u64;
+        for chunk in bytes.chunks(MAX_SFTP_WRITE) {
+            if let Err(error) = session
+                .write(tmp_handle.clone(), offset, chunk.to_vec())
+                .await
+            {
+                if !evict_on_sftp_failure(lease, &error) {
+                    let _ = session.close(tmp_handle).await;
+                    let _ = session.remove(&tmp_path).await;
+                }
+                return Err(byte_refusal("edit", path, &error));
+            }
+            offset += chunk.len() as u64;
+        }
+        if snapshot.permissions.is_some()
+            && let Err(error) = session.fsetstat(tmp_handle.clone(), tmp_attrs).await
+            && evict_on_sftp_failure(lease, &error)
+        {
+            return Err(byte_refusal("edit", path, &error));
+        }
+        if let Err(error) = session.close(tmp_handle).await {
+            if !evict_on_sftp_failure(lease, &error) {
+                let _ = session.remove(&tmp_path).await;
+            }
+            return Err(byte_refusal("edit", path, &error));
+        }
+
+        if let Err(error) = verify_ssh_edit_target(lease, &session, &commit_path, snapshot).await {
+            if !matches!(error, ByteError::Lost(_) | ByteError::TimedOut(_)) {
+                let _ = session.remove(&tmp_path).await;
+            }
+            return Err(error);
+        }
+
+        match session.posix_rename(&tmp_path, &commit_path).await {
+            Ok(_) => Ok(()),
+            Err(SftpError::Status(status))
+                if matches!(
+                    status.status_code,
+                    StatusCode::OpUnsupported | StatusCode::PermissionDenied
+                ) =>
+            {
+                let _ = session.remove(&tmp_path).await;
+                write_edited_in_place(lease, &session, &commit_path, bytes, snapshot).await
+            }
+            Err(error) => {
+                if !evict_on_sftp_failure(lease, &error) {
+                    let _ = session.remove(&tmp_path).await;
+                }
+                Err(byte_after_send("edit", path, &error))
+            }
+        }
     }
 
     async fn write_file(&self, path: &str, content: &str, append: bool) -> ActionResult {
@@ -1018,6 +1189,104 @@ impl ComputerRuntime for SshRuntime {
             }
         }
     }
+}
+
+/// Error returned when an edited file changed or vanished between reading its
+/// bytes and committing the replacement.
+const EDIT_CONFLICT_ERROR: &str = "the file changed while editing; read it again and retry";
+
+/// Metadata snapshot captured from `fstat` on the open SFTP read handle.
+#[derive(Clone, Copy, Debug)]
+struct SshEditSnapshot {
+    size: Option<u64>,
+    mtime: Option<u32>,
+    permissions: Option<u32>,
+}
+
+/// Generates a unique same-directory temporary path for SFTP atomic edits.
+fn sibling_temp_path(path: &str) -> String {
+    let name = format!(".neha-edit-{}.tmp", neha::id::Id::new());
+    match path.rfind('/') {
+        Some(0) => format!("/{name}"),
+        Some(index) => format!("{}/{name}", &path[..index]),
+        None => name,
+    }
+}
+
+/// Verifies the target file still exists and its `(size, mtime)` matches the
+/// snapshot captured on the read handle.
+async fn verify_ssh_edit_target(
+    lease: &SshLease,
+    session: &RawSftpSession,
+    path: &str,
+    snapshot: SshEditSnapshot,
+) -> Result<(), ByteError> {
+    let attrs = match session.stat(path).await {
+        Ok(reply) => reply.attrs,
+        Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
+            return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+        }
+        Err(error) => {
+            evict_on_sftp_failure(lease, &error);
+            return Err(byte_refusal("edit", path, &error));
+        }
+    };
+    if !attrs.is_regular() {
+        return Err(ByteError::Failed(format!("{path} is not a file")));
+    }
+    if (snapshot.size.is_some() && attrs.size != snapshot.size)
+        || (snapshot.mtime.is_some() && attrs.mtime != snapshot.mtime)
+    {
+        return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+    }
+    Ok(())
+}
+
+/// In-place SFTP edit fallback when `posix-rename@openssh.com` is unsupported
+/// or sibling temp creation is denied. Re-checks the target fingerprint and
+/// opens without `OpenFlags::CREATE` so a deleted file is never recreated.
+async fn write_edited_in_place(
+    lease: &SshLease,
+    session: &RawSftpSession,
+    path: &str,
+    bytes: &[u8],
+    snapshot: SshEditSnapshot,
+) -> Result<(), ByteError> {
+    verify_ssh_edit_target(lease, session, path, snapshot).await?;
+    let handle = match session
+        .open(
+            path,
+            OpenFlags::WRITE | OpenFlags::TRUNCATE,
+            FileAttributes::empty(),
+        )
+        .await
+    {
+        Ok(opened) => opened.handle,
+        Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
+            return Err(ByteError::Failed(EDIT_CONFLICT_ERROR.to_owned()));
+        }
+        Err(error) => {
+            evict_on_sftp_failure(lease, &error);
+            return Err(byte_after_send("edit", path, &error));
+        }
+    };
+    let mut offset = 0u64;
+    for chunk in bytes.chunks(MAX_SFTP_WRITE) {
+        if let Err(error) = session.write(handle.clone(), offset, chunk.to_vec()).await {
+            if !evict_on_sftp_failure(lease, &error)
+                && let Err(close_error) = session.close(handle).await
+            {
+                evict_on_sftp_failure(lease, &close_error);
+            }
+            return Err(byte_after_send("edit", path, &error));
+        }
+        offset += chunk.len() as u64;
+    }
+    session.close(handle).await.map_err(|error| {
+        evict_on_sftp_failure(lease, &error);
+        byte_after_send("edit", path, &error)
+    })?;
+    Ok(())
 }
 
 /// The refusal of a file that exceeds one transfer's limit.

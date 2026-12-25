@@ -369,6 +369,18 @@ impl TextReadWindow {
             + usize::from(!self.lines.is_empty()); // "\n"
         if self.output_bytes + formatted_len > self.max_output_bytes {
             self.truncated_by_bytes = true;
+            if self.lines.is_empty() {
+                let prefix_len = decimal_digits(line_number) + 2;
+                let budget = self.max_output_bytes.saturating_sub(prefix_len);
+                let mut cut = text.len().min(budget);
+                while cut > 0 && !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                text.truncate(cut);
+                self.any_line_truncated = true;
+                self.output_bytes += prefix_len + text.len();
+                self.lines.push((line_number, text));
+            }
             return;
         }
         self.output_bytes += formatted_len;
@@ -385,7 +397,9 @@ impl TextReadWindow {
     pub fn finish(mut self, shown: &str) -> Result<ToolOutput, String> {
         let mut scan_stopped_mid_line = false;
         if self.scan_limit_exceeded && !self.truncated_by_bytes {
-            if self.lines.is_empty() && self.total_lines + 1 < self.offset {
+            if self.lines.is_empty()
+                && (self.total_lines + 1 < self.offset || !self.line_has_content)
+            {
                 return Err(format!(
                     "file exceeds the {}-byte scan limit before reaching offset {}: {shown}",
                     self.max_scan_bytes, self.offset
@@ -566,12 +580,29 @@ fn apply_literal_replacement(
     }))
 }
 
+fn is_pure_crlf(content: &str) -> bool {
+    let bytes = content.as_bytes();
+    let mut has_crlf = false;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if byte == b'\n' {
+            if index > 0 && bytes[index - 1] == b'\r' {
+                has_crlf = true;
+            } else {
+                return false;
+            }
+        }
+    }
+    has_crlf
+}
+
 /// Applies an exact literal replacement to UTF-8 file bytes.
 ///
 /// When an exact match finds zero occurrences in a CRLF file and `old_string`
 /// uses LF (`\n`), retries with LF normalized to CRLF for both `old_string`
 /// and `new_string` so multi-line edits following `read_file` preserve CRLF
-/// line endings seamlessly.
+/// line endings seamlessly. Likewise, a direct match in a pure CRLF file
+/// normalizes raw LF in `new_string` to CRLF so single-line-to-multiline edits
+/// never mix line endings.
 ///
 /// # Errors
 ///
@@ -597,15 +628,33 @@ pub fn apply_text_edit(
     let content = std::str::from_utf8(bytes)
         .map_err(|_| format!("cannot edit {shown}: file is not valid UTF-8"))?;
 
-    if let Some(result) =
-        apply_literal_replacement(content, shown, old_string, new_string, replace_all)?
-    {
-        return Ok(result);
+    let effective_new: std::borrow::Cow<'_, str> =
+        if is_pure_crlf(content) && new_string.contains('\n') && !new_string.contains("\r\n") {
+            std::borrow::Cow::Owned(new_string.replace('\n', "\r\n"))
+        } else {
+            std::borrow::Cow::Borrowed(new_string)
+        };
+    if content.contains(old_string) {
+        if old_string == effective_new.as_ref() {
+            return Err("old_string and new_string must differ".to_owned());
+        }
+        if let Some(result) = apply_literal_replacement(
+            content,
+            shown,
+            old_string,
+            effective_new.as_ref(),
+            replace_all,
+        )? {
+            return Ok(result);
+        }
     }
 
     if content.contains("\r\n") && old_string.contains('\n') && !old_string.contains("\r\n") {
         let crlf_old = old_string.replace('\n', "\r\n");
         let crlf_new = new_string.replace("\r\n", "\n").replace('\n', "\r\n");
+        if crlf_old == crlf_new {
+            return Err("old_string and new_string must differ".to_owned());
+        }
         if let Some(result) =
             apply_literal_replacement(content, shown, &crlf_old, &crlf_new, replace_all)?
         {
@@ -881,5 +930,44 @@ mod tests {
         let dup = b"a\r\nb\r\na\r\nb\r\n";
         let err = apply_text_edit(dup, "win.txt", "a\nb", "x\ny", false).unwrap_err();
         assert!(err.contains("matched 2 times"), "{err}");
+
+        // CRLF retry rejects a CRLF no-op where LF old_string normalizes to
+        // the same bytes as CRLF new_string.
+        let noop_retry =
+            apply_text_edit(src, "win.txt", "line1\nline2", "line1\r\nline2", false).unwrap_err();
+        assert!(noop_retry.contains("must differ"), "{noop_retry}");
+
+        // Direct single-line match in a pure CRLF file normalizes raw LF
+        // insertions to CRLF so the file never mixes line endings.
+        let inserted = apply_text_edit(src, "win.txt", "line2", "line2a\nline2b", false).unwrap();
+        assert_eq!(inserted.updated, "line1\r\nline2a\r\nline2b\r\nline3\r\n");
+
+        // Direct match in a pure CRLF file also rejects a normalized no-op.
+        let noop_direct =
+            apply_text_edit(src, "win.txt", "line1\r\nline2", "line1\nline2", false).unwrap_err();
+        assert!(noop_direct.contains("must differ"), "{noop_direct}");
+    }
+
+    #[test]
+    fn scan_limit_at_exact_newline_and_oversized_first_line_never_invert_ranges() {
+        // Scan limit hit right on `\n` before collecting line `offset` returns
+        // a scan-limit error instead of `Showing lines 3-2`.
+        let mut exact_nl = TextReadWindow::with_caps(3, 10, 2000, 32 * 1024, 1024, 8);
+        exact_nl.push_bytes(b"one\ntwo\n");
+        assert!(exact_nl.should_stop());
+        let err = exact_nl.finish("exact.log").unwrap_err();
+        assert!(err.contains("scan limit before reaching offset 3"), "{err}");
+
+        // First line at `offset` exceeding `max_output_bytes` emits a
+        // UTF-8-safe byte-capped prefix rather than `Showing lines 2-1`.
+        let mut oversized = TextReadWindow::with_caps(2, 10, 2000, 10, 1024, 4096);
+        oversized.push_bytes("first\n你好世界abc\nthird\n".as_bytes());
+        assert!(oversized.should_stop());
+        let out = oversized.finish("wide.txt").unwrap();
+        assert!(out.truncated);
+        assert_eq!(
+            out.text,
+            "2: 你好\n\n(Output capped. Showing lines 2-2. Use offset=3 to continue.)"
+        );
     }
 }

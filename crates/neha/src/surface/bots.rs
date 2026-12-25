@@ -121,6 +121,56 @@ impl BotPicture {
             | Self::PixelGuild { .. } => Ok(()),
         }
     }
+
+    /// Decodes a persisted Bot picture value from historical events, snapshots,
+    /// or SQL projection columns.
+    ///
+    /// Historical `"engine": "dice"` records are deterministically migrated to
+    /// [`BotPicture::Gummy`] based on their legacy `"colour"` (ignoring
+    /// `"value"`), so replay and SQL hydration always agree and never turn a
+    /// `BotUpdated { picture: Dice }` into a no-op `None`. Wire command inputs
+    /// (`BotCreate` / `BotUpdate`) do not use this decoder and continue to
+    /// reject `"dice"` strictly.
+    pub fn from_persisted_value(value: serde_json::Value) -> Result<Self, String> {
+        if let Some(object) = value.as_object()
+            && object.get("engine").and_then(serde_json::Value::as_str) == Some("dice")
+        {
+            let material = match object.get("colour").and_then(serde_json::Value::as_str) {
+                Some("red" | "magenta") => GummyMaterial::Raspberry,
+                Some("cyan" | "blue") => GummyMaterial::SeaSalt,
+                Some("violet" | "black" | "gray") => GummyMaterial::Galaxy,
+                Some("green") => GummyMaterial::Lime,
+                Some("yellow" | "brown") => GummyMaterial::Amber,
+                Some("orange") => GummyMaterial::Peach,
+                _ => GummyMaterial::Raspberry,
+            };
+            return Ok(Self::Gummy { material });
+        }
+        let picture: Self = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        picture.validate().map_err(str::to_owned)?;
+        Ok(picture)
+    }
+
+    /// Decodes a persisted Bot picture JSON string using
+    /// [`Self::from_persisted_value`].
+    pub fn from_persisted_json(text: &str) -> Result<Self, String> {
+        let value: serde_json::Value =
+            serde_json::from_str(text).map_err(|error| error.to_string())?;
+        Self::from_persisted_value(value)
+    }
+
+    /// Serde `deserialize_with` adapter for persisted `Option<BotPicture>`
+    /// fields in Record events and projected views.
+    pub fn deserialize_persisted_option<'de, D>(deserializer: D) -> Result<Option<Self>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+        value
+            .map(Self::from_persisted_value)
+            .transpose()
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 /// The six translucent materials of Neha's gummy d20 engine (`gummy`).

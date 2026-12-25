@@ -2787,12 +2787,12 @@ impl Recorder for RunRecorder<'_, '_> {
         // The silent turn may have written notes: the next request reads the
         // prompt rebuilt from the record.
         let system = self.refresh_instruction().await;
-        let mut projection = Vec::with_capacity(messages.len() - cut + 2);
-        projection.push(summary_message(&summary, up_to_seq, up_to_at));
-        projection.extend_from_slice(&messages[cut..]);
+        let mut summary_turn = summary_message(&summary, up_to_seq, up_to_at);
         // Only when the compaction cut removed the retained turn carrying the
-        // authoritative background-processes note, re-attach it so the Model
-        // retains session/agent/cwd anchors without duplicating them.
+        // authoritative background-processes note, re-attach it onto the new
+        // summary turn (`projection[0]`) so the Model retains session/agent/cwd
+        // anchors without ever pushing a `LoopRole::User` turn after a
+        // `LoopRole::Tool` turn.
         if !crate::run::prompt::history_has_background_processes(&messages[cut..])
             && let Some(background_processes) = Box::pin(
                 crate::run::prompt::load_background_processes_for_conversation(
@@ -2807,11 +2807,14 @@ impl Recorder for RunRecorder<'_, '_> {
             )
             .await
         {
-            crate::run::prompt::append_background_processes(
-                &mut projection,
-                Some(&background_processes),
+            crate::run::prompt::append_background_processes_to_message(
+                &mut summary_turn,
+                &background_processes,
             );
         }
+        let mut projection = Vec::with_capacity(messages.len() - cut + 1);
+        projection.push(summary_turn);
+        projection.extend_from_slice(&messages[cut..]);
 
         Ok(Some(neha_loop::Compaction {
             system: Some(system),

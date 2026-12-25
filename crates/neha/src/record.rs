@@ -1898,7 +1898,11 @@ pub struct BotCreated {
     /// The picture the User chose, if any; absent leaves it to the client.
     /// The skip keeps the generated reader type optional for old records; this
     /// event only decodes on the Space side.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::surface::BotPicture::deserialize_persisted_option"
+    )]
     pub picture: Option<crate::surface::BotPicture>,
     /// How it answers unaddressed Group Messages.
     #[serde(default)]
@@ -1998,7 +2002,11 @@ pub struct BotUpdated {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_grants: Option<Vec<String>>,
     /// Its new picture; absent leaves it unchanged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::surface::BotPicture::deserialize_persisted_option"
+    )]
     pub picture: Option<crate::surface::BotPicture>,
     /// The Model it uses; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]

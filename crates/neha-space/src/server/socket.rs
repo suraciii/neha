@@ -389,13 +389,19 @@ async fn handle_socket(
     });
 
     let mut forwarder: Option<JoinHandle<ForwarderEnd>> = None;
-    // Long-running read-only probes (`computer_mcp_test`, up to 310s) run in
-    // this bounded JoinSet so they never starve heartbeats or head-of-line
-    // block other commands on the socket. Every task is aborted and joined
-    // before the socket handler returns so no `SpaceServer` handle outlives it.
+    // Outbound HTTP/SSH/LLM/MCP/remote probes run in this bounded JoinSet so
+    // they never starve heartbeats, fast reads, or mutations on the socket.
+    // Every task is aborted and joined before the socket handler returns so no
+    // `SpaceServer` handle outlives it.
     const MAX_CONCURRENT_PROBE_COMMANDS: usize = 4;
-    let mut bg_commands: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+    let mut bg_commands: tokio::task::JoinSet<ReadTaskOutcome> = tokio::task::JoinSet::new();
     let mut read_commands: tokio::task::JoinSet<ReadTaskOutcome> = tokio::task::JoinSet::new();
+    // At most one `Serial` command waits here while in-flight `FastRead` tasks
+    // drain, preserving `R -> W` causal ordering without blocking heartbeats,
+    // revocations, forwarders, or background probes.
+    let mut pending_serial: Option<(neha::id::Id, neha::surface::CommandCall, tracing::Span)> =
+        None;
+    let mut drain_close = false;
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
     heartbeat.tick().await;
 
@@ -408,10 +414,49 @@ async fn handle_socket(
             // The Space is stopping: end this socket so its handler can drop
             // the server handle that keeps the home lock.
             _ = stopping.recv() => break,
-            Some(_) = bg_commands.join_next(), if !bg_commands.is_empty() => {}
+            Some(joined) = bg_commands.join_next(), if !bg_commands.is_empty() => {
+                match classify_read_task_outcome(joined) {
+                    TaskExit::Continue => {}
+                    TaskExit::Close => break,
+                    TaskExit::DrainClose => {
+                        drain_close = true;
+                        break;
+                    }
+                }
+            }
             Some(joined) = read_commands.join_next(), if !read_commands.is_empty() => {
-                if handle_read_task_outcome(joined, &server, &mut stopping).await {
-                    break;
+                match classify_read_task_outcome(joined) {
+                    TaskExit::Continue => {
+                        if read_commands.is_empty()
+                            && let Some((id, command, command_span)) = pending_serial.take()
+                        {
+                            match Box::pin(run_serial_command(
+                                &server,
+                                &account,
+                                &session,
+                                &browser_origin,
+                                &out,
+                                connection.id(),
+                                id,
+                                command,
+                                command_span,
+                            ))
+                            .await
+                            {
+                                TaskExit::Continue => {}
+                                TaskExit::Close => break,
+                                TaskExit::DrainClose => {
+                                    drain_close = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    TaskExit::Close => break,
+                    TaskExit::DrainClose => {
+                        drain_close = true;
+                        break;
+                    }
                 }
             }
             // A subscription forwarder that hit a record or liveness failure
@@ -511,7 +556,7 @@ async fn handle_socket(
                     break;
                 }
             }
-            message = stream.next() => {
+            message = stream.next(), if pending_serial.is_none() && read_commands.len() < MAX_CONCURRENT_READ_COMMANDS => {
                 let Some(Ok(message)) = message else { break; };
                 let Message::Text(text) = message else { continue; };
                 match parse_client_frame(text.as_str()) {
@@ -600,7 +645,7 @@ async fn handle_socket(
                             break;
                         }
                         if server.pod_draining() && server.store.is_closed() {
-                            wait_for_drain_close(&server, &mut stopping).await;
+                            drain_close = true;
                             break;
                         }
                         if send(&out, ServerFrame::Accepted { id }).await.is_err() {
@@ -615,206 +660,118 @@ async fn handle_socket(
                         command_span.in_scope(|| {
                             tracing::debug!(target: "neha::command", event = "command.start", command_id = %id, "a command started");
                         });
-                        if commands::is_read_only(&command) {
-                            if wait_for_read_slot(
-                                &mut read_commands,
-                                &server,
-                                &account,
-                                &session,
-                                &out,
-                                &mut stopping,
-                                &mut revocations,
-                            )
-                            .await
-                            {
-                                break;
+                        match commands::dispatch_class(&command) {
+                            commands::DispatchClass::FastRead => {
+                                read_commands.spawn(crate::commands::command_root(
+                                    Box::pin(run_read_command(
+                                        server.clone(),
+                                        account.clone(),
+                                        session.clone(),
+                                        browser_origin.clone(),
+                                        out.clone(),
+                                        connection.id(),
+                                        id,
+                                        command,
+                                        command_span,
+                                    ))
+                                    .instrument(tracing::Span::current()),
+                                ));
                             }
-                            read_commands.spawn(crate::commands::command_root(
-                                Box::pin(run_read_command(
-                                    server.clone(),
-                                    account.clone(),
-                                    session.clone(),
-                                    browser_origin.clone(),
-                                    out.clone(),
+                            commands::DispatchClass::SlowProbe => {
+                                let mut bg_exit = TaskExit::Continue;
+                                while let Some(joined) = bg_commands.try_join_next() {
+                                    match classify_read_task_outcome(joined) {
+                                        TaskExit::Continue => {}
+                                        other => {
+                                            bg_exit = other;
+                                            break;
+                                        }
+                                    }
+                                }
+                                match bg_exit {
+                                    TaskExit::Continue => {}
+                                    TaskExit::Close => break,
+                                    TaskExit::DrainClose => {
+                                        drain_close = true;
+                                        break;
+                                    }
+                                }
+                                if bg_commands.len() >= MAX_CONCURRENT_PROBE_COMMANDS {
+                                    let message = if matches!(
+                                        command,
+                                        neha::surface::CommandCall::ComputerMcpTest { .. }
+                                    ) {
+                                        "too many Computer MCP connection tests are already running; wait for one to finish"
+                                    } else {
+                                        "too many probe commands are already running; wait for one to finish"
+                                    };
+                                    command_span.in_scope(|| {
+                                        tracing::warn!(
+                                            target: "neha::command",
+                                            event = "command.fail",
+                                            command_id = %id,
+                                            code = ?ErrorCode::Unavailable,
+                                            "a command failed"
+                                        );
+                                    });
+                                    crate::metrics::install()
+                                        .ws_command_error(&format!("{:?}", ErrorCode::Unavailable));
+                                    if send(
+                                        &out,
+                                        ServerFrame::Error {
+                                            id: Some(id),
+                                            code: ErrorCode::Unavailable,
+                                            message: message.to_owned(),
+                                        },
+                                    )
+                                    .await
+                                    .is_err()
+                                    {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                bg_commands.spawn(crate::commands::command_root(
+                                    Box::pin(run_read_command(
+                                        server.clone(),
+                                        account.clone(),
+                                        session.clone(),
+                                        browser_origin.clone(),
+                                        out.clone(),
+                                        connection.id(),
+                                        id,
+                                        command,
+                                        command_span,
+                                    ))
+                                    .instrument(tracing::Span::current()),
+                                ));
+                            }
+                            commands::DispatchClass::Serial => {
+                                if !read_commands.is_empty() {
+                                    pending_serial = Some((id, command, command_span));
+                                    continue;
+                                }
+                                match Box::pin(run_serial_command(
+                                    &server,
+                                    &account,
+                                    &session,
+                                    &browser_origin,
+                                    &out,
                                     connection.id(),
                                     id,
                                     command,
                                     command_span,
                                 ))
-                                .instrument(tracing::Span::current()),
-                            ));
-                            continue;
-                        }
-                        // A session a command ended must not act again even if
-                        // the broadcast of its removal was lost.
-                        match server.session_is_live_with_source(account.id, &session).await {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                let _ = send(
-                                    &out,
-                                    ServerFrame::Error {
-                                        id: None,
-                                        code: ErrorCode::Unauthorized,
-                                        message: "this session was removed".to_owned(),
-                                    },
-                                )
-                                .await;
-                                break;
-                            }
-                            Err(error) => {
-                                if server.pod_draining()
-                                    && (server.is_closed() || server.store.is_closed())
+                                .await
                                 {
-                                    wait_for_drain_close(&server, &mut stopping).await;
-                                    break;
-                                }
-                                let _ = send(
-                                    &out,
-                                    ServerFrame::Error {
-                                        id: Some(id),
-                                        code: ErrorCode::Internal,
-                                        message: error.to_string(),
-                                    },
-                                )
-                                .await;
-                                break;
-                            }
-                        }
-                        if matches!(command, neha::surface::CommandCall::ComputerMcpTest { .. }) {
-                            while bg_commands.try_join_next().is_some() {}
-                            if bg_commands.len() >= MAX_CONCURRENT_PROBE_COMMANDS {
-                                command_span.in_scope(|| {
-                                    tracing::warn!(
-                                        target: "neha::command",
-                                        event = "command.fail",
-                                        command_id = %id,
-                                        code = ?ErrorCode::Unavailable,
-                                        "a command failed"
-                                    );
-                                });
-                                crate::metrics::install()
-                                    .ws_command_error(&format!("{:?}", ErrorCode::Unavailable));
-                                let _ = send(
-                                    &out,
-                                    ServerFrame::Error {
-                                        id: Some(id),
-                                        code: ErrorCode::Unavailable,
-                                        message: "too many Computer MCP connection tests are already running; wait for one to finish".to_owned(),
-                                    },
-                                )
-                                .await;
-                                continue;
-                            }
-                            let bg_server = server.clone();
-                            let bg_account = account.clone();
-                            let bg_session = session.clone();
-                            let bg_origin = browser_origin.clone();
-                            let bg_out = out.clone();
-                            let conn_id = connection.id();
-                            bg_commands.spawn(crate::commands::command_root(async move {
-                                let mut context = bg_server.command_context_for_connection(conn_id);
-                                context.browser_origin = bg_origin;
-                                let outcome = commands::execute(
-                                    &context,
-                                    &bg_account,
-                                    &bg_session,
-                                    id,
-                                    command,
-                                )
-                                .instrument(command_span.clone())
-                                .await;
-                                match outcome {
-                                    Ok(outcome) => {
-                                        let _ = send(
-                                            &bg_out,
-                                            ServerFrame::Confirmed {
-                                                id,
-                                                result: outcome.result,
-                                            },
-                                        )
-                                        .await;
-                                    }
-                                    Err(error) => {
-                                        if bg_server.pod_draining()
-                                            && error.code() == ErrorCode::Unavailable
-                                            && (bg_server.is_closed()
-                                                || bg_server.store.is_closed())
-                                        {
-                                            return;
-                                        }
-                                        command_span.in_scope(|| {
-                                            tracing::warn!(
-                                                target: "neha::command",
-                                                event = "command.fail",
-                                                command_id = %id,
-                                                code = ?error.code(),
-                                                "a command failed"
-                                            );
-                                        });
-                                        crate::metrics::install()
-                                            .ws_command_error(&format!("{:?}", error.code()));
-                                        let _ = send(
-                                            &bg_out,
-                                            ServerFrame::Error {
-                                                id: Some(id),
-                                                code: error.code(),
-                                                message: error.to_string(),
-                                            },
-                                        )
-                                        .await;
+                                    TaskExit::Continue => {}
+                                    TaskExit::Close => break,
+                                    TaskExit::DrainClose => {
+                                        drain_close = true;
+                                        break;
                                     }
                                 }
-                            }));
-                            continue;
-                        }
-                        let mut context = server.command_context_for_connection(connection.id());
-                        context.browser_origin = browser_origin.clone();
-                        let outcome = commands::execute(&context, &account, &session, id, command)
-                            .instrument(command_span.clone())
-                            .await;
-                        let result = match outcome {
-                            Ok(outcome) => {
-                                // The pump is woken before any frame whose failure
-                                // ends this loop: a lost answer must not lose the run.
-                                for bot in outcome.queued {
-                                    server.runs.enqueue_deps(&server.run_deps(), bot);
-                                }
-                                if let Some(seq) = outcome.committed
-                                    && send(&out, ServerFrame::Committed { id, seq }).await.is_err()
-                                {
-                                    break;
-                                }
-                                outcome.result
                             }
-                            Err(error) => {
-                                if server.pod_draining()
-                                    && error.code() == ErrorCode::Unavailable
-                                    && (server.is_closed() || server.store.is_closed())
-                                {
-                                    // The Space store closed for a Pod drain before this
-                                    // command could commit. Omit `ServerFrame::Error` and
-                                    // close with 1012 once the lease is released so the
-                                    // client keeps the command pending and replays it with
-                                    // the same `command_id` on the new Owner.
-                                    wait_for_drain_close(&server, &mut stopping).await;
-                                    break;
-                                }
-                                command_span.in_scope(|| {
-                                    tracing::warn!(
-                                        target: "neha::command",
-                                        event = "command.fail",
-                                        command_id = %id,
-                                        code = ?error.code(),
-                                        "a command failed"
-                                    );
-                                });
-                                crate::metrics::install().ws_command_error(&format!("{:?}", error.code()));
-                                let _ = send(&out, ServerFrame::Error { id: Some(id), code: error.code(), message: error.to_string() }).await;
-                                continue;
-                            }
-                        };
-                        if send(&out, ServerFrame::Confirmed { id, result }).await.is_err() {
-                            break;
                         }
                     }
                     Err(_) => {
@@ -848,14 +805,16 @@ async fn handle_socket(
         task.abort();
         let _ = task.await;
     }
+    if drain_close {
+        wait_for_drain_close(&server, &mut stopping).await;
+    }
     drop(out);
     let _ = writer.await;
 }
 
-/// Strictly read-only commands (workspace reads and external read probes
-/// such as `chat_suggestions` / `provider_test`) run concurrently up to this
-/// per-connection cap while mutating commands stay FIFO inline in `handle_socket`,
-/// preserving `W1 -> W2` and read-your-own-writes (`W -> R`) ordering.
+/// Fast local read-only commands run concurrently up to this per-connection
+/// cap while `Serial` commands drain in-flight fast reads before executing
+/// inline, preserving `W1 -> W2`, `W -> R`, and `R -> W` causal ordering.
 const MAX_CONCURRENT_READ_COMMANDS: usize = 16;
 
 /// Outcome of a concurrent read-only WebSocket command task.
@@ -870,67 +829,137 @@ enum ReadTaskOutcome {
     WriteFailed,
 }
 
-/// Processes a finished read-only command task. Returns `true` when the socket
-/// loop should exit.
-async fn handle_read_task_outcome(
-    joined: Result<ReadTaskOutcome, tokio::task::JoinError>,
-    server: &SpaceServer,
-    stopping: &mut tokio::sync::broadcast::Receiver<()>,
-) -> bool {
+/// Socket-loop transition after completing a command task or serial command.
+enum TaskExit {
+    Continue,
+    Close,
+    DrainClose,
+}
+
+/// Classifies a finished read-only or slow-probe command task.
+fn classify_read_task_outcome(joined: Result<ReadTaskOutcome, tokio::task::JoinError>) -> TaskExit {
     match joined {
-        Ok(ReadTaskOutcome::Done) => false,
-        Ok(ReadTaskOutcome::DrainClose) => {
-            wait_for_drain_close(server, stopping).await;
-            true
-        }
-        Ok(ReadTaskOutcome::SessionGone | ReadTaskOutcome::WriteFailed) => true,
-        Err(error) if error.is_cancelled() => false,
-        Err(_) => true,
+        Ok(ReadTaskOutcome::Done) => TaskExit::Continue,
+        Ok(ReadTaskOutcome::DrainClose) => TaskExit::DrainClose,
+        Ok(ReadTaskOutcome::SessionGone | ReadTaskOutcome::WriteFailed) => TaskExit::Close,
+        Err(error) if error.is_cancelled() => TaskExit::Continue,
+        Err(_) => TaskExit::Close,
     }
 }
 
-/// Reaps finished read tasks and applies backpressure when the per-connection
-/// read cap is reached. Returns `true` when the socket loop should exit.
-async fn wait_for_read_slot(
-    read_commands: &mut tokio::task::JoinSet<ReadTaskOutcome>,
+/// Runs one `Serial` command inline on the WebSocket loop after any in-flight
+/// `FastRead` tasks have drained.
+#[allow(clippy::too_many_arguments)]
+async fn run_serial_command(
     server: &Arc<SpaceServer>,
     account: &Account,
     session: &crate::identity::Session,
+    browser_origin: &str,
     out: &mpsc::Sender<OutboundFrame>,
-    stopping: &mut tokio::sync::broadcast::Receiver<()>,
-    revocations: &mut tokio::sync::broadcast::Receiver<neha::id::Id>,
-) -> bool {
-    while let Some(joined) = read_commands.try_join_next() {
-        if handle_read_task_outcome(joined, server, stopping).await {
-            return true;
+    connection_id: neha::id::Id,
+    id: neha::id::Id,
+    command: neha::surface::CommandCall,
+    command_span: tracing::Span,
+) -> TaskExit {
+    // A session a command ended must not act again even if the broadcast of
+    // its removal was lost.
+    match server
+        .session_is_live_with_source(account.id, session)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = send(
+                out,
+                ServerFrame::Error {
+                    id: None,
+                    code: ErrorCode::Unauthorized,
+                    message: "this session was removed".to_owned(),
+                },
+            )
+            .await;
+            return TaskExit::Close;
+        }
+        Err(error) => {
+            if server.pod_draining() && (server.is_closed() || server.store.is_closed()) {
+                return TaskExit::DrainClose;
+            }
+            let _ = send(
+                out,
+                ServerFrame::Error {
+                    id: Some(id),
+                    code: ErrorCode::Internal,
+                    message: error.to_string(),
+                },
+            )
+            .await;
+            return TaskExit::Close;
         }
     }
-    while read_commands.len() >= MAX_CONCURRENT_READ_COMMANDS {
-        tokio::select! {
-            biased;
-            _ = stopping.recv() => return true,
-            revoked = revocations.recv() => {
-                if super::sessions::revocation_ends(server, account.id, session, revoked).await {
-                    let _ = send(
-                        out,
-                        ServerFrame::Error {
-                            id: None,
-                            code: ErrorCode::Unauthorized,
-                            message: "this session was removed".to_owned(),
-                        },
-                    )
-                    .await;
-                    return true;
-                }
+    let mut context = server.command_context_for_connection(connection_id);
+    context.browser_origin = browser_origin.to_owned();
+    let outcome = Box::pin(commands::execute(&context, account, session, id, command))
+        .instrument(command_span.clone())
+        .await;
+    let result = match outcome {
+        Ok(outcome) => {
+            // The pump is woken before any frame whose failure ends this loop:
+            // a lost answer must not lose the run.
+            for bot in outcome.queued {
+                server.runs.enqueue_deps(&server.run_deps(), bot);
             }
-            Some(joined) = read_commands.join_next() => {
-                if handle_read_task_outcome(joined, server, stopping).await {
-                    return true;
-                }
+            if let Some(seq) = outcome.committed
+                && send(out, ServerFrame::Committed { id, seq }).await.is_err()
+            {
+                return TaskExit::Close;
             }
+            outcome.result
         }
+        Err(error) => {
+            if server.pod_draining()
+                && error.code() == ErrorCode::Unavailable
+                && (server.is_closed() || server.store.is_closed())
+            {
+                // The Space store closed for a Pod drain before this command
+                // could commit. Omit `ServerFrame::Error` and close with 1012
+                // once the lease is released so the client keeps the command
+                // pending and replays it with the same `command_id` on the new
+                // Owner.
+                return TaskExit::DrainClose;
+            }
+            command_span.in_scope(|| {
+                tracing::warn!(
+                    target: "neha::command",
+                    event = "command.fail",
+                    command_id = %id,
+                    code = ?error.code(),
+                    "a command failed"
+                );
+            });
+            crate::metrics::install().ws_command_error(&format!("{:?}", error.code()));
+            if send(
+                out,
+                ServerFrame::Error {
+                    id: Some(id),
+                    code: error.code(),
+                    message: error.to_string(),
+                },
+            )
+            .await
+            .is_err()
+            {
+                return TaskExit::Close;
+            }
+            return TaskExit::Continue;
+        }
+    };
+    if send(out, ServerFrame::Confirmed { id, result })
+        .await
+        .is_err()
+    {
+        return TaskExit::Close;
     }
-    false
+    TaskExit::Continue
 }
 
 /// Runs one read-only WebSocket command in its own task so `handle_socket`'s
@@ -1329,6 +1358,136 @@ mod tests {
             };
             assert_eq!(code, Some(ErrorCode::UnsupportedVersion));
             assert_eq!(error_release, release);
+        }
+    }
+
+    #[test]
+    fn dispatch_class_isolates_slow_probes_fast_reads_and_serial_commands() {
+        use crate::commands::{DispatchClass, dispatch_class};
+        use neha::id::Id;
+        use neha::surface::{
+            BackgroundProcessInspect, BotCreate, BotTemplateExport, BotTemplatePreview,
+            CommandCall, ComputerSshProbe, ProviderPreview, ProviderProtocol, ProviderTest,
+        };
+
+        let id = Id::new();
+        // All 16 outbound/remote probe commands belong in SlowProbe.
+        let slow_probes = [
+            CommandCall::ComputerMcpTest {
+                computer: id,
+                server: "s".to_owned(),
+            },
+            CommandCall::ProviderPreview(ProviderPreview {
+                protocol: Some(ProviderProtocol::ChatCompletions),
+                base_url: "https://example.com".to_owned(),
+                api_key: Some("k".to_owned()),
+                vendor: None,
+                metadata_vendor: None,
+                discover: false,
+                models: Vec::new(),
+            }),
+            CommandCall::ProviderTest(ProviderTest {
+                protocol: Some(ProviderProtocol::ChatCompletions),
+                base_url: Some("https://example.com".to_owned()),
+                api_key: "k".to_owned(),
+                provider: None,
+                vendor: None,
+                model: None,
+            }),
+            CommandCall::ComputerSshProbe(ComputerSshProbe {
+                computer: None,
+                host: "127.0.0.1".to_owned(),
+                port: 22,
+                username: "u".to_owned(),
+                auth: None,
+                host_key_fingerprint: None,
+            }),
+            CommandCall::ChatSuggestions {
+                bot: id,
+                locale: None,
+            },
+            CommandCall::DigestSnapshot { locale: None },
+            CommandCall::WebSearchTest { personal: false },
+            CommandCall::McpPreviewUrl(
+                serde_json::from_value(json!({"url": "https://example.com"})).unwrap(),
+            ),
+            CommandCall::McpTools { server: id },
+            CommandCall::McpOAuthInfo { server: id },
+            CommandCall::PluginPreview {
+                source: "p".to_owned(),
+            },
+            CommandCall::PluginBrowse { refresh: false },
+            CommandCall::PluginPreviewIndex {
+                index: "i".to_owned(),
+                name: "p".to_owned(),
+            },
+            CommandCall::PluginPreviewUrl(
+                serde_json::from_value(json!({"url": "https://example.com"})).unwrap(),
+            ),
+            CommandCall::PublicDirectorySearch {
+                query: "query".to_owned(),
+            },
+            CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
+                computer: id,
+                session_id: "s".to_owned(),
+                view: Default::default(),
+            }),
+        ];
+        for cmd in slow_probes {
+            assert_eq!(
+                dispatch_class(&cmd),
+                DispatchClass::SlowProbe,
+                "expected SlowProbe for {cmd:?}"
+            );
+        }
+
+        // Fast local DB/state reads belong in FastRead.
+        for cmd in [
+            CommandCall::BotList,
+            CommandCall::ChatList,
+            CommandCall::SpaceSettings,
+            CommandCall::SpaceInfo,
+            CommandCall::ProviderList,
+            CommandCall::ModelList,
+        ] {
+            assert_eq!(
+                dispatch_class(&cmd),
+                DispatchClass::FastRead,
+                "expected FastRead for {cmd:?}"
+            );
+        }
+
+        // Mutations and ordered/side-channel commands stay Serial.
+        for cmd in [
+            CommandCall::PresenceReport {
+                active: true,
+                conversation: None,
+            },
+            CommandCall::DigestAck { up_to_seq: None },
+            CommandCall::BotTemplatePreview(BotTemplatePreview {
+                file: Some("abc".to_owned()),
+                url: None,
+            }),
+            CommandCall::BotTemplateExport(BotTemplateExport {
+                bot: id,
+                raw: true,
+                file: None,
+            }),
+            CommandCall::BotCreate(BotCreate {
+                name: "Scout".to_owned(),
+                computer: None,
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+                description: None,
+            }),
+        ] {
+            assert_eq!(
+                dispatch_class(&cmd),
+                DispatchClass::Serial,
+                "expected Serial for {cmd:?}"
+            );
         }
     }
 }

@@ -859,7 +859,7 @@ fn hydrate_hot_projections(
             .picture_json
             .as_deref()
             .map(|text| {
-                serde_json::from_str(text)
+                neha::surface::BotPicture::from_persisted_json(text)
                     .map_err(|error| invalid("bots", &row.bot_id, format!("picture_json: {error}")))
             })
             .transpose()?;
@@ -3384,5 +3384,121 @@ mod tests {
         );
         verify_hot_state_parity(&hydrated, &replayed)
             .expect("hydrated Hot state matches full replay");
+    }
+
+    #[test]
+    fn persisted_dice_picture_replays_and_hydrates_with_exact_parity() {
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let mut replayed = State::default();
+        for ev in [
+            event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                1,
+            ),
+            event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/workspace",
+                    "name": "Hosted",
+                    "sharing": "shared",
+                    "space": true,
+                }),
+                2,
+            ),
+            event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                    "picture": {
+                        "engine": "grokbot",
+                        "shape": "cloud",
+                        "gaze": "up",
+                        "colour": "blue",
+                    },
+                }),
+                3,
+            ),
+            event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+                4,
+            ),
+            // Historical BotUpdated replacing Grokbot with retired Dice: must
+            // migrate to Gummy(SeaSalt) rather than decoding to None and
+            // leaving Grokbot behind.
+            event(
+                EventKind::BotUpdated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "picture": {
+                        "engine": "dice",
+                        "colour": "cyan",
+                        "value": 20,
+                    },
+                }),
+                5,
+            ),
+        ] {
+            apply_event(&mut replayed, &mut crate::state::ColdStore::complete(), &ev)
+                .expect("historical dice event applies");
+        }
+        let expected_picture = Some(neha::surface::BotPicture::Gummy {
+            material: neha::surface::GummyMaterial::SeaSalt,
+        });
+        assert_eq!(replayed.bots[&bot].picture, expected_picture);
+
+        // Hydrate a SQL `bots` row whose persisted `picture_json` still holds
+        // the raw historical `"dice"` JSON written before the upgrade.
+        let seq = |value| Seq::from_i64(value).unwrap();
+        let mut bot_row = crate::projection::BotRow::from_view(&replayed.bots[&bot]).unwrap();
+        bot_row.picture_json =
+            Some("{\"engine\":\"dice\",\"colour\":\"cyan\",\"value\":20}".to_owned());
+        let hot = HotProjectionRows {
+            space_settings: vec![SpaceSettingsRow::from_state(&replayed, seq(5)).unwrap()],
+            space_users: vec![SpaceUserRow::from_view(&replayed.users[&owner], seq(1)).unwrap()],
+            computers: vec![
+                crate::projection::ComputerRow::from_view(&replayed.computers[&computer]).unwrap(),
+            ],
+            bots: vec![bot_row],
+            chats: vec![
+                crate::projection::ChatRow::from_view(&replayed.chats[&chat], false).unwrap(),
+            ],
+            ..Default::default()
+        };
+        let hydrated = hydrate_hot_state(&hot).expect("legacy dice picture_json hydrates");
+        assert_eq!(hydrated.bots[&bot].picture, expected_picture);
+        verify_hot_state_parity(&hydrated, &replayed)
+            .expect("hydrated legacy dice Bot matches replayed state");
+
+        // ChatListEntry persisted view also decodes historical dice cleanly.
+        let entry: crate::state::ChatListEntry = serde_json::from_value(serde_json::json!({
+            "id": chat,
+            "owner": owner,
+            "bot": bot,
+            "status": "idle",
+            "active_run": null,
+            "plan": null,
+            "bot_name": "Scout",
+            "bot_picture": {"engine": "dice", "colour": "cyan", "value": 20},
+            "bot_usable": true,
+        }))
+        .expect("ChatListEntry decodes legacy dice");
+        assert_eq!(entry.bot_picture, expected_picture);
     }
 }
