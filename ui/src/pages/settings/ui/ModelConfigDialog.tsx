@@ -25,6 +25,7 @@ import {
 } from "@/shared/lib/domain";
 import {
   canSaveMapping,
+  defaultThinkingApi,
   modelLabel,
   rowsFromThinking,
   THINKING_LEVELS,
@@ -338,7 +339,19 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
   const row = (level: ThinkingLevel) => rows()[level] ?? { offered: false, api: "" };
   function patchRow(level: ThinkingLevel, patch: Partial<{ offered: boolean; api: string }>) {
     cancelRestoreAll();
-    setRows((current) => ({ ...current, [level]: { ...row(level), ...patch } }));
+    setRows((current) => {
+      const existing = current[level] ?? { offered: false, api: "" };
+      const nextApi =
+        patch.api !== undefined
+          ? patch.api
+          : patch.offered === true &&
+              !existing.offered &&
+              level !== "off" &&
+              existing.api.trim() === ""
+            ? defaultThinkingApi(level, props.protocol)
+            : existing.api;
+      return { ...current, [level]: { ...existing, ...patch, api: nextApi } };
+    });
   }
 
   const [free, setFree] = createSignal(initial.free);
@@ -1010,6 +1023,9 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                           <Input
                             class="mono"
                             name={`thinking_api_${level}`}
+                            inputmode={
+                              props.protocol === "anthropic_messages" ? "numeric" : undefined
+                            }
                             value={row(level).api}
                             placeholder={t("settings.models.thinking.value")}
                             ariaLabel={t("settings.models.thinking.valueFor", {

@@ -17,7 +17,10 @@ use crate::identity::Account;
 use neha_record::state::{ModelView, ProviderView, State};
 use neha_record_sql::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
 
-use super::provider_metadata::{edit_provider_models, ensure_event_fits, recorded_model_view};
+use super::provider_metadata::{
+    adapt_provider_models_for_protocol, edit_provider_models, ensure_event_fits,
+    recorded_model_view,
+};
 use super::{
     CommandContext, Outcome, append_request, append_with_secrets, ensure_primary_bot, existing,
     existing_outcome, json_error, recorded_outcome, store_error,
@@ -263,11 +266,11 @@ pub(super) async fn provider_edit(
             "a Model change commits separately from Provider fields or a key",
         ));
     }
-    // Removing a Model, pausing a Provider, and a Bot choosing a Model are
-    // ordered by the approvals lock, so a Bot cannot select a Model or
-    // Provider in the window it disappears.
+    // Removing a Model, pausing a Provider, changing its protocol (which can
+    // migrate Model thinking mappings), and a Bot choosing a Model are ordered
+    // by the approvals lock, so a Bot cannot observe an inconsistent pairing.
     let pausing = arguments.enabled == Some(false);
-    let _decisions = if model_change || pausing {
+    let _decisions = if model_change || pausing || arguments.protocol.is_some() {
         Some(context.locks.approvals().await)
     } else {
         None
@@ -283,22 +286,6 @@ pub(super) async fn provider_edit(
             .get(&arguments.provider)
             .ok_or_else(|| ApiError::not_found("no such Provider"))?;
         require_provider_write_access(&state, provider, account, "changes a Provider", false)?;
-        if let Some(protocol) = arguments.protocol {
-            for model in state
-                .models
-                .values()
-                .filter(|model| model.provider == arguments.provider)
-            {
-                if let Some(thinking) = &model.thinking {
-                    checked_thinking(thinking.levels.clone(), protocol).map_err(|error| {
-                        ApiError::invalid_argument(format!(
-                            "the Model {} keeps thinking values the new protocol does not read: {error}",
-                            model.name
-                        ))
-                    })?;
-                }
-            }
-        }
         (provider.owner, provider.vendor.clone(), provider.clone())
     };
     if let Some(name) = &arguments.name {
@@ -345,8 +332,9 @@ pub(super) async fn provider_edit(
             ));
         }
     }
-    // The incremental Model edit resolves and validates under the same lock,
-    // then records one models-updated event beside the Provider event.
+    // The incremental Model edit (or protocol-driven thinking migration)
+    // resolves and validates under the same lock, then records one
+    // models-updated event beside the Provider event.
     let models_change = if model_change {
         if vendor.is_some() {
             return Err(ApiError::invalid_argument(
@@ -367,6 +355,13 @@ pub(super) async fn provider_edit(
             )
             .await?,
         )
+    } else if let Some(protocol) = arguments.protocol {
+        let mut effective = provider_view.clone();
+        if let Some(metadata_vendor) = &arguments.metadata_vendor {
+            let trimmed = metadata_vendor.trim();
+            effective.metadata_vendor = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
+        adapt_provider_models_for_protocol(context, &effective, protocol).await?
     } else {
         None
     };

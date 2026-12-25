@@ -3401,7 +3401,7 @@ const app = {
   "settings.models.setDefault.noTools":
     "This Model cannot call tools, so it cannot be the default.",
   "settings.models.thinking.off": "send nothing",
-  "settings.models.thinking.value": "value",
+  "settings.models.thinking.value": "Blank sends nothing",
   "settings.models.thinking.valueFor": "Value for {level}",
   "settings.models.usage.link": "Usage & costs",
   "settings.models.usage.back": "Back to models",
@@ -3524,6 +3524,10 @@ const app = {
   "settings.providers.empty.title": "No Provider yet",
   "settings.providers.edit": "Edit provider",
   "settings.providers.edit.hint": "Leave the key blank to keep the saved one.",
+  "settings.providers.edit.protocolThinkingReset":
+    "Switching to {protocol} resets custom thinking values on {models} to the new protocol's defaults while keeping the chosen levels.",
+  "settings.providers.edit.protocolThinkingResetMany":
+    "Switching to {protocol} resets custom thinking values on {models} ({count} Models total) to the new protocol's defaults while keeping the chosen levels.",
   "settings.providers.edit.savedAddress": "Blank keeps saved address",
   "settings.providers.edit.key": "New API key (optional)",
   "settings.providers.edited": "Provider updated.",
