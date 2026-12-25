@@ -364,6 +364,41 @@ async fn open_services(
     Ok((secrets, push, model))
 }
 
+/// Collects credential and machine-configuration paths from a caller-supplied
+/// environment lookup that a served UI root must never overlap.
+///
+/// `NEHA_CREDENTIAL` names a credential file whose containing directory must
+/// stay hidden from static UI serving; `NEHA_COMPUTER_HOME` names the daemon's
+/// machine configuration directory (`computer.json`).
+pub(crate) fn protected_ui_paths_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(credential) = lookup("NEHA_CREDENTIAL").map(PathBuf::from) {
+        let parent = match credential.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            Some(_) => PathBuf::from("."),
+            None => credential.clone(),
+        };
+        paths.push(parent);
+        if paths.last() != Some(&credential) {
+            paths.push(credential);
+        }
+    }
+    if let Some(computer_home) = lookup("NEHA_COMPUTER_HOME").map(PathBuf::from) {
+        paths.push(computer_home);
+    }
+    paths
+}
+
+/// Collects protected UI overlap paths from `NEHA_CREDENTIAL` and
+/// `NEHA_COMPUTER_HOME` in the process environment.
+#[doc(hidden)]
+#[must_use]
+pub fn protected_ui_paths_from_env() -> Vec<PathBuf> {
+    protected_ui_paths_from_lookup(|name| std::env::var_os(name))
+}
+
 /// The host and start options one Space open takes.
 #[doc(hidden)]
 pub struct SpaceOptions {
@@ -388,6 +423,12 @@ pub struct SpaceOptions {
     pub containerized: bool,
     /// Pre-parsed database plan for standalone opens, avoiding env re-reads.
     pub database_plan: Option<DatabasePlan>,
+    /// Credential and machine-configuration paths a served UI root must never
+    /// overlap, populated from `NEHA_CREDENTIAL` and `NEHA_COMPUTER_HOME`.
+    pub protected_ui_paths: Vec<PathBuf>,
+    /// Permits opening a Standalone or Cluster Space on SQLite in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub allow_sqlite_cluster: bool,
     /// The clock unattended waits and expiry read.
     pub clock: Arc<dyn neha_record::clock::Clock>,
     /// The clock presence and screen leases read.
@@ -397,25 +438,40 @@ pub struct SpaceOptions {
 }
 
 impl SpaceOptions {
-    /// Options built from an already-validated [`DeploymentPlan`], without
-    /// reading environment variables.
+    /// Options with explicit home, worker plan, and proxy configuration,
+    /// without reading environment variables.
     #[must_use]
-    pub fn from_plan(home: Home, plan: &DeploymentPlan) -> Self {
+    pub fn new(home: Home, workers: WorkerPlan, proxy: ProxyConfig) -> Self {
         Self {
             home,
             ui: None,
             tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
             public_url: None,
             external_origin: None,
-            workers: plan.workers.clone(),
-            proxy: plan.proxy.for_delegated_space(),
-            kek: plan.kek.clone(),
-            containerized: plan.containerized,
-            database_plan: Some(plan.database.clone()),
+            workers,
+            proxy,
+            kek: None,
+            containerized: false,
+            database_plan: None,
+            protected_ui_paths: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            allow_sqlite_cluster: false,
             clock: Arc::new(neha_record::clock::SystemClock),
             presence_clock: Box::new(crate::presence::SystemClock),
             delegated: None,
         }
+    }
+
+    /// Options built from an already-validated [`DeploymentPlan`], without
+    /// reading deployment environment variables.
+    #[must_use]
+    pub fn from_plan(home: Home, plan: &DeploymentPlan) -> Self {
+        let mut options = Self::new(home, plan.workers.clone(), plan.proxy.for_delegated_space());
+        options.kek = plan.kek.clone();
+        options.containerized = plan.containerized;
+        options.database_plan = Some(plan.database.clone());
+        options.protected_ui_paths = protected_ui_paths_from_env();
+        options
     }
 
     /// Sets the preloaded deployment KEK for this Space open.
@@ -427,19 +483,32 @@ impl SpaceOptions {
 
     /// Options for a Space that reads its deployment settings once from the environment.
     pub(crate) fn from_env(home: Home) -> Result<Self, ServerError> {
-        let deployment = DeploymentMode::from_env()?;
-        let proxy = ProxyConfig::from_env(deployment).map_err(ServerError::TrustedProxies)?;
+        Self::from_env_lookup(home, |name| std::env::var_os(name))
+    }
+
+    /// Options for a Space built from a caller-supplied environment lookup.
+    pub fn from_env_lookup(
+        home: Home,
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, ServerError> {
+        let deployment = DeploymentMode::from_env_lookup(&mut lookup)?;
+        let proxy = ProxyConfig::from_env_lookup(deployment, &mut lookup)
+            .map_err(ServerError::TrustedProxies)?;
         let workers = WorkerPlan::from_parts(
-            crate::workers::WorkerConfig::from_env()
+            crate::workers::WorkerConfig::from_env_lookup(&mut lookup)
                 .map_err(|error| ServerError::Config(crate::config::ConfigError::Invalid(error)))?,
-            crate::workers::workers_disabled_from_env(),
+            crate::workers::workers_disabled_from_lookup(&mut lookup),
         );
         let kek = if deployment == DeploymentMode::Local {
             None
         } else {
-            neha_crypto::kek::from_env().map_err(crate::secrets::SecretsError::from)?
+            neha_crypto::kek::from_env_lookup(&mut lookup)
+                .map_err(crate::secrets::SecretsError::from)?
         };
-        let containerized = crate::config::containerized_space();
+        let containerized = crate::config::containerized_from_lookup(&mut lookup);
+        let protected_ui_paths = protected_ui_paths_from_lookup(&mut lookup);
+        #[cfg(any(test, feature = "test-support"))]
+        let allow_sqlite_cluster = lookup("NEHA_TEST_ALLOW_SQLITE_CLUSTER").is_some();
         Ok(Self {
             home,
             ui: None,
@@ -451,6 +520,9 @@ impl SpaceOptions {
             kek,
             containerized,
             database_plan: None,
+            protected_ui_paths,
+            #[cfg(any(test, feature = "test-support"))]
+            allow_sqlite_cluster,
             clock: Arc::new(neha_record::clock::SystemClock),
             presence_clock: Box::new(crate::presence::SystemClock),
             delegated: None,
@@ -650,7 +722,19 @@ impl SpaceServer {
     }
 
     /// The one constructor every open path goes through.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub async fn open_with(options: SpaceOptions) -> Result<Self, ServerError> {
+        Self::open_with_inner(options).await
+    }
+
+    /// The one constructor every open path goes through.
+    #[cfg(not(feature = "test-support"))]
     pub(crate) async fn open_with(options: SpaceOptions) -> Result<Self, ServerError> {
+        Self::open_with_inner(options).await
+    }
+
+    async fn open_with_inner(options: SpaceOptions) -> Result<Self, ServerError> {
         let SpaceOptions {
             mut home,
             ui,
@@ -662,6 +746,9 @@ impl SpaceServer {
             kek,
             containerized,
             database_plan,
+            protected_ui_paths,
+            #[cfg(any(test, feature = "test-support"))]
+            allow_sqlite_cluster,
             clock,
             presence_clock,
             delegated,
@@ -727,8 +814,10 @@ impl SpaceServer {
         let deployment_mode = proxy.deployment();
         // Cluster policy tests predate the PostgreSQL requirement. Keep an
         // explicit test-only SQLite hatch; production builds ignore it.
-        let sqlite_cluster_for_test = cfg!(any(test, feature = "test-support"))
-            && std::env::var_os("NEHA_TEST_ALLOW_SQLITE_CLUSTER").is_some();
+        #[cfg(any(test, feature = "test-support"))]
+        let sqlite_cluster_for_test = allow_sqlite_cluster;
+        #[cfg(not(any(test, feature = "test-support")))]
+        let sqlite_cluster_for_test = false;
         #[cfg(not(feature = "postgres"))]
         if !sqlite_cluster_for_test && _database_override.is_none() {
             let needs_postgres = match &database_plan {
@@ -1224,6 +1313,7 @@ impl SpaceServer {
             speech_locks: Mutex::new(std::collections::HashMap::new()),
             voice_session_locks: Mutex::new(std::collections::HashMap::new()),
             ui,
+            protected_ui_paths,
             client_release_cache: tokio::sync::Mutex::new(
                 super::client::ClientReleaseCache::default(),
             ),
@@ -1582,36 +1672,23 @@ impl SpaceServer {
             None,
         )
         .map_err(ServerError::Config)?;
-        Self::open_delegated(SpaceOptions {
-            home,
-            ui: None,
-            tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
-            public_url: None,
-            external_origin: None,
-            workers,
-            proxy,
-            kek: None,
-            containerized: false,
-            database_plan: None,
-            clock: Arc::new(neha_record::clock::SystemClock),
-            presence_clock: Box::new(crate::presence::SystemClock),
-            delegated: Some(DelegatedSpaceOptions {
-                authority: Arc::new(super::test_support::TestSessionAuthority),
-                directory: Arc::new(super::test_support::TestSpaceDirectory),
-                space_id: None,
-                policy,
-                cluster_node: None,
-                database: None,
-                space_id_override: None,
-                storage: Some(storage),
-                shared: None,
-                models: None,
-                deployment_plugins: None,
-                deployment_flags: None,
-                hosted_compute: None,
-            }),
-        })
-        .await
+        let mut options = SpaceOptions::new(home, workers, proxy);
+        options.delegated = Some(DelegatedSpaceOptions {
+            authority: Arc::new(super::test_support::TestSessionAuthority),
+            directory: Arc::new(super::test_support::TestSpaceDirectory),
+            space_id: None,
+            policy,
+            cluster_node: None,
+            database: None,
+            space_id_override: None,
+            storage: Some(storage),
+            shared: None,
+            models: None,
+            deployment_plugins: None,
+            deployment_flags: None,
+            hosted_compute: None,
+        });
+        Self::open_delegated(options).await
     }
 
     /// Opens one independently owned PostgreSQL Space for multi-runtime tests.
@@ -1650,36 +1727,24 @@ impl SpaceServer {
             control: Arc::new(control_pool),
             heartbeat: Arc::new(heartbeat),
         });
-        Self::open_with(SpaceOptions {
-            home,
-            ui: None,
-            tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
-            public_url: None,
-            external_origin: None,
-            workers: WorkerPlan::LocalOnly,
-            proxy: proxy.clone(),
-            kek: None,
-            containerized: false,
-            database_plan: None,
-            clock,
-            presence_clock: Box::new(crate::presence::SystemClock),
-            delegated: Some(DelegatedSpaceOptions {
-                authority: Arc::new(super::test_support::TestSessionAuthority),
-                directory: Arc::new(super::test_support::TestSpaceDirectory),
-                space_id: Some(space_id.to_string()),
-                policy: Self::local_test_policy(proxy.deployment()),
-                cluster_node: None,
-                database: Some(neha_record_sql::postgres::Database::Postgres(pools)),
-                space_id_override: Some(space_id),
-                storage: None,
-                shared: None,
-                models: None,
-                deployment_plugins: None,
-                deployment_flags: None,
-                hosted_compute: None,
-            }),
-        })
-        .await
+        let mut options = SpaceOptions::new(home, WorkerPlan::LocalOnly, proxy.clone());
+        options.clock = clock;
+        options.delegated = Some(DelegatedSpaceOptions {
+            authority: Arc::new(super::test_support::TestSessionAuthority),
+            directory: Arc::new(super::test_support::TestSpaceDirectory),
+            space_id: Some(space_id.to_string()),
+            policy: Self::local_test_policy(proxy.deployment()),
+            cluster_node: None,
+            database: Some(neha_record_sql::postgres::Database::Postgres(pools)),
+            space_id_override: Some(space_id),
+            storage: None,
+            shared: None,
+            models: None,
+            deployment_plugins: None,
+            deployment_flags: None,
+            hosted_compute: None,
+        });
+        Self::open_with(options).await
     }
 
     /// The single-Space policy a test-only PostgreSQL open runs under.
@@ -2478,33 +2543,24 @@ async fn validate_client_directory(
             return Err(ServerError::UiOverlapsConfiguration(dir.clone()));
         }
     }
-    // A credential file named in the environment is hidden from Bots like the
-    // saved pairing; a static root that can reach it (or its folder) would
-    // hand the secret to a caller that has not signed in.
-    if let Some(credential) = std::env::var_os("NEHA_CREDENTIAL").map(PathBuf::from) {
-        let credential = resolve_path(&credential)
+    // Any credential file (`NEHA_CREDENTIAL`) or daemon machine configuration
+    // directory (`NEHA_COMPUTER_HOME`) configured at startup is hidden from
+    // static UI serving so an unauthenticated caller can never read it.
+    for protected in &server.protected_ui_paths {
+        let resolved = resolve_path(protected)
             .await
             .map_err(|_| ServerError::Ui(dir.clone()))?;
-        let parent = credential
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| credential.clone());
-        if root.starts_with(&parent)
-            || parent.starts_with(&root)
-            || credential.starts_with(&root)
-            || root == credential
-        {
+        if root.starts_with(&resolved) || resolved.starts_with(&root) {
             return Err(ServerError::UiOverlapsConfiguration(dir.clone()));
         }
-    }
-    // The daemon's machine configuration directory holds `computer.json`,
-    // which carries a Computer's credential; a static root that reaches it
-    // would serve that bearer to a caller that has not signed in.
-    if let Some(computer_home) = std::env::var_os("NEHA_COMPUTER_HOME").map(PathBuf::from) {
-        let directory = resolve_path(&computer_home)
+        // If a symlinked credential file resolved into another directory,
+        // protect its resolved parent directory too.
+        if tokio::fs::metadata(&resolved)
             .await
-            .map_err(|_| ServerError::Ui(dir.clone()))?;
-        if root.starts_with(&directory) || directory.starts_with(&root) {
+            .is_ok_and(|metadata| metadata.is_file())
+            && let Some(parent) = resolved.parent()
+            && (root.starts_with(parent) || parent.starts_with(&root))
+        {
             return Err(ServerError::UiOverlapsConfiguration(dir.clone()));
         }
     }

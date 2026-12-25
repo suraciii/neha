@@ -1437,19 +1437,36 @@ fn resolve_cwd(
     arguments: &MessageSend,
     initial_bots: &[Id],
 ) -> Result<Option<String>, ApiError> {
-    let cwd = if let Some(requested) = arguments.cwd.as_deref() {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let bot = state
-            .bots
-            .get(&initial_bots[0])
-            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-        let computer = state
-            .computers
-            .get(&bot.computer)
-            .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+    let Some(requested) = arguments.cwd.as_deref() else {
+        return Ok(None);
+    };
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let bot = state
+        .bots
+        .get(&initial_bots[0])
+        .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+    let computer = state
+        .computers
+        .get(&bot.computer)
+        .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+    let access = (computer.kind != "ssh")
+        .then(|| context.links.access_capabilities(computer.id))
+        .flatten();
+    resolve_cwd_for_computer(computer, access, Some(requested), arguments.cwd_writable)
+}
+
+/// Pure working-directory resolution for one Computer and its observed access
+/// capabilities.
+fn resolve_cwd_for_computer(
+    computer: &neha_record::state::ComputerView,
+    access: Option<crate::computer_link::AccessCapabilities>,
+    cwd: Option<&str>,
+    cwd_writable: Option<bool>,
+) -> Result<Option<String>, ApiError> {
+    let cwd = if let Some(requested) = cwd {
         // An SSH Computer is dialed by this process, not through a channel, so
         // its view is the whole declaration: it records a POSIX default
         // directory and accepts a run directory. Every Computer reached
@@ -1457,10 +1474,7 @@ fn resolve_cwd(
         let (supports_cwd, path_style, hosted) = if computer.kind == "ssh" {
             (computer.supports_cwd, computer.path_style, false)
         } else {
-            let access = context
-                .links
-                .access_capabilities(computer.id)
-                .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
+            let access = access.unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
             (
                 access.supports_cwd,
                 access.path_style,
@@ -1482,7 +1496,7 @@ fn resolve_cwd(
     } else {
         None
     };
-    if cwd.is_some() && arguments.cwd_writable != Some(true) {
+    if cwd.is_some() && cwd_writable != Some(true) {
         return Err(ApiError::invalid_argument(
             "a run with a working directory needs cwd_writable true; upgrade the client",
         ));
@@ -3829,6 +3843,412 @@ mod tests {
                 super::queued_computer_wait(&input, bot, false, None, None).is_none(),
                 "{origin:?} Run must never yield to a foreground Chat message"
             );
+        }
+    }
+
+    mod pure_core_tests {
+        use std::collections::HashMap;
+
+        use neha::error::ErrorCode;
+        use neha::folder::PathStyle;
+        use neha::id::Id;
+        use neha::record::{
+            APP_CARD_KIND, AppContextEntry, Author, CardData, Event, EventKind,
+            MAX_APP_CONTEXT_BYTES, MAX_APP_CONTEXT_ENTRIES, MAX_APP_CONTEXT_ENTRY_BYTES,
+        };
+        use neha::seq::Seq;
+        use neha::time::Timestamp;
+        use neha_record::state::{ComputerView, MessageView, State};
+        use proptest::prelude::*;
+        use serde_json::json;
+
+        use super::super::{resolve_cwd_for_computer, url_candidates, validate_app_context};
+        use crate::computer_link::AccessCapabilities;
+
+        fn make_computer(kind: &str, supports_cwd: bool, path_style: PathStyle) -> ComputerView {
+            let mut state = State::default();
+            let owner = Id::new();
+            let computer = Id::new();
+            state
+                .apply(&Event {
+                    seq: Seq::from_i64(1).unwrap(),
+                    kind: EventKind::ComputerCreated,
+                    version: 1,
+                    at: Timestamp::UNIX_EPOCH,
+                    author: Author::User(owner),
+                    acting: None,
+                    command: None,
+                    data: json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                        "sharing": "shared",
+                    }),
+                })
+                .unwrap();
+            let mut view = state.computers.remove(&computer).unwrap();
+            view.kind = kind.to_owned();
+            view.supports_cwd = supports_cwd;
+            view.path_style = path_style;
+            view
+        }
+
+        fn app_message(id: Id, thread_id: Option<Id>, card: Option<CardData>) -> MessageView {
+            MessageView {
+                id,
+                chat: Id::new(),
+                author: Author::Bot(Id::new()),
+                acting: None,
+                text: String::new(),
+                file: None,
+                files: Vec::new(),
+                card,
+                app_context: Vec::new(),
+                at: Timestamp::UNIX_EPOCH,
+                seq: Seq::from_i64(1).unwrap(),
+                run: None,
+                runs: Vec::new(),
+                mentions: Vec::new(),
+                all_bots: false,
+                thread_id,
+                reply_to: None,
+                handoff: None,
+                compacted: None,
+                compacted_summary: None,
+                run_summary: None,
+                automation: None,
+                source_channel: None,
+            }
+        }
+
+        fn app_card(kind: &str, server: Option<Id>) -> CardData {
+            CardData {
+                kind: kind.to_owned(),
+                file: None,
+                input: None,
+                result: None,
+                csp: None,
+                server,
+                permissions: None,
+                question: None,
+            }
+        }
+
+        #[test]
+        fn resolve_cwd_for_computer_handles_ssh_local_hosted_windows_writable_and_climb() {
+            // Absent cwd always resolves to Ok(None), even without cwd_writable or capabilities.
+            let hosted = make_computer("hosted", false, PathStyle::Posix);
+            assert_eq!(
+                resolve_cwd_for_computer(&hosted, None, None, None).unwrap(),
+                None
+            );
+
+            // SSH uses ComputerView's own declaration and ignores channel access capabilities.
+            let ssh = make_computer("ssh", true, PathStyle::Posix);
+            assert_eq!(
+                resolve_cwd_for_computer(
+                    &ssh,
+                    Some(AccessCapabilities::UNSUPPORTED),
+                    Some("//srv//repo/./app"),
+                    Some(true),
+                )
+                .unwrap(),
+                Some("/srv/repo/app".to_owned())
+            );
+            let ssh_disabled = make_computer("ssh", false, PathStyle::Posix);
+            assert_eq!(
+                resolve_cwd_for_computer(
+                    &ssh_disabled,
+                    Some(AccessCapabilities::SUPPORTED),
+                    Some("/srv/repo"),
+                    Some(true),
+                )
+                .err()
+                .unwrap()
+                .code(),
+                ErrorCode::InvalidArgument
+            );
+
+            // Local computer uses reported access capabilities; missing capabilities default to UNSUPPORTED.
+            let local = make_computer("local", true, PathStyle::Posix);
+            assert_eq!(
+                resolve_cwd_for_computer(&local, None, Some("/tmp/repo"), Some(true))
+                    .err()
+                    .unwrap()
+                    .code(),
+                ErrorCode::InvalidArgument
+            );
+            assert_eq!(
+                resolve_cwd_for_computer(
+                    &local,
+                    Some(AccessCapabilities::SUPPORTED),
+                    Some("/tmp/repo"),
+                    Some(true),
+                )
+                .unwrap(),
+                Some("/tmp/repo".to_owned())
+            );
+
+            // Hosted computer refuses cwd with hosted-specific refusal when access does not allow it.
+            let hosted_err = resolve_cwd_for_computer(
+                &hosted,
+                Some(AccessCapabilities::UNSUPPORTED),
+                Some("/tmp/repo"),
+                Some(true),
+            )
+            .err()
+            .unwrap();
+            assert_eq!(hosted_err.code(), ErrorCode::InvalidArgument);
+            assert!(hosted_err.to_string().contains("Hosted Computer"));
+
+            // Windows path style normalizes drive paths and rejects UNC / traversal climbs.
+            let win_access = AccessCapabilities {
+                path_style: PathStyle::Windows,
+                ..AccessCapabilities::SUPPORTED
+            };
+            assert_eq!(
+                resolve_cwd_for_computer(
+                    &local,
+                    Some(win_access),
+                    Some("c:/work//repo"),
+                    Some(true)
+                )
+                .unwrap(),
+                Some(r"C:\work\repo".to_owned())
+            );
+            assert_eq!(
+                resolve_cwd_for_computer(
+                    &local,
+                    Some(win_access),
+                    Some(r"C:\work\..\secret"),
+                    Some(true),
+                )
+                .err()
+                .unwrap()
+                .code(),
+                ErrorCode::InvalidArgument
+            );
+
+            // Posix whitespace-only cwd normalizes to None without requiring supports_cwd or cwd_writable.
+            assert_eq!(
+                resolve_cwd_for_computer(&hosted, None, Some("   "), None).unwrap(),
+                None
+            );
+
+            // Posix climb (`..`) and relative paths are refused.
+            for bad in ["/tmp/../etc", "relative/dir"] {
+                assert_eq!(
+                    resolve_cwd_for_computer(
+                        &local,
+                        Some(AccessCapabilities::SUPPORTED),
+                        Some(bad),
+                        Some(true),
+                    )
+                    .err()
+                    .unwrap()
+                    .code(),
+                    ErrorCode::InvalidArgument,
+                    "expected refusal for {bad}"
+                );
+            }
+
+            // Missing or false cwd_writable refuses any resolved cwd.
+            for writable in [None, Some(false)] {
+                assert_eq!(
+                    resolve_cwd_for_computer(
+                        &local,
+                        Some(AccessCapabilities::SUPPORTED),
+                        Some("/tmp/repo"),
+                        writable,
+                    )
+                    .err()
+                    .unwrap()
+                    .code(),
+                    ErrorCode::InvalidArgument
+                );
+            }
+        }
+
+        #[test]
+        fn validate_app_context_enforces_byte_and_content_boundaries() {
+            let mut messages = HashMap::new();
+            let mut entries = Vec::with_capacity(MAX_APP_CONTEXT_ENTRIES);
+            for _ in 0..MAX_APP_CONTEXT_ENTRIES {
+                let id = Id::new();
+                messages.insert(
+                    id,
+                    app_message(id, None, Some(app_card(APP_CARD_KIND, Some(Id::new())))),
+                );
+                entries.push(AppContextEntry {
+                    message: id,
+                    text: "a".repeat(MAX_APP_CONTEXT_ENTRY_BYTES),
+                });
+            }
+            let total_bytes: usize = entries.iter().map(|entry| entry.text.len()).sum();
+            assert_eq!(total_bytes, MAX_APP_CONTEXT_BYTES);
+            assert!(
+                validate_app_context(&messages, false, None, &entries).is_ok(),
+                "exact MAX_APP_CONTEXT_BYTES budget ({MAX_APP_CONTEXT_BYTES} B) is accepted"
+            );
+
+            // Exceeding the per-entry and total byte budget fails with InvalidArgument.
+            let mut oversized = entries.clone();
+            oversized[0].text.push('a');
+            assert!(
+                oversized
+                    .iter()
+                    .map(|entry| entry.text.len())
+                    .sum::<usize>()
+                    > MAX_APP_CONTEXT_BYTES
+            );
+            assert_eq!(
+                validate_app_context(&messages, false, None, &oversized)
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::InvalidArgument
+            );
+
+            // Whitespace-only and NUL-bearing entries fail closed.
+            let first = entries[0].message;
+            for invalid_text in ["   \n\t ", "ok\0nul"] {
+                let bad = [AppContextEntry {
+                    message: first,
+                    text: invalid_text.to_owned(),
+                }];
+                assert_eq!(
+                    validate_app_context(&messages, false, None, &bad)
+                        .unwrap_err()
+                        .code(),
+                    ErrorCode::InvalidArgument
+                );
+            }
+        }
+
+        proptest! {
+            #[test]
+            fn validate_app_context_enforces_bounds_card_server_and_thread_rules(
+                count in 0usize..=(MAX_APP_CONTEXT_ENTRIES + 3),
+                is_group in any::<bool>(),
+                has_thread in any::<bool>(),
+                same_thread in any::<bool>(),
+                duplicate_first in any::<bool>(),
+                missing_server in any::<bool>(),
+                wrong_card_kind in any::<bool>(),
+                entry_len in prop_oneof![
+                    3 => 1usize..64,
+                    1 => Just(MAX_APP_CONTEXT_ENTRY_BYTES),
+                    1 => Just(MAX_APP_CONTEXT_ENTRY_BYTES + 1),
+                ],
+            ) {
+                let target_thread = Id::new();
+                let other_thread = Id::new();
+                let intended_thread = has_thread.then_some(target_thread);
+
+                let mut messages = HashMap::new();
+                let mut entries = Vec::with_capacity(count);
+                let mut first_msg = None;
+
+                for idx in 0..count {
+                    let msg_id = if duplicate_first && idx == 1 && first_msg.is_some() {
+                        first_msg.unwrap()
+                    } else {
+                        let id = Id::new();
+                        if idx == 0 {
+                            first_msg = Some(id);
+                        }
+                        id
+                    };
+                    let msg_thread = if is_group {
+                        Some(if same_thread || idx > 0 {
+                            target_thread
+                        } else {
+                            other_thread
+                        })
+                    } else {
+                        None
+                    };
+                    let card_kind = if wrong_card_kind && idx == 0 {
+                        "other"
+                    } else {
+                        APP_CARD_KIND
+                    };
+                    let server = if missing_server && idx == 0 {
+                        None
+                    } else {
+                        Some(Id::new())
+                    };
+                    messages.entry(msg_id).or_insert_with(|| {
+                        app_message(msg_id, msg_thread, Some(app_card(card_kind, server)))
+                    });
+                    entries.push(AppContextEntry {
+                        message: msg_id,
+                        text: "a".repeat(entry_len),
+                    });
+                }
+
+                let result = validate_app_context(&messages, is_group, intended_thread, &entries);
+                let total_bytes: usize = entries.iter().map(|e| e.text.len()).sum();
+                let entries_within_limit = entries
+                    .iter()
+                    .all(|e| e.text.len() <= MAX_APP_CONTEXT_ENTRY_BYTES);
+                let expected_ok = count == 0
+                    || (count <= MAX_APP_CONTEXT_ENTRIES
+                        && !(is_group && intended_thread.is_none())
+                        && !(duplicate_first && count >= 2)
+                        && !missing_server
+                        && !wrong_card_kind
+                        && !(is_group && !same_thread)
+                        && entries_within_limit
+                        && total_bytes <= MAX_APP_CONTEXT_BYTES);
+
+                prop_assert_eq!(result.is_ok(), expected_ok);
+            }
+
+            #[test]
+            fn url_candidates_returns_valid_non_empty_ascii_tokens_for_arbitrary_utf8(
+                text in "\\PC{0,200}",
+            ) {
+                let candidates = url_candidates(&text);
+                for candidate in candidates {
+                    prop_assert!(!candidate.is_empty());
+                    prop_assert!(text.contains(candidate));
+                    let lower = candidate.to_ascii_lowercase();
+                    prop_assert!(lower.starts_with("http://") || lower.starts_with("https://"));
+                    let valid_bytes = candidate.bytes().all(|b| {
+                        b.is_ascii_graphic()
+                            && !matches!(b, b'"' | b'\'' | b'<' | b'>' | b'`' | b'\\')
+                    });
+                    prop_assert!(valid_bytes);
+                    let no_trailing_punct = !candidate.ends_with(|c: char| {
+                        matches!(
+                            c,
+                            '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '>' | '"' | '\''
+                        )
+                    });
+                    prop_assert!(no_trailing_punct);
+                }
+            }
+
+            #[test]
+            fn url_candidates_extracts_clean_urls_and_ignores_prefixed_words(
+                https in any::<bool>(),
+                host in "[a-z]{2,10}\\.[a-z]{2,5}",
+                slug in "[a-z0-9_-]{1,16}",
+                prefix_word in "[a-zA-Z0-9+.-]{1,6}",
+                punct in prop_oneof![Just("."), Just("),"), Just("!"), Just("?"), Just("]")],
+            ) {
+                let scheme = if https { "https" } else { "http" };
+                let url = format!("{scheme}://{host}/t/{slug}");
+                let prose = format!("Check ({url}{punct} please");
+                prop_assert_eq!(url_candidates(&prose), vec![url.as_str()]);
+
+                let glued = format!("{prefix_word}{url}");
+                prop_assert!(
+                    url_candidates(&glued).is_empty(),
+                    "word-prefixed URL must not match: {glued}"
+                );
+            }
         }
     }
 }

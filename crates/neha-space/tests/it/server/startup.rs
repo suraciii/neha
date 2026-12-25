@@ -1,30 +1,74 @@
 //! Server startup, public UI origins, configuration, and local tickets.
 
+use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, SocketAddr};
 
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderValue, Method, Request, StatusCode, Uri};
+use neha_space::server::SpaceOptions;
+use neha_space::test_support::server::{
+    open_home_without_ticket_directory, prepare_start_from_env_lookup, start_with_options_for_test,
+    validate_startup_config_with_resources_lookup,
+};
 use tower::ServiceExt as _;
 
 use super::*;
 
+fn env_lookup<'a>(
+    entries: &'a [(&'a str, &'a OsStr)],
+) -> impl FnMut(&str) -> Option<OsString> + 'a {
+    move |name| {
+        entries
+            .iter()
+            .find_map(|(key, value)| (*key == name).then(|| (*value).to_os_string()))
+    }
+}
+
+fn str_env_lookup<'a>(
+    entries: &'a [(&'a str, &'a str)],
+) -> impl FnMut(&str) -> Option<OsString> + 'a {
+    move |name| {
+        entries
+            .iter()
+            .find_map(|(key, value)| (*key == name).then(|| OsString::from(value)))
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cluster_gateway_policy_is_enforced_at_public_entry() {
-    const CHILD: &str = "NEHA_TEST_CLUSTER_POLICY_CHILD";
-    const CASE: &str = "NEHA_TEST_CLUSTER_POLICY_CASE";
-    if let Ok(case) = std::env::var(CASE) {
+    for (case, secret, proxies) in [
+        ("missing-secret", None, "10.0.0.0/8"),
+        ("empty-secret", Some(""), "10.0.0.0/8"),
+        ("hostname", Some("gateway-secret"), "proxy.internal"),
+        ("policy", Some("gateway-secret"), "10.0.0.0/8"),
+    ] {
+        let mut env = vec![
+            ("NEHA_DEPLOYMENT_MODE", "cluster"),
+            ("NEHA_TRUSTED_PROXIES", proxies),
+            ("NEHA_WORKERS_DISABLED", "true"),
+            ("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1"),
+        ];
+        if let Some(secret) = secret {
+            env.push(("NEHA_GATEWAY_SECRET", secret));
+        }
+
         let directory = tempfile::tempdir().unwrap();
-        match case.as_str() {
+        match case {
             "missing-secret" | "empty-secret" => {
-                let error = SpaceServer::open(test_home(directory.path()))
-                    .await
-                    .err()
-                    .expect("Cluster refuses a missing Gateway secret");
-                assert!(error.to_string().contains("NEHA_GATEWAY_SECRET"), "{error}");
+                let error = SpaceOptions::from_env_lookup(
+                    test_home(directory.path()),
+                    str_env_lookup(&env),
+                )
+                .err()
+                .expect("Cluster refuses a missing Gateway secret");
+                assert!(
+                    error.to_string().contains("NEHA_GATEWAY_SECRET"),
+                    "case {case}: {error}"
+                );
             }
             "hostname" => {
-                let before_bind = neha_space::prepare_start(0, None)
+                let before_bind = prepare_start_from_env_lookup(0, None, str_env_lookup(&env))
                     .await
                     .err()
                     .expect("Cluster proxy hostnames are refused before binding");
@@ -32,21 +76,24 @@ async fn cluster_gateway_policy_is_enforced_at_public_entry() {
                     before_bind.to_string().contains("IP addresses or CIDR"),
                     "{before_bind}"
                 );
-                let error = SpaceServer::open(test_home(directory.path()))
-                    .await
-                    .err()
-                    .expect("the public constructor validates Cluster proxies");
+                let error = SpaceOptions::from_env_lookup(
+                    test_home(directory.path()),
+                    str_env_lookup(&env),
+                )
+                .err()
+                .expect("the public constructor validates Cluster proxies");
                 assert!(
                     error.to_string().contains("IP addresses or CIDR"),
                     "{error}"
                 );
             }
             "policy" => {
-                let server = Arc::new(
-                    SpaceServer::open(test_home(directory.path()))
-                        .await
-                        .unwrap(),
-                );
+                let options = SpaceOptions::from_env_lookup(
+                    test_home(directory.path()),
+                    str_env_lookup(&env),
+                )
+                .unwrap();
+                let server = Arc::new(SpaceServer::open_with(options).await.unwrap());
                 let method = Method::GET;
                 let uri = Uri::from_static("/api/login");
                 let mut unsigned = axum::http::HeaderMap::new();
@@ -100,108 +147,49 @@ async fn cluster_gateway_policy_is_enforced_at_public_entry() {
             }
             other => panic!("unknown Cluster policy case: {other}"),
         }
-        return;
-    }
-
-    for (case, secret, proxies) in [
-        ("missing-secret", None, "10.0.0.0/8"),
-        ("empty-secret", Some(""), "10.0.0.0/8"),
-        ("hostname", Some("gateway-secret"), "proxy.internal"),
-        ("policy", Some("gateway-secret"), "10.0.0.0/8"),
-    ] {
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "server::startup::cluster_gateway_policy_is_enforced_at_public_entry",
-            ])
-            .env(CHILD, "1")
-            .env(CASE, case)
-            .env("NEHA_DEPLOYMENT_MODE", "cluster")
-            .env("NEHA_TRUSTED_PROXIES", proxies)
-            .env_remove("NEHA_WORKER_SUPERVISOR_URL")
-            .env("NEHA_WORKERS_DISABLED", "true")
-            .env("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1");
-        if let Some(secret) = secret {
-            command.env("NEHA_GATEWAY_SECRET", secret);
-        } else {
-            command.env_remove("NEHA_GATEWAY_SECRET");
-        }
-        let output = command.output().expect("the child test process starts");
-        assert!(
-            output.status.success(),
-            "Cluster policy case {case} failed: {}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn catalog_cache_follows_deployment_mode_at_public_entry() {
-    const CASE: &str = "NEHA_TEST_CATALOG_MODE_CHILD";
-    if let Ok(mode) = std::env::var(CASE) {
-        let directory = tempfile::tempdir().unwrap();
-        let server = SpaceServer::open(test_home(directory.path()))
-            .await
-            .unwrap();
-        let cache_path =
-            neha_space::test_support::server::catalog_cache_path_for_test(&server).await;
-        let worker = matches!(mode.as_str(), "standalone-worker" | "cluster");
-        assert_eq!(
-            neha_space::test_support::server::worker_runtime_for_test(&server),
-            worker,
-            "the public entry selected the requested Worker runtime"
-        );
-        if mode == "local" {
-            assert!(cache_path.ends_with("catalog/catalog.json"));
-        } else {
-            assert!(
-                cache_path.is_empty(),
-                "Standalone and Cluster keep the catalog in memory"
-            );
-        }
-        return;
-    }
-
     for (case, mode, worker) in [
         ("local", "local", false),
         ("standalone", "standalone", false),
         ("standalone-worker", "standalone", true),
         ("cluster", "cluster", true),
     ] {
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "server::startup::catalog_cache_follows_deployment_mode_at_public_entry",
-            ])
-            .env(CASE, case)
-            .env("NEHA_DEPLOYMENT_MODE", mode);
+        let mut env = vec![("NEHA_DEPLOYMENT_MODE", mode)];
         if worker {
-            command
-                .env("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787")
-                .env("NEHA_WORKER_SUPERVISOR_TOKEN", "test-supervisor-token");
-        } else {
-            command.env_remove("NEHA_WORKER_SUPERVISOR_URL");
+            env.push(("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787"));
+            env.push(("NEHA_WORKER_SUPERVISOR_TOKEN", "test-supervisor-token"));
         }
         if mode != "local" {
-            command.env("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1");
-        } else {
-            command.env_remove("NEHA_TEST_ALLOW_SQLITE_CLUSTER");
+            env.push(("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1"));
         }
         if mode == "cluster" {
-            command.env("NEHA_GATEWAY_SECRET", "gateway-secret");
-        } else {
-            command.env_remove("NEHA_GATEWAY_SECRET");
+            env.push(("NEHA_GATEWAY_SECRET", "gateway-secret"));
         }
-        let output = command.output().expect("the child test process starts");
-        assert!(
-            output.status.success(),
-            "catalog case {case} failed: {}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+
+        let directory = tempfile::tempdir().unwrap();
+        let options =
+            SpaceOptions::from_env_lookup(test_home(directory.path()), str_env_lookup(&env))
+                .unwrap();
+        let server = SpaceServer::open_with(options).await.unwrap();
+        let cache_path =
+            neha_space::test_support::server::catalog_cache_path_for_test(&server).await;
+        assert_eq!(
+            neha_space::test_support::server::worker_runtime_for_test(&server),
+            worker,
+            "case {case}: the public entry selected the requested Worker runtime"
         );
+        if case == "local" {
+            assert!(cache_path.ends_with("catalog/catalog.json"));
+        } else {
+            assert!(
+                cache_path.is_empty(),
+                "case {case}: Standalone and Cluster keep the catalog in memory"
+            );
+        }
     }
 }
 
@@ -209,17 +197,37 @@ async fn catalog_cache_follows_deployment_mode_at_public_entry() {
 /// when this process runs the Hosted Computers itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn deployment_policy_separates_worker_backing_from_containerization() {
-    const CHILD: &str = "NEHA_TEST_POLICY_CHILD";
-    const CASE: &str = "NEHA_TEST_POLICY_CASE";
-    if let Ok(case) = std::env::var(CASE) {
+    for (case, mode, supervisor, disabled, containerized) in [
+        ("local", "local", false, false, false),
+        ("local-supervisor", "local", true, false, false),
+        ("standalone-supervisor", "standalone", true, false, false),
+        ("standalone-disabled", "standalone", false, true, false),
+        ("containerized-disabled", "standalone", false, true, true),
+    ] {
+        let mut env = vec![("NEHA_DEPLOYMENT_MODE", mode)];
+        if supervisor {
+            env.push(("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787"));
+            env.push(("NEHA_WORKER_SUPERVISOR_TOKEN", "test-supervisor-token"));
+        }
+        if disabled {
+            env.push(("NEHA_WORKERS_DISABLED", "true"));
+        }
+        if mode != "local" {
+            env.push(("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1"));
+        }
+        if containerized {
+            env.push(("NEHA_CONTAINERIZED", "1"));
+        }
+
         let directory = tempfile::tempdir().unwrap();
         // Resolve the home without preparing it: the startup entry, not this
         // test, decides which local roots a deployment creates.
         let home = neha_space::Home::resolve(directory.path()).unwrap();
-        let server = SpaceServer::open(home).await.unwrap();
+        let options = SpaceOptions::from_env_lookup(home, str_env_lookup(&env)).unwrap();
+        let server = SpaceServer::open_with(options).await.unwrap();
         let worker = neha_space::test_support::server::worker_runtime_for_test(&server);
         let workspaces = directory.path().join("workspaces");
-        match case.as_str() {
+        match case {
             "local" => {
                 assert!(!worker);
                 assert!(
@@ -247,56 +255,6 @@ async fn deployment_policy_separates_worker_backing_from_containerization() {
             }
             other => panic!("unknown policy case: {other}"),
         }
-        return;
-    }
-
-    for (case, mode, supervisor, disabled, containerized) in [
-        ("local", "local", false, false, false),
-        ("local-supervisor", "local", true, false, false),
-        ("standalone-supervisor", "standalone", true, false, false),
-        ("standalone-disabled", "standalone", false, true, false),
-        ("containerized-disabled", "standalone", false, true, true),
-    ] {
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "server::startup::deployment_policy_separates_worker_backing_from_containerization",
-            ])
-            .env(CHILD, "1")
-            .env(CASE, case)
-            .env("NEHA_DEPLOYMENT_MODE", mode);
-        if supervisor {
-            command
-                .env("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787")
-                .env("NEHA_WORKER_SUPERVISOR_TOKEN", "test-supervisor-token");
-        } else {
-            command
-                .env_remove("NEHA_WORKER_SUPERVISOR_URL")
-                .env_remove("NEHA_WORKER_SUPERVISOR_TOKEN");
-        }
-        if disabled {
-            command.env("NEHA_WORKERS_DISABLED", "true");
-        } else {
-            command.env_remove("NEHA_WORKERS_DISABLED");
-        }
-        if mode != "local" {
-            command.env("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1");
-        } else {
-            command.env_remove("NEHA_TEST_ALLOW_SQLITE_CLUSTER");
-        }
-        if containerized {
-            command.env("NEHA_CONTAINERIZED", "1");
-        } else {
-            command.env_remove("NEHA_CONTAINERIZED");
-        }
-        let output = command.output().expect("the child test process starts");
-        assert!(
-            output.status.success(),
-            "policy case {case} failed: {}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
     }
 }
 
@@ -304,42 +262,24 @@ async fn deployment_policy_separates_worker_backing_from_containerization() {
 /// fails before a listener or database opens.
 #[test]
 fn a_local_deployment_validates_worker_settings_at_public_entry() {
-    const CHILD: &str = "NEHA_TEST_LOCAL_WORKERS_CHILD";
-    const CASE: &str = "NEHA_TEST_LOCAL_WORKERS_CASE";
-    if let Ok(case) = std::env::var(CASE) {
-        let error = neha_space::validate_startup_config_with_resources(
+    for (case, disabled) in [("conflict", "true"), ("value", "maybe")] {
+        let env = [
+            ("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787"),
+            ("NEHA_WORKERS_DISABLED", disabled),
+        ];
+        let error = validate_startup_config_with_resources_lookup(
             neha_space::DeploymentMode::Local,
             None,
             true,
+            str_env_lookup(&env),
         )
         .expect_err("the Worker settings are invalid")
         .to_string();
-        match case.as_str() {
+        match case {
             "conflict" => assert!(error.contains("mutually exclusive"), "{error}"),
             "value" => assert!(error.contains("NEHA_WORKERS_DISABLED"), "{error}"),
             other => panic!("unknown Worker settings case: {other}"),
         }
-        return;
-    }
-
-    for (case, disabled) in [("conflict", "true"), ("value", "maybe")] {
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "server::startup::a_local_deployment_validates_worker_settings_at_public_entry",
-            ])
-            .env(CHILD, "1")
-            .env(CASE, case)
-            .env("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787")
-            .env("NEHA_WORKERS_DISABLED", disabled);
-        let output = command.output().expect("the child test process starts");
-        assert!(
-            output.status.success(),
-            "Worker settings case {case} failed: {}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
     }
 }
 
@@ -648,42 +588,21 @@ async fn a_local_space_router_answers_internal_with_404() {
 }
 
 /// A Standalone Space runs its owner's control in-process too; the same
-/// middleware branch must answer `404`. The deployment mode is process-wide,
-/// so this case runs in a child process like the other mode tests.
+/// middleware branch must answer `404`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_standalone_space_router_answers_internal_with_404() {
-    const CHILD: &str = "NEHA_TEST_INTERNAL_STANDALONE_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        let directory = tempfile::tempdir().unwrap();
-        let server = std::sync::Arc::new(
-            SpaceServer::open(test_home(directory.path()))
-                .await
-                .unwrap(),
-        );
-        let path = format!("/internal/spaces/{}/wake", served_space(&server));
-        assert_eq!(
-            internal_request(&server, &path).await.status(),
-            StatusCode::NOT_FOUND
-        );
-        return;
-    }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "server::startup::a_standalone_space_router_answers_internal_with_404",
-        ])
-        .env(CHILD, "1")
-        .env("NEHA_DEPLOYMENT_MODE", "standalone")
-        .env("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1")
-        .env_remove("NEHA_GATEWAY_SECRET")
-        .env_remove("NEHA_WORKER_SUPERVISOR_URL")
-        .output()
-        .expect("the child test process starts");
-    assert!(
-        output.status.success(),
-        "the Standalone internal-route case failed: {}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    let env = [
+        ("NEHA_DEPLOYMENT_MODE", "standalone"),
+        ("NEHA_TEST_ALLOW_SQLITE_CLUSTER", "1"),
+    ];
+    let directory = tempfile::tempdir().unwrap();
+    let options =
+        SpaceOptions::from_env_lookup(test_home(directory.path()), str_env_lookup(&env)).unwrap();
+    let server = std::sync::Arc::new(SpaceServer::open_with(options).await.unwrap());
+    let path = format!("/internal/spaces/{}/wake", served_space(&server));
+    assert_eq!(
+        internal_request(&server, &path).await.status(),
+        StatusCode::NOT_FOUND
     );
 }
 
@@ -1088,68 +1007,47 @@ async fn a_start_clears_only_its_own_spaces_ticket_file() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_serve_without_a_configuration_directory_writes_no_ticket_file() {
-    if std::env::var_os("NEHA_TEST_NO_CONFIG_CHILD").is_some() {
-        let dir = tempfile::tempdir().unwrap();
-        let running = crate::start(Home::open(dir.path()).unwrap(), 0)
-            .await
-            .unwrap();
-        assert!(
-            running.local_ticket.is_none(),
-            "without a configuration directory no file ticket is written"
-        );
-        assert!(
-            !running
-                .server_home()
-                .join("state")
-                .join(neha_space::identity::ticket::TICKET_FILE)
-                .exists(),
-            "the Space's state directory is not a ticket fallback"
-        );
-
-        // The signed-in CLI's HTTP fallback still works.
-        let invite = String::new();
-        let session = join(&running, &invite, "Ada", "correct horse battery").await;
-        let token = session["token"].as_str().unwrap();
-        let issued = crate::server::http_client()
-            .clone()
-            .post(format!("{}/api/computer/ticket", running.url()))
-            .bearer_auth(token)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(issued.status(), reqwest::StatusCode::OK);
-        let issued: Value = issued.json().await.unwrap();
-        let paired = crate::server::http_client()
-            .clone()
-            .post(format!("{}/api/computer/pair", running.url()))
-            .json(&json!({"ticket": issued["ticket"]}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(paired.status(), reqwest::StatusCode::OK);
-        let paired: Value = paired.json().await.unwrap();
-        assert!(paired["computer"].is_string());
-        running.shutdown().await;
-        println!("NO_CONFIG_CHILD_OK");
-
-        return;
-    }
-
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("--exact")
-        .arg("server::startup::a_serve_without_a_configuration_directory_writes_no_ticket_file")
-        .arg("--nocapture")
-        .env_clear()
-        .env("NEHA_TEST_NO_CONFIG_CHILD", "1")
-        .output()
-        .expect("the child test process starts");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let dir = tempfile::tempdir().unwrap();
+    let home = open_home_without_ticket_directory(dir.path()).unwrap();
+    let options = SpaceOptions::from_env_lookup(home, str_env_lookup(&[])).unwrap();
+    let running = start_with_options_for_test(options, 0).await.unwrap();
     assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "the child Space failed: {stdout}\n{stderr}"
+        running.local_ticket.is_none(),
+        "without a configuration directory no file ticket is written"
     );
-    assert!(stdout.contains("NO_CONFIG_CHILD_OK"), "{stdout}");
+    assert!(
+        !running
+            .server_home()
+            .join("state")
+            .join(neha_space::identity::ticket::TICKET_FILE)
+            .exists(),
+        "the Space's state directory is not a ticket fallback"
+    );
+
+    // The signed-in CLI's HTTP fallback still works.
+    let invite = String::new();
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let issued = crate::server::http_client()
+        .clone()
+        .post(format!("{}/api/computer/ticket", running.url()))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(issued.status(), reqwest::StatusCode::OK);
+    let issued: Value = issued.json().await.unwrap();
+    let paired = crate::server::http_client()
+        .clone()
+        .post(format!("{}/api/computer/pair", running.url()))
+        .json(&json!({"ticket": issued["ticket"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paired.status(), reqwest::StatusCode::OK);
+    let paired: Value = paired.json().await.unwrap();
+    assert!(paired["computer"].is_string());
+    running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1245,66 +1143,49 @@ async fn a_credential_named_in_the_environment_is_hidden_from_the_ui() {
         std::fs::create_dir_all(ui).unwrap();
         std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>").unwrap();
     };
-    if std::env::var_os("NEHA_TEST_CREDENTIAL_CHILD").is_some() {
-        let root =
-            std::path::PathBuf::from(std::env::var_os("NEHA_TEST_ROOT").expect("a test root"));
-        // 1. The credential file sits directly in the UI root (create each UI
-        // lazily so later layouts do not pre-create paths for earlier cases).
-        let ui_containing_cred = root.join("cred_dir");
-        // 2. The UI root sits inside the credential's folder.
-        let ui_inside_cred = root.join("cred_dir/ui");
-        // 3. An independent UI root and a credential elsewhere start normally.
-        let ui_independent = root.join("independent/ui");
-
-        for (case, ui) in [("inside", &ui_containing_cred), ("parent", &ui_inside_cred)] {
-            write_ui(ui);
-            let home = Home::open(root.join(format!("home_{case}"))).unwrap();
-            let Err(error) = start_with_ui(home, 0, Some(ui.clone())).await else {
-                panic!("the credential case {case} must be refused");
-            };
-            assert!(
-                matches!(&error, ServerError::UiOverlapsConfiguration(_)),
-                "the wrong refusal for {case}: {error:?}"
-            );
-            assert!(
-                error.to_string().contains("credential"),
-                "the refusal names the credential directory: {error}"
-            );
-        }
-
-        write_ui(&ui_independent);
-        let home = Home::open(root.join("home_independent")).unwrap();
-        let running = start_with_ui(home, 0, Some(ui_independent))
-            .await
-            .expect("an independent UI root starts");
-        assert!(
-            running.local_ticket.is_none(),
-            "without HOME or XDG no ticket file is written"
-        );
-        running.shutdown().await;
-        println!("CREDENTIAL_CHILD_OK");
-        return;
-    }
-
     let root = tempfile::tempdir().unwrap();
     let credential = root.path().join("cred_dir/credential.json");
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("--exact")
-        .arg("server::startup::a_credential_named_in_the_environment_is_hidden_from_the_ui")
-        .arg("--nocapture")
-        .env_clear()
-        .env("NEHA_TEST_CREDENTIAL_CHILD", "1")
-        .env("NEHA_TEST_ROOT", root.path())
-        .env("NEHA_CREDENTIAL", &credential)
-        .output()
-        .expect("the child test process starts");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let env = [("NEHA_CREDENTIAL", credential.as_os_str())];
+
+    // 1. The credential file sits directly in the UI root (create each UI
+    // lazily so later layouts do not pre-create paths for earlier cases).
+    let ui_containing_cred = root.path().join("cred_dir");
+    // 2. The UI root sits inside the credential's folder.
+    let ui_inside_cred = root.path().join("cred_dir/ui");
+    // 3. An independent UI root and a credential elsewhere start normally.
+    let ui_independent = root.path().join("independent/ui");
+
+    for (case, ui) in [("inside", &ui_containing_cred), ("parent", &ui_inside_cred)] {
+        write_ui(ui);
+        let home =
+            open_home_without_ticket_directory(root.path().join(format!("home_{case}"))).unwrap();
+        let mut options = SpaceOptions::from_env_lookup(home, env_lookup(&env)).unwrap();
+        options.ui = Some(ui.clone());
+        let Err(error) = start_with_options_for_test(options, 0).await else {
+            panic!("the credential case {case} must be refused");
+        };
+        assert!(
+            matches!(&error, ServerError::UiOverlapsConfiguration(_)),
+            "the wrong refusal for {case}: {error:?}"
+        );
+        assert!(
+            error.to_string().contains("credential"),
+            "the refusal names the credential directory: {error}"
+        );
+    }
+
+    write_ui(&ui_independent);
+    let home = open_home_without_ticket_directory(root.path().join("home_independent")).unwrap();
+    let mut options = SpaceOptions::from_env_lookup(home, env_lookup(&env)).unwrap();
+    options.ui = Some(ui_independent);
+    let running = start_with_options_for_test(options, 0)
+        .await
+        .expect("an independent UI root starts");
     assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "the child Space failed: {stdout}\n{stderr}"
+        running.local_ticket.is_none(),
+        "without HOME or XDG no ticket file is written"
     );
-    assert!(stdout.contains("CREDENTIAL_CHILD_OK"), "{stdout}");
+    running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1313,70 +1194,53 @@ async fn a_computer_home_named_in_the_environment_is_hidden_from_the_ui() {
         std::fs::create_dir_all(ui).unwrap();
         std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>").unwrap();
     };
-    if std::env::var_os("NEHA_TEST_COMPUTER_HOME_CHILD").is_some() {
-        let root =
-            std::path::PathBuf::from(std::env::var_os("NEHA_TEST_ROOT").expect("a test root"));
-        // 1. The machine configuration directory sits inside the UI root
-        // (create each UI lazily so `root/wrap/machine` does not yet exist
-        // during the `"inside"` overlap check).
-        let ui_containing_machine = root.join("wrap");
-        // 2. The UI root sits inside the machine configuration directory.
-        let ui_inside_machine = root.join("wrap/machine/ui");
-        // 3. Independent places start normally.
-        let ui_independent = root.join("independent/ui");
-
-        for (case, ui) in [
-            ("inside", &ui_containing_machine),
-            ("enclosing", &ui_inside_machine),
-        ] {
-            write_ui(ui);
-            let home = Home::open(root.join(format!("home_{case}"))).unwrap();
-            let Err(error) = start_with_ui(home, 0, Some(ui.clone())).await else {
-                panic!("the computer-home case {case} must be refused");
-            };
-            assert!(
-                matches!(&error, ServerError::UiOverlapsConfiguration(_)),
-                "the wrong refusal for {case}: {error:?}"
-            );
-            assert!(
-                error.to_string().contains("machine configuration"),
-                "the refusal names the machine configuration directory: {error}"
-            );
-        }
-
-        write_ui(&ui_independent);
-        let home = Home::open(root.join("home_independent")).unwrap();
-        let running = start_with_ui(home, 0, Some(ui_independent))
-            .await
-            .expect("an independent UI root starts");
-        assert!(
-            running.local_ticket.is_none(),
-            "without HOME or XDG no ticket file is written"
-        );
-        running.shutdown().await;
-        println!("COMPUTER_HOME_CHILD_OK");
-        return;
-    }
-
     let root = tempfile::tempdir().unwrap();
     let machine = root.path().join("wrap/machine");
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("--exact")
-        .arg("server::startup::a_computer_home_named_in_the_environment_is_hidden_from_the_ui")
-        .arg("--nocapture")
-        .env_clear()
-        .env("NEHA_TEST_COMPUTER_HOME_CHILD", "1")
-        .env("NEHA_TEST_ROOT", root.path())
-        .env("NEHA_COMPUTER_HOME", &machine)
-        .output()
-        .expect("the child test process starts");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let env = [("NEHA_COMPUTER_HOME", machine.as_os_str())];
+
+    // 1. The machine configuration directory sits inside the UI root
+    // (create each UI lazily so `root/wrap/machine` does not yet exist
+    // during the `"inside"` overlap check).
+    let ui_containing_machine = root.path().join("wrap");
+    // 2. The UI root sits inside the machine configuration directory.
+    let ui_inside_machine = root.path().join("wrap/machine/ui");
+    // 3. Independent places start normally.
+    let ui_independent = root.path().join("independent/ui");
+
+    for (case, ui) in [
+        ("inside", &ui_containing_machine),
+        ("enclosing", &ui_inside_machine),
+    ] {
+        write_ui(ui);
+        let home =
+            open_home_without_ticket_directory(root.path().join(format!("home_{case}"))).unwrap();
+        let mut options = SpaceOptions::from_env_lookup(home, env_lookup(&env)).unwrap();
+        options.ui = Some(ui.clone());
+        let Err(error) = start_with_options_for_test(options, 0).await else {
+            panic!("the computer-home case {case} must be refused");
+        };
+        assert!(
+            matches!(&error, ServerError::UiOverlapsConfiguration(_)),
+            "the wrong refusal for {case}: {error:?}"
+        );
+        assert!(
+            error.to_string().contains("machine configuration"),
+            "the refusal names the machine configuration directory: {error}"
+        );
+    }
+
+    write_ui(&ui_independent);
+    let home = open_home_without_ticket_directory(root.path().join("home_independent")).unwrap();
+    let mut options = SpaceOptions::from_env_lookup(home, env_lookup(&env)).unwrap();
+    options.ui = Some(ui_independent);
+    let running = start_with_options_for_test(options, 0)
+        .await
+        .expect("an independent UI root starts");
     assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "the child Space failed: {stdout}\n{stderr}"
+        running.local_ticket.is_none(),
+        "without HOME or XDG no ticket file is written"
     );
-    assert!(stdout.contains("COMPUTER_HOME_CHILD_OK"), "{stdout}");
+    running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1394,39 +1258,20 @@ async fn an_independent_ui_root_does_not_overlap_the_configuration_directory() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_without_a_configuration_directory_has_nothing_to_overlap() {
-    if std::env::var_os("NEHA_TEST_NO_CONFIG_UI_CHILD").is_some() {
-        let dir = tempfile::tempdir().unwrap();
-        let ui = dir.path().join("ui");
-        std::fs::create_dir_all(&ui).unwrap();
-        std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>").unwrap();
-        let home = Home::open(dir.path().join("space")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let ui = dir.path().join("ui");
+    std::fs::create_dir_all(&ui).unwrap();
+    std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>").unwrap();
+    let home = open_home_without_ticket_directory(dir.path().join("space")).unwrap();
+    let mut options = SpaceOptions::from_env_lookup(home, str_env_lookup(&[])).unwrap();
+    options.ui = Some(ui);
 
-        let running = start_with_ui(home, 0, Some(ui)).await.unwrap();
-        assert!(
-            running.local_ticket.is_none(),
-            "without HOME or XDG no ticket file is written"
-        );
-        running.shutdown().await;
-        println!("NO_CONFIG_UI_CHILD_OK");
-
-        return;
-    }
-
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("--exact")
-        .arg("server::startup::a_start_without_a_configuration_directory_has_nothing_to_overlap")
-        .arg("--nocapture")
-        .env_clear()
-        .env("NEHA_TEST_NO_CONFIG_UI_CHILD", "1")
-        .output()
-        .expect("the child test process starts");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let running = start_with_options_for_test(options, 0).await.unwrap();
     assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "the child Space failed: {stdout}\n{stderr}"
+        running.local_ticket.is_none(),
+        "without HOME or XDG no ticket file is written"
     );
-    assert!(stdout.contains("NO_CONFIG_UI_CHILD_OK"), "{stdout}");
+    running.shutdown().await;
 }
 
 struct StubRootAuthority {
@@ -1627,39 +1472,31 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
         Some(1),
     )
     .unwrap();
-    let dual_space = neha_space::OpeningSpace::open(neha_space::server::SpaceOptions {
-        home: test_home(dual_dir.path()),
-        ui: None,
-        tool_timeout: neha_space::server::DEFAULT_TOOL_TIMEOUT,
-        public_url: Some("http://neha-dual.localhost:7337".to_owned()),
-        external_origin: Some("https://remote.neha.test".to_owned()),
-        workers: neha_space::WorkerPlan::LocalOnly,
-        proxy: neha_net::proxy::ProxyConfig::local_for_test(),
-        kek: None,
-        containerized: false,
-        database_plan: None,
-        clock: Arc::new(neha_record::clock::SystemClock),
-        presence_clock: Box::new(neha_space::presence::SystemClock),
-        delegated: Some(neha_space::server::DelegatedSpaceOptions {
-            authority: Arc::new(StubRootAuthority {
-                root_origin: Ok(None),
-            }),
-            directory: Arc::new(neha_space::test_support::server::TestSpaceDirectory),
-            space_id: Some(Id::new().to_string()),
-            policy: dual_policy,
-            cluster_node: None,
-            database: None,
-            space_id_override: None,
-            storage: None,
-            shared: None,
-            models: None,
-            deployment_plugins: None,
-            deployment_flags: None,
-            hosted_compute: None,
+    let mut dual_options = SpaceOptions::new(
+        test_home(dual_dir.path()),
+        neha_space::WorkerPlan::LocalOnly,
+        neha_net::proxy::ProxyConfig::local_for_test(),
+    );
+    dual_options.public_url = Some("http://neha-dual.localhost:7337".to_owned());
+    dual_options.external_origin = Some("https://remote.neha.test".to_owned());
+    dual_options.delegated = Some(neha_space::server::DelegatedSpaceOptions {
+        authority: Arc::new(StubRootAuthority {
+            root_origin: Ok(None),
         }),
-    })
-    .await
-    .unwrap();
+        directory: Arc::new(neha_space::test_support::server::TestSpaceDirectory),
+        space_id: Some(Id::new().to_string()),
+        policy: dual_policy,
+        cluster_node: None,
+        database: None,
+        space_id_override: None,
+        storage: None,
+        shared: None,
+        models: None,
+        deployment_plugins: None,
+        deployment_flags: None,
+        hosted_compute: None,
+    });
+    let dual_space = neha_space::OpeningSpace::open(dual_options).await.unwrap();
     let dual_router = dual_space.server().router();
 
     let external_resp = send_bootstrap(dual_router.clone(), "remote.neha.test", None).await;
@@ -1730,39 +1567,31 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
         "[public_pages]\norigin = \"https://pages.example.com\"\nallow_public_page_links = true\n",
     )
     .unwrap();
-    let sub_space = neha_space::OpeningSpace::open(neha_space::server::SpaceOptions {
-        home: test_home(sub_dir.path()),
-        ui: None,
-        tool_timeout: neha_space::server::DEFAULT_TOOL_TIMEOUT,
-        public_url: Some("https://team.neha.example.com".to_owned()),
-        external_origin: None,
-        workers: neha_space::WorkerPlan::LocalOnly,
-        proxy: neha_net::proxy::ProxyConfig::standalone_for_test(),
-        kek: None,
-        containerized: false,
-        database_plan: Some(neha_space::DatabasePlan::Sqlite),
-        clock: Arc::new(neha_record::clock::SystemClock),
-        presence_clock: Box::new(neha_space::presence::SystemClock),
-        delegated: Some(neha_space::server::DelegatedSpaceOptions {
-            authority: Arc::new(StubRootAuthority {
-                root_origin: Ok(Some("https://neha.example.com".to_owned())),
-            }),
-            directory: Arc::new(neha_space::test_support::server::TestSpaceDirectory),
-            space_id: Some(Id::new().to_string()),
-            policy: sub_policy.clone(),
-            cluster_node: None,
-            database: None,
-            space_id_override: None,
-            storage: None,
-            shared: None,
-            models: None,
-            deployment_plugins: None,
-            deployment_flags: None,
-            hosted_compute: None,
+    let mut sub_options = SpaceOptions::new(
+        test_home(sub_dir.path()),
+        neha_space::WorkerPlan::LocalOnly,
+        neha_net::proxy::ProxyConfig::standalone_for_test(),
+    );
+    sub_options.public_url = Some("https://team.neha.example.com".to_owned());
+    sub_options.database_plan = Some(neha_space::DatabasePlan::Sqlite);
+    sub_options.delegated = Some(neha_space::server::DelegatedSpaceOptions {
+        authority: Arc::new(StubRootAuthority {
+            root_origin: Ok(Some("https://neha.example.com".to_owned())),
         }),
-    })
-    .await
-    .unwrap();
+        directory: Arc::new(neha_space::test_support::server::TestSpaceDirectory),
+        space_id: Some(Id::new().to_string()),
+        policy: sub_policy.clone(),
+        cluster_node: None,
+        database: None,
+        space_id_override: None,
+        storage: None,
+        shared: None,
+        models: None,
+        deployment_plugins: None,
+        deployment_flags: None,
+        hosted_compute: None,
+    });
+    let sub_space = neha_space::OpeningSpace::open(sub_options).await.unwrap();
     let sub_resp = send_bootstrap(
         sub_space.server().router(),
         "team.neha.example.com",
@@ -1798,39 +1627,33 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
 
     for missing in [Ok(None), Err("authority down".to_owned())] {
         let missing_dir = tempfile::tempdir().unwrap();
-        let missing_space = neha_space::OpeningSpace::open(neha_space::server::SpaceOptions {
-            home: test_home(missing_dir.path()),
-            ui: None,
-            tool_timeout: neha_space::server::DEFAULT_TOOL_TIMEOUT,
-            public_url: Some("https://team.neha.example.com".to_owned()),
-            external_origin: None,
-            workers: neha_space::WorkerPlan::LocalOnly,
-            proxy: neha_net::proxy::ProxyConfig::standalone_for_test(),
-            kek: None,
-            containerized: false,
-            database_plan: Some(neha_space::DatabasePlan::Sqlite),
-            clock: Arc::new(neha_record::clock::SystemClock),
-            presence_clock: Box::new(neha_space::presence::SystemClock),
-            delegated: Some(neha_space::server::DelegatedSpaceOptions {
-                authority: Arc::new(StubRootAuthority {
-                    root_origin: missing,
-                }),
-                directory: Arc::new(neha_space::test_support::server::TestSpaceDirectory),
-                space_id: Some(Id::new().to_string()),
-                policy: sub_policy.clone(),
-                cluster_node: None,
-                database: None,
-                space_id_override: None,
-                storage: None,
-                shared: None,
-                models: None,
-                deployment_plugins: None,
-                deployment_flags: None,
-                hosted_compute: None,
+        let mut missing_options = SpaceOptions::new(
+            test_home(missing_dir.path()),
+            neha_space::WorkerPlan::LocalOnly,
+            neha_net::proxy::ProxyConfig::standalone_for_test(),
+        );
+        missing_options.public_url = Some("https://team.neha.example.com".to_owned());
+        missing_options.database_plan = Some(neha_space::DatabasePlan::Sqlite);
+        missing_options.delegated = Some(neha_space::server::DelegatedSpaceOptions {
+            authority: Arc::new(StubRootAuthority {
+                root_origin: missing,
             }),
-        })
-        .await
-        .unwrap();
+            directory: Arc::new(neha_space::test_support::server::TestSpaceDirectory),
+            space_id: Some(Id::new().to_string()),
+            policy: sub_policy.clone(),
+            cluster_node: None,
+            database: None,
+            space_id_override: None,
+            storage: None,
+            shared: None,
+            models: None,
+            deployment_plugins: None,
+            deployment_flags: None,
+            hosted_compute: None,
+        });
+        let missing_space = neha_space::OpeningSpace::open(missing_options)
+            .await
+            .unwrap();
         let resp = send_bootstrap(
             missing_space.server().router(),
             "team.neha.example.com",

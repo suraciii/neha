@@ -34,6 +34,7 @@ pub struct Startup {
     kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
     containerized: bool,
     database_plan: DatabasePlan,
+    protected_ui_paths: Vec<PathBuf>,
 }
 
 /// Binds a home on loopback and starts serving it.
@@ -163,30 +164,45 @@ pub async fn start_with_presence_clock(
 /// is the production entry, so it also reads the deployment's worker
 /// configuration.
 pub async fn prepare_start(port: u16, public_url: Option<String>) -> Result<Startup, ServerError> {
-    let workers = WorkerPlan::from_parts(
-        crate::workers::WorkerConfig::from_env()
-            .map_err(|error| ServerError::Config(crate::config::ConfigError::Invalid(error)))?,
-        crate::workers::workers_disabled_from_env(),
-    );
-    prepare_start_with(port, public_url, workers).await
+    prepare_start_with_lookup(port, public_url, |name| std::env::var_os(name)).await
 }
 
-async fn prepare_start_with(
+/// Validates startup configuration against a caller-supplied environment
+/// lookup and binds its listener, for in-process startup tests.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn prepare_start_from_env_lookup(
     port: u16,
     public_url: Option<String>,
-    workers: WorkerPlan,
+    lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Startup, ServerError> {
+    prepare_start_with_lookup(port, public_url, lookup).await
+}
+
+async fn prepare_start_with_lookup(
+    port: u16,
+    public_url: Option<String>,
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<Startup, ServerError> {
+    let workers = WorkerPlan::from_parts(
+        crate::workers::WorkerConfig::from_env_lookup(&mut lookup)
+            .map_err(|error| ServerError::Config(crate::config::ConfigError::Invalid(error)))?,
+        crate::workers::workers_disabled_from_lookup(&mut lookup),
+    );
     let public_url = normalize_public_url(public_url)?;
-    let deployment = DeploymentMode::from_env()?;
-    let proxy = ProxyConfig::from_env(deployment).map_err(ServerError::TrustedProxies)?;
+    let deployment = DeploymentMode::from_env_lookup(&mut lookup)?;
+    let proxy = ProxyConfig::from_env_lookup(deployment, &mut lookup)
+        .map_err(ServerError::TrustedProxies)?;
     let kek = if deployment == DeploymentMode::Local {
         None
     } else {
-        neha_crypto::kek::from_env().map_err(crate::secrets::SecretsError::from)?
+        neha_crypto::kek::from_env_lookup(&mut lookup)
+            .map_err(crate::secrets::SecretsError::from)?
     };
-    let containerized = crate::config::containerized_space();
-    let database_plan = DatabasePlan::from_env(deployment)?;
-    let (listener, addr) = bind_startup_listener(port, public_url.as_deref()).await?;
+    let containerized = crate::config::containerized_from_lookup(&mut lookup);
+    let database_plan = DatabasePlan::from_env_lookup(deployment, &mut lookup)?;
+    let protected_ui_paths = crate::server::protected_ui_paths_from_lookup(&mut lookup);
+    let (listener, addr) =
+        bind_startup_listener_with_lookup(port, public_url.as_deref(), &mut lookup).await?;
 
     Ok(Startup {
         listener,
@@ -197,6 +213,7 @@ async fn prepare_start_with(
         kek,
         containerized,
         database_plan,
+        protected_ui_paths,
     })
 }
 
@@ -205,10 +222,20 @@ async fn bind_startup_listener(
     port: u16,
     public_url: Option<&str>,
 ) -> Result<(TcpListener, SocketAddr), ServerError> {
+    bind_startup_listener_with_lookup(port, public_url, |name| std::env::var_os(name)).await
+}
+
+async fn bind_startup_listener_with_lookup(
+    port: u16,
+    public_url: Option<&str>,
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<(TcpListener, SocketAddr), ServerError> {
     // A containerized Space listens on its private network so Caddy and its
     // workers can reach it; a Local Space keeps the loopback default. A
     // listener beyond this machine needs the TLS proxy its public origin names.
-    let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
+    let bind = lookup("NEHA_BIND")
+        .and_then(|value| value.into_string().ok())
+        .unwrap_or_else(|| "127.0.0.1".to_owned());
     let addresses = (bind.as_str(), port)
         .to_socket_addrs()
         .map_err(ServerError::Io)?
@@ -259,22 +286,15 @@ pub async fn start_with_ui_prepared(
         kek,
         containerized,
         database_plan,
+        protected_ui_paths,
     } = startup;
-    let options = SpaceOptions {
-        home,
-        ui,
-        tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
-        public_url,
-        external_origin: None,
-        workers,
-        proxy,
-        kek,
-        containerized,
-        database_plan: Some(database_plan),
-        clock: Arc::new(neha_record::clock::SystemClock),
-        presence_clock: Box::new(crate::presence::SystemClock),
-        delegated: None,
-    };
+    let mut options = SpaceOptions::new(home, workers, proxy);
+    options.ui = ui;
+    options.public_url = public_url;
+    options.kek = kek;
+    options.containerized = containerized;
+    options.database_plan = Some(database_plan);
+    options.protected_ui_paths = protected_ui_paths;
     start_bound(options, listener, addr).await
 }
 

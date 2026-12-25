@@ -93,6 +93,7 @@ url.workspace = true
 data-encoding.workspace = true
 hmac.workspace = true
 neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }
+proptest.workspace = true
 sha1.workspace = true
 # PostgreSQL integration and chaos tests are gated on the `postgres` feature;
 # that feature turns on sqlx/postgres and sqlx/uuid through the workspace

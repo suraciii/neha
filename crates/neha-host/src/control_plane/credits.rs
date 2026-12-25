@@ -11,7 +11,10 @@ use neha::usage::{ComputePolicy, Usage, UsageKindFilter};
 use super::seam::{ComputeUsageDebit, UsageDebit};
 use neha_record::billing::{build_credit_summary_with_compute, period_start_micros};
 
-use super::store::{HostDeploymentConfig, HostError, HostSpaceCreditRecord};
+use super::store::{
+    HostComputeUsageAggregate, HostDeploymentConfig, HostError, HostModelUsageAggregate,
+    HostSpaceCreditRecord,
+};
 use super::{ControlPlane, HostAccount, HostingError};
 
 /// Largest Hosted Compute hourly rate an Operator may configure ($1000/hr).
@@ -411,7 +414,7 @@ impl ControlPlane {
         } else {
             None
         };
-        let spaces: HashMap<Id, (String, String, String, bool)> = self
+        let spaces: HashMap<Id, SpaceUsageMetadata> = self
             .store
             .all_space_rows()
             .await?
@@ -419,7 +422,15 @@ impl ControlPlane {
             .map(|s| {
                 let deleted = s.deleted_at.is_some() || s.status == "deleted";
                 let host = self.space_host_of(&s);
-                (s.id, (s.name, s.address, host, deleted))
+                (
+                    s.id,
+                    SpaceUsageMetadata {
+                        name: s.name,
+                        address: s.address,
+                        host,
+                        deleted,
+                    },
+                )
             })
             .collect();
         let credits: HashMap<Id, HostSpaceCreditRecord> = self
@@ -437,171 +448,198 @@ impl ControlPlane {
             .map(|p| (p.id, p.name))
             .collect();
 
-        let active_remaining_exposure_micro_usd: u64 = credits
-            .values()
-            .filter(|c| {
-                spaces
-                    .get(&c.space_id)
-                    .is_some_and(|(_, _, _, deleted)| !deleted)
-            })
-            .map(|c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd))
-            .fold(0u64, u64::saturating_add);
-
-        let calls = model.as_ref().map_or(0, |model| model.calls);
-        let model_cost = model.as_ref().map_or(0, |model| model.cost_micro_usd);
-        let cache_savings = model
-            .as_ref()
-            .map_or(0, |model| model.cache_savings_micro_usd);
-        let total_usage = model
-            .as_ref()
-            .map_or_else(Usage::default, |model| model.usage);
-        let compute_cost = compute.as_ref().map_or(0, |compute| compute.cost_micro_usd);
-        let compute_seconds = compute.as_ref().map_or(0, |compute| compute.seconds);
-        let compute_sessions = compute.as_ref().map_or(0, |compute| compute.sessions);
-
-        let mut daily_map: BTreeMap<String, AdminDailyUsage> = BTreeMap::new();
-        if let Some(model) = &model {
-            for point in &model.daily {
-                let day = daily_map
-                    .entry(point.day.clone())
-                    .or_insert_with(|| AdminDailyUsage {
-                        day: point.day.clone(),
-                        cost_micro_usd: 0,
-                        compute_cost_micro_usd: 0,
-                        compute_seconds: 0,
-                        tokens: 0,
-                        calls: 0,
-                    });
-                day.cost_micro_usd = day.cost_micro_usd.saturating_add(point.cost_micro_usd);
-                day.tokens = day.tokens.saturating_add(point.tokens);
-                day.calls = day.calls.saturating_add(point.calls);
-            }
-        }
-        if let Some(compute) = &compute {
-            for point in &compute.daily {
-                let day = daily_map
-                    .entry(point.day.clone())
-                    .or_insert_with(|| AdminDailyUsage {
-                        day: point.day.clone(),
-                        cost_micro_usd: 0,
-                        compute_cost_micro_usd: 0,
-                        compute_seconds: 0,
-                        tokens: 0,
-                        calls: 0,
-                    });
-                day.compute_cost_micro_usd = day
-                    .compute_cost_micro_usd
-                    .saturating_add(point.cost_micro_usd);
-                day.compute_seconds = day.compute_seconds.saturating_add(point.seconds);
-                // The day's total covers both families, matching the summary total
-                // and the Space-level `DailyUsagePoint`.
-                day.cost_micro_usd = day.cost_micro_usd.saturating_add(point.cost_micro_usd);
-            }
-        }
-
-        // calls, usage, model cost, compute cost, compute seconds per Space.
-        let mut space_map: HashMap<Id, (u64, Usage, u64, u64, u64)> = HashMap::new();
-        if let Some(model) = &model {
-            for space in &model.spaces {
-                let entry = space_map.entry(space.space_id).or_default();
-                entry.0 = space.calls;
-                entry.1 = space.usage;
-                entry.2 = space.cost_micro_usd;
-            }
-        }
-        if let Some(compute) = &compute {
-            for space in &compute.spaces {
-                let entry = space_map.entry(space.space_id).or_default();
-                entry.3 = space.cost_micro_usd;
-                entry.4 = space.seconds;
-            }
-        }
-        let mut by_space: Vec<AdminSpaceUsageRow> = space_map
-            .into_iter()
-            .map(
-                |(space_id, (calls, usage, model_cost, compute_cost, compute_seconds))| {
-                    let (space_name, space_address, space_host) = spaces
-                        .get(&space_id)
-                        .map(|(n, a, h, _)| (n.clone(), a.clone(), Some(h.clone())))
-                        .unwrap_or_else(|| ("Deleted Space".to_owned(), String::new(), None));
-                    let remaining = credits
-                        .get(&space_id)
-                        .map_or(0, |c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd));
-                    AdminSpaceUsageRow {
-                        space_id,
-                        space_name,
-                        space_address,
-                        space_host,
-                        calls,
-                        usage,
-                        cost_micro_usd: model_cost.saturating_add(compute_cost),
-                        compute_cost_micro_usd: compute_cost,
-                        compute_seconds,
-                        remaining_micro_usd: remaining,
-                    }
-                },
-            )
-            .collect();
-        by_space.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
-
-        let mut by_computer: Vec<AdminComputerUsageRow> = compute
-            .as_ref()
-            .map(|compute| {
-                compute
-                    .computers
-                    .iter()
-                    .map(|computer| AdminComputerUsageRow {
-                        space_id: computer.space_id,
-                        computer_id: computer.computer_id,
-                        sessions: computer.sessions,
-                        seconds: computer.seconds,
-                        cost_micro_usd: computer.cost_micro_usd,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        by_computer.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
-
-        let mut by_model: Vec<AdminModelUsageRow> = model
-            .as_ref()
-            .map(|model| {
-                model
-                    .models
-                    .iter()
-                    .map(|group| AdminModelUsageRow {
-                        provider_id: group.provider_id,
-                        provider_name: providers
-                            .get(&group.provider_id)
-                            .cloned()
-                            .unwrap_or_else(|| "Deployment".to_owned()),
-                        model_name: group.model_name.clone(),
-                        calls: group.calls,
-                        usage: group.usage,
-                        cost_micro_usd: group.cost_micro_usd,
-                        cache_savings_micro_usd: group.cache_savings_micro_usd,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        by_model.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
-
-        Ok(AdminUsageSummary {
+        Ok(assemble_deployment_usage(
             period,
             kind,
-            total_cost_micro_usd: model_cost.saturating_add(compute_cost),
-            model_cost_micro_usd: model_cost,
-            compute_cost_micro_usd: compute_cost,
-            compute_seconds,
-            compute_sessions,
-            cache_savings_micro_usd: cache_savings,
-            active_remaining_exposure_micro_usd,
-            usage: total_usage,
-            calls,
-            daily: daily_map.into_values().collect(),
-            by_space,
-            by_computer,
-            by_model,
+            model.as_ref(),
+            compute.as_ref(),
+            &spaces,
+            &credits,
+            &providers,
+        ))
+    }
+}
+
+/// Space display and lifecycle metadata joined onto Deployment usage reports.
+struct SpaceUsageMetadata {
+    name: String,
+    address: String,
+    host: String,
+    deleted: bool,
+}
+
+/// Assembles the Operator's Deployment usage summary from pre-aggregated model
+/// and compute rollups, merging daily and per-Space series and computing active
+/// credit exposure while excluding deleted Spaces.
+fn assemble_deployment_usage(
+    period: UsagePeriod,
+    kind: UsageKindFilter,
+    model: Option<&HostModelUsageAggregate>,
+    compute: Option<&HostComputeUsageAggregate>,
+    spaces: &HashMap<Id, SpaceUsageMetadata>,
+    credits: &HashMap<Id, HostSpaceCreditRecord>,
+    providers: &HashMap<Id, String>,
+) -> AdminUsageSummary {
+    let active_remaining_exposure_micro_usd: u64 = credits
+        .values()
+        .filter(|c| spaces.get(&c.space_id).is_some_and(|meta| !meta.deleted))
+        .map(|c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd))
+        .fold(0u64, u64::saturating_add);
+
+    let calls = model.map_or(0, |model| model.calls);
+    let model_cost = model.map_or(0, |model| model.cost_micro_usd);
+    let cache_savings = model.map_or(0, |model| model.cache_savings_micro_usd);
+    let total_usage = model.map_or_else(Usage::default, |model| model.usage);
+    let compute_cost = compute.map_or(0, |compute| compute.cost_micro_usd);
+    let compute_seconds = compute.map_or(0, |compute| compute.seconds);
+    let compute_sessions = compute.map_or(0, |compute| compute.sessions);
+
+    let mut daily_map: BTreeMap<String, AdminDailyUsage> = BTreeMap::new();
+    if let Some(model) = model {
+        for point in &model.daily {
+            let day = daily_map
+                .entry(point.day.clone())
+                .or_insert_with(|| AdminDailyUsage {
+                    day: point.day.clone(),
+                    cost_micro_usd: 0,
+                    compute_cost_micro_usd: 0,
+                    compute_seconds: 0,
+                    tokens: 0,
+                    calls: 0,
+                });
+            day.cost_micro_usd = day.cost_micro_usd.saturating_add(point.cost_micro_usd);
+            day.tokens = day.tokens.saturating_add(point.tokens);
+            day.calls = day.calls.saturating_add(point.calls);
+        }
+    }
+    if let Some(compute) = compute {
+        for point in &compute.daily {
+            let day = daily_map
+                .entry(point.day.clone())
+                .or_insert_with(|| AdminDailyUsage {
+                    day: point.day.clone(),
+                    cost_micro_usd: 0,
+                    compute_cost_micro_usd: 0,
+                    compute_seconds: 0,
+                    tokens: 0,
+                    calls: 0,
+                });
+            day.compute_cost_micro_usd = day
+                .compute_cost_micro_usd
+                .saturating_add(point.cost_micro_usd);
+            day.compute_seconds = day.compute_seconds.saturating_add(point.seconds);
+            // The day's total covers both families, matching the summary total
+            // and the Space-level `DailyUsagePoint`.
+            day.cost_micro_usd = day.cost_micro_usd.saturating_add(point.cost_micro_usd);
+        }
+    }
+
+    // calls, usage, model cost, compute cost, compute seconds per Space.
+    let mut space_map: HashMap<Id, (u64, Usage, u64, u64, u64)> = HashMap::new();
+    if let Some(model) = model {
+        for space in &model.spaces {
+            let entry = space_map.entry(space.space_id).or_default();
+            entry.0 = space.calls;
+            entry.1 = space.usage;
+            entry.2 = space.cost_micro_usd;
+        }
+    }
+    if let Some(compute) = compute {
+        for space in &compute.spaces {
+            let entry = space_map.entry(space.space_id).or_default();
+            entry.3 = space.cost_micro_usd;
+            entry.4 = space.seconds;
+        }
+    }
+    let mut by_space: Vec<AdminSpaceUsageRow> = space_map
+        .into_iter()
+        .map(
+            |(space_id, (calls, usage, model_cost, compute_cost, compute_seconds))| {
+                let (space_name, space_address, space_host) = spaces
+                    .get(&space_id)
+                    .map(|meta| {
+                        (
+                            meta.name.clone(),
+                            meta.address.clone(),
+                            Some(meta.host.clone()),
+                        )
+                    })
+                    .unwrap_or_else(|| ("Deleted Space".to_owned(), String::new(), None));
+                let remaining = credits
+                    .get(&space_id)
+                    .map_or(0, |c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd));
+                AdminSpaceUsageRow {
+                    space_id,
+                    space_name,
+                    space_address,
+                    space_host,
+                    calls,
+                    usage,
+                    cost_micro_usd: model_cost.saturating_add(compute_cost),
+                    compute_cost_micro_usd: compute_cost,
+                    compute_seconds,
+                    remaining_micro_usd: remaining,
+                }
+            },
+        )
+        .collect();
+    by_space.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
+
+    let mut by_computer: Vec<AdminComputerUsageRow> = compute
+        .map(|compute| {
+            compute
+                .computers
+                .iter()
+                .map(|computer| AdminComputerUsageRow {
+                    space_id: computer.space_id,
+                    computer_id: computer.computer_id,
+                    sessions: computer.sessions,
+                    seconds: computer.seconds,
+                    cost_micro_usd: computer.cost_micro_usd,
+                })
+                .collect()
         })
+        .unwrap_or_default();
+    by_computer.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
+
+    let mut by_model: Vec<AdminModelUsageRow> = model
+        .map(|model| {
+            model
+                .models
+                .iter()
+                .map(|group| AdminModelUsageRow {
+                    provider_id: group.provider_id,
+                    provider_name: providers
+                        .get(&group.provider_id)
+                        .cloned()
+                        .unwrap_or_else(|| "Deployment".to_owned()),
+                    model_name: group.model_name.clone(),
+                    calls: group.calls,
+                    usage: group.usage,
+                    cost_micro_usd: group.cost_micro_usd,
+                    cache_savings_micro_usd: group.cache_savings_micro_usd,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    by_model.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
+
+    AdminUsageSummary {
+        period,
+        kind,
+        total_cost_micro_usd: model_cost.saturating_add(compute_cost),
+        model_cost_micro_usd: model_cost,
+        compute_cost_micro_usd: compute_cost,
+        compute_seconds,
+        compute_sessions,
+        cache_savings_micro_usd: cache_savings,
+        active_remaining_exposure_micro_usd,
+        usage: total_usage,
+        calls,
+        daily: daily_map.into_values().collect(),
+        by_space,
+        by_computer,
+        by_model,
     }
 }
 
@@ -973,5 +1011,414 @@ mod tests {
                 .billing_support_url
                 .is_none()
         );
+    }
+
+    #[test]
+    fn assemble_deployment_usage_merges_daily_spaces_and_excludes_deleted_exposure() {
+        use std::collections::HashMap;
+
+        use super::{SpaceUsageMetadata, assemble_deployment_usage};
+        use crate::store::{
+            HostComputeDayUsage, HostComputeSpaceUsage, HostComputeUsageAggregate,
+            HostComputerUsageGroup, HostModelDayUsage, HostModelUsageAggregate,
+            HostModelUsageGroup, HostSpaceModelUsage,
+        };
+
+        let active_space = Id::new();
+        let deleted_space = Id::new();
+        let gone_space = Id::new();
+        let known_provider = Id::new();
+        let gone_provider = Id::new();
+
+        let spaces = HashMap::from([
+            (
+                active_space,
+                SpaceUsageMetadata {
+                    name: "Alpha".to_owned(),
+                    address: "alpha".to_owned(),
+                    host: "alpha.example.com".to_owned(),
+                    deleted: false,
+                },
+            ),
+            (
+                deleted_space,
+                SpaceUsageMetadata {
+                    name: "Old".to_owned(),
+                    address: "old".to_owned(),
+                    host: "old.example.com".to_owned(),
+                    deleted: true,
+                },
+            ),
+        ]);
+        let credits = HashMap::from([
+            (
+                active_space,
+                HostSpaceCreditRecord {
+                    space_id: active_space,
+                    granted_micro_usd: 1_000,
+                    spent_micro_usd: 350,
+                    compute_spent_micro_usd: 100,
+                    suspended: false,
+                    updated_at: 1,
+                },
+            ),
+            (
+                deleted_space,
+                HostSpaceCreditRecord {
+                    space_id: deleted_space,
+                    granted_micro_usd: 5_000,
+                    spent_micro_usd: 100,
+                    compute_spent_micro_usd: 0,
+                    suspended: false,
+                    updated_at: 1,
+                },
+            ),
+            (
+                gone_space,
+                HostSpaceCreditRecord {
+                    space_id: gone_space,
+                    granted_micro_usd: 9_000,
+                    spent_micro_usd: 0,
+                    compute_spent_micro_usd: 0,
+                    suspended: false,
+                    updated_at: 1,
+                },
+            ),
+        ]);
+        let providers = HashMap::from([(known_provider, "Acme".to_owned())]);
+
+        let model = HostModelUsageAggregate {
+            calls: 5,
+            usage: Usage {
+                uncached_input: 100,
+                output: 50,
+                ..Usage::default()
+            },
+            cost_micro_usd: 300,
+            cache_savings_micro_usd: 25,
+            daily: vec![
+                HostModelDayUsage {
+                    day: "2026-12-02".to_owned(),
+                    calls: 3,
+                    tokens: 90,
+                    cost_micro_usd: 200,
+                },
+                HostModelDayUsage {
+                    day: "2026-12-01".to_owned(),
+                    calls: 2,
+                    tokens: 60,
+                    cost_micro_usd: 100,
+                },
+            ],
+            spaces: vec![
+                HostSpaceModelUsage {
+                    space_id: active_space,
+                    calls: 3,
+                    usage: Usage::default(),
+                    cost_micro_usd: 100,
+                },
+                HostSpaceModelUsage {
+                    space_id: gone_space,
+                    calls: 2,
+                    usage: Usage::default(),
+                    cost_micro_usd: 200,
+                },
+            ],
+            models: vec![
+                HostModelUsageGroup {
+                    provider_id: known_provider,
+                    model_name: "m1".to_owned(),
+                    calls: 3,
+                    usage: Usage::default(),
+                    cost_micro_usd: 100,
+                    cache_savings_micro_usd: 10,
+                },
+                HostModelUsageGroup {
+                    provider_id: gone_provider,
+                    model_name: "m2".to_owned(),
+                    calls: 2,
+                    usage: Usage::default(),
+                    cost_micro_usd: 200,
+                    cache_savings_micro_usd: 15,
+                },
+            ],
+        };
+        let compute = HostComputeUsageAggregate {
+            cost_micro_usd: 450,
+            seconds: 180,
+            sessions: 4,
+            daily: vec![
+                HostComputeDayUsage {
+                    day: "2026-12-02".to_owned(),
+                    cost_micro_usd: 150,
+                    seconds: 60,
+                },
+                HostComputeDayUsage {
+                    day: "2026-12-03".to_owned(),
+                    cost_micro_usd: 300,
+                    seconds: 120,
+                },
+            ],
+            spaces: vec![HostComputeSpaceUsage {
+                space_id: active_space,
+                cost_micro_usd: 450,
+                seconds: 180,
+                sessions: 4,
+            }],
+            computers: vec![HostComputerUsageGroup {
+                space_id: active_space,
+                computer_id: Id::new(),
+                sessions: 4,
+                seconds: 180,
+                cost_micro_usd: 450,
+            }],
+        };
+
+        let summary = assemble_deployment_usage(
+            UsagePeriod::Month,
+            UsageKindFilter::All,
+            Some(&model),
+            Some(&compute),
+            &spaces,
+            &credits,
+            &providers,
+        );
+
+        assert_eq!(summary.total_cost_micro_usd, 750);
+        assert_eq!(summary.model_cost_micro_usd, 300);
+        assert_eq!(summary.compute_cost_micro_usd, 450);
+        assert_eq!(summary.compute_seconds, 180);
+        assert_eq!(summary.compute_sessions, 4);
+        assert_eq!(summary.cache_savings_micro_usd, 25);
+        assert_eq!(
+            summary.active_remaining_exposure_micro_usd, 650,
+            "deleted and missing Spaces are excluded from active exposure"
+        );
+
+        let days: Vec<&str> = summary.daily.iter().map(|d| d.day.as_str()).collect();
+        assert_eq!(days, vec!["2026-12-01", "2026-12-02", "2026-12-03"]);
+        assert_eq!(summary.daily[1].cost_micro_usd, 350);
+        assert_eq!(summary.daily[1].compute_cost_micro_usd, 150);
+        assert_eq!(summary.daily[1].compute_seconds, 60);
+        assert_eq!(summary.daily[1].calls, 3);
+        assert_eq!(summary.daily[2].cost_micro_usd, 300);
+        assert_eq!(summary.daily[2].calls, 0);
+
+        assert_eq!(summary.by_space.len(), 2);
+        assert_eq!(summary.by_space[0].space_id, active_space);
+        assert_eq!(summary.by_space[0].cost_micro_usd, 550);
+        assert_eq!(summary.by_space[0].compute_cost_micro_usd, 450);
+        assert_eq!(summary.by_space[1].space_id, gone_space);
+        assert_eq!(summary.by_space[1].space_name, "Deleted Space");
+        assert_eq!(summary.by_space[1].space_host, None);
+
+        assert_eq!(summary.by_model[0].provider_name, "Deployment");
+        assert_eq!(summary.by_model[1].provider_name, "Acme");
+    }
+
+    mod prop_tests {
+        use std::collections::{BTreeMap, HashMap};
+
+        use neha::id::Id;
+        use neha::surface::UsagePeriod;
+        use neha::usage::{Usage, UsageKindFilter};
+        use proptest::prelude::*;
+
+        use super::super::{SpaceUsageMetadata, assemble_deployment_usage};
+        use crate::store::{
+            HostComputeDayUsage, HostComputeSpaceUsage, HostComputeUsageAggregate,
+            HostComputerUsageGroup, HostModelDayUsage, HostModelUsageAggregate,
+            HostModelUsageGroup, HostSpaceCreditRecord, HostSpaceModelUsage,
+        };
+
+        fn fixed_id(tag: &[u8], idx: u8) -> Id {
+            Id::from_deterministic(0, &[tag, &[idx]])
+        }
+
+        fn day_label(idx: u8) -> String {
+            format!("2026-12-{:02}", (idx % 28) + 1)
+        }
+
+        proptest! {
+            #[test]
+            fn assemble_deployment_usage_preserves_rollups_daily_merge_and_active_exposure(
+                active_flags in proptest::collection::vec(any::<bool>(), 1..=6),
+                credit_pairs in proptest::collection::vec((0u64..100_000, 0u64..100_000), 1..=6),
+                model_days in proptest::collection::vec((0u8..10, 0u64..1_000, 0u64..50_000, 0u64..100_000), 0..10),
+                compute_days in proptest::collection::vec((0u8..10, 0u64..100_000, 0u64..10_000), 0..10),
+                model_space_costs in proptest::collection::vec((0u8..6, 0u64..1_000, 0u64..100_000), 0..8),
+                compute_space_costs in proptest::collection::vec((0u8..6, 0u64..100_000, 0u64..10_000), 0..8),
+                include_model in any::<bool>(),
+                include_compute in any::<bool>(),
+            ) {
+                let space_count = active_flags.len().min(credit_pairs.len());
+                let mut spaces = HashMap::new();
+                let mut credits = HashMap::new();
+                let mut expected_exposure = 0u64;
+
+                for idx in 0..space_count {
+                    let id = fixed_id(b"usage-space", idx as u8);
+                    let deleted = !active_flags[idx];
+                    spaces.insert(
+                        id,
+                        SpaceUsageMetadata {
+                            name: format!("Space {idx}"),
+                            address: format!("space-{idx}"),
+                            host: format!("space-{idx}.example.com"),
+                            deleted,
+                        },
+                    );
+                    let (granted, spent) = credit_pairs[idx];
+                    credits.insert(
+                        id,
+                        HostSpaceCreditRecord {
+                            space_id: id,
+                            granted_micro_usd: granted,
+                            spent_micro_usd: spent,
+                            compute_spent_micro_usd: 0,
+                            suspended: false,
+                            updated_at: 0,
+                        },
+                    );
+                    if !deleted {
+                        expected_exposure =
+                            expected_exposure.saturating_add(granted.saturating_sub(spent));
+                    }
+                }
+                // Extra credit row for a Space missing from `spaces` must never enter exposure.
+                let orphan_id = fixed_id(b"usage-orphan", 99);
+                credits.insert(
+                    orphan_id,
+                    HostSpaceCreditRecord {
+                        space_id: orphan_id,
+                        granted_micro_usd: 777_777,
+                        spent_micro_usd: 0,
+                        compute_spent_micro_usd: 0,
+                        suspended: false,
+                        updated_at: 0,
+                    },
+                );
+
+                // Deduplicate per-space entries (SQL GROUP BY space_id yields unique rows).
+                let mut model_by_space = BTreeMap::new();
+                for (raw_idx, calls, cost) in &model_space_costs {
+                    let idx = *raw_idx % (space_count as u8);
+                    model_by_space.insert(fixed_id(b"usage-space", idx), (*calls, *cost));
+                }
+                let mut compute_by_space = BTreeMap::new();
+                for (raw_idx, cost, secs) in &compute_space_costs {
+                    let idx = *raw_idx % (space_count as u8);
+                    compute_by_space.insert(fixed_id(b"usage-space", idx), (*cost, *secs));
+                }
+
+                let model_cost: u64 = model_days.iter().map(|d| d.3).fold(0, u64::saturating_add);
+                let compute_cost: u64 = compute_days.iter().map(|d| d.1).fold(0, u64::saturating_add);
+                let model_agg = HostModelUsageAggregate {
+                    calls: model_days.iter().map(|d| d.1).fold(0, u64::saturating_add),
+                    usage: Usage::default(),
+                    cost_micro_usd: model_cost,
+                    cache_savings_micro_usd: 0,
+                    daily: model_days
+                        .iter()
+                        .map(|(day, calls, tokens, cost)| HostModelDayUsage {
+                            day: day_label(*day),
+                            calls: *calls,
+                            tokens: *tokens,
+                            cost_micro_usd: *cost,
+                        })
+                        .collect(),
+                    spaces: model_by_space
+                        .iter()
+                        .map(|(&space_id, &(calls, cost_micro_usd))| HostSpaceModelUsage {
+                            space_id,
+                            calls,
+                            usage: Usage::default(),
+                            cost_micro_usd,
+                        })
+                        .collect(),
+                    models: vec![HostModelUsageGroup {
+                        provider_id: fixed_id(b"prov", 0),
+                        model_name: "m".to_owned(),
+                        calls: 1,
+                        usage: Usage::default(),
+                        cost_micro_usd: model_cost,
+                        cache_savings_micro_usd: 0,
+                    }],
+                };
+                let compute_agg = HostComputeUsageAggregate {
+                    cost_micro_usd: compute_cost,
+                    seconds: compute_days.iter().map(|d| d.2).fold(0, u64::saturating_add),
+                    sessions: compute_by_space.len() as u64,
+                    daily: compute_days
+                        .iter()
+                        .map(|(day, cost, secs)| HostComputeDayUsage {
+                            day: day_label(*day),
+                            cost_micro_usd: *cost,
+                            seconds: *secs,
+                        })
+                        .collect(),
+                    spaces: compute_by_space
+                        .iter()
+                        .map(|(&space_id, &(cost_micro_usd, seconds))| HostComputeSpaceUsage {
+                            space_id,
+                            cost_micro_usd,
+                            seconds,
+                            sessions: 1,
+                        })
+                        .collect(),
+                    computers: compute_by_space
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (&space_id, &(cost_micro_usd, seconds)))| HostComputerUsageGroup {
+                            space_id,
+                            computer_id: fixed_id(b"comp", i as u8),
+                            sessions: 1,
+                            seconds,
+                            cost_micro_usd,
+                        })
+                        .collect(),
+                };
+
+                let summary = assemble_deployment_usage(
+                    UsagePeriod::Month,
+                    UsageKindFilter::All,
+                    include_model.then_some(&model_agg),
+                    include_compute.then_some(&compute_agg),
+                    &spaces,
+                    &credits,
+                    &HashMap::new(),
+                );
+
+                prop_assert_eq!(summary.active_remaining_exposure_micro_usd, expected_exposure);
+                prop_assert_eq!(
+                    summary.total_cost_micro_usd,
+                    summary.model_cost_micro_usd.saturating_add(summary.compute_cost_micro_usd)
+                );
+                prop_assert_eq!(summary.model_cost_micro_usd, if include_model { model_cost } else { 0 });
+                prop_assert_eq!(summary.compute_cost_micro_usd, if include_compute { compute_cost } else { 0 });
+
+                // Daily points are strictly ascending by day and total cost equals model + compute.
+                for pair in summary.daily.windows(2) {
+                    prop_assert!(pair[0].day < pair[1].day);
+                }
+                let daily_total: u64 = summary
+                    .daily
+                    .iter()
+                    .map(|d| d.cost_micro_usd)
+                    .fold(0, u64::saturating_add);
+                prop_assert_eq!(daily_total, summary.total_cost_micro_usd);
+
+                // Breakdown tables are descending by cost_micro_usd.
+                for pair in summary.by_space.windows(2) {
+                    prop_assert!(pair[0].cost_micro_usd >= pair[1].cost_micro_usd);
+                }
+                for pair in summary.by_computer.windows(2) {
+                    prop_assert!(pair[0].cost_micro_usd >= pair[1].cost_micro_usd);
+                }
+                for pair in summary.by_model.windows(2) {
+                    prop_assert!(pair[0].cost_micro_usd >= pair[1].cost_micro_usd);
+                }
+            }
+        }
     }
 }
