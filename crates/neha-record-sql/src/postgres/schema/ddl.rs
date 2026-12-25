@@ -710,6 +710,15 @@ pub(crate) const V71_SCHEMA: &[&str] = &[
     "ALTER TABLE background_processes ADD COLUMN IF NOT EXISTS conversation_snapshot TEXT",
 ];
 
+/// The additive schema 72 `messages.source_channel` column, also used by
+/// `--expand` and convergence.
+///
+/// The column is nullable and additive, so a schema 71 reader keeps its
+/// explicit column lists during a rolling rollout and a missing value reads
+/// as "no external channel delivered this Message".
+pub(crate) const V72_SCHEMA: &[&str] =
+    &["ALTER TABLE messages ADD COLUMN IF NOT EXISTS source_channel TEXT"];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -882,6 +891,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V71_SCHEMA {
+        push(statement);
+    }
+    for statement in V72_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

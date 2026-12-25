@@ -9,7 +9,7 @@ use super::{
     V46_FILE_SCOPES_NAME_TRGM_INDEX, V46_FILES_NAME_TRGM_INDEX, V46_MESSAGES_TEXT_TRGM_INDEX,
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
     V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
-    V71_SCHEMA,
+    V71_SCHEMA, V72_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -181,6 +181,7 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
             .chain(V69_SCHEMA)
             .chain(V70_SCHEMA)
             .chain(V71_SCHEMA)
+            .chain(V72_SCHEMA)
             .find(|statement| {
                 let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                 statement.starts_with(&prefix)
@@ -360,6 +361,7 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V69_SCHEMA)
         .chain(V70_SCHEMA)
         .chain(V71_SCHEMA)
+        .chain(V72_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);

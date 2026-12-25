@@ -107,6 +107,7 @@ fn test_session() -> crate::identity::Session {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     }
 }
 

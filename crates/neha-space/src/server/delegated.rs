@@ -189,6 +189,7 @@ impl SpaceServer {
                 created_at: identity.created_at,
                 last_seen: identity.last_seen,
                 credential_source: Some(identity.credential_source),
+                channel_kind: None,
             },
         }))
     }

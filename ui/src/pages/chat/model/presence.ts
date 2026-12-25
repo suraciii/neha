@@ -1,16 +1,28 @@
-// The desktop Active lease. It reports only whether this client is actively
-// reading and the id of that Conversation; no Message or work content leaves.
+// The Active lease. A client reports whether the User is actively using Neha
+// and which Conversation they look at; no Message or work content leaves.
+//
+// A desktop that loses focus or hides stays at the client for a two-minute
+// grace: it downgrades to an unfocused Active lease (`conversation: null`) and
+// stops renewing, so the server's own lease TTL releases it without a timer
+// having to survive a frozen tab. A phone is hidden at once when the OS puts
+// it away, so hiding or leaving releases its lease immediately.
 import type { Commands } from "@/shared/api";
 
 export const PRESENCE_RENEW_MS = 60_000;
 export const PRESENCE_IDLE_MS = 5 * 60_000;
-export const PRESENCE_GRACE_MS = 5_000;
+export const DESKTOP_BLUR_DEBOUNCE_MS = 2_000;
+export const DESKTOP_BLUR_GRACE_MS = 120_000;
 
+/// The client's interaction class picks the state machine: a fine pointer
+/// without touch follows focus, while a touch client follows visibility alone
+/// because its OS focus signal is not dependable.
 function desktopClient(): boolean {
   const touchPoints = navigator.maxTouchPoints ?? 0;
   if (touchPoints === 0) return true;
   return typeof window.matchMedia === "function" && window.matchMedia("(pointer: fine)").matches;
 }
+
+type Lease = { active: boolean; conversation: string | null };
 
 export function createPresenceReporter(deps: {
   commands: Commands;
@@ -22,44 +34,49 @@ export function createPresenceReporter(deps: {
   let focused = document.hasFocus();
   let lastInteraction = 0;
   let lastRenewal = 0;
-  let lastSent: { active: boolean; conversation: string | null } | null = null;
+  let lastSent: Lease | null = null;
   let sending = false;
   let queued = false;
   let renewTimer: number | null = null;
-  let stopTimer: number | null = null;
+  let blurTimer: number | null = null;
+  let graceTimer: number | null = null;
 
-  const eligible = (): boolean =>
-    desktopClient() &&
-    visible &&
-    focused &&
-    performance.now() - lastInteraction <= PRESENCE_IDLE_MS;
+  // A Conversation the caller named is used as given; only an omitted one
+  // reads the reactive active Conversation, which an effect must not do.
+  const activeLease = (conversation?: string | null): Lease => ({
+    active: true,
+    conversation: conversation === undefined ? deps.activeId() : conversation,
+  });
+  const idle = (): boolean => performance.now() - lastInteraction <= PRESENCE_IDLE_MS;
+  const desktopViewing = (): boolean => desktopClient() && visible && focused && idle();
 
-  async function report(conversation?: string | null): Promise<void> {
-    if (!started || !connected || !desktopClient()) return;
-    const active = eligible();
-    const current = conversation === undefined ? deps.activeId() : conversation;
-    const named = active ? current : null;
+  async function send(target: Lease, renew = true): Promise<void> {
+    if (!started || !connected) return;
     const now = performance.now();
     const changed =
-      lastSent === null || lastSent.active !== active || lastSent.conversation !== named;
-    const due = active && now - lastRenewal >= PRESENCE_RENEW_MS;
+      lastSent === null ||
+      lastSent.active !== target.active ||
+      lastSent.conversation !== target.conversation;
+    const due = renew && target.active && now - lastRenewal >= PRESENCE_RENEW_MS;
     if (!changed && !due) return;
     if (sending) {
       queued = true;
       return;
     }
     sending = true;
-    lastSent = { active, conversation: named };
+    lastSent = target;
     lastRenewal = now;
     try {
       await deps.commands.command("presence_report", {
-        active,
-        conversation: named,
+        active: target.active,
+        conversation: target.conversation,
       });
     } catch {
       // Presence is best effort. A disconnected client cannot release a lease;
       // the Space releases it when the socket closes, and the next hello renews.
-      if (lastSent?.active === active && lastSent.conversation === named) lastSent = null;
+      if (lastSent?.active === target.active && lastSent.conversation === target.conversation) {
+        lastSent = null;
+      }
     } finally {
       sending = false;
       if (queued) {
@@ -69,50 +86,152 @@ export function createPresenceReporter(deps: {
     }
   }
 
-  function clearStop(): void {
-    if (stopTimer === null) return;
-    window.clearTimeout(stopTimer);
-    stopTimer = null;
+  async function clearAll(): Promise<void> {
+    if (desktopClient()) {
+      clearDesktopTimers();
+    }
+    if (!started) return;
+    await send({ active: false, conversation: null });
   }
 
-  function stopSoon(): void {
-    if (stopTimer !== null) return;
-    stopTimer = window.setTimeout(() => {
-      stopTimer = null;
-      void report();
-    }, PRESENCE_GRACE_MS);
+  function clearDesktopTimers(): void {
+    if (blurTimer !== null) {
+      window.clearTimeout(blurTimer);
+      blurTimer = null;
+    }
+    if (graceTimer !== null) {
+      window.clearTimeout(graceTimer);
+      graceTimer = null;
+    }
+  }
+
+  /// Reports the lease the current state calls for.
+  async function report(conversation?: string | null): Promise<void> {
+    if (!started || !connected) return;
+    if (!desktopClient()) {
+      // A touch client follows visibility: while it is on screen the User is
+      // looking at Neha; hiding it locks the WebView at once, so no grace.
+      if (visible && idle()) {
+        await send(activeLease(conversation));
+      } else {
+        await send({ active: false, conversation: null });
+      }
+      return;
+    }
+    if (desktopViewing()) {
+      clearDesktopTimers();
+      await send(activeLease(conversation));
+      return;
+    }
+    if (graceTimer !== null) {
+      // The debounced downgrade already holds an unfocused lease; only a lost
+      // connection re-establishes it, and it is never renewed every minute.
+      if (lastSent === null) await send({ active: true, conversation: null }, false);
+      return;
+    }
+    if (blurTimer !== null) return;
+    await send({ active: false, conversation: null });
+  }
+
+  function scheduleBlurGrace(): void {
+    if (!desktopClient()) return;
+    if (blurTimer !== null || graceTimer !== null) return;
+    if (!idle()) {
+      void clearAll();
+      return;
+    }
+    blurTimer = window.setTimeout(() => {
+      blurTimer = null;
+      if (desktopViewing()) return;
+      if (!idle()) {
+        void clearAll();
+        return;
+      }
+      // Stay reported as at the client with no Conversation, then let the
+      // server's own lease TTL (and this timer, when it survives) release it.
+      void send({ active: true, conversation: null });
+      graceTimer = window.setTimeout(() => {
+        graceTimer = null;
+        void clearAll();
+      }, DESKTOP_BLUR_GRACE_MS);
+    }, DESKTOP_BLUR_DEBOUNCE_MS);
   }
 
   function interact(): void {
     lastInteraction = performance.now();
-    clearStop();
-    void report();
+    if (!started) return;
+    if (desktopClient()) {
+      if (visible && focused) {
+        clearDesktopTimers();
+        void report();
+      }
+      return;
+    }
+    if (visible) void report();
   }
 
   function onFocus(): void {
     focused = true;
-    clearStop();
+    if (!started || !desktopClient() || !visible) return;
+    clearDesktopTimers();
     void report();
   }
 
   function onBlur(): void {
     focused = false;
-    stopSoon();
+    if (!started || !desktopClient()) return;
+    scheduleBlurGrace();
   }
 
   function onVisibility(): void {
     visible = document.visibilityState !== "hidden";
-    if (visible) {
-      clearStop();
-      void report();
-    } else {
-      stopSoon();
+    if (!started) return;
+    if (!visible) {
+      // A hidden phone may be suspended at once; release before that can
+      // happen, with no timer in between.
+      if (desktopClient()) {
+        scheduleBlurGrace();
+      } else {
+        void clearAll();
+      }
+      return;
     }
+    if (desktopClient()) {
+      if (focused) {
+        clearDesktopTimers();
+        void report();
+      } else if (blurTimer === null && graceTimer === null) {
+        scheduleBlurGrace();
+      }
+      return;
+    }
+    void report();
+  }
+
+  function onPageHide(): void {
+    if (!started) return;
+    void clearAll();
+  }
+
+  function onRenew(): void {
+    if (!started || !connected) return;
+    if (desktopClient()) {
+      // A debouncing or downgraded desktop is not renewing: it is finishing
+      // the two-minute grace on the server's clock.
+      if (blurTimer !== null || graceTimer !== null) return;
+      if (!desktopViewing()) {
+        void clearAll();
+        return;
+      }
+      void report();
+      return;
+    }
+    if (!visible) return;
+    void report();
   }
 
   function start(): void {
     if (started) return;
-    if (!desktopClient()) return;
     started = true;
     visible = document.visibilityState !== "hidden";
     focused = document.hasFocus();
@@ -125,8 +244,9 @@ export function createPresenceReporter(deps: {
     window.addEventListener("touchstart", interact, { passive: true });
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
+    window.addEventListener("pagehide", onPageHide);
     document.addEventListener("visibilitychange", onVisibility);
-    renewTimer = window.setInterval(() => void report(), PRESENCE_RENEW_MS);
+    renewTimer = window.setInterval(onRenew, PRESENCE_RENEW_MS);
     void report();
   }
 
@@ -136,7 +256,7 @@ export function createPresenceReporter(deps: {
     lastSent = null;
     lastRenewal = 0;
     queued = false;
-    clearStop();
+    clearDesktopTimers();
     if (renewTimer !== null) window.clearInterval(renewTimer);
     renewTimer = null;
     window.removeEventListener("pointerdown", interact);
@@ -145,6 +265,7 @@ export function createPresenceReporter(deps: {
     window.removeEventListener("touchstart", interact);
     window.removeEventListener("focus", onFocus);
     window.removeEventListener("blur", onBlur);
+    window.removeEventListener("pagehide", onPageHide);
     document.removeEventListener("visibilitychange", onVisibility);
   }
 

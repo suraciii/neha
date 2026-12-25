@@ -1183,6 +1183,11 @@ pub struct MessageView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub automation: Option<neha::record::AutomationRef>,
+    /// The external chat channel that delivered this User Message, when one
+    /// did. Bot Messages and native client Messages carry none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_channel: Option<neha::record::MessageSourceChannel>,
 }
 
 impl MessageView {

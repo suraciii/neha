@@ -1456,7 +1456,7 @@ async fn an_event_that_does_not_fit_its_schema_is_rejected() {
     }
     assert!(matches!(
         store
-            .append(request(vec![draft(EventKind::MessageAdded).at_version(6)]))
+            .append(request(vec![draft(EventKind::MessageAdded).at_version(7)]))
             .await,
         Err(StoreError::UpgradeRequired { .. })
     ));
@@ -2478,5 +2478,144 @@ async fn a_message_row_without_files_json_reads_its_single_file() {
         messages[0].files,
         vec![file],
         "a NULL files_json falls back to the legacy file_id"
+    );
+}
+
+#[tokio::test]
+async fn a_message_source_channel_projects_and_a_null_row_reads_none() {
+    let (_dir, home, store) = open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let weixin = Id::new();
+    let telegram = Id::new();
+    let legacy = Id::new();
+    store
+        .append(request(vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "managed",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "message": weixin,
+                    "chat": chat,
+                    "text": "from WeChat",
+                    "source_channel": "weixin",
+                }),
+            )
+            .at_version(6),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "message": telegram,
+                    "chat": chat,
+                    "text": "from Telegram",
+                    "source_channel": "telegram",
+                }),
+            )
+            .at_version(6),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "message": legacy,
+                    "chat": chat,
+                    "text": "typed in Neha",
+                }),
+            ),
+        ]))
+        .await
+        .unwrap();
+    store.rebuild_projections().await.unwrap();
+
+    let messages = store
+        .reader()
+        .messages_after(chat, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    let channel_of = |message: Id| {
+        messages
+            .iter()
+            .find(|view| view.id == message)
+            .and_then(|view| view.source_channel)
+    };
+    assert_eq!(
+        channel_of(weixin),
+        Some(neha::record::MessageSourceChannel::Weixin)
+    );
+    assert_eq!(
+        channel_of(telegram),
+        Some(neha::record::MessageSourceChannel::Telegram)
+    );
+    assert_eq!(channel_of(legacy), None);
+
+    // A row written before the column existed reads as no attribution.
+    let mut connection = connect_raw(&home).await;
+    sqlx::query("UPDATE messages SET source_channel = NULL WHERE message_id = ?")
+        .bind(weixin.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    drop(connection);
+    let messages = store
+        .reader()
+        .messages_after(chat, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .find(|view| view.id == weixin)
+            .and_then(|view| view.source_channel),
+        None,
+        "a NULL source_channel reads as no attribution"
+    );
+
+    // Rebuilding the projection restores it from the recorded event.
+    store.rebuild_projections().await.unwrap();
+    let messages = store
+        .reader()
+        .messages_after(chat, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .find(|view| view.id == weixin)
+            .and_then(|view| view.source_channel),
+        Some(neha::record::MessageSourceChannel::Weixin),
+        "the record is the authority for the attribution"
     );
 }

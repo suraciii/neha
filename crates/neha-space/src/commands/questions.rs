@@ -22,6 +22,7 @@ pub(crate) async fn question_decide(
     fingerprint: String,
     question: Id,
     decision: QuestionAnswer,
+    source_channel: Option<neha::record::MessageSourceChannel>,
 ) -> Result<Outcome, ApiError> {
     let decision: QuestionDecision = decision.into();
     let _answers = context.locks.approvals().await;
@@ -180,6 +181,7 @@ pub(crate) async fn question_decide(
                 run.id,
                 view.message,
             )
+            .with_source_channel(source_channel)
             .into_draft(),
         );
     }

@@ -151,7 +151,15 @@ The connection has two sync modes:
 
 The 120-second boundary is exact: a non-WeChat Run of 120 seconds or less is not sent, and a longer one follows the long-task rule. An Automation result in a Chat is pushed however short it ran, because you were not at the desk when it started.
 
+Neha looks for an Active lease from every client you use, on a phone as well as on a desktop. A desktop that loses focus or hides for about two minutes still counts as you being there: it reports that you are at the client without naming a Conversation, so the phone stays quiet for both results and waiting cards. Once that grace passes, the lease expires on its own and proactive notices resume.
+
+When a waiting card is not about the Conversation you are looking at, Neha gives you about 60 seconds in the client before it escalates to the channel. If you open that Conversation or handle the card in Neha, nothing is sent; if it is still pending after the minute and you have not opened it, the card reaches the phone through the same proactive rules. While you are actively looking at that Conversation, no card for it is sent at all.
+
 A WeChat-started result or waiting card arrives even when a lease or mute would suppress another notification. The Chat records every Message whether or not WeChat receives a notice.
+
+If you answer or steer a channel-started Run in a Neha client while you are looking at its Chat, the result stays in Neha and the phone does not repeat it. Filling in a Vault secret is the exception: credentials cannot be typed in WeChat or Telegram, so the trip to Neha is forced, and the result still reaches the channel.
+
+When you bind a second channel while the first one follows Smart sync, the new connection starts channel-only, so one piece of work does not reach two external chats. You can switch either connection to Smart sync at any time; Settings then shows one quiet line noting that both channels will receive proactive notices while you are away. A channel-originated Message in a Neha Chat is marked with a small monochrome icon showing the platform it came from, never a brand color.
 
 A Board or Group card goes only to a User who may answer it, even when the card's Bot is not the connection's target Bot. A Board or Group Run's ordinary result is not sent; it stays in Neha. A Control or Credential request reaches WeChat only from the target Bot's Chat.
 
@@ -179,7 +187,7 @@ When the window is closed, Settings keeps the green **Connected** pill and adds 
 
 When about two hours of the window remain—between 1.5 and 2.5 hours—and your own Run is still queued, working, or waiting after more than 120 seconds, or an unpaused Schedule or Watcher Automation you created is active or due within the next 24 hours, an active Smart sync connection sends one reminder that the 24-hour push window is about to expire and that replying with any message extends it. Channel-only mode sends no reminder, and a mute covering the Bot or Space suppresses it. The reminder is sent once per 24-hour window and resets whenever an incoming WeChat message renews the window.
 
-A browser client on a desktop can report an Active lease for the Chat, Group, or Board it is being used for. A fresh lease suppresses notifications for another client. [Notifications](notifications.md#desktop-activity) covers the lease and the mutes.
+A browser or app client on a desktop or a phone can report an Active lease for the Chat, Group, or Board it is being used for. A fresh lease suppresses notifications for another client. [Notifications](notifications.md#client-activity) covers the lease and the mutes.
 
 ## Manage the connection
 

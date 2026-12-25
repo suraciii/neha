@@ -92,6 +92,13 @@ pub(super) struct WaitingEntry {
     payload: WaitingPayload,
 }
 
+impl WaitingEntry {
+    /// Returns the User this entry may reach.
+    pub(super) fn user(&self) -> Id {
+        self.user
+    }
+}
+
 /// One waiting card resolved against current state at flush time.
 pub(super) struct ReadyWaiting {
     pub(super) run: Id,
@@ -444,10 +451,17 @@ async fn message_title(server: &SpaceServer, root: Option<Id>, limit: usize) -> 
 }
 
 /// Buffers one waiting Event for every connection whose User may answer it.
+///
+/// A card the channel started answers right away through its own connection.
+/// A proactive card follows the User's attention: while the User is looking
+/// at its Conversation it is dropped, while a fresh lease elsewhere holds it
+/// for the 60-second escalation window, and once the User has left it enters
+/// the ordinary four-second batch.
 pub(super) async fn enqueue_waiting(
     server: &Arc<SpaceServer>,
     event: &Event,
     batch: &mut WaitingBatch<WaitingEntry>,
+    escalating: &mut WaitingBatch<WaitingEntry>,
 ) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
@@ -469,23 +483,119 @@ pub(super) async fn enqueue_waiting(
     let payload = WaitingPayload { source, ..payload };
     let key = payload.key();
     let now = now_micros();
+    let origin = if server
+        .state
+        .read()
+        .is_ok_and(|state| state.container_kind(payload.chat) == Some(ContainerKind::Chat))
+    {
+        server
+            .store
+            .channel_run_origin(payload.run)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     for connection in server.channels.connections() {
-        if recipients.contains(&connection.user_id) {
-            batch.push(
-                connection.id,
-                key,
-                WaitingEntry {
-                    user: connection.user_id,
-                    payload: payload.clone(),
-                },
-                now,
-            );
+        if !recipients.contains(&connection.user_id) {
+            continue;
+        }
+        let user = connection.user_id;
+        let started_here = origin == Some(connection.id);
+        let route = waiting_route(
+            started_here,
+            server.presence.is_run_ui_interacted(payload.run),
+            server.presence.viewing(user, payload.chat),
+            server.presence.has_active_lease(user),
+        );
+        let entry = WaitingEntry {
+            user,
+            payload: payload.clone(),
+        };
+        match route {
+            WaitingRoute::Origin | WaitingRoute::Immediate => {
+                batch.push(connection.id, key, entry, now);
+            }
+            WaitingRoute::Escalating => escalating.push(connection.id, key, entry, now),
+            WaitingRoute::Suppressed => {
+                if started_here {
+                    tracing::debug!(
+                        target: "neha::channel",
+                        event = "channel.delivery_skipped",
+                        notice = "waiting",
+                        reason = "ui_taken_over",
+                        "a channel-started waiting card was taken over in Neha"
+                    );
+                }
+            }
         }
     }
 }
 
+/// Where one waiting card goes for one connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WaitingRoute {
+    /// The channel started the Run: answer on its own connection now.
+    Origin,
+    /// Enter the ordinary four-second batch.
+    Immediate,
+    /// Hold for the 60-second escalation window while the User is at a Neha
+    /// client elsewhere.
+    Escalating,
+    /// Drop: the User is already looking at the card in Neha.
+    Suppressed,
+}
+
+/// Chooses where a waiting card goes for one connection.
+///
+/// `origin` is whether this connection started the Run, `taken_over` whether
+/// the User already answered it in a Neha client, `viewing` whether the User
+/// looks at the card's Conversation in Neha right now, and `active_lease`
+/// whether the User holds any fresh lease, focused or not.
+pub(super) fn waiting_route(
+    origin: bool,
+    taken_over: bool,
+    viewing: bool,
+    active_lease: bool,
+) -> WaitingRoute {
+    if origin {
+        // A Run the channel started answers there unless the User already
+        // took it over in Neha and is watching the Chat.
+        if taken_over && viewing {
+            return WaitingRoute::Suppressed;
+        }
+        return WaitingRoute::Origin;
+    }
+    if viewing {
+        // The User is looking at this Conversation in Neha; the card is
+        // already on the screen they are watching.
+        return WaitingRoute::Suppressed;
+    }
+    if active_lease {
+        return WaitingRoute::Escalating;
+    }
+    WaitingRoute::Immediate
+}
+
 /// Flushes every connection's four-second window that has elapsed.
 pub(super) async fn flush_waiting(
+    server: &Arc<SpaceServer>,
+    batch: &mut WaitingBatch<WaitingEntry>,
+    now: i64,
+) {
+    for (connection_id, entries) in batch.due(now) {
+        deliver_waiting_connection(server, connection_id, entries, now).await;
+    }
+}
+
+/// Flushes every connection's 60-second escalation window that has elapsed.
+///
+/// Delivery rechecks the live record and presence: a card the User handled,
+/// or one whose Conversation they now look at, drops silently; a card still
+/// pending after sixty seconds with one active lease elsewhere reaches the
+/// phone through the ordinary proactive matrix.
+pub(super) async fn flush_escalating(
     server: &Arc<SpaceServer>,
     batch: &mut WaitingBatch<WaitingEntry>,
     now: i64,
@@ -605,6 +715,19 @@ async fn deliver_waiting_connection_mode(
             continue;
         }
         if origin == Some(connection.id) {
+            if server
+                .presence
+                .suppresses_channel_run(entry.run, entry.user, entry.chat)
+            {
+                tracing::debug!(
+                    target: "neha::channel",
+                    event = "channel.delivery_skipped",
+                    notice = "waiting",
+                    reason = "ui_taken_over",
+                    "a channel-started waiting card was taken over in Neha"
+                );
+                continue;
+            }
             if connection.kind == ChannelKind::Weixin
                 && connection.last_context_token.trim().is_empty()
             {
@@ -765,6 +888,19 @@ async fn deliver_waiting_task(
         // opened; every rendered card uses the live cross-Bot answer.
         entry.cross_bot = cross_bot;
         if origin == Some(current.id) {
+            if server
+                .presence
+                .suppresses_channel_run(entry.run, entry.user, entry.chat)
+            {
+                tracing::debug!(
+                    target: "neha::channel",
+                    event = "channel.delivery_skipped",
+                    notice = "waiting",
+                    reason = "ui_taken_over",
+                    "a channel-started waiting card was taken over in Neha"
+                );
+                continue;
+            }
             if current.kind == ChannelKind::Weixin && current.last_context_token.trim().is_empty() {
                 continue;
             }

@@ -1211,6 +1211,7 @@ async fn join(fixture: &Fixture, name: &str) -> User {
         created_at: 0,
         last_seen: 0,
         credential_source: Some(crate::identity::DelegatedCredentialSource::HostSession),
+        channel_kind: None,
     };
     User {
         account,

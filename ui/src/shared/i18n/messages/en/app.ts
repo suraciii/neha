@@ -964,6 +964,8 @@ const app = {
   "chat.activity.plan.count": "{done} / {total}",
   "chat.activity.plan.doing": "In progress",
   "chat.automation": "Automation · {name}",
+  "chat.message.source.weixin": "Sent from WeChat",
+  "chat.message.source.telegram": "Sent from Telegram",
   "chat.activity.plan.done": "Done",
   "chat.activity.plan.pending": "Pending",
   "chat.activity.plan.stale": "Not updated",
@@ -2757,6 +2759,8 @@ const app = {
   "settings.channels.lastError": "Last error: {message}",
   "settings.channels.load.error": "The WeChat channel could not be read.",
   "settings.channels.loading": "Reading channel status…",
+  "settings.channels.bothSmart":
+    "Smart sync is on for both WeChat and Telegram; proactive notices are sent to both while you are away.",
   "settings.channels.proactive.dormant":
     "Proactive push is asleep for now. Send any message in WeChat to restore delivery for the next 24 hours.",
   "settings.channels.proactive.firstStep":

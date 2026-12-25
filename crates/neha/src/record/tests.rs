@@ -7,11 +7,11 @@ use super::{
     MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES, MAX_MESSAGE_FILES, MAX_PLAN_ENTRIES,
     MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
     MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
-    MemoryAdded, MessageAdded, PAGE_CARD_KIND, PluginInstalled, PluginReported, QUESTION_CARD_KIND,
-    QuestionAnswer, QuestionDecision, QuestionInput, RetiredField, RunAccess, RunResumeReason,
-    RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenGeometry, SkillAdded, SkillFile,
-    SkillLibrary, SkillScript, SkillUpdated, SkippedCall, SpaceReviewModel, TakeoverAnswer,
-    TaskState, VaultRequested, VaultSaved, VaultUpdated,
+    MemoryAdded, MessageAdded, MessageSourceChannel, PAGE_CARD_KIND, PluginInstalled,
+    PluginReported, QUESTION_CARD_KIND, QuestionAnswer, QuestionDecision, QuestionInput,
+    RetiredField, RunAccess, RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting,
+    ScreenGeometry, SkillAdded, SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall,
+    SpaceReviewModel, TakeoverAnswer, TaskState, VaultRequested, VaultSaved, VaultUpdated,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -877,6 +877,7 @@ fn a_handoff_stops_at_the_hard_ceiling() {
             path,
             command: Id::new(),
         }),
+        source_channel: None,
     };
     assert!(message.validate().is_ok());
     let mut beyond = message;
@@ -910,6 +911,7 @@ fn a_handoff_may_return_to_a_bot_on_its_path() {
             path: vec![source, peer, source],
             command: Id::new(),
         }),
+        source_channel: None,
     };
     assert!(message.validate().is_ok());
 }
@@ -2001,6 +2003,75 @@ fn an_app_card_names_a_server_and_supported_permissions() {
 }
 
 #[test]
+fn a_message_from_an_external_channel_names_it_under_version_six() {
+    let message = MessageAdded {
+        message: Id::new(),
+        chat: Id::new(),
+        text: "from the phone".to_owned(),
+        file: None,
+        files: Vec::new(),
+        run: None,
+        runs: Vec::new(),
+        mentions: Vec::new(),
+        all_bots: false,
+        reply_to: None,
+        card: None,
+        app_context: Vec::new(),
+        handoff: None,
+        automation: None,
+        source_channel: None,
+    };
+    assert!(
+        serde_json::to_value(&message)
+            .unwrap()
+            .get("source_channel")
+            .is_none(),
+        "a Message with no channel omits the key"
+    );
+    for (channel, wire) in [
+        (MessageSourceChannel::Weixin, "weixin"),
+        (MessageSourceChannel::Telegram, "telegram"),
+    ] {
+        let mut attributed = message.clone();
+        attributed.source_channel = Some(channel);
+        let value = serde_json::to_value(&attributed).unwrap();
+        assert_eq!(value["source_channel"], serde_json::json!(wire));
+        let EventData::MessageAdded(decoded) = EventKind::MessageAdded
+            .decode(&value)
+            .expect("a channel Message decodes")
+        else {
+            panic!("expected a Message");
+        };
+        assert_eq!(decoded.source_channel, Some(channel));
+        assert!(
+            EventKind::MessageAdded.check_version(6, &value).is_ok(),
+            "version 6 carries the channel attribution"
+        );
+        for version in [1, 2, 3, 4, 5] {
+            assert!(
+                matches!(
+                    EventKind::MessageAdded.check_version(version, &value),
+                    Err(EventDataError::Data(_))
+                ),
+                "version {version} carries no channel attribution"
+            );
+        }
+    }
+    // An unknown channel name is refused rather than silently dropped, and
+    // an attributed Message still carries no attribution on a Bot's behalf.
+    assert!(
+        EventKind::MessageAdded
+            .decode(&serde_json::json!({
+                "message": Id::new(),
+                "chat": Id::new(),
+                "text": "hi",
+                "source_channel": "slack",
+            }))
+            .is_err()
+    );
+}
+
+#[test]
 fn a_message_carries_app_context_under_the_newer_version() {
     let card_message = Id::new();
     let data = serde_json::json!({
@@ -2168,6 +2239,7 @@ fn a_message_file_list_is_bounded_deduplicated_and_names_its_first_file() {
         app_context: Vec::new(),
         handoff: None,
         automation: None,
+        source_channel: None,
     };
     assert!(message(Some(file), vec![file, other]).validate().is_ok());
     assert!(message(None, vec![file, other]).validate().is_ok());

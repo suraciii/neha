@@ -613,8 +613,25 @@ async fn execute_inner(
 ) -> Result<Outcome, ApiError> {
     let (account, fingerprint) = admission::admit(context, account, command_id, &command).await?;
     let account = &account;
+    // The only authority for a Message's external channel attribution is the
+    // Session the inbound channel authenticated, never Wire input. The backend
+    // gate keeps an N-1 reader from decoding a field it refuses during a
+    // rolling upgrade; the attribution waits for `--contract`.
+    let source_channel = match session.channel_kind {
+        Some(kind)
+            if context
+                .store
+                .message_source_channel_writable()
+                .await
+                .map_err(store_error)? =>
+        {
+            Some(kind)
+        }
+        _ => None,
+    };
+    let takeover = takeover_kind(&command);
 
-    match command {
+    let outcome = match command {
         CommandCall::NotificationList => notification_list(context, account),
         CommandCall::NotificationMute { scope, muted } => {
             notification_mute(context, account, command_id, fingerprint, scope, muted).await
@@ -1318,6 +1335,7 @@ async fn execute_inner(
                 command_id,
                 fingerprint,
                 arguments,
+                source_channel,
             )
             .await
         }
@@ -1433,6 +1451,7 @@ async fn execute_inner(
                 fingerprint,
                 question,
                 decision,
+                source_channel,
             )
             .await
         }
@@ -1476,11 +1495,20 @@ async fn execute_inner(
                 run,
                 request,
                 take_control,
+                source_channel,
             )
             .await
         }
         CommandCall::ControlRelease { bot } => {
-            control_release(context, account, command_id, fingerprint, bot).await
+            control_release(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                bot,
+                source_channel,
+            )
+            .await
         }
         CommandCall::RuleList { bot } => read(context.state, |state| {
             let rules: Vec<&RuleView> = state
@@ -1927,6 +1955,63 @@ async fn execute_inner(
             billing::space_quota_member_set(context, account, command_id, fingerprint, arguments)
                 .await
         }
+    }?;
+    // A Neha-client answer or steering is the User coming back to the client
+    // on their own; the same act over the external channel hands the Run back
+    // to the phone. Vault answers are never here: credentials cannot be typed
+    // in WeChat or Telegram, so opening Neha to fill one is a forced detour
+    // and the result still has to reach the phone.
+    for run in takeover_runs(takeover, &outcome) {
+        if session.channel_kind.is_none() {
+            context.presence.mark_run_ui_interacted(run);
+        } else {
+            context.presence.clear_run_ui_interacted(run);
+        }
+    }
+    Ok(outcome)
+}
+
+/// Which voluntary-takeover effect a command can carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TakeoverKind {
+    /// An Approval or Question answer whose result names its Run.
+    Decision,
+    /// A User Message that may steer active Runs.
+    Send,
+    /// Every other command leaves the takeover markers alone, including
+    /// `VaultSave`, `VaultGrant`, and `VaultDecline`.
+    Other,
+}
+
+fn takeover_kind(command: &CommandCall) -> TakeoverKind {
+    match command {
+        CommandCall::ApprovalDecide { .. } | CommandCall::QuestionDecide { .. } => {
+            TakeoverKind::Decision
+        }
+        CommandCall::MessageSend(_) => TakeoverKind::Send,
+        _ => TakeoverKind::Other,
+    }
+}
+
+/// Returns the Runs a committed command took over or steered.
+fn takeover_runs(kind: TakeoverKind, outcome: &Outcome) -> Vec<Id> {
+    match kind {
+        TakeoverKind::Decision => outcome
+            .result
+            .get("run")
+            .and_then(|value| serde_json::from_value::<Id>(value.clone()).ok())
+            .into_iter()
+            .collect(),
+        TakeoverKind::Send => outcome
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::RunSteered)
+            .filter_map(|event| match event.kind.decode(&event.data) {
+                Ok(neha::record::EventData::RunSteered(steered)) => Some(steered.run),
+                _ => None,
+            })
+            .collect(),
+        TakeoverKind::Other => Vec::new(),
     }
 }
 
@@ -2919,6 +3004,7 @@ mod prompt_tests {
 
             automation: None,
             app_context: Vec::new(),
+            source_channel: None,
         };
         let group = Id::new();
         let actor = Id::new();
@@ -3026,6 +3112,7 @@ mod prompt_tests {
 
             automation: None,
             app_context: Vec::new(),
+            source_channel: None,
         };
         let group = Id::new();
         let actor = Id::new();
@@ -3117,6 +3204,7 @@ mod prompt_tests {
 
             automation: None,
             app_context: Vec::new(),
+            source_channel: None,
         };
         let root_message = message(root, "root one", root, 1);
         let reply = message(Id::new(), "reply one", root, 2);

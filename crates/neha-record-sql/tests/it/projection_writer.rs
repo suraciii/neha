@@ -4112,6 +4112,7 @@ fn message_row(id: Id, chat: Id, text: &str) -> MessageRow {
         automation_json: None,
         bot_id: None,
         files_json: None,
+        source_channel: None,
     }
 }
 

@@ -64,7 +64,7 @@ import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
 import Spinner from "@/shared/ui/Spinner";
-import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import Tooltip, { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import {
   ACTION_CARD_KIND,
   ActionBarCard,
@@ -1813,6 +1813,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             );
             const isOwnUser = () =>
               message.author.kind === "user" && message.author.id === props.account.id;
+            // Only the User's own User Message from an external chat channel is
+            // marked: a Bot reply and a native client Message carry no origin.
+            const sourceChannel = () =>
+              isOwnUser() && !isBot() ? message.source_channel : undefined;
+            const sourceChannelLabel = () => {
+              const channel = sourceChannel();
+              if (!channel) return undefined;
+              return channel === "weixin"
+                ? t("chat.message.source.weixin")
+                : t("chat.message.source.telegram");
+            };
+            const sourceChannelIcon = () =>
+              sourceChannel() === "weixin" ? "channel-weixin" : "channel-telegram";
             const source = createMemo(
               () =>
                 singleChat() &&
@@ -2141,6 +2154,21 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               </span>
                             </div>
                           </Show>
+                          <Show when={hasBubble() && sourceChannel()}>
+                            <Tooltip
+                              content={sourceChannelLabel() ?? ""}
+                              describe={false}
+                              class="chat__source-channel-anchor"
+                            >
+                              <span
+                                class="chat__source-channel"
+                                role="img"
+                                aria-label={sourceChannelLabel()}
+                              >
+                                <Icon name={sourceChannelIcon()} size="sm" />
+                              </span>
+                            </Tooltip>
+                          </Show>
                           <Show when={hasBubble()}>
                             {/* biome-ignore lint/a11y/noStaticElementInteractions: the bubble is the right-click target; every action also has a visible button inside the same Message, and the keyboard shortcut only fires when the bubble itself holds focus. */}
                             <div
@@ -2212,16 +2240,47 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         )}
                       </For>
                       <Show when={messageFiles(message).length > 0}>
-                        <MessageFiles
-                          ids={messageFiles(message)}
-                          files={props.files}
-                          enhanced={!props.group}
-                          messageId={message.id}
-                          chatId={props.conversationId}
-                          fold={foldController()}
-                          documentGroups={documentGroups().byMessage.get(message.id)}
-                          playback={props.playback}
-                        />
+                        <Show
+                          when={!hasBubble() && sourceChannel()}
+                          fallback={
+                            <MessageFiles
+                              ids={messageFiles(message)}
+                              files={props.files}
+                              enhanced={!props.group}
+                              messageId={message.id}
+                              chatId={props.conversationId}
+                              fold={foldController()}
+                              documentGroups={documentGroups().byMessage.get(message.id)}
+                              playback={props.playback}
+                            />
+                          }
+                        >
+                          <div class="chat__files-row">
+                            <MessageFiles
+                              ids={messageFiles(message)}
+                              files={props.files}
+                              enhanced={!props.group}
+                              messageId={message.id}
+                              chatId={props.conversationId}
+                              fold={foldController()}
+                              documentGroups={documentGroups().byMessage.get(message.id)}
+                              playback={props.playback}
+                            />
+                            <Tooltip
+                              content={sourceChannelLabel() ?? ""}
+                              describe={false}
+                              class="chat__source-channel-anchor"
+                            >
+                              <span
+                                class="chat__source-channel"
+                                role="img"
+                                aria-label={sourceChannelLabel()}
+                              >
+                                <Icon name={sourceChannelIcon()} size="sm" />
+                              </span>
+                            </Tooltip>
+                          </div>
+                        </Show>
                       </Show>
                       {/* A Message shows its Card beside its text; neither is
                         nested in the other. A Question Card is the exception:

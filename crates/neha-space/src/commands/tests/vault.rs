@@ -496,6 +496,7 @@ async fn a_vault_command_fingerprint_is_keyed_with_the_space_master_key() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let set = secret_set("sk-live-value");
     let unkeyed = super::super::fingerprint(&CommandCall::VaultSet(set.clone())).unwrap();
@@ -2606,6 +2607,7 @@ async fn a_foreign_caller_cannot_tell_a_recorded_vault_value_from_a_guess() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let saved = super::super::vault_set(
         &context,
@@ -4836,6 +4838,7 @@ async fn reasoning_redaction_erases_current_and_historical_values_before_reads()
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let trace = super::super::execute(
         &space.context(),
@@ -4983,6 +4986,7 @@ async fn reasoning_that_reassembles_a_vault_value_is_hidden_before_reads() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let trace = super::super::execute(
         &space.context(),
@@ -6064,6 +6068,7 @@ async fn deleting_a_bot_removes_its_runs_one_off_values() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
     super::super::vault_submit(
@@ -6177,6 +6182,7 @@ async fn the_scoped_submit_command_routes_its_value_and_scope() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
     let submitted = super::super::execute(
@@ -6218,6 +6224,7 @@ async fn the_scoped_submit_command_routes_its_value_and_scope() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let submitted = super::super::execute(
         &context,
@@ -8111,6 +8118,7 @@ async fn a_summary_carrying_a_vault_secret_is_dropped_from_recorded_events() {
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let owner_account = Account {
         id: owner,
@@ -8440,6 +8448,7 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let owner_account = Account {
         id: owner,

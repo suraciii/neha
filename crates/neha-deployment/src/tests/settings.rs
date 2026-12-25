@@ -771,6 +771,7 @@ async fn subdomain_push_enumeration_requires_a_live_space_credential() {
         created_at: 0,
         last_seen: 0,
         credential_source: Some(neha_space::identity::DelegatedCredentialSource::SpaceSession),
+        channel_kind: None,
     };
     assert!(
         runtime
@@ -1277,6 +1278,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
         created_at: 0,
         last_seen: 0,
         credential_source: None,
+        channel_kind: None,
     };
     let failed = match neha_space::commands::execute(
         &neha_space::server::test_support::command_context(&server),

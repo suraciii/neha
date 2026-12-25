@@ -84,6 +84,7 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
                 _ = batch_tick.tick() => {
                     let now = now_micros();
                     flush_waiting(&server, &mut outbound.waiting, now).await;
+                    flush_escalating(&server, &mut outbound.escalating, now).await;
                     flush_terminal(&server, &mut outbound.terminal, now).await;
                 }
                 _ = keepalive_interval.tick() => {
@@ -114,9 +115,19 @@ impl Drop for OutboundFlushGuard {
 }
 
 /// Flushes every buffered waiting and terminal card while the Space stops.
+///
+/// The escalation batch flushes only windows that already expired or entries
+/// whose User holds no active lease: a card the User is still looking at in
+/// Neha is not pushed to the phone just because the process restarts.
 async fn flush_on_shutdown(server: &Arc<SpaceServer>, outbound: &mut OutboundState) {
     let now = now_micros();
     for (connection_id, entries) in outbound.waiting.drain_all() {
+        deliver_waiting_connection_waited(server, connection_id, entries, now).await;
+    }
+    for (connection_id, entries) in outbound
+        .escalating
+        .drain_due_or(now, |entry| !server.presence.has_active_lease(entry.user()))
+    {
         deliver_waiting_connection_waited(server, connection_id, entries, now).await;
     }
     for (connection_id, entries) in outbound.terminal.drain_all() {
@@ -125,12 +136,23 @@ async fn flush_on_shutdown(server: &Arc<SpaceServer>, outbound: &mut OutboundSta
 }
 
 /// The buffered work one outbound task keeps across events.
-#[derive(Default)]
 struct OutboundState {
     waiting: WaitingBatch<WaitingEntry>,
+    escalating: WaitingBatch<WaitingEntry>,
     terminal: TerminalBatch<TerminalEntry>,
     /// The `last_inbound_at` window each connection was last reminded in.
     keepalive: Arc<std::sync::Mutex<HashMap<Id, i64>>>,
+}
+
+impl Default for OutboundState {
+    fn default() -> Self {
+        Self {
+            waiting: WaitingBatch::default(),
+            escalating: WaitingBatch::new(WAITING_ESCALATION_WINDOW_US),
+            terminal: TerminalBatch::default(),
+            keepalive: Arc::default(),
+        }
+    }
 }
 
 async fn process_batch(
@@ -200,13 +222,27 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event, outbound: &mut 
         EventKind::ApprovalRequested | EventKind::QuestionRequested | EventKind::VaultRequested => {
             let now = now_micros();
             flush_waiting(server, &mut outbound.waiting, now).await;
-            enqueue_waiting(server, event, &mut outbound.waiting).await;
+            flush_escalating(server, &mut outbound.escalating, now).await;
+            enqueue_waiting(
+                server,
+                event,
+                &mut outbound.waiting,
+                &mut outbound.escalating,
+            )
+            .await;
         }
         EventKind::RunWaiting => {
             settle_takeover_wait(server, event).await;
             let now = now_micros();
             flush_waiting(server, &mut outbound.waiting, now).await;
-            enqueue_waiting(server, event, &mut outbound.waiting).await;
+            flush_escalating(server, &mut outbound.escalating, now).await;
+            enqueue_waiting(
+                server,
+                event,
+                &mut outbound.waiting,
+                &mut outbound.escalating,
+            )
+            .await;
         }
         EventKind::ApprovalDecided
         | EventKind::ApprovalExpired
@@ -228,7 +264,14 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event, outbound: &mut 
         EventKind::MessageAdded if is_pending_skill_save_event(event) => {
             let now = now_micros();
             flush_waiting(server, &mut outbound.waiting, now).await;
-            enqueue_waiting(server, event, &mut outbound.waiting).await;
+            flush_escalating(server, &mut outbound.escalating, now).await;
+            enqueue_waiting(
+                server,
+                event,
+                &mut outbound.waiting,
+                &mut outbound.escalating,
+            )
+            .await;
         }
         // Bot progress, tool calls, and reasoning never reach the phone.
         _ => {}

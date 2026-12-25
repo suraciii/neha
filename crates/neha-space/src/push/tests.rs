@@ -148,6 +148,7 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
 
                 automation: None,
                 app_context: Vec::new(),
+                source_channel: None,
             });
     }
     state.runs.insert(
@@ -1842,6 +1843,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
 
             automation: None,
             app_context: Vec::new(),
+            source_channel: None,
         });
     let (_directory, push) = push().await;
     for user in [owner, other] {
@@ -2682,6 +2684,7 @@ fn board_message(id: Id, board: Id, author: Author, mentions: Vec<Id>) -> Messag
         compacted_summary: None,
         run_summary: None,
         automation: None,
+        source_channel: None,
         app_context: Vec::new(),
     }
 }

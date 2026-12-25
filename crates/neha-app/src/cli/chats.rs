@@ -2499,6 +2499,7 @@ mod tests {
             compacted_summary: None,
             run_summary: None,
             automation: None,
+            source_channel: None,
         };
 
         let rows = super::card_rows(&message, true);
@@ -2548,6 +2549,7 @@ mod tests {
             compacted_summary: None,
             run_summary: None,
             automation: None,
+            source_channel: None,
         }
     }
 

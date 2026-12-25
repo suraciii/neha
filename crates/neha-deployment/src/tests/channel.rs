@@ -2393,6 +2393,16 @@ async fn pr4b_persisted_delivered_cards_cross_client_telegram_edit_missed_digest
         .await
         .unwrap();
     assert_eq!(tg_confirmed["status"], "confirmed");
+    // A brand-new second channel starts channel-only; this flow needs Telegram
+    // to deliver the proactive Question card, so switch it to Smart sync.
+    let tg_smart = fixture
+        .patch(
+            "/api/channels/telegram",
+            &cookie,
+            json!({"sync_mode": "smart"}),
+        )
+        .await;
+    assert_eq!(tg_smart.status(), StatusCode::OK);
 
     // Because user_locales is en-US (priority 1), even WeChat /help answers in English
     // and delivers a one-time missed-notice digest recorded while the 24h window was closed.

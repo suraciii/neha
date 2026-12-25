@@ -721,6 +721,7 @@ fn run_card_scan_captures_unattached_app_card_and_intermediate_files() {
         compacted_summary: None,
         run_summary: None,
         automation: None,
+        source_channel: None,
     };
     let app_card_msg = MessageView {
         id: Id::new(),
@@ -755,6 +756,7 @@ fn run_card_scan_captures_unattached_app_card_and_intermediate_files() {
         compacted_summary: None,
         run_summary: None,
         automation: None,
+        source_channel: None,
     };
 
     let mut scan = media::RunCardScan::default();
@@ -2336,6 +2338,7 @@ fn only_a_page_card_yields_a_page_reference() {
         compacted_summary: None,
         run_summary: None,
         automation: None,
+        source_channel: None,
     };
     assert_eq!(
         page_card_reference(&message(
@@ -2453,6 +2456,7 @@ fn an_invitation_link_is_sent_once_and_formats_without_extra_fields() {
     let invitation = Id::new();
     let mut delivery = ResultDelivery {
         origin: None,
+        run: Id::new(),
         acting: Id::new(),
         bot: Id::new(),
         chat: Id::new(),
@@ -2688,6 +2692,7 @@ fn finished_run_cards_collects_view_cards_in_order_for_plain_text_delivery() {
         compacted_summary: None,
         run_summary: None,
         automation: None,
+        source_channel: None,
     };
     let messages = vec![
         msg(1, other_run, make_card("Other Run", "skip")),
@@ -3646,4 +3651,45 @@ fn a_pending_skill_draft_reaches_only_its_chat_owner_and_never_a_shared_containe
             .is_none()
         );
     }
+}
+#[test]
+fn a_waiting_card_follows_the_users_attention() {
+    // A channel-started Run always answers on its own connection, unless the
+    // User already took it over in Neha and watches that Chat.
+    assert_eq!(
+        waiting_route(true, false, false, false),
+        WaitingRoute::Origin
+    );
+    assert_eq!(
+        waiting_route(true, true, false, true),
+        WaitingRoute::Origin,
+        "a takeover with the User elsewhere still reaches the channel"
+    );
+    assert_eq!(
+        waiting_route(true, true, true, true),
+        WaitingRoute::Suppressed,
+        "a channel Run the User answers in Neha stays quiet"
+    );
+    // A proactive card is dropped while the User looks at its Conversation,
+    // held for the escalation window while a lease elsewhere is fresh, and
+    // batched ordinarily once the User has left.
+    assert_eq!(
+        waiting_route(false, false, true, true),
+        WaitingRoute::Suppressed
+    );
+    assert_eq!(
+        waiting_route(false, false, false, true),
+        WaitingRoute::Escalating,
+        "a desktop that lost focus holds the card for the escalation window"
+    );
+    assert_eq!(
+        waiting_route(false, false, false, false),
+        WaitingRoute::Immediate
+    );
+    // A takeover alone never suppresses a proactive card: only the Run the
+    // channel started remembers that marker.
+    assert_eq!(
+        waiting_route(false, true, false, false),
+        WaitingRoute::Immediate
+    );
 }

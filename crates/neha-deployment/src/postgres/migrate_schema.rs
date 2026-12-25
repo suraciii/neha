@@ -16,7 +16,7 @@ use neha_record_sql::postgres::schema::{
     preserve_finalized_event_delete_guard_for, quote_pg_identifier, release_schema_session_lock,
     space_tables_present, table_exists, v63_schema_present, v64_schema_present, v65_schema_present,
     v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
-    v70_schema_present, v71_schema_present, validate_runtime_role,
+    v70_schema_present, v71_schema_present, v72_schema_present, validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -737,6 +737,7 @@ async fn verify_contract_objects_present(
         || !v69_schema_present(connection).await?
         || !v70_schema_present(connection).await?
         || !v71_schema_present(connection).await?
+        || !v72_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
@@ -745,7 +746,7 @@ async fn verify_contract_objects_present(
         || !host_v19_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -3017,7 +3018,7 @@ mod tests {
             }
         }
 
-        // Rollout objects stay expandable: missing schema 65/66/67/68/71
+        // Rollout objects stay expandable: missing schema 65/66/67/68/71/72
         // objects refuse contract with the expand guidance, and expand installs
         // them again.
         for statement in [
@@ -3031,6 +3032,7 @@ mod tests {
             "ALTER TABLE background_processes DROP COLUMN agent_tool",
             "ALTER TABLE background_processes DROP COLUMN agent_session_id",
             "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
+            "ALTER TABLE messages DROP COLUMN source_channel",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -3041,7 +3043,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66/67/68/69/70/71 objects")
+                    .contains("schema 63/64/65/66/67/68/69/70/71/72 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),
@@ -3057,6 +3059,7 @@ mod tests {
         assert!(super::v67_schema_present(&mut conn).await.unwrap());
         assert!(super::v68_schema_present(&mut conn).await.unwrap());
         assert!(super::v71_schema_present(&mut conn).await.unwrap());
+        assert!(super::v72_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         drop(conn);
         admin.close().await;
@@ -3064,8 +3067,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn post_contract_expand_and_host_contract_preserve_workspace_dirs_and_skip_v69_backfill()
-    {
+    async fn post_contract_expand_and_host_contract_preserve_workspace_dirs() {
         use neha::id::Id;
         use serde_json::json;
 
@@ -3111,10 +3113,10 @@ mod tests {
             "Phase 3 concurrent index repair must create runs_started_at"
         );
 
-        // 2. While `min_reader_version == 69`, `--contract` reconciles an idle
-        //    Space written by an N-1 Pod (lagging `workspace_dir_table_seq`)
-        //    and flips `min_reader_version` to 70.
-        sqlx::query("UPDATE neha_schema SET version = 69, min_reader_version = 69")
+        // 2. While `min_reader_version == 70`, `--contract` advances to the
+        //    current schema and keeps the authoritative schema 70 reservation
+        //    table rows untouched.
+        sqlx::query("UPDATE neha_schema SET version = 70, min_reader_version = 70")
             .execute(&mut *conn)
             .await
             .unwrap();
@@ -3206,9 +3208,21 @@ mod tests {
                     .await
                     .unwrap();
             }
-            // Seed a sentinel row in `bot_usage_totals` to prove that
-            // contracting from 69 -> 70 (space_min == 69 >= 69) skips
-            // `backfill_usage_totals`.
+            // Seed the authoritative schema 70 reservations and a sentinel in
+            // `bot_usage_totals` to prove that contracting from 70
+            // (space_min == 70 >= 69) skips `backfill_usage_totals`.
+            sqlx::query(
+                "INSERT INTO bot_workspace_dir_reservations \
+                 (space_id, computer_id, folder_name, owner_bot_id) VALUES \
+                 ($1, $2, 'alpha', $3), ($1, $2, 'n1-idle-deleted', $4)",
+            )
+            .bind(*space.as_uuid())
+            .bind(computer.to_string())
+            .bind(live_bot.to_string())
+            .bind(n1_deleted_bot.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
             sqlx::query(
                 "INSERT INTO bot_usage_totals \
                  (space_id, bot_id, since_started_at, uncached_input_hi, uncached_input_lo) \
@@ -3252,7 +3266,7 @@ mod tests {
                         Some(n1_deleted_bot.to_string()),
                     ),
                 ],
-                "contract from 69 -> 70 must reconcile idle N-1 Space reservations"
+                "contract must keep the schema 70 reservations"
             );
             let sentinel: i64 = sqlx::query_scalar(
                 "SELECT uncached_input_lo FROM bot_usage_totals \
@@ -3270,7 +3284,7 @@ mod tests {
             tx.commit().await.unwrap();
         }
 
-        // 3. Post-contract (min_reader_version == 70): live writers advance
+        // 3. Post-contract (min_reader_version == 72): live writers advance
         //    `projection_seq` and write new tombstones/moved reservations into
         //    `bot_workspace_dir_reservations` without updating retired
         //    `workspace_dir_table_seq` or legacy `meta.used_bot_workspace_dirs*`.
@@ -3386,7 +3400,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 sentinel, 777,
-                "Host-only contract with space_min == 70 must not overwrite usage totals"
+                "Host-only contract with space_min == 72 must not overwrite usage totals"
             );
             tx.commit().await.unwrap();
         }

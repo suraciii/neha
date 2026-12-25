@@ -73,15 +73,17 @@ The Electron desktop app does not use Web Push and asks for no browser push perm
 
 This path sends no `@` address notice, and it is not a Web Push subscription. It appears only while this window is not focused; another client's Active lease does not drive it.
 
-## Desktop activity
+## Client activity
 
-A browser client on a desktop can report an **Active lease**: a time-limited report that you are actively using it for one Chat or Group. The report names no Message or work content and expires when renewals stop.
+A browser or app client—on a desktop or on a phone—can report an **Active lease**: a time-limited report that you are actively using it for one Chat or Group. The report names no Message or work content and expires when renewals stop. A phone releases its lease as soon as it goes to the background; a desktop that loses focus keeps a lease without naming a Conversation for about two minutes, so a glance at another window is not treated as leaving.
 
 | Notification | Push suppressed from your other devices |
 | --- | --- |
 | A Bot completes or fails work | While a fresh lease exists |
 | An `@` address or `@all` | While a fresh lease names that Group |
 | A Question, Approval, or Credential request | While a fresh lease names that request's Chat or Group |
+
+A waiting card that is not about the Conversation on screen is not sent at once while you hold any lease: it waits about 60 seconds in the client, and reaches the channel only if it is still pending and you have not opened its Conversation by then.
 
 The desktop app's native notice is a separate local path. A suppressed push is skipped, not sent later. See [Messaging](../specs/messaging/README.md) for notification principles.
 

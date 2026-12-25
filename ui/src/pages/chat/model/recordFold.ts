@@ -473,6 +473,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const handoff = readHandoff(event.data.handoff);
     const automation = readAutomation(event.data.automation);
     const replyTo = typeof event.data.reply_to === "string" ? event.data.reply_to : null;
+    const sourceChannel =
+      event.data.source_channel === "weixin" || event.data.source_channel === "telegram"
+        ? event.data.source_channel
+        : undefined;
     const replied = replyTo ? host.chat.messages.find((message) => message.id === replyTo) : null;
     const runMessage = run
       ? host.chat.messages.find(
@@ -521,6 +525,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         ...(host.chat.activeGroup?.id === chat && threadId ? { thread_id: threadId } : {}),
         ...(handoff ? { handoff } : {}),
         ...(automation ? { automation } : {}),
+        ...(sourceChannel ? { source_channel: sourceChannel } : {}),
         file: carried,
         ...(carriedFiles.length > 0 ? { files: carriedFiles } : {}),
         ...(card ? { card } : {}),

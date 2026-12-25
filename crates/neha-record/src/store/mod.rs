@@ -144,6 +144,16 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn build_schema_version(&self) -> i64 {
         crate::projection::MAX_AUTHORITY_KIND_VERSION
     }
+    /// Returns whether a Message may name its external channel source now.
+    ///
+    /// A backend that cannot tell returns `true`, which is the SQLite answer:
+    /// it migrates synchronously on open. PostgreSQL gates this on
+    /// `neha_schema.min_reader_version`, because `MessageAdded` refuses
+    /// unknown fields and an N-1 reader would fail to decode the event during
+    /// a rolling upgrade.
+    fn message_source_channel_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
     /// Reads only the identity, Thread anchor, and status used by Hot gates.
     fn run_identity(
         &self,

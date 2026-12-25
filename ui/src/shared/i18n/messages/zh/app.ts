@@ -925,6 +925,8 @@ const app: Record<AppKey, string> = {
   "chat.activity.plan.count": "{done} / {total}",
   "chat.activity.plan.doing": "进行中",
   "chat.automation": "自动化 · {name}",
+  "chat.message.source.weixin": "来自微信",
+  "chat.message.source.telegram": "来自 Telegram",
   "chat.activity.plan.done": "完成",
   "chat.activity.plan.pending": "待开始",
   "chat.activity.plan.stale": "未更新",
@@ -2625,6 +2627,7 @@ const app: Record<AppKey, string> = {
   "settings.channels.lastError": "上次错误：{message}",
   "settings.channels.load.error": "无法读取微信通道。",
   "settings.channels.loading": "正在读取通道状态…",
+  "settings.channels.bothSmart": "微信和 Telegram 均已开启智能同步，离开后会同时收到主动推送。",
   "settings.channels.proactive.dormant":
     "主动推送已暂时休眠：在微信发任意消息，即可恢复未来 24 小时的推送。",
   "settings.channels.proactive.firstStep":
