@@ -9,6 +9,7 @@ const { CHANNELS } = require("./ipc-channels");
 const { ensureDshCua, MANIFEST: DSH_CUA_MANIFEST, supportsDshCua } = require("./dsh-cua");
 const { MANIFEST: OFFICE_ENGINE_MANIFEST } = require("./office-engine");
 const { messages: desktopMessages } = require("./i18n");
+const { redactText: defaultRedactText } = require("./logs");
 
 /** @typedef {{ key: string, home: string, configFile: string, workspace: string, daemon: any, pairing: any, watcher: any, retrying: boolean, credentialRejected: boolean, lastFailure: string | null, connect: any, pairingRequest: any, driverState: string | undefined, phase: string, status: string, activity: { until: number, timer?: any } | undefined, activeActions: number, pendingRestart: boolean, idleRestartTimer: any, restartTimer: any, restartAttempt: number, generation: number, restartRequested: boolean, [key: string]: any }} ComputerController */
 /** @typedef {{ name: string, value: string, secure?: boolean, [key: string]: any }} Cookie */
@@ -21,6 +22,154 @@ const { messages: desktopMessages } = require("./i18n");
  */
 function errorMessage(error) {
   return /** @type {{ message?: string }} */ (error)?.message || String(error);
+}
+
+/**
+ * Whether one controller currently reports an online state.
+ * @param {Pick<ComputerController, "status">} controller
+ */
+function controllerOnline(controller) {
+  return (
+    controller.status === "Online" ||
+    controller.status === "Being watched remotely" ||
+    controller.status === "Controlled remotely" ||
+    controller.status === "Update available"
+  );
+}
+
+/**
+ * Whether the daemon is alive but waiting on an update before it can work.
+ *
+ * The daemon runs its own wide retry in this state, so the shell must not
+ * treat the missed greeting as a failed start and restart it on the short
+ * connect timeout.
+ * @param {Pick<ComputerController, "status">} controller
+ */
+function controllerAwaitingUpdate(controller) {
+  return controller.status === "Needs update" || controller.status === "Space needs update";
+}
+
+/**
+ * How long a crashed controller waits before its next automatic restart.
+ * @param {number} attempt
+ * @param {{ baseMs?: number, maxMs?: number }} [options]
+ */
+function computerRestartDelay(attempt, { baseMs = 1_000, maxMs = 60_000 } = {}) {
+  const base = Number.isFinite(baseMs) && baseMs > 0 ? baseMs : 1_000;
+  const maximum = Number.isFinite(maxMs) && maxMs > 0 ? maxMs : 60_000;
+  const step = Number.isFinite(attempt) ? Math.max(0, Math.floor(attempt)) : 0;
+  return Math.min(base * 2 ** Math.min(step, 30), maximum);
+}
+
+/**
+ * Whether the daemon has reported remote work inside the current window.
+ * @param {Pick<ComputerController, "activity">} controller
+ * @param {number} [now]
+ */
+function controllerInUse(controller, now = Date.now()) {
+  const activity = controller.activity;
+  return Boolean(activity && activity.until > now);
+}
+
+/**
+ * The highest-priority state across every Space, for the menu and the tray.
+ * @template {Pick<ComputerController, "key" | "status" | "phase" | "activity">} T
+ * @param {Iterable<T>} controllers
+ * @param {{
+ *   now?: number,
+ *   useName?: (controller: T) => string,
+ *   isOnline?: (controller: T) => boolean,
+ * }} [options]
+ */
+function aggregateComputerStatus(
+  controllers,
+  {
+    now = Date.now(),
+    useName = (controller) =>
+      controller.key === "local" ? "your Local Space" : controller.key || "a Space",
+    isOnline = controllerOnline,
+  } = {},
+) {
+  const list = [...controllers];
+  if (list.some((controller) => controller.status === "Controlled remotely")) {
+    return "Controlled remotely";
+  }
+  if (list.some((controller) => controller.status === "Being watched remotely")) {
+    return "Being watched remotely";
+  }
+  const working = list.filter(
+    (controller) => controller.status === "Online" && controllerInUse(controller, now),
+  );
+  if (working.length > 0) {
+    const names = [...new Set(working.map(useName))];
+    return `In use by ${names.join(", ")}`;
+  }
+  if (list.some((controller) => controller.status === "Needs update")) {
+    return "Needs update";
+  }
+  if (list.some((controller) => controller.status === "Space needs update")) {
+    return "Space needs update";
+  }
+  if (list.some((controller) => controller.status === "Update available")) {
+    return "Update available";
+  }
+  const online = list.filter(isOnline).length;
+  if (online > 0) return online === 1 ? "Online" : `Online (${online} Spaces)`;
+  if (list.some((controller) => controller.phase === "pairing")) return "Pairing";
+  return "Offline";
+}
+
+/**
+ * Aggregates driver installation state across every Space controller.
+ * @param {Iterable<Pick<ComputerController, "driverState">>} controllers
+ * @returns {"installed" | "installing" | "unavailable" | undefined}
+ */
+function aggregateDriverState(controllers) {
+  const states = [...controllers].map((controller) => controller.driverState);
+  if (states.includes("installing")) return "installing";
+  if (states.includes("unavailable")) return "unavailable";
+  if (states.includes("installed")) return "installed";
+  return undefined;
+}
+
+/**
+ * A Local Computer start failure the Space page may show.
+ *
+ * The reason is fixed wording: a raw error can carry a cookie, a ticket, or a
+ * local path, and this text crosses into the page.
+ *
+ * @param {string} message
+ * @param {boolean} [paired] Whether a pairing was already written before this
+ *   failure, so the page must not treat the token as rejected.
+ * @param {(value: unknown) => string} [redactText]
+ * @returns {{ ok: false, message: string, paired?: boolean }}
+ */
+function localStartFailure(message, paired = false, redactText = defaultRedactText) {
+  return {
+    ok: false,
+    message: redactText(message),
+    ...(paired ? { paired: true } : {}),
+  };
+}
+
+/**
+ * The daemon-start reason the page may show, distinguishing the one failure a
+ * User can act on from the ones only the log can explain.
+ * @param {unknown} error
+ * @param {(value: unknown) => string} [redactText]
+ */
+function daemonStartFailure(error, redactText = defaultRedactText) {
+  if (
+    /** @type {{ message?: string }} */ (error)?.message ===
+    "its working directory overlaps another Space's"
+  ) {
+    return localStartFailure(
+      "This computer's working directory overlaps another Space's.",
+      true,
+      redactText,
+    );
+  }
+  return localStartFailure("The Local Computer could not start.", true, redactText);
 }
 
 /**
@@ -375,44 +524,14 @@ function createComputer({ ctx, electron, lib }) {
     );
   }
 
-  /**
-   * @param {ComputerController} controller
-   */
-  function controllerOnline(controller) {
-    return (
-      controller.status === "Online" ||
-      controller.status === "Being watched remotely" ||
-      controller.status === "Controlled remotely" ||
-      controller.status === "Update available"
-    );
-  }
-
-  /**
-   * Whether the daemon is alive but waiting on an update before it can work.
-   *
-   * The daemon runs its own wide retry in this state, so the shell must not
-   * treat the missed greeting as a failed start and restart it on the short
-   * connect timeout.
-   * @param {ComputerController} controller
-   */
-  function controllerAwaitingUpdate(controller) {
-    return controller.status === "Needs update" || controller.status === "Space needs update";
-  }
-
   /** How long a crashed controller waits before its next automatic restart.
    * @param {number} attempt
    */
-  function computerRestartDelay(attempt) {
-    const base =
-      Number.isFinite(ctx.COMPUTER_RESTART_BASE_MS) && ctx.COMPUTER_RESTART_BASE_MS > 0
-        ? ctx.COMPUTER_RESTART_BASE_MS
-        : 1_000;
-    const maximum =
-      Number.isFinite(ctx.COMPUTER_RESTART_MAX_MS) && ctx.COMPUTER_RESTART_MAX_MS > 0
-        ? ctx.COMPUTER_RESTART_MAX_MS
-        : 60_000;
-    const step = Number.isFinite(attempt) ? Math.max(0, Math.floor(attempt)) : 0;
-    return Math.min(base * 2 ** Math.min(step, 30), maximum);
+  function shellComputerRestartDelay(attempt) {
+    return computerRestartDelay(attempt, {
+      baseMs: ctx.COMPUTER_RESTART_BASE_MS,
+      maxMs: ctx.COMPUTER_RESTART_MAX_MS,
+    });
   }
 
   /** Drops a restart waiting for its backoff to lapse.
@@ -448,7 +567,7 @@ function createComputer({ ctx, electron, lib }) {
     if (ctx.quitting || controller.credentialRejected) return;
     if (ctx.computerControllers.get(controller.key) !== controller) return;
     if (!controllerPaired(controller)) return;
-    const delay = computerRestartDelay(controller.restartAttempt);
+    const delay = shellComputerRestartDelay(controller.restartAttempt);
     controller.restartAttempt += 1;
     controller.restartTimer = setTimeout(() => {
       controller.restartTimer = undefined;
@@ -479,20 +598,11 @@ function createComputer({ ctx, electron, lib }) {
   }
 
   /** The Space a remote-work state names for this controller.
-   * @param {ComputerController} controller
+   * @param {Pick<ComputerController, "key">} controller
    */
   function computerUseName(controller) {
     if (controller.key === selection.LOCAL_KEY) return "your Local Space";
     return ctx.labelFor(controller.key) || "a Space";
-  }
-
-  /** Whether the daemon has reported remote work inside the current window.
-   * @param {ComputerController} controller
-   * @param {number} [now]
-   */
-  function controllerInUse(controller, now = Date.now()) {
-    const activity = controller.activity;
-    return Boolean(activity && activity.until > now);
   }
 
   /** Stops counting a finished Action as current work.
@@ -584,44 +694,15 @@ function createComputer({ ctx, electron, lib }) {
   }
 
   /** The highest-priority state across every Space, for the menu and the tray. */
-  function aggregateComputerStatus() {
-    const controllers = [...ctx.computerControllers.values()];
-    if (controllers.some((controller) => controller.status === "Controlled remotely")) {
-      return "Controlled remotely";
-    }
-    if (controllers.some((controller) => controller.status === "Being watched remotely")) {
-      return "Being watched remotely";
-    }
-    const working = controllers.filter(
-      (controller) => controller.status === "Online" && controllerInUse(controller),
-    );
-    if (working.length > 0) {
-      const names = [...new Set(working.map(computerUseName))];
-      return `In use by ${names.join(", ")}`;
-    }
-    if (controllers.some((controller) => controller.status === "Needs update")) {
-      return "Needs update";
-    }
-    if (controllers.some((controller) => controller.status === "Space needs update")) {
-      return "Space needs update";
-    }
-    if (controllers.some((controller) => controller.status === "Update available")) {
-      return "Update available";
-    }
-    const online = controllers.filter(ctx.controllerOnline).length;
-    if (online > 0) return online === 1 ? "Online" : `Online (${online} Spaces)`;
-    if (controllers.some((controller) => controller.phase === "pairing")) return "Pairing";
-    return "Offline";
+  function shellAggregateComputerStatus() {
+    return aggregateComputerStatus(ctx.computerControllers.values(), {
+      useName: computerUseName,
+      isOnline: ctx.controllerOnline,
+    });
   }
 
-  function aggregateDriverState() {
-    const states = [...ctx.computerControllers.values()].map(
-      (controller) => controller.driverState,
-    );
-    if (states.includes("installing")) return "installing";
-    if (states.includes("unavailable")) return "unavailable";
-    if (states.includes("installed")) return "installed";
-    return undefined;
+  function shellAggregateDriverState() {
+    return aggregateDriverState(ctx.computerControllers.values());
   }
 
   /**
@@ -1074,37 +1155,11 @@ function createComputer({ ctx, electron, lib }) {
   }
 
   /**
-   * A Local Computer start failure the Space page may show.
-   *
-   * The reason is fixed wording: a raw error can carry a cookie, a ticket, or a
-   * local path, and this text crosses into the page.
-   *
    * @param {string} message
-   * @param {boolean} [paired] Whether a pairing was already written before this
-   *   failure, so the page must not treat the token as rejected.
-   * @returns {{ ok: false, message: string, paired?: boolean }}
+   * @param {boolean} [paired]
    */
-  function localStartFailure(message, paired = false) {
-    return {
-      ok: false,
-      message: logs.redactText(message),
-      ...(paired ? { paired: true } : {}),
-    };
-  }
-
-  /**
-   * The daemon-start reason the page may show, distinguishing the one failure a
-   * User can act on from the ones only the log can explain.
-   * @param {unknown} error
-   */
-  function daemonStartFailure(error) {
-    if (
-      /** @type {{ message?: string }} */ (error)?.message ===
-      "its working directory overlaps another Space's"
-    ) {
-      return localStartFailure("This computer's working directory overlaps another Space's.", true);
-    }
-    return localStartFailure("The Local Computer could not start.", true);
+  function shellLocalStartFailure(message, paired = false) {
+    return localStartFailure(message, paired, logs.redactText);
   }
 
   /**
@@ -1134,7 +1189,7 @@ function createComputer({ ctx, electron, lib }) {
    * @param {{ rePair?: boolean }} [options]
    */
   async function startLocalComputer(controller, origin, cookie, signal, { rePair = false } = {}) {
-    if (signal.aborted) return localStartFailure("The Local Computer start was cancelled.");
+    if (signal.aborted) return shellLocalStartFailure("The Local Computer start was cancelled.");
     let paired = false;
     if (!rePair) {
       try {
@@ -1144,12 +1199,12 @@ function createComputer({ ctx, electron, lib }) {
           "the saved Local Computer pairing is unreadable; not starting:",
           errorMessage(error),
         );
-        return localStartFailure("The saved Local Computer pairing could not be read.");
+        return shellLocalStartFailure("The saved Local Computer pairing could not be read.");
       }
     }
     if (paired) {
       const key = spaceKey(origin);
-      if (key === null) return localStartFailure("The Local Space address is not usable.");
+      if (key === null) return shellLocalStartFailure("The Local Space address is not usable.");
       try {
         await refreshPairing(ctx.binaryPath(), controller.home, key, origin);
       } catch (error) {
@@ -1157,7 +1212,7 @@ function createComputer({ ctx, electron, lib }) {
           "the saved Local Computer pairing could not follow this start:",
           errorMessage(error),
         );
-        return localStartFailure("The saved Local Computer pairing could not be updated.");
+        return shellLocalStartFailure("The saved Local Computer pairing could not be updated.");
       }
     }
     if (!paired) {
@@ -1168,14 +1223,16 @@ function createComputer({ ctx, electron, lib }) {
       try {
         ticket = await ctx.requestTicket(origin, cookie, signal);
       } catch (error) {
-        if (signal.aborted) return localStartFailure("The Local Computer start was cancelled.");
+        if (signal.aborted) {
+          return shellLocalStartFailure("The Local Computer start was cancelled.");
+        }
         const status =
           typeof (/** @type {{ status?: unknown }} */ (error)?.status) === "number"
             ? /** @type {{ status: number }} */ (error).status
             : undefined;
         ctx.log("the Local Space did not issue a Local Computer ticket:", errorMessage(error));
         return {
-          ...localStartFailure(
+          ...shellLocalStartFailure(
             status === undefined
               ? "The Local Space did not issue a Local Computer ticket."
               : `The Local Space did not issue a Local Computer ticket (${status}).`,
@@ -1183,19 +1240,19 @@ function createComputer({ ctx, electron, lib }) {
           ...(status === undefined ? {} : { status }),
         };
       }
-      if (signal.aborted) return localStartFailure("The Local Computer start was cancelled.");
+      if (signal.aborted) return shellLocalStartFailure("The Local Computer start was cancelled.");
       let file;
       try {
         file = await ctx.writeTicketFile(origin, ticket);
       } catch (error) {
         ctx.log("the Local Computer ticket could not be saved:", errorMessage(error));
-        return localStartFailure("The Local Computer pairing could not be prepared.");
+        return shellLocalStartFailure("The Local Computer pairing could not be prepared.");
       }
       try {
         if (!(await ctx.runPairing(controller, origin, file, signal))) {
           if (!signal.aborted)
             ctx.log("the Local Computer could not pair; Chat is still available");
-          return localStartFailure(
+          return shellLocalStartFailure(
             signal.aborted
               ? "The Local Computer start was cancelled."
               : "This computer could not pair with the Local Space.",
@@ -1203,14 +1260,14 @@ function createComputer({ ctx, electron, lib }) {
         }
       } catch (error) {
         ctx.log("the Local Computer pairing command failed:", errorMessage(error));
-        return localStartFailure("This computer could not pair with the Local Space.");
+        return shellLocalStartFailure("This computer could not pair with the Local Space.");
       }
       // The CLI is the writer: re-read its result before trusting the pairing.
       try {
         const saved = ctx.pairingFor(controller);
         if (saved === null) {
           ctx.log("the Local Computer pairing was not saved; Chat is still available");
-          return localStartFailure("The Local Computer pairing was not saved.");
+          return shellLocalStartFailure("The Local Computer pairing was not saved.");
         }
         paired = true;
       } catch (error) {
@@ -1218,15 +1275,15 @@ function createComputer({ ctx, electron, lib }) {
           "the saved Local Computer pairing is unreadable after pairing:",
           errorMessage(error),
         );
-        return localStartFailure("The Local Computer pairing could not be read back.");
+        return shellLocalStartFailure("The Local Computer pairing could not be read back.");
       }
     }
-    if (signal.aborted) return localStartFailure("The Local Computer start was cancelled.");
+    if (signal.aborted) return shellLocalStartFailure("The Local Computer start was cancelled.");
     try {
       await ctx.startControllerDaemon(controller, origin);
     } catch (error) {
       ctx.log("the Local Computer could not start:", errorMessage(error));
-      return daemonStartFailure(error);
+      return daemonStartFailure(error, logs.redactText);
     }
     return { ok: true };
   }
@@ -1245,10 +1302,10 @@ function createComputer({ ctx, electron, lib }) {
   async function retryLocalComputer(origin, cookie) {
     const controller = ctx.computerController(selection.LOCAL_KEY);
     if (controller.retrying || controller.pairing) {
-      return localStartFailure("This computer is already connecting to the Local Space.");
+      return shellLocalStartFailure("This computer is already connecting to the Local Space.");
     }
     if (spaceKey(origin) === null)
-      return localStartFailure("The Local Space address is not usable.");
+      return shellLocalStartFailure("The Local Space address is not usable.");
     if (
       ctx.controllerDaemonLive(controller) &&
       !controller.credentialRejected &&
@@ -2273,12 +2330,12 @@ function createComputer({ ctx, electron, lib }) {
 
   return {
     activeComputerState,
-    aggregateComputerStatus,
-    aggregateDriverState,
+    aggregateComputerStatus: shellAggregateComputerStatus,
+    aggregateDriverState: shellAggregateDriverState,
     beginLocalComputerPairing,
     cancelOfficeRuntime: cancelOfficeInstalls,
     computerController,
-    computerRestartDelay,
+    computerRestartDelay: shellComputerRestartDelay,
     computerSpaceVisibility,
     computerWorkspaceFor,
     connectLocalComputer,
@@ -2324,6 +2381,13 @@ function createComputer({ ctx, electron, lib }) {
 }
 
 module.exports = Object.assign(createComputer, {
-  createOfficeRuntimeScheduler,
+  aggregateComputerStatus,
+  aggregateDriverState,
+  computerRestartDelay,
+  controllerAwaitingUpdate,
+  controllerInUse,
+  controllerOnline,
   createOfficeEngineScheduler,
+  createOfficeRuntimeScheduler,
+  daemonStartFailure,
 });

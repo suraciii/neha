@@ -3,11 +3,10 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const vm = require("node:vm");
 const { test } = require("node:test");
 
 const { CHANNELS } = require("../src/ipc-channels");
-const { loadMain } = require("./support/main-harness");
+const { createTestShell } = require("./support/shell-harness");
 
 const LOCAL_ORIGIN = "http://neha-abc.localhost:7337";
 const ACME = "https://acme.example.com";
@@ -15,13 +14,8 @@ const STUDIO = "https://studio.example.com";
 const CLI_SPACE = "https://cli.example.com";
 const COMPUTER = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
 
-/** A VM-realm object as a plain host-realm value for deepEqual. */
-function plain(value) {
-  return JSON.parse(JSON.stringify(value));
-}
-
 function register(main) {
-  main.context.registerIpc();
+  main.ctx.registerIpc();
   return main.ipc;
 }
 
@@ -40,9 +34,7 @@ function spaceSender(main, key, origin = key) {
     getURL: () => frame.url,
     mainFrame: frame,
   };
-  const entry = { key, view: { webContents }, origin, online: true, waiting: 0 };
-  main.context.__entry = entry;
-  vm.runInContext("spaces.set(__entry.key, __entry);", main.context);
+  main.ctx.spaces.set(key, { key, view: { webContents }, origin, online: true, waiting: 0 });
   return webContents;
 }
 
@@ -53,13 +45,13 @@ function eventOf(webContents, frame = webContents.mainFrame) {
 
 /** Makes the Space the window shows, with no deployment root on top. */
 function activate(main, key) {
-  main.context.activeKey = key;
-  main.context.rootActive = false;
+  main.ctx.activeKey = key;
+  main.ctx.rootActive = false;
 }
 
 function localSpace(main) {
   const sender = spaceSender(main, "local", LOCAL_ORIGIN);
-  main.context.localOrigin = LOCAL_ORIGIN;
+  main.ctx.localOrigin = LOCAL_ORIGIN;
   return sender;
 }
 
@@ -79,7 +71,7 @@ function pair(file, key) {
 }
 
 test("the folder picker opens only for the Local Space or a Space paired to this machine", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const pick = register(main).get(CHANNELS.pickLocalFolder);
   assert.equal(typeof pick, "function");
 
@@ -93,27 +85,27 @@ test("the folder picker opens only for the Local Space or a Space paired to this
   assert.equal(await pick(eventOf(local)), "/projects/tickets");
   assert.equal(main.openDialogs.length, 1);
   assert.equal(main.openDialogs[0].window, null, "no window means the windowless overload");
-  assert.deepEqual(plain(main.openDialogs[0].options), { properties: ["openDirectory"] });
+  assert.deepEqual(main.openDialogs[0].options, { properties: ["openDirectory"] });
 
   // A remote Space paired to this machine picks too, with the shell's window.
   pair(path.join(main.home, "computer", "computer.json"), ACME);
   const paired = spaceSender(main, ACME, ACME);
   const window = { isDestroyed: () => false, isVisible: () => true };
-  main.context.mainWindow = window;
+  main.ctx.mainWindow = window;
   activate(main, ACME);
   main.setOpenDialogResult({ canceled: false, filePaths: ["/projects/acme"] });
   assert.equal(await pick(eventOf(paired)), "/projects/acme");
   assert.equal(main.openDialogs.length, 2);
   assert.equal(main.openDialogs[1].window, window);
-  assert.deepEqual(plain(main.openDialogs[1].options), { properties: ["openDirectory"] });
+  assert.deepEqual(main.openDialogs[1].options, { properties: ["openDirectory"] });
 
   // An unpaired remote Space and a page that is not a Space never open a
   // dialog, even when the dialog would have returned a folder.
   const unpaired = spaceSender(main, STUDIO, STUDIO);
   const launcher = { isDestroyed: () => false };
   const root = { isDestroyed: () => false };
-  main.context.launcherView = { webContents: launcher };
-  main.context.rootView = { webContents: root };
+  main.ctx.launcherView = { webContents: launcher };
+  main.ctx.rootView = { webContents: root };
   activate(main, STUDIO);
   main.setOpenDialogResult({ canceled: false, filePaths: ["/should/not/return"] });
   assert.equal(await pick(eventOf(unpaired)), null);
@@ -133,11 +125,11 @@ test("the folder picker opens only for the Local Space or a Space paired to this
 });
 
 test("a Space paired through the CLI configuration also may pick a folder", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const pick = register(main).get(CHANNELS.pickLocalFolder);
   const cliFile = path.join(main.home, "cli-config", "computer.json");
   pair(cliFile, CLI_SPACE);
-  main.context.cliComputerConfigFile = () => cliFile;
+  main.ctx.cliComputerConfigFile = () => cliFile;
 
   const paired = spaceSender(main, CLI_SPACE, CLI_SPACE);
   activate(main, CLI_SPACE);
@@ -154,7 +146,7 @@ test("a Space paired through the CLI configuration also may pick a folder", asyn
 });
 
 test("a background Space, a subframe, and a destroyed or navigated frame never open the picker", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const pick = register(main).get(CHANNELS.pickLocalFolder);
   pair(path.join(main.home, "computer", "computer.json"), ACME);
   const local = localSpace(main);
@@ -170,12 +162,12 @@ test("a background Space, a subframe, and a destroyed or navigated frame never o
   assert.equal(await pick(eventOf(local)), null);
 
   // A Space with no active Space, or under the deployment root, is not shown.
-  main.context.activeKey = null;
+  main.ctx.activeKey = null;
   assert.equal(await pick(eventOf(paired)), null);
   activate(main, ACME);
-  main.context.rootActive = true;
+  main.ctx.rootActive = true;
   assert.equal(await pick(eventOf(paired)), null);
-  main.context.rootActive = false;
+  main.ctx.rootActive = false;
   activate(main, ACME);
   assert.equal(await pick(eventOf(paired)), "/should/not/return");
   assert.equal(main.openDialogs.length, 1);
@@ -193,7 +185,7 @@ test("a background Space, a subframe, and a destroyed or navigated frame never o
 });
 
 test("a hidden or destroyed window never opens the folder picker", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const pick = register(main).get(CHANNELS.pickLocalFolder);
   pair(path.join(main.home, "computer", "computer.json"), ACME);
   const local = localSpace(main);
@@ -204,7 +196,7 @@ test("a hidden or destroyed window never opens the folder picker", async (t) => 
   // Local Space alike: no native dialog opens over a hidden window.
   let visible = false;
   let destroyed = false;
-  main.context.mainWindow = { isDestroyed: () => destroyed, isVisible: () => visible };
+  main.ctx.mainWindow = { isDestroyed: () => destroyed, isVisible: () => visible };
   activate(main, ACME);
   assert.equal(await pick(eventOf(paired)), null);
   activate(main, "local");
@@ -225,7 +217,7 @@ test("a hidden or destroyed window never opens the folder picker", async (t) => 
 });
 
 test("a folder picker drops its answer if the Space loses authorization during the dialog", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const pick = register(main).get(CHANNELS.pickLocalFolder);
   const pairing = path.join(main.home, "computer", "computer.json");
 
@@ -234,7 +226,7 @@ test("a folder picker drops its answer if the Space loses authorization during t
   const removed = spaceSender(main, ACME, ACME);
   activate(main, ACME);
   main.setOpenDialogResult(async () => {
-    vm.runInContext(`spaces.delete(${JSON.stringify(ACME)});`, main.context);
+    main.ctx.spaces.delete(ACME);
     return { canceled: false, filePaths: ["/projects/removed"] };
   });
   assert.equal(await pick(eventOf(removed)), null);
@@ -284,7 +276,7 @@ test("a folder picker drops its answer if the Space loses authorization during t
 });
 
 test("a second folder picker request while one dialog is open answers null", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const pick = register(main).get(CHANNELS.pickLocalFolder);
   const local = localSpace(main);
   activate(main, "local");
@@ -317,7 +309,7 @@ test("a second folder picker request while one dialog is open answers null", asy
 });
 
 test("a failed folder dialog releases the single-flight lock for a later call", async (t) => {
-  const main = loadMain(t);
+  const main = createTestShell(t);
   const pick = register(main).get(CHANNELS.pickLocalFolder);
   const local = localSpace(main);
   activate(main, "local");

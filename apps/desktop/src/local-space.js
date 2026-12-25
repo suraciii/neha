@@ -3,6 +3,9 @@
 // Starting, stopping, and recovering the Space child, plus the paths and
 // environment it needs. A caller reaches this domain through the shared ctx.
 
+const defaultFs = require("node:fs");
+const defaultOs = require("node:os");
+const defaultPath = require("node:path");
 const selection = require("./selection");
 const { messages: desktopMessages } = require("./i18n");
 const { startPagePreviews } = require("./page-preview");
@@ -257,6 +260,88 @@ function parseSessionCookie(header) {
 }
 
 /**
+ * Builds the login-shell PATH a desktop-launched daemon inherits on Unix.
+ * @param {string | undefined} [current]
+ * @param {{
+ *   platform?: string,
+ *   home?: string,
+ *   readdirSync?: (dir: string) => string[],
+ *   join?: (...parts: string[]) => string,
+ * }} [options]
+ */
+function desktopPath(
+  current = process.env.PATH,
+  {
+    platform = process.platform,
+    home = process.env.HOME || defaultOs.homedir(),
+    readdirSync = (dir) => defaultFs.readdirSync(dir),
+    join = defaultPath.join,
+  } = {},
+) {
+  const candidates = [];
+  if (platform === "darwin") {
+    candidates.push("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin");
+  } else {
+    candidates.push("/usr/local/bin");
+  }
+  if (home) {
+    for (const relative of [".local/bin", ".cargo/bin", ".volta/bin", ".bun/bin", ".deno/bin"]) {
+      candidates.push(join(home, relative));
+    }
+    try {
+      const versions = join(home, ".nvm", "versions", "node");
+      for (const version of readdirSync(versions).sort().reverse()) {
+        candidates.push(join(versions, version, "bin"));
+      }
+    } catch {}
+  }
+  const parts = String(current || "")
+    .split(":")
+    .filter(Boolean);
+  for (const directory of candidates) {
+    if (directory && !parts.includes(directory)) parts.push(directory);
+  }
+  return parts.join(":");
+}
+
+/** The pathname of one request URL, or null when it cannot be parsed.
+ * @param {unknown} url
+ */
+function requestPathname(url) {
+  try {
+    return new URL(String(url)).pathname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether one response sets a live Host Session cookie.
+ *
+ * A sign-in that still needs a second factor answers 2xx without a Host
+ * Session, so the response headers, not the route alone, prove the session
+ * exists.
+ * @param {unknown} responseHeaders
+ */
+function responseSetsHostSession(responseHeaders) {
+  if (!responseHeaders || typeof responseHeaders !== "object") return false;
+  for (const [name, raw] of Object.entries(
+    /** @type {Record<string, unknown>} */ (responseHeaders),
+  )) {
+    if (name.toLowerCase() !== "set-cookie") continue;
+    const values = Array.isArray(raw) ? raw : [raw];
+    for (const value of values) {
+      if (typeof value !== "string") continue;
+      for (const header of value.split(/,\s*(?=[^;,\s=]+=)/)) {
+        const cookie = parseSessionCookie(header);
+        if (cookie !== null && selection.isHostCookie(cookie.name)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * The shared shell every domain module reads and writes: configuration, live
  * state, and the functions the modules call by name. The composition root
  * assembles it from this file and the module exports.
@@ -431,7 +516,12 @@ function createLocalSpace({ ctx, electron, lib }) {
       // A desktop-launched daemon inherits the shell's minimal Finder/systemd
       // PATH. Add the login-shell locations tools are installed under so
       // `#!/usr/bin/env node` scripts (npx, dsh, local MCP servers) resolve.
-      env.PATH = desktopPath(env.PATH);
+      env.PATH = desktopPath(env.PATH, {
+        platform: process.platform,
+        home: process.env.HOME || os.homedir(),
+        readdirSync: (dir) => fs.readdirSync(dir),
+        join: path.join,
+      });
     }
     delete env.NEHA_PUBLIC_URL;
     // The Local Computer daemon runs the User's commands; inherited relay
@@ -452,34 +542,6 @@ function createLocalSpace({ ctx, electron, lib }) {
     delete env.NEHA_CHAT;
     delete env.NEHA_BOT_HOST;
     return env;
-  }
-
-  function desktopPath(current = process.env.PATH) {
-    const home = process.env.HOME || require("node:os").homedir();
-    const candidates = [];
-    if (process.platform === "darwin") {
-      candidates.push("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin");
-    } else {
-      candidates.push("/usr/local/bin");
-    }
-    if (home) {
-      for (const relative of [".local/bin", ".cargo/bin", ".volta/bin", ".bun/bin", ".deno/bin"]) {
-        candidates.push(path.join(home, relative));
-      }
-      try {
-        const versions = path.join(home, ".nvm", "versions", "node");
-        for (const version of fs.readdirSync(versions).sort().reverse()) {
-          candidates.push(path.join(versions, version, "bin"));
-        }
-      } catch {}
-    }
-    const parts = String(current || "")
-      .split(":")
-      .filter(Boolean);
-    for (const directory of candidates) {
-      if (directory && !parts.includes(directory)) parts.push(directory);
-    }
-    return parts.join(":");
   }
 
   function spaceEnv() {
@@ -1122,43 +1184,6 @@ function createLocalSpace({ ctx, electron, lib }) {
     "/api/host/passkeys/login/finish",
   ]);
 
-  /** The pathname of one request URL, or null when it cannot be parsed.
-   * @param {unknown} url
-   */
-  function requestPathname(url) {
-    try {
-      return new URL(String(url)).pathname;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Whether one response sets a live Host Session cookie.
-   *
-   * A sign-in that still needs a second factor answers 2xx without a Host
-   * Session, so the response headers, not the route alone, prove the session
-   * exists.
-   * @param {unknown} responseHeaders
-   */
-  function responseSetsHostSession(responseHeaders) {
-    if (!responseHeaders || typeof responseHeaders !== "object") return false;
-    for (const [name, raw] of Object.entries(
-      /** @type {Record<string, unknown>} */ (responseHeaders),
-    )) {
-      if (name.toLowerCase() !== "set-cookie") continue;
-      const values = Array.isArray(raw) ? raw : [raw];
-      for (const value of values) {
-        if (typeof value !== "string") continue;
-        for (const header of value.split(/,\s*(?=[^;,\s=]+=)/)) {
-          const cookie = parseSessionCookie(header);
-          if (cookie !== null && selection.isHostCookie(cookie.name)) return true;
-        }
-      }
-    }
-    return false;
-  }
-
   /**
    * Watches Local Space responses for a sign-in, a refused session probe, or a
    * sign-out.
@@ -1571,9 +1596,12 @@ function createLocalSpace({ ctx, electron, lib }) {
 // the exact arguments and environment a pinned Remote Access start uses.
 module.exports = Object.assign(createLocalSpace, {
   desktopOwnerIdentity,
+  desktopPath,
   parseSessionCookie,
   portConflict,
   redactSetupLine,
+  requestPathname,
+  responseSetsHostSession,
   setupTokenFromUrl,
   spaceLaunch,
 });

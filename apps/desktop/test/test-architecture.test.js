@@ -1,0 +1,485 @@
+// Architecture ratchet for the desktop shell test suite (see eng/testing.md).
+//
+// Prevents new tests or production files from introducing VM evaluation
+// harnesses, global test bridges, module-loader hooks, or global process /
+// require.cache / fetch monkey-patching. Every allowlist is asserted with
+// exact-set equality (`assert.deepEqual`), so migrating a legacy file requires
+// shrinking its list in the same commit.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { test } = require("node:test");
+
+const DESKTOP_ROOT = path.resolve(__dirname, "..");
+const SELF = "test/test-architecture.test.js";
+
+// Permanent exceptions with explicit rationale:
+// - Preload scripts execute in Electron's isolated renderer preload context and
+//   run inside a sandboxed VM in tests to verify the contextBridge boundary.
+const PERMANENT_PRELOAD_VM_FILES = ["test/preload-channels.test.js", "test/preload.test.js"];
+// - `updater-nsis.test.js` imports third-party `electron-updater/out/NsisUpdater`,
+//   which calls `require("electron")` internally without a DI seam.
+const PERMANENT_MODULE_LOAD_FILES = ["test/updater-nsis.test.js"];
+
+// Shrinking Tier 2 legacy allowlists (removed in WS 1-PR2 once migrated to
+// `createTestShell` / `createDesktopShell`).
+const LEGACY_TEST_BRIDGE_FILES = [
+  "src/main.js",
+  "test/preferences.test.js",
+  "test/root-view.test.js",
+  "test/support/main-harness.js",
+];
+
+const LEGACY_VM_FILES = [
+  "test/computer-controllers.test.js",
+  "test/local-desktop-session.test.js",
+  "test/local-space.test.js",
+  "test/main-lifecycle.test.js",
+  "test/preferences.test.js",
+  "test/remote-access-ipc.test.js",
+  "test/remote-access-wiring.test.js",
+  "test/root-view.test.js",
+  "test/support/main-harness.js",
+  "test/support/quiesce-probe.js",
+  "test/workspace-defaults.test.js",
+];
+
+const LEGACY_LOAD_MAIN_FILES = [
+  "test/computer-controllers.test.js",
+  "test/local-desktop-session.test.js",
+  "test/local-space.test.js",
+  "test/main-lifecycle.test.js",
+  "test/preferences.test.js",
+  "test/remote-access-ipc.test.js",
+  "test/remote-access-wiring.test.js",
+  "test/space-store.test.js",
+  "test/support/main-harness.js",
+  "test/support/quiesce-probe.js",
+  "test/workspace-defaults.test.js",
+];
+
+const LEGACY_MONKEYPATCH_FILES = ["test/support/main-harness.js"];
+
+const REGEX_BEFORE_KEYWORDS = new Set([
+  "await",
+  "case",
+  "delete",
+  "do",
+  "else",
+  "in",
+  "instanceof",
+  "new",
+  "of",
+  "return",
+  "throw",
+  "typeof",
+  "void",
+  "yield",
+]);
+
+const CONDITION_PAREN_KEYWORDS = new Set(["for", "if", "while", "with"]);
+
+function isIdentStart(ch) {
+  return (
+    (ch >= "a" && ch <= "z") ||
+    (ch >= "A" && ch <= "Z") ||
+    ch === "_" ||
+    ch === "$" ||
+    ch.charCodeAt(0) > 0x7f
+  );
+}
+
+function isIdentPart(ch) {
+  return isIdentStart(ch) || (ch >= "0" && ch <= "9");
+}
+
+/**
+ * Strips `//` line comments and `/* ... *\/` block comments while accurately
+ * lexing JS strings, arbitrarily nested template literals (`${`...`}`), and
+ * regex literals (including `[...]` character classes like `/[/*]/`).
+ */
+function stripComments(source) {
+  let out = "";
+  let i = 0;
+  const n = source.length;
+  /** @type {number[]} */
+  const templateBraceStack = [];
+  /** @type {boolean[]} */
+  const conditionParenStack = [];
+  let regexAllowed = true;
+  let lastWord = "";
+  let afterDot = false;
+
+  const scanTemplateChunk = () => {
+    while (i < n) {
+      const ch = source[i];
+      out += ch;
+      i += 1;
+      if (ch === "\\" && i < n) {
+        out += source[i];
+        i += 1;
+        continue;
+      }
+      if (ch === "$" && source[i] === "{") {
+        out += "{";
+        i += 1;
+        templateBraceStack.push(0);
+        regexAllowed = true;
+        lastWord = "";
+        afterDot = false;
+        return;
+      }
+      if (ch === "`") {
+        regexAllowed = false;
+        lastWord = "";
+        afterDot = false;
+        return;
+      }
+    }
+  };
+
+  // Preserve an executable shebang line at byte 0.
+  if (source.startsWith("#!")) {
+    while (i < n && source[i] !== "\n") {
+      out += source[i];
+      i += 1;
+    }
+  }
+
+  while (i < n) {
+    const c = source[i];
+    const next = source[i + 1];
+
+    // Whitespace preserves token-context flags.
+    if (c === " " || c === "\t" || c === "\r" || c === "\n" || c === "\f" || c === "\v") {
+      out += c;
+      i += 1;
+      continue;
+    }
+
+    // Line comments.
+    if (c === "/" && next === "/") {
+      i += 2;
+      while (i < n && source[i] !== "\n") i += 1;
+      continue;
+    }
+
+    // Block comments: emit a space (plus preserved newlines) so adjacent tokens
+    // never merge (`return/*c*/x` stays `return x`).
+    if (c === "/" && next === "*") {
+      let hadNewline = false;
+      i += 2;
+      while (i < n && !(source[i] === "*" && source[i + 1] === "/")) {
+        if (source[i] === "\n") {
+          out += "\n";
+          hadNewline = true;
+        }
+        i += 1;
+      }
+      if (!hadNewline) out += " ";
+      i += 2;
+      continue;
+    }
+
+    // Single- and double-quoted string literals.
+    if (c === "'" || c === '"') {
+      const quote = c;
+      out += c;
+      i += 1;
+      while (i < n) {
+        const ch = source[i];
+        out += ch;
+        i += 1;
+        if (ch === "\\" && i < n) {
+          out += source[i];
+          i += 1;
+        } else if (ch === quote) {
+          break;
+        }
+      }
+      regexAllowed = false;
+      lastWord = "";
+      afterDot = false;
+      continue;
+    }
+
+    // Template literals (including nested `${ ... }` expressions).
+    if (c === "`") {
+      out += c;
+      i += 1;
+      afterDot = false;
+      scanTemplateChunk();
+      continue;
+    }
+
+    // Regex literal vs division operator.
+    if (c === "/" && regexAllowed) {
+      out += c;
+      i += 1;
+      let inClass = false;
+      while (i < n) {
+        const ch = source[i];
+        out += ch;
+        i += 1;
+        if (ch === "\\" && i < n) {
+          out += source[i];
+          i += 1;
+          continue;
+        }
+        if (ch === "[") {
+          inClass = true;
+        } else if (ch === "]") {
+          inClass = false;
+        } else if (ch === "/" && !inClass) {
+          break;
+        }
+      }
+      while (i < n && /[a-zA-Z]/.test(source[i])) {
+        out += source[i];
+        i += 1;
+      }
+      regexAllowed = false;
+      lastWord = "";
+      afterDot = false;
+      continue;
+    }
+
+    // Identifiers and keywords.
+    if (isIdentStart(c)) {
+      const start = i;
+      i += 1;
+      while (i < n && isIdentPart(source[i])) i += 1;
+      const word = source.slice(start, i);
+      out += word;
+      // Property accesses (`obj.return`) are identifiers, not keywords.
+      regexAllowed = !afterDot && REGEX_BEFORE_KEYWORDS.has(word);
+      lastWord = afterDot ? "" : word;
+      afterDot = false;
+      continue;
+    }
+
+    // Numeric literals (decimal, hex/bin/octal, BigInt, scientific notation).
+    if ((c >= "0" && c <= "9") || (c === "." && next >= "0" && next <= "9")) {
+      const start = i;
+      i += 1;
+      while (i < n && /[0-9a-fA-FxXoObBn_.]/.test(source[i])) {
+        if (
+          (source[i] === "e" || source[i] === "E") &&
+          (source[i + 1] === "+" || source[i + 1] === "-")
+        ) {
+          i += 2;
+          continue;
+        }
+        i += 1;
+      }
+      out += source.slice(start, i);
+      regexAllowed = false;
+      lastWord = "";
+      afterDot = false;
+      continue;
+    }
+
+    // Property access `.` vs spread/rest `...`.
+    if (c === ".") {
+      if (next === "." && source[i + 2] === ".") {
+        out += "...";
+        i += 3;
+        afterDot = false;
+      } else {
+        out += ".";
+        i += 1;
+        afterDot = true;
+      }
+      regexAllowed = true;
+      lastWord = "";
+      continue;
+    }
+
+    // Punctuation & operators.
+    if (c === "{") {
+      out += c;
+      i += 1;
+      if (templateBraceStack.length > 0) {
+        templateBraceStack[templateBraceStack.length - 1] += 1;
+      }
+      regexAllowed = true;
+      lastWord = "";
+      afterDot = false;
+      continue;
+    }
+
+    if (c === "}") {
+      out += c;
+      i += 1;
+      if (templateBraceStack.length > 0) {
+        const depth = templateBraceStack[templateBraceStack.length - 1];
+        if (depth === 0) {
+          templateBraceStack.pop();
+          afterDot = false;
+          scanTemplateChunk();
+          continue;
+        }
+        templateBraceStack[templateBraceStack.length - 1] = depth - 1;
+      }
+      regexAllowed = true;
+      lastWord = "";
+      afterDot = false;
+      continue;
+    }
+
+    if (c === "(") {
+      out += c;
+      i += 1;
+      conditionParenStack.push(CONDITION_PAREN_KEYWORDS.has(lastWord));
+      regexAllowed = true;
+      lastWord = "";
+      afterDot = false;
+      continue;
+    }
+
+    if (c === ")") {
+      out += c;
+      i += 1;
+      regexAllowed = conditionParenStack.pop() === true;
+      lastWord = "";
+      afterDot = false;
+      continue;
+    }
+
+    if (c === "]") {
+      out += c;
+      i += 1;
+      regexAllowed = false;
+      lastWord = "";
+      afterDot = false;
+      continue;
+    }
+
+    if ((c === "+" && next === "+") || (c === "-" && next === "-")) {
+      out += c + next;
+      i += 2;
+      // Postfix `x++ / 2` divides; prefix `++x` never precedes a regex.
+      regexAllowed = false;
+      lastWord = "";
+      afterDot = false;
+      continue;
+    }
+
+    out += c;
+    i += 1;
+    regexAllowed = true;
+    lastWord = "";
+    afterDot = false;
+  }
+  return out;
+}
+
+function listJsFiles(subdir) {
+  const found = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && entry.name.endsWith(".js")) {
+        const rel = path.relative(DESKTOP_ROOT, full).split(path.sep).join("/");
+        if (rel !== SELF) found.push(rel);
+      }
+    }
+  };
+  walk(path.join(DESKTOP_ROOT, subdir));
+  return found.sort();
+}
+
+function scanDesktopFiles() {
+  const files = [...listJsFiles("src"), ...listJsFiles("test")].sort();
+  return files.map((file) => ({
+    file,
+    code: stripComments(fs.readFileSync(path.join(DESKTOP_ROOT, file), "utf8")),
+  }));
+}
+
+function matchingFiles(entries, pattern) {
+  return entries.filter(({ code }) => pattern.test(code)).map(({ file }) => file);
+}
+
+test("stripComments handles comments, regex literals, nested templates, and all desktop JS files", () => {
+  const nestedExpr = ["$", "{", "`http://127.0.0.1:", "$", "{port}", "`", "}"].join("");
+  const sample = [
+    "// vm.runInContext in line comment",
+    "/* Module._load in block comment */",
+    'const url = "https://example.com"; vm.runInContext("ok", ctx);',
+    "const re1 = /https:\\/\\//; const afterRe1 = require('node:vm');",
+    "const re2 = /^\\//; const re3 = /[/*]/; const afterRe3 = process.kill = 1;",
+    "const re4 = /'/; const afterRe4 = require.cache;",
+    `const nested = \`${nestedExpr}\`; globalThis.fetch = fn; // trailing comment`,
+    "if (ok) /foo\\/bar/.test(s); const ratio = (a + b) / 2 / c;",
+    "const hit = /* inline */ Module._load;",
+  ].join("\n");
+  const stripped = stripComments(sample);
+  assert.equal(stripped.includes("vm.runInContext in line comment"), false);
+  assert.equal(stripped.includes("in block comment"), false);
+  assert.equal(stripped.includes("trailing comment"), false);
+  assert.equal(stripped.includes('vm.runInContext("ok", ctx)'), true);
+  assert.equal(stripped.includes("require('node:vm')"), true);
+  assert.equal(stripped.includes("process.kill = 1"), true);
+  assert.equal(stripped.includes("require.cache"), true);
+  assert.equal(stripped.includes(nestedExpr), true);
+  assert.equal(stripped.includes("globalThis.fetch = fn"), true);
+  assert.equal(stripped.includes("Module._load"), true);
+  // Every stripped desktop JS file must remain syntactically valid JS, proving
+  // no regex literal or nested template caused false truncation.
+  for (const { file, code } of scanDesktopFiles()) {
+    const body = code.startsWith("#!") ? code.slice(code.indexOf("\n") + 1) : code;
+    assert.doesNotThrow(() => new Function(body), `${file} failed to parse after stripComments`);
+  }
+});
+
+test("desktop test architecture ratchets reject new legacy harness patterns and stale allowlist entries", () => {
+  const entries = scanDesktopFiles();
+
+  assert.deepEqual(
+    matchingFiles(entries, /\b__nehaTestBridge\b/),
+    [...LEGACY_TEST_BRIDGE_FILES].sort(),
+    "__nehaTestBridge must not spread beyond LEGACY_TEST_BRIDGE_FILES; remove entries as files migrate",
+  );
+
+  assert.deepEqual(
+    matchingFiles(
+      entries,
+      /\bvm\.(?:runInContext|createContext|runInNewContext|runInThisContext|compileFunction)\b|\bnew\s+vm\.Script\b|\brequire\s*\(\s*["'](?:node:)?vm["']\s*\)/,
+    ),
+    [...new Set([...PERMANENT_PRELOAD_VM_FILES, ...LEGACY_VM_FILES])].sort(),
+    "vm.* evaluation and node:vm imports must stay confined to preload sandbox tests and shrinking LEGACY_VM_FILES",
+  );
+
+  assert.deepEqual(
+    matchingFiles(entries, /\b(?:loadMain|exposeMain)\b/),
+    [...LEGACY_LOAD_MAIN_FILES].sort(),
+    "loadMain/exposeMain must not be added to new tests; shrink LEGACY_LOAD_MAIN_FILES as files migrate",
+  );
+
+  assert.deepEqual(
+    matchingFiles(
+      entries,
+      /\brequire\s*\(\s*["'][^"']*main-harness(?:\.js)?["']\s*\)|support\/main-harness/,
+    ),
+    LEGACY_LOAD_MAIN_FILES.filter((file) => file !== "test/support/main-harness.js").sort(),
+    "support/main-harness imports must stay confined to shrinking LEGACY_LOAD_MAIN_FILES",
+  );
+
+  assert.deepEqual(
+    matchingFiles(entries, /\._load\b|\brequire\s*\(\s*["'](?:node:)?module["']\s*\)/),
+    [...PERMANENT_MODULE_LOAD_FILES].sort(),
+    "Module._load patching and node:module imports must stay confined to PERMANENT_MODULE_LOAD_FILES",
+  );
+
+  assert.deepEqual(
+    matchingFiles(
+      entries,
+      /\brequire\.cache\b|\bprocess\.kill\s*=(?!=)|\.spawnSync\s*=(?!=)|\bglobalThis\.fetch\s*=(?!=)/,
+    ),
+    [...LEGACY_MONKEYPATCH_FILES].sort(),
+    "require.cache and global process.kill / spawnSync / fetch monkey-patching must stay confined to LEGACY_MONKEYPATCH_FILES",
+  );
+});

@@ -17,6 +17,90 @@ const { createSleepBlocker } = require("./power");
 const HEALTHZ_TIMEOUT_MS = 5_000;
 /** The most body bytes a healthy answer may carry. */
 const MAX_HEALTH_BODY_BYTES = 16;
+/** The longest relay invite token; a longer value is refused unread. */
+const RELAY_TOKEN_MAX = 512;
+
+/** One sentence for a token state that blocked a start.
+ * @param {unknown} problem
+ */
+function relayTokenProblemMessage(problem) {
+  if (problem === "unreadable") {
+    return "The saved relay invite token could not be read; enter it again in Remote Access settings.";
+  }
+  return "Relay Remote Access needs a saved relay invite token; enter it in Remote Access settings.";
+}
+
+/** The stable code beside one token state that blocked a start.
+ * @param {unknown} problem
+ * @returns {"remote_access.token_missing" | "remote_access.token_unreadable"}
+ */
+function relayTokenProblemCode(problem) {
+  return problem === "unreadable"
+    ? "remote_access.token_unreadable"
+    : "remote_access.token_missing";
+}
+
+/**
+ * Validates a write-only relay token from a trusted save.
+ *
+ * The token crosses into an HTTP header on the relay connection, so only
+ * visible ASCII is accepted: non-ASCII bytes and control characters are
+ * refused before trimming, and the trimmed value must be non-empty, contain
+ * no spaces, and fit the length limit. The refusal never echoes the value.
+ * @param {unknown} value
+ * @returns {{ ok: true, token: string } | { ok: false, code: string, message: string }}
+ */
+function parseRelayToken(value) {
+  if (typeof value !== "string") {
+    return {
+      ok: false,
+      code: "remote_access.token_invalid",
+      message: "The relay invite token must be text.",
+    };
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code > 0x7e) {
+      return {
+        ok: false,
+        code: "remote_access.token_invalid",
+        message:
+          "The relay invite token must be one line of visible ASCII characters without control characters.",
+      };
+    }
+  }
+  const token = value.trim();
+  if (token === "") {
+    return {
+      ok: false,
+      code: "remote_access.token_empty",
+      message: "Enter the relay invite token.",
+    };
+  }
+  if (token.length > RELAY_TOKEN_MAX) {
+    return {
+      ok: false,
+      code: "remote_access.token_invalid",
+      message: `The relay invite token must be at most ${RELAY_TOKEN_MAX} characters.`,
+    };
+  }
+  if (token.includes(" ")) {
+    return {
+      ok: false,
+      code: "remote_access.token_invalid",
+      message: "The relay invite token must not contain spaces.",
+    };
+  }
+  return { ok: true, token };
+}
+
+/** The probe reason class the view may carry; `invalid` folds into unreachable.
+ * @param {unknown} reason
+ * @returns {"tls" | "host" | "timeout" | "unreachable"}
+ */
+function probeReasonClass(reason) {
+  return reason === "tls" || reason === "host" || reason === "timeout" ? reason : "unreachable";
+}
 
 /** Error codes Node reports when the certificate could not be verified. */
 const TLS_ERROR_CODES = new Set([
@@ -223,9 +307,6 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
     return path.join(ctx.spaceHome(), "host", "relay-token");
   }
 
-  /** The longest relay invite token; a longer value is refused unread. */
-  const RELAY_TOKEN_MAX = 512;
-
   /** Reads one token file, trimmed; a missing, empty, or unreadable file is no token.
    * @param {string} file
    */
@@ -302,26 +383,6 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
     return { token: parsed.token, problem: null };
   }
 
-  /** One sentence for a token state that blocked a start.
-   * @param {unknown} problem
-   */
-  function relayTokenProblemMessage(problem) {
-    if (problem === "unreadable") {
-      return "The saved relay invite token could not be read; enter it again in Remote Access settings.";
-    }
-    return "Relay Remote Access needs a saved relay invite token; enter it in Remote Access settings.";
-  }
-
-  /** The stable code beside one token state that blocked a start.
-   * @param {unknown} problem
-   * @returns {"remote_access.token_missing" | "remote_access.token_unreadable"}
-   */
-  function relayTokenProblemCode(problem) {
-    return problem === "unreadable"
-      ? "remote_access.token_unreadable"
-      : "remote_access.token_missing";
-  }
-
   /** Reads the saved relay token for existence or rollback, never logging it. */
   function savedRelayToken() {
     return resolveRelayToken().token;
@@ -351,60 +412,6 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
           message: relayTokenProblemMessage(problem),
         }
       : { ok: true };
-  }
-
-  /**
-   * Validates a write-only relay token from a trusted save.
-   *
-   * The token crosses into an HTTP header on the relay connection, so only
-   * visible ASCII is accepted: non-ASCII bytes and control characters are
-   * refused before trimming, and the trimmed value must be non-empty, contain
-   * no spaces, and fit the length limit. The refusal never echoes the value.
-   * @param {unknown} value
-   * @returns {{ ok: true, token: string } | { ok: false, code: string, message: string }}
-   */
-  function parseRelayToken(value) {
-    if (typeof value !== "string") {
-      return {
-        ok: false,
-        code: "remote_access.token_invalid",
-        message: "The relay invite token must be text.",
-      };
-    }
-    for (let index = 0; index < value.length; index += 1) {
-      const code = value.charCodeAt(index);
-      if (code < 0x20 || code > 0x7e) {
-        return {
-          ok: false,
-          code: "remote_access.token_invalid",
-          message:
-            "The relay invite token must be one line of visible ASCII characters without control characters.",
-        };
-      }
-    }
-    const token = value.trim();
-    if (token === "") {
-      return {
-        ok: false,
-        code: "remote_access.token_empty",
-        message: "Enter the relay invite token.",
-      };
-    }
-    if (token.length > RELAY_TOKEN_MAX) {
-      return {
-        ok: false,
-        code: "remote_access.token_invalid",
-        message: `The relay invite token must be at most ${RELAY_TOKEN_MAX} characters.`,
-      };
-    }
-    if (token.includes(" ")) {
-      return {
-        ok: false,
-        code: "remote_access.token_invalid",
-        message: "The relay invite token must not contain spaces.",
-      };
-    }
-    return { ok: true, token };
   }
 
   /** Removes the saved token file. */
@@ -469,13 +476,6 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
       if (!ctx.quitting) ctx.installMenu?.();
       broadcastRemoteAccessChanged(ctx.remoteAccessView());
     }
-  }
-
-  /** The probe reason class the view may carry; `invalid` folds into unreachable.
-   * @param {unknown} reason
-   */
-  function probeReasonClass(reason) {
-    return reason === "tls" || reason === "host" || reason === "timeout" ? reason : "unreachable";
   }
 
   /**
@@ -1028,8 +1028,13 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
 module.exports = {
   HEALTHZ_TIMEOUT_MS,
   MAX_HEALTH_BODY_BYTES,
+  RELAY_TOKEN_MAX,
+  parseRelayToken,
   probeFailureReason,
+  probeReasonClass,
   probeRemoteAccess,
   probeResponse,
+  relayTokenProblemCode,
+  relayTokenProblemMessage,
   createRemoteAccessShell,
 };

@@ -6,7 +6,6 @@ const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const vm = require("node:vm");
 const { test } = require("node:test");
 
 const {
@@ -20,14 +19,13 @@ const {
 } = require("../src/app-identity");
 const createDesktopLink = require("../src/desktop-link");
 const { messages } = require("../src/i18n");
+const { createDesktopShell } = require("../src/main");
 const { buildMenuTemplate } = require("../src/menu");
 const selection = require("../src/selection");
 const { formatSpaceTitle, parseSpaceTitle } = require("../src/title");
 const { createTray } = require("../src/tray");
 const updater = require("../src/updater");
-const { loadMain } = require("./support/main-harness");
-
-const SOURCE = path.join(__dirname, "../src");
+const { createTestShell } = require("./support/shell-harness");
 
 test("resolves packaged and unpackaged identities with fail-safe Dev default for source runs", () => {
   // Unpackaged source runs default to Neha Dev so they never touch an installed Neha profile.
@@ -146,46 +144,33 @@ test("resolves userData override before single-instance lock for source and NEHA
     session: { defaultSession: { cookies: { get: async () => [], remove: async () => {} } } },
     shell: { openExternal: async () => {} },
   };
-  const context = vm.createContext({
-    __nehaTestBridge: {},
-    __dirname: SOURCE,
-    console: { error() {} },
+  const shell = createDesktopShell({
+    electron,
+    electronModule: electron,
+    lib: {
+      console: { error() {} },
+      logs: {
+        configure(a) {
+          userDataAtLogConfigure = a.getPath("userData");
+          order.push("logs.configure");
+          return { info() {}, scope: () => ({ error() {} }) };
+        },
+        redactText: String,
+        redactUrl: String,
+        logFile: () => path.join(customHome, "neha-desktop.log"),
+        tail: () => "",
+      },
+    },
     process: {
       env: { NEHA_DESKTOP_HOME: customHome },
       platform: "win32",
+      pid: process.pid,
+      argv: [],
       stdout: { write() {} },
       stderr: { write() {} },
     },
-    URL,
-    Response,
-    AbortController,
-    AbortSignal,
-    fetch,
-    TextDecoder,
-    Date,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    setImmediate,
-    require(name) {
-      if (name === "electron") return electron;
-      if (name === "./logs") {
-        return {
-          configure(a) {
-            userDataAtLogConfigure = a.getPath("userData");
-            order.push("logs.configure");
-            return { info() {}, scope: () => ({ error() {} }) };
-          },
-          redactText: String,
-          redactUrl: String,
-        };
-      }
-      if (name.startsWith("./")) return require(path.join(SOURCE, name.slice(2)));
-      return require(name);
-    },
   });
-  vm.runInContext(fs.readFileSync(path.join(SOURCE, "main.js"), "utf8"), context);
+  shell.start();
 
   assert.equal(userDataAtLogConfigure, path.resolve(customHome));
   assert.equal(userDataAtLock, path.resolve(customHome));
@@ -216,21 +201,18 @@ test("resolves userData override before single-instance lock for source and NEHA
 });
 
 test("Neha Dev isolates Workspace root, deep links, titles, menus, tray, icons, and updater", async (t) => {
-  const main = loadMain(t, { flavor: undefined });
-  assert.equal(main.context.appIdentity, FLAVORS.dev);
-  assert.equal(main.context.DEEP_LINK_SCHEME, "neha-dev");
-  assert.equal(main.context.UI_SCHEME, "neha");
+  const main = createTestShell(t, { flavor: undefined });
+  assert.equal(main.ctx.appIdentity, FLAVORS.dev);
+  assert.equal(main.ctx.DEEP_LINK_SCHEME, "neha-dev");
+  assert.equal(main.ctx.UI_SCHEME, "neha");
 
   // Workspace root defaults to ~/.neha-dev when NEHA_WORKSPACE_BASE is unset.
-  const savedBase = main.context.process.env.NEHA_WORKSPACE_BASE;
-  delete main.context.process.env.NEHA_WORKSPACE_BASE;
+  const savedBase = main.process.env.NEHA_WORKSPACE_BASE;
+  delete main.process.env.NEHA_WORKSPACE_BASE;
   try {
-    assert.equal(
-      vm.runInContext("localComputerWorkspace()", main.context),
-      path.join(os.homedir(), ".neha-dev", "local"),
-    );
+    assert.equal(main.ctx.localComputerWorkspace(), path.join(os.homedir(), ".neha-dev", "local"));
   } finally {
-    main.context.process.env.NEHA_WORKSPACE_BASE = savedBase;
+    main.process.env.NEHA_WORKSPACE_BASE = savedBase;
   }
 
   // Packaged Dev builds always report automatic updates unsupported.
@@ -292,7 +274,7 @@ test("Neha Dev isolates Workspace root, deep links, titles, menus, tray, icons, 
   assert.ok(pairDetail.includes("Quitting Neha Dev takes this computer offline."));
 
   // Update menu version row carries the Dev brand too.
-  const updateItems = vm.runInContext("desktopUpdateMenuItems()", main.context);
+  const updateItems = main.ctx.desktopUpdateMenuItems();
   assert.equal(updateItems[0].label, "Neha Dev v0.0.0");
 
   const menu = buildMenuTemplate({ platform: "darwin", appName: "Neha Dev", locale: "en-US" });
@@ -361,17 +343,20 @@ test("Neha Dev isolates Workspace root, deep links, titles, menus, tray, icons, 
 });
 
 test("dev desktop child environments strip parent Bot session variables", (t) => {
-  const main = loadMain(t, { flavor: "dev" });
-  Object.assign(main.context.process.env, {
+  const main = createTestShell(t, { flavor: "dev" });
+  Object.assign(main.process.env, {
     NEHA_BOT_TOKEN: "prod-bot-token",
     NEHA_SPACE_URL: "http://neha-prod.localhost:7337",
     NEHA_CHAT: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
     NEHA_BOT_HOST: "neha-prod.localhost",
   });
-  for (const fn of ["spaceEnv()", "computerEnv()"]) {
-    const childEnv = vm.runInContext(fn, main.context);
+  for (const [name, fn] of [
+    ["spaceEnv()", () => main.ctx.spaceEnv()],
+    ["computerEnv()", () => main.ctx.computerEnv()],
+  ]) {
+    const childEnv = fn();
     for (const key of ["NEHA_BOT_TOKEN", "NEHA_SPACE_URL", "NEHA_CHAT", "NEHA_BOT_HOST"]) {
-      assert.equal(Object.hasOwn(childEnv, key), false, `${fn} must scrub ${key}`);
+      assert.equal(Object.hasOwn(childEnv, key), false, `${name} must scrub ${key}`);
     }
   }
 

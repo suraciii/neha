@@ -6,12 +6,11 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const vm = require("node:vm");
 const zlib = require("node:zlib");
 
 const createComputer = require("../src/computer");
 const { originKey } = require("../src/selection");
-const { loadMain } = require("./support/main-harness");
+const { createTestShell } = require("./support/shell-harness");
 const {
   MANIFEST,
   MAX_REDIRECTS,
@@ -2152,53 +2151,38 @@ test("refuses symlinked managed paths and hidden Neha directories before writing
   assert.deepEqual(await fs.readdir(protectedDir), [], "the linked target stays untouched");
 });
 
-test("a saved paired Space cold start schedules the office runtime", async () => {
-  const after = [];
+test("a saved paired Space cold start schedules the office runtime", async (t) => {
   let officeCalls = 0;
-  const daemonStarts = 0;
-  const main = loadMain(
-    { after: (fn) => after.push(fn) },
-    {
-      modules: {
-        "./office-runtime": {
-          MANIFEST: "manifest-v1.json",
-          ensureOfficeRuntime: async () => {
-            officeCalls += 1;
-            return { changed: false };
-          },
-        },
+  let daemonStarts = 0;
+  const main = createTestShell(t, {
+    lib: {
+      OFFICE_RUNTIME_MANIFEST: "manifest-v1.json",
+      ensureOfficeRuntime: async () => {
+        officeCalls += 1;
+        return { changed: false };
       },
     },
-  );
-  try {
-    const key = originKey("https://acme.example.com");
-    main.context.__key = key;
-    vm.runInContext(
-      `
-        model.remotes = [{ url: "https://acme.example.com", label: "Acme" }];
-        computerControllers.set(__key, {
-          key: __key,
-          credentialRejected: false,
-          daemon: undefined,
-          watcher: undefined,
-          connect: undefined,
-          pairing: undefined,
-          pairingRequest: null,
-          driverState: undefined,
-        });
-        controllerBusy = () => false;
-        pairingState = () => ({ paired: true, error: null });
-        spaceOriginFor = () => "https://acme.example.com";
-        runLocalComputer = () => { __daemonStarts += 1; };
-        __daemonStarts = 0;
-        startSavedComputerControllers();
-      `,
-      main.context,
-    );
-    for (let index = 0; index < 5; index += 1) await flush();
-    assert.equal(main.context.__daemonStarts, 1);
-    assert.ok(officeCalls >= 1, "the cold-start daemon path schedules the office runtime");
-  } finally {
-    for (const fn of after.reverse()) await fn();
-  }
+  });
+  const key = originKey("https://acme.example.com");
+  main.ctx.model.remotes = [{ url: "https://acme.example.com", label: "Acme" }];
+  main.ctx.computerControllers.set(key, {
+    key,
+    credentialRejected: false,
+    daemon: undefined,
+    watcher: undefined,
+    connect: undefined,
+    pairing: undefined,
+    pairingRequest: null,
+    driverState: undefined,
+  });
+  main.ctx.controllerBusy = () => false;
+  main.ctx.pairingState = () => ({ paired: true, error: null });
+  main.ctx.spaceOriginFor = () => "https://acme.example.com";
+  main.ctx.runLocalComputer = () => {
+    daemonStarts += 1;
+  };
+  main.ctx.startSavedComputerControllers();
+  for (let index = 0; index < 5; index += 1) await flush();
+  assert.equal(daemonStarts, 1);
+  assert.ok(officeCalls >= 1, "the cold-start daemon path schedules the office runtime");
 });
