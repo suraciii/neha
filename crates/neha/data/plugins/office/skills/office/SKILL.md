@@ -9,9 +9,11 @@ description: "Create, read, edit, convert, recalculate, or visually inspect Word
 
 - Build and edit Office files with Python scripts, not hand-written XML or GUI automation.
 - **Draft-first**: read the source once, generate the complete openable file in one script, reopen it in the same Python process to verify structure, text, and fonts, then deliver that verified draft immediately (aim for 30–60 s for a 5–10 page file).
+- **Large decks & multi-file requests** (>15 slides or multiple deliverables): deliver each verified file with `neha chat send --file` as soon as it is ready, and batch independent decks or long scanned PDFs (>5 pages) with Subagents when helpful. When a formatting choice carries high rework (such as renumbering labels, editable vs image-only scanned PDF conversion, or authoring new content before a full deck rebuild), clarify briefly with `ask_user` first. When an answer key accompanies a worksheet or exam, lock the official answers before writing explanations.
 - Keep the original file unless the User asks to replace it; write edited copies to a new filename.
 - For multi-step document tasks, call `plan` with short milestones (`read source -> generate -> validate -> deliver`).
 - `python-docx`, `python-pptx`, and `openpyxl` cannot open legacy `.doc`, `.ppt`, `.xls`, or OpenDocument `.odt`/`.odp`/`.ods` files. Convert them first with `document_convert` (see §3); if `document_convert` is unavailable, report the limitation and ask the User for the modern format.
+- **Audio-backed decks**: use `neha audio transcribe <file> --timestamps --json` to align speech segments (split recordings >25 MiB first with `ffmpeg`). Hosted Workers preinstall `ffmpeg`; on a Local Computer check `PATH` first and fall back to `uv run --with imageio-ffmpeg`—never run system package installers.
 
 ## 1. Choose the interpreter
 
@@ -27,9 +29,9 @@ Use the first option that works; leave the machine's global Python untouched:
 Before writing authoring or editing code, call `skill(name: "office", reference: "<file>")`:
 
 - `docx.md` — A4 page setup, styles, Chinese fonts (`w:eastAsia`), run-level in-place edits.
-- `pptx.md` — 16:9 layout and overflow math, Chinese fonts (`a:ea`), in-place slide edits.
+- `pptx.md` — 16:9 layout and overflow math, classroom readability, Chinese fonts (`a:ea`), embedded clickable audio, pure-OOXML click animations, in-place slide edits.
 - `xlsx.md` — column widths, printing (`fitToPage`), formulas and cached values, preserving existing sheets.
-- `pdf.md` — TrueType CJK font embedding (never Noto CFF), pagination, extraction, PDF export.
+- `pdf.md` — TrueType CJK font embedding (never Noto CFF), pagination, extraction, scanned PDFs, PDF-to-Word conversion, PDF export.
 
 Reopen every generated or edited file in the same Python run and assert page/slide/sheet counts, non-empty text, intended font names, and zero leftover placeholders (`[TITLE]`, `{{...}}`, `TODO`, `Lorem ipsum`). Fix real failures before delivering.
 
@@ -38,6 +40,7 @@ Reopen every generated or edited file in the same Python run and assert page/sli
 Call `load_tools` with query `document` to enable `document_render`, `document_convert`, and `document_recalculate`:
 
 - **Legacy formats** (`.doc`, `.ppt`, `.xls`, `.odt`, `.odp`, `.ods`): convert with `document_convert` to `.docx`/`.pptx`/`.xlsx` before reading or editing in Python.
+- **Scanned PDFs**: when `pypdf` extracts empty or sparse text from a PDF, call `document_render` on its pages to inspect them directly with a vision-capable Model instead of installing OCR tools (see `pdf.md`).
 - **Visual checks** (vision-capable Models only): call `document_render` on 1–2 dense slides or pages (max one fix round); fix only obvious clipping, overlap, or substituted fonts reported in `missingFonts`, then deliver. Non-vision Models skip `document_render` and rely on Python structural validation.
 - **Excel cached values**: call `document_recalculate` when formula results must display in viewers that do not recalculate.
 - **PDF export**: call `document_convert` with `format: "pdf"`.

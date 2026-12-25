@@ -135,79 +135,103 @@ fn find_header_end(raw: &[u8]) -> Option<usize> {
 
 /// Answers one request the way a Space would.
 fn answer(request: &Request) -> Vec<u8> {
-    let (content_type, body) =
-        if request.path.starts_with("/api/bot/files/") && request.method == "GET" {
-            (
-                "application/octet-stream",
-                "the file's bytes".as_bytes().to_vec(),
-            )
-        } else if request.path.starts_with("/api/bot/files") {
-            (
-                "application/json",
-                uploaded_file_summary(&request.path, request.body.len())
-                    .to_string()
-                    .into_bytes(),
-            )
-        } else if request.path.starts_with("/api/bot/library") && request.method == "GET" {
-            (
-                "application/json",
-                json!({
-                    "pages": [{
-                        "id": STUB_FILE_ID,
-                        "bot": STUB_BOT_ID,
-                        "chat": STUB_CHAT_ID,
-                        "owner": STUB_BOT_ID,
-                        "title": "Design Review",
-                        "current_version": 2,
-                        "access": "private",
-                        "shared": false,
-                        "created": "2026-01-01T00:00:00Z",
-                        "updated": "2026-01-01T00:00:00Z",
-                    }],
-                    "files": [file_summary()],
-                })
+    let (content_type, body) = if request.path.starts_with("/api/bot/files/")
+        && request.method == "GET"
+    {
+        (
+            "application/octet-stream",
+            "the file's bytes".as_bytes().to_vec(),
+        )
+    } else if request.path.starts_with("/api/bot/files") {
+        (
+            "application/json",
+            uploaded_file_summary(&request.path, request.body.len())
                 .to_string()
                 .into_bytes(),
-            )
-        } else if request.path.starts_with("/api/bot/board") && request.method == "GET" {
-            ("application/json", board_read().to_string().into_bytes())
-        } else if request.path.starts_with("/api/bot/tasks/") && request.method == "GET" {
-            (
-                "application/json",
-                task_read(&request.path).to_string().into_bytes(),
-            )
-        } else if request.path.starts_with("/api/bot/tasks") && request.method == "GET" {
-            ("application/json", task_list().to_string().into_bytes())
-        } else if request.path.starts_with("/api/bot/threads/") && request.method == "GET" {
-            (
-                "application/json",
-                thread_read(&request.path).to_string().into_bytes(),
-            )
-        } else if request.path.starts_with("/api/bot/pages/") && request.method == "GET" {
-            (
-                "text/html; charset=utf-8",
-                b"<h1>Design Review</h1>".to_vec(),
-            )
-        } else if request.path.starts_with("/api/bot/messages") {
-            (
-                "application/json",
-                json!({"message": Id::new()}).to_string().into_bytes(),
-            )
-        } else if request.path.starts_with("/api/bot/pages") {
-            (
-                "application/json",
-                json!({"page": Id::new(), "version": 2, "message": Id::new()})
-                    .to_string()
-                    .into_bytes(),
-            )
+        )
+    } else if request.path.starts_with("/api/bot/library") && request.method == "GET" {
+        (
+            "application/json",
+            json!({
+                "pages": [{
+                    "id": STUB_FILE_ID,
+                    "bot": STUB_BOT_ID,
+                    "chat": STUB_CHAT_ID,
+                    "owner": STUB_BOT_ID,
+                    "title": "Design Review",
+                    "current_version": 2,
+                    "access": "private",
+                    "shared": false,
+                    "created": "2026-01-01T00:00:00Z",
+                    "updated": "2026-01-01T00:00:00Z",
+                }],
+                "files": [file_summary()],
+            })
+            .to_string()
+            .into_bytes(),
+        )
+    } else if request.path.starts_with("/api/bot/board") && request.method == "GET" {
+        ("application/json", board_read().to_string().into_bytes())
+    } else if request.path.starts_with("/api/bot/tasks/") && request.method == "GET" {
+        (
+            "application/json",
+            task_read(&request.path).to_string().into_bytes(),
+        )
+    } else if request.path.starts_with("/api/bot/tasks") && request.method == "GET" {
+        ("application/json", task_list().to_string().into_bytes())
+    } else if request.path.starts_with("/api/bot/threads/") && request.method == "GET" {
+        (
+            "application/json",
+            thread_read(&request.path).to_string().into_bytes(),
+        )
+    } else if request.path.starts_with("/api/bot/pages/") && request.method == "GET" {
+        (
+            "text/html; charset=utf-8",
+            b"<h1>Design Review</h1>".to_vec(),
+        )
+    } else if request.path.starts_with("/api/bot/audio/transcribe") && request.method == "POST" {
+        let payload = if request.path.contains("timestamps=1") {
+            json!({
+                "raw_text": "Part one. Listen carefully.",
+                "text": "Part one. Listen carefully.",
+                "model": "whisper-1",
+                "provider": "Space Voice",
+                "language": "en",
+                "duration_ms": 2500,
+                "segments": [
+                    {"start_ms": 0, "end_ms": 1100, "text": "Part one."},
+                    {"start_ms": 1100, "end_ms": 2500, "text": "Listen carefully."}
+                ]
+            })
         } else {
-            (
-                "application/json",
-                json!({"code": "not_found", "message": "no such endpoint"})
-                    .to_string()
-                    .into_bytes(),
-            )
+            json!({
+                "raw_text": "Part one. Listen carefully.",
+                "text": "Part one. Listen carefully.",
+                "model": "whisper-1",
+                "provider": "Space Voice"
+            })
         };
+        ("application/json", payload.to_string().into_bytes())
+    } else if request.path.starts_with("/api/bot/messages") {
+        (
+            "application/json",
+            json!({"message": Id::new()}).to_string().into_bytes(),
+        )
+    } else if request.path.starts_with("/api/bot/pages") {
+        (
+            "application/json",
+            json!({"page": Id::new(), "version": 2, "message": Id::new()})
+                .to_string()
+                .into_bytes(),
+        )
+    } else {
+        (
+            "application/json",
+            json!({"code": "not_found", "message": "no such endpoint"})
+                .to_string()
+                .into_bytes(),
+        )
+    };
     let mut response = format!(
         "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n",
         body.len()
@@ -1041,6 +1065,9 @@ async fn every_worker_command_has_its_own_help_without_starting_the_daemon() {
         &["file", "get", "-h"][..],
         &["file", "put", "--help"][..],
         &["file", "put", "-h"][..],
+        &["audio", "--help"][..],
+        &["audio", "transcribe", "--help"][..],
+        &["audio", "transcribe", "-h"][..],
         &["chat", "--help"][..],
         &["chat", "send", "--help"][..],
         &["chat", "send", "-h"][..],
@@ -1192,4 +1219,57 @@ async fn the_worker_binary_defaults_to_the_daemon_and_needs_its_container_enviro
         "{}",
         stderr(&output)
     );
+}
+
+#[tokio::test]
+async fn worker_bot_cli_audio_transcribe_posts_to_space_and_formats_timestamps() {
+    let stub = StubSpace::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let clip = dir.path().join("listening.mp3");
+    std::fs::write(&clip, b"fake-mp3-data").unwrap();
+
+    let mut command = tokio::process::Command::new(BIN);
+    clean_environment(&mut command);
+    command
+        .env("NEHA_SPACE_URL", &stub.url)
+        .env("NEHA_BOT_TOKEN", "bot-token-123")
+        .env("NEHA_CHAT", STUB_CHAT_ID)
+        .args(["audio", "transcribe"])
+        .arg(&clip)
+        .args(["--timestamps", "--language", "en"]);
+    let output = output_of(command).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("[00:00.00 - 00:01.10] Part one."), "{out}");
+    assert!(
+        out.contains("[00:01.10 - 00:02.50] Listen carefully."),
+        "{out}"
+    );
+
+    let mut json_cmd = tokio::process::Command::new(BIN);
+    clean_environment(&mut json_cmd);
+    json_cmd
+        .env("NEHA_SPACE_URL", &stub.url)
+        .env("NEHA_BOT_TOKEN", "bot-token-123")
+        .env("NEHA_CHAT", STUB_CHAT_ID)
+        .args(["audio", "transcribe"])
+        .arg(&clip)
+        .args(["--timestamps", "--json"]);
+    let json_output = output_of(json_cmd).await;
+    assert!(json_output.status.success(), "{}", stderr(&json_output));
+    let parsed: Value = serde_json::from_str(&stdout(&json_output)).unwrap();
+    assert_eq!(parsed["model"], json!("whisper-1"));
+    assert_eq!(parsed["segments"].as_array().map(Vec::len), Some(2));
+
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].method, "POST");
+    assert!(requests[0].path.starts_with("/api/bot/audio/transcribe?"));
+    assert!(requests[0].path.contains("timestamps=1"));
+    assert!(requests[0].path.contains("language=en"));
+    assert_eq!(
+        requests[0].headers.get("content-type").map(String::as_str),
+        Some("audio/mpeg")
+    );
+    assert_eq!(requests[0].body, b"fake-mp3-data");
 }

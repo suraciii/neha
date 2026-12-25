@@ -54,6 +54,9 @@ SSH Computer has no `neha` binary or Vault shell injection; use Space tools.
 - `neha file put <path> [--json]` uploads a File without sending a Message and
   prints `Uploaded <id> (<name>, <media_type>, <size> bytes)` for `present_card`
   images (name images `.png`, `.jpg`, `.webp`, or `.gif`).
+- `neha audio transcribe <path> [--timestamps] [--language CODE] [--model MODEL] [--json]`
+  transcribes an audio file (up to 25 MiB per call) through the Space's
+  speech-to-text Model; split longer recordings first.
 
 Use Workspace for intermediate files and Library for durable output; never
 print the run token. Use `library_search` to find Files or Pages by name.
