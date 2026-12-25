@@ -380,8 +380,10 @@ describe("the entry that opens the dialog", () => {
     // Downloads off on plain HTTP: nothing native, and no browser install either.
     expect(entry(UA.linux, downloads(FULL, true), lan)).toBeNull();
     expect(entry(UA.androidChrome, downloads(FULL, true), lan)).toBeNull();
-    // An installed app on plain HTTP has nothing left to add.
+    // An installed app on plain HTTP or HTTPS with downloads off has nothing left to add.
     expect(entry(UA.linux, downloads(FULL, true), lan, { standalone: true })).toBeNull();
+    expect(entry(UA.androidChrome, downloads(FULL, true), https, { standalone: true })).toBeNull();
+    expect(entry(UA.macChrome, downloads(FULL, true), https, { standalone: true })).toBeNull();
   });
 
   it("keeps the entry for a releases page alone, on any connection", () => {

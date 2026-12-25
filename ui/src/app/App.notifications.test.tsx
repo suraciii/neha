@@ -496,6 +496,7 @@ describe("the signed-in page's push lifecycle", () => {
       standalone: false,
       https: true,
       desktopShell: false,
+      androidInAppBrowser: false,
       androidWebView: false,
       registration: true,
       notification: true,

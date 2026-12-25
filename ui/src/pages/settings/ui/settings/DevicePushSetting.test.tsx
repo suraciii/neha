@@ -14,6 +14,7 @@ const environment = vi.hoisted(() => ({
     standalone: false,
     https: true,
     desktopShell: false,
+    androidInAppBrowser: false,
     androidWebView: false,
     registration: true,
     notification: true,
@@ -121,6 +122,7 @@ afterEach(() => {
     standalone: false,
     https: true,
     desktopShell: false,
+    androidInAppBrowser: false,
     androidWebView: false,
     registration: true,
     notification: true,
@@ -174,6 +176,36 @@ describe("device push settings", () => {
       ),
     );
     expect(status).not.toHaveBeenCalled();
+  });
+
+  it("explains Android in-app browser limits and opens GetAppsDialog for how to open in the system browser", async () => {
+    environment.current = {
+      ...environment.current,
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36 MicroMessenger/8.0.49",
+      platform: "Linux armv8l",
+      maxTouchPoints: 5,
+      androidInAppBrowser: true,
+      androidWebView: true,
+    };
+    const status = vi.spyOn(api, "pushStatus");
+    const view = render(() => <DevicePushSetting deployment={HOSTED} />);
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "This in-app browser cannot receive notifications.",
+      ),
+    );
+    expect(view.container.textContent).not.toContain("UnifiedPush");
+    expect(status).not.toHaveBeenCalled();
+
+    const button = view.getByRole("button", { name: "See how to open" });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[role="dialog"]')?.textContent).toContain(
+        "Open this page in your browser first",
+      ),
+    );
   });
 
   it("enables notifications and stores the browser subscription", async () => {

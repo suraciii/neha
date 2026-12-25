@@ -1990,6 +1990,8 @@ const app = {
     "Notifications need the Space's public HTTPS address. Open the Space at that address to enable them.",
   "notify.ios":
     "Add the current Space to your Home Screen and open it from there before turning on notifications. If you use more than one Space, add each Space separately and turn on notifications for each.",
+  "notify.androidInapp":
+    "This in-app browser cannot receive notifications. Open this Space in your system browser to turn them on, or use the Android app.",
   "notify.androidWebview":
     "Enable notifications for this Space from the Android app's Space chooser using UnifiedPush, or add this Space to your browser's Home Screen. Mute settings below still apply.",
   "notify.loading": "Checking notifications…",

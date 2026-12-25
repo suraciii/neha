@@ -443,3 +443,68 @@ describe("the other-device links", () => {
     expect(screen.getByRole("link", { name: "Intel Mac version" })).toBeTruthy();
   });
 });
+
+describe("desktop and installed-PWA browser guidance", () => {
+  it("wires one-tap install on desktop Chrome and switches to installed state on appinstalled", async () => {
+    installPromptCapture(window);
+    const event = offerInstall();
+    renderDialog({
+      env: macEnv(),
+      downloads: { downloads: null, disabled: true },
+    });
+
+    const install = screen.getByRole("button", { name: "Install as app" });
+    fireEvent.click(install);
+    expect(event.prompt).toHaveBeenCalledOnce();
+
+    window.dispatchEvent(new Event("appinstalled"));
+    await vi.waitFor(() =>
+      expect(screen.getByText("This Space is already installed as an app.")).toBeTruthy(),
+    );
+    expect(screen.queryByRole("button", { name: "Install as app" })).toBeNull();
+  });
+
+  it("never prompts to install again when already running as a standalone PWA", () => {
+    renderDialog({
+      env: clientEnvironmentFrom({
+        userAgent: MAC_UA,
+        navigatorPlatform: "MacIntel",
+        maxTouchPoints: 0,
+        standalone: true,
+        desktopShell: false,
+      }),
+      downloads: { downloads: null, disabled: true },
+    });
+
+    expect(screen.getByText("Installed as an app")).toBeTruthy();
+    expect(screen.getByText("This Space is already installed as an app.")).toBeTruthy();
+    expect(screen.queryByText("Install this page as an app")).toBeNull();
+  });
+
+  it("hides Android APK pairing instructions when no APK is offered, and notes standalone state", () => {
+    renderDialog({
+      env: clientEnvironmentFrom({
+        userAgent: ANDROID_UA,
+        navigatorPlatform: "Linux armv8l",
+        maxTouchPoints: 5,
+        standalone: true,
+        desktopShell: false,
+      }),
+      downloads: { downloads: null, disabled: true },
+    });
+
+    expect(screen.getByText("This Space is already installed as an app.")).toBeTruthy();
+    expect(screen.queryByText(/After installing, pair/)).toBeNull();
+  });
+
+  it("explains the HTTPS requirement on plain-HTTP Android when no APK is offered", () => {
+    renderDialog({
+      env: androidEnv(),
+      location: { origin: "http://192.168.1.10:7337", protocol: "http:", hostname: "192.168.1.10" },
+      downloads: { downloads: null, disabled: true },
+    });
+
+    expect(screen.getByText("Installing as an app needs an HTTPS connection.")).toBeTruthy();
+    expect(screen.queryByText(/After installing, pair/)).toBeNull();
+  });
+});

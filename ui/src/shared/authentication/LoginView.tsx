@@ -30,6 +30,7 @@ import AuthShell from "./AuthShell";
 import { createResendCooldown } from "./cooldown";
 import ExternalProviders from "./ExternalProviders";
 import { clearOAuthError, oauthErrorCode, oauthErrorText } from "./external";
+import InAppBrowserNotice from "./InAppBrowserNotice";
 import {
   authHomeHref,
   clearFragment,
@@ -406,6 +407,7 @@ export default function LoginView(props: LoginViewProps) {
           </Banner>
         )}
       </Show>
+      <InAppBrowserNotice />
       <Show
         when={nameTakenAccount()}
         fallback={

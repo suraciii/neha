@@ -7,31 +7,18 @@
 // consumes the mark. A dismissal is a choice about the device, so it is kept in
 // localStorage. Neither value is sensitive.
 //
-// An iPhone on Safari that never went through /connect still needs the same
-// steps once: on HTTPS, outside every in-app browser and before the page is on
-// the Home Screen, the first workspace render raises the same banner. Its own
-// once-per-tab mark keeps it from repeating, and from stacking on the /connect
-// hint, while the device's dismissal covers both.
+// A mobile browser that never went through /connect still needs the same steps
+// once: on HTTPS, outside the Neha apps and before the page is installed, the
+// first workspace render raises the same banner. Its own once-per-tab mark
+// keeps it from repeating, and from stacking on the /connect hint, while the
+// device's dismissal covers both.
 
 import { type ClientEnvironment, currentClientEnvironment } from "../clientEnv";
+import { isStandalone } from "../push";
 
 const HINT_KEY = "neha.connect.homeScreenHint";
 const DISMISSED_KEY = "neha.connect.homeScreenHint.dismissed";
 const FIRST_VISIT_KEY = "neha.connect.homeScreenHint.firstVisit";
-
-/** Whether this page is already running as an installed app. */
-function installedAsApp(): boolean {
-  try {
-    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-      if (window.matchMedia("(display-mode: standalone)").matches) return true;
-    }
-  } catch {
-    // A browser that refuses the query still answers the iOS flag below.
-  }
-  if (typeof navigator === "undefined") return false;
-  const standalone = (navigator as Navigator & { standalone?: boolean }).standalone;
-  return standalone === true;
-}
 
 /** Whether this browser is already allowed to notify the User. */
 export function notificationsGranted(): boolean {
@@ -44,22 +31,29 @@ export function notificationsGranted(): boolean {
  * already notify has no reason to be added.
  */
 export function browserConnectHintApplies(): boolean {
-  return !installedAsApp() && !notificationsGranted();
+  return !isStandalone() && !notificationsGranted();
 }
 
 /**
- * Whether this is Safari on an iPhone or iPad that has not added the page
- * yet, on the HTTPS connection the Home Screen app needs. Safari is the one
- * iOS browser with Add to Home Screen; WeChat and iOS Chrome get their detour
- * from the Get the app entry instead of an automatic banner.
+ * Whether this is a mobile HTTPS browser that has not installed the page yet
+ * and is not already inside a Neha native shell. Desktop browsers rely on
+ * their own omnibox install icon and the Get the app dialog instead of a
+ * first-visit banner.
  */
 export function firstVisitHomeScreenApplies(env: {
   platform: string;
-  iosSafari: boolean;
   standalone: boolean;
+  inNehaDesktopApp?: boolean;
+  inNehaAndroidApp?: boolean;
   https: boolean;
 }): boolean {
-  return env.platform === "ios" && env.iosSafari && !env.standalone && env.https;
+  return (
+    (env.platform === "ios" || env.platform === "android") &&
+    !env.standalone &&
+    !env.inNehaDesktopApp &&
+    !env.inNehaAndroidApp &&
+    env.https
+  );
 }
 
 /** Leaves the home-screen hint for the workspace the connect lands on. */
@@ -89,9 +83,9 @@ function markFirstVisitShown(): void {
 }
 
 /**
- * Takes the first-visit hint for Safari on iOS, when this workspace render is
- * the one to raise it. The mark is written even when a dismissal says not to
- * show, so a later render never asks again.
+ * Takes the first-visit hint for a mobile HTTPS browser, when this workspace
+ * render is the one to raise it. The mark is written even when a dismissal says
+ * not to show, so a later render never asks again.
  */
 export function takeFirstVisitHint(env: ClientEnvironment, https: boolean): boolean {
   if (!firstVisitHomeScreenApplies({ ...env, https })) return false;
@@ -106,9 +100,9 @@ export function takeFirstVisitHint(env: ClientEnvironment, https: boolean): bool
 
 /**
  * Takes the pending hint, if any: the mark a /connect left for this tab, or the
- * one first visit Safari on iOS pays to the workspace. A mark is removed even
- * when a dismissal says not to show it, so it cannot wait for a later visit;
- * and whichever hint is taken counts as this tab's one hint.
+ * one first visit a mobile HTTPS browser pays to the workspace. A mark is
+ * removed even when a dismissal says not to show it, so it cannot wait for a
+ * later visit; and whichever hint is taken counts as this tab's one hint.
  */
 export function takeBrowserConnectHint(): boolean {
   try {

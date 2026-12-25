@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DeploymentConfig } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { installPromptCapture, resetInstallPrompt } from "@/shared/lib/browser";
 import ConnectHintBanner from "./ConnectHintBanner";
 
 const environment = vi.hoisted(() => ({
@@ -14,6 +15,7 @@ const environment = vi.hoisted(() => ({
     standalone: false,
     https: true,
     desktopShell: false,
+    androidInAppBrowser: false,
     androidWebView: false,
     registration: true,
     notification: true,
@@ -54,11 +56,26 @@ const apkDownloads = {
 
 const IPHONE =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+const IPHONE_WECHAT =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.49";
 const IPAD_MAC_PLATFORM =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 const ANDROID =
   "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.6613.127 Mobile Safari/537.36";
+const ANDROID_WECHAT =
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36 MicroMessenger/8.0.49";
 const LINUX_DESKTOP = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
+
+function offerInstall() {
+  const event = new Event("beforeinstallprompt", { cancelable: true }) as Event & {
+    prompt: ReturnType<typeof vi.fn>;
+    userChoice: Promise<{ outcome: "accepted" }>;
+  };
+  event.prompt = vi.fn(async () => undefined);
+  event.userChoice = Promise.resolve({ outcome: "accepted" as const });
+  window.dispatchEvent(event);
+  return event;
+}
 
 function renderBanner(onDismiss = vi.fn()) {
   return render(() => <ConnectHintBanner onDismiss={onDismiss} />);
@@ -73,6 +90,7 @@ function hintText(container: HTMLElement): string {
 }
 
 afterEach(() => {
+  resetInstallPrompt();
   flush(() => setLocale("en-US"));
   environment.current = {
     ...environment.current,
@@ -91,60 +109,69 @@ describe("the home-screen hint after a browser connect", () => {
       platform: "MacIntel",
       maxTouchPoints: 5,
     },
-  ])(
-    "names the Share steps on $device and says several Spaces share one folder",
-    ({ userAgent, platform, maxTouchPoints }) => {
-      setEnvironment(userAgent, platform, maxTouchPoints);
-      const view = renderBanner();
+  ])("shows concise Share steps on $device", ({ userAgent, platform, maxTouchPoints }) => {
+    setEnvironment(userAgent, platform, maxTouchPoints);
+    const view = renderBanner();
 
-      expect(view.container.querySelector(".connect-hint")?.getAttribute("role")).toBe("status");
-      const hint = hintText(view.container);
-      expect(hint).toBe(
-        "On iPhone or iPad, tap Share, then Add to Home Screen. If you use more than one Space, add each Space to the Home Screen separately. You can put them in the same folder.",
-      );
-      expect(hint).not.toContain("browser menu");
-    },
-  );
+    expect(view.container.querySelector(".connect-hint")?.getAttribute("role")).toBe("status");
+    expect(hintText(view.container)).toBe("Tap Share, then Add to Home Screen.");
+  });
 
-  it.each([
-    { device: "Android", userAgent: ANDROID, platform: "Linux armv8l", maxTouchPoints: 5 },
-    {
-      device: "Linux desktop",
-      userAgent: LINUX_DESKTOP,
-      platform: "Linux x86_64",
-      maxTouchPoints: 0,
-    },
-  ])(
-    "names the browser menu on $device and says several Spaces share one folder",
-    ({ userAgent, platform, maxTouchPoints }) => {
-      setEnvironment(userAgent, platform, maxTouchPoints);
-      const view = renderBanner();
+  it("guides iOS non-Safari and Android in-app browsers to open in the system browser", () => {
+    setEnvironment(IPHONE_WECHAT, "iPhone", 5);
+    const iosWechat = render(() => (
+      <ConnectHintBanner
+        deployment={LOCAL_WITH_APK}
+        downloads={apkDownloads}
+        onDismiss={() => {}}
+      />
+    ));
+    expect(iosWechat.getByText("Open in Safari to add Neha to your Home Screen.")).toBeTruthy();
+    expect(iosWechat.getByRole("button", { name: "View steps" })).toBeTruthy();
+    expect(iosWechat.queryByRole("link", { name: "or download the Android app" })).toBeNull();
+    cleanup();
 
-      const hint = hintText(view.container);
-      expect(hint).toBe(
-        "Use your browser menu to add this page to your home screen or install the app. If you use more than one Space, add each Space to the Home Screen separately. You can put them in the same folder.",
-      );
-      expect(hint).not.toContain("tap Share");
-    },
-  );
+    setEnvironment(ANDROID_WECHAT, "Linux armv8l", 5);
+    const androidWechat = render(() => (
+      <ConnectHintBanner
+        deployment={LOCAL_WITH_APK}
+        downloads={apkDownloads}
+        onDismiss={() => {}}
+      />
+    ));
+    expect(
+      androidWechat.getByText(
+        "Open this page in your browser for notifications or the Android app.",
+      ),
+    ).toBeTruthy();
+    expect(androidWechat.getByRole("button", { name: "View steps" })).toBeTruthy();
+    // WeChat blocks direct APK links, so the banner never puts a dead link there.
+    expect(androidWechat.queryByRole("link", { name: "or download the Android app" })).toBeNull();
+  });
+
+  it("keeps the non-mobile /connect fallback copy on desktop browsers", () => {
+    setEnvironment(LINUX_DESKTOP, "Linux x86_64", 0);
+    const view = renderBanner();
+
+    expect(
+      view.getByText("Add Neha to your home screen for full-screen use and notifications."),
+    ).toBeTruthy();
+    expect(hintText(view.container)).toBe(
+      "Use your browser menu to add this page to your home screen or install the app. If you use more than one Space, add each Space to the Home Screen separately. You can put them in the same folder.",
+    );
+  });
 
   it("shows the Chinese steps for each platform", () => {
     flush(() => setLocale("zh-CN"));
     setEnvironment(IPHONE, "iPhone", 5);
     const ios = renderBanner();
-    expect(ios.container.querySelector(".connect-hint__text")?.textContent).toBe(
-      "把 Neha 添加到主屏幕，全屏使用并接收通知。",
-    );
-    expect(hintText(ios.container)).toBe(
-      "在 iOS 上点“分享”，再点“添加到主屏幕”。如果用多个 Space，需要把每个 Space 分别添加到主屏幕，可以放进同一个文件夹。",
-    );
+    expect(ios.getByText("把 Neha 添加到主屏幕，全屏使用并接收通知。")).toBeTruthy();
+    expect(hintText(ios.container)).toBe("点击下方「分享」，再选择「添加到主屏幕」。");
     cleanup();
 
     setEnvironment(ANDROID, "Linux armv8l", 5);
-    const other = renderBanner();
-    expect(hintText(other.container)).toBe(
-      "在浏览器菜单里选择“添加到主屏幕”或“安装应用”。如果用多个 Space，需要把每个 Space 分别添加到主屏幕，可以放进同一个文件夹。",
-    );
+    const android = renderBanner();
+    expect(hintText(android.container)).toBe("在浏览器菜单中选择「添加到主屏幕」或「安装应用」。");
   });
 
   it("dismisses through the supplied action", () => {
@@ -156,7 +183,9 @@ describe("the home-screen hint after a browser connect", () => {
 });
 
 describe("the hint's installer and step links", () => {
-  it("adds the Android installer the Deployment serves to the end of the hint", () => {
+  it("places Android's one-tap install and optional APK link inside the dedicated action row", async () => {
+    installPromptCapture(window);
+    const event = offerInstall();
     setEnvironment(ANDROID, "Linux armv8l", 5);
     const view = render(() => (
       <ConnectHintBanner
@@ -166,16 +195,28 @@ describe("the hint's installer and step links", () => {
       />
     ));
 
+    const install = view.getByRole("button", { name: "Add to Home Screen" });
     const link = view.getByRole("link", { name: "or download the Android app" });
     expect(link.getAttribute("href")).toBe(APK);
-    // An installer is a plain link, and it closes the sentence it hangs from.
     expect(link.getAttribute("target")).toBeNull();
-    expect(link.closest(".connect-hint__hint")).toBeTruthy();
-    // The Android banner names the browser menu; it opens no dialog.
-    expect(view.queryByRole("button", { name: "View steps" })).toBeNull();
+    // Both actions share the dedicated flex action row rather than the dismiss slot.
+    expect(install.parentElement).toBe(link.parentElement);
+
+    flush(() => fireEvent.click(install));
+    expect(event.prompt).toHaveBeenCalledOnce();
   });
 
-  it("keeps the hint to its words once downloads are off, or when the page knows no Deployment", () => {
+  it("offers Android's one-tap browser install even without a Deployment config", () => {
+    installPromptCapture(window);
+    offerInstall();
+    setEnvironment(ANDROID, "Linux armv8l", 5);
+    const view = renderBanner();
+
+    expect(view.getByRole("button", { name: "Add to Home Screen" })).toBeTruthy();
+    expect(view.queryByRole("link", { name: "or download the Android app" })).toBeNull();
+  });
+
+  it("keeps the hint to its words once downloads are off and no browser prompt was offered", () => {
     setEnvironment(ANDROID, "Linux armv8l", 5);
     const off = render(() => (
       <ConnectHintBanner
@@ -185,6 +226,7 @@ describe("the hint's installer and step links", () => {
       />
     ));
     expect(off.queryByRole("link", { name: "or download the Android app" })).toBeNull();
+    expect(off.getByRole("button", { name: "View steps" })).toBeTruthy();
     cleanup();
 
     const bare = renderBanner();
@@ -207,8 +249,7 @@ describe("the hint's installer and step links", () => {
     flush(() => fireEvent.click(steps));
     const dialog = view.baseElement.querySelector('[role="dialog"]');
     expect(dialog?.textContent).toContain("Tap the Share button at the bottom of the browser.");
-    const close = document.body.querySelector<HTMLButtonElement>(".dialog__close");
-    if (!close) throw new Error("no dialog close");
+    const close = screen.getByRole("button", { name: "Close" });
     flush(() => fireEvent.click(close));
     expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
   });

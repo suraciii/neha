@@ -18,8 +18,10 @@
 use axum::body::Body;
 use axum::extract::{Path as PathParams, State};
 use axum::http::header::{
-    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
-    ETAG, IF_NONE_MATCH, RANGE, STRICT_TRANSPORT_SECURITY,
+    ACCEPT_LANGUAGE, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH,
+    CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, IF_NONE_MATCH, LOCATION, RANGE,
+    REFERRER_POLICY, STRICT_TRANSPORT_SECURITY, USER_AGENT, VARY, X_CONTENT_TYPE_OPTIONS,
+    X_FRAME_OPTIONS,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -31,6 +33,10 @@ use crate::client_downloads::{HostedAsset, HostedTarget};
 
 /// One year, for an asset whose name never changes.
 const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
+
+/// Strict document policy for the static WeChat landing page: inline CSS only,
+/// zero scripts, zero external resources, and no framing.
+const WECHAT_LANDING_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// The public download routes, merged into the Control Plane router.
 pub fn router() -> axum::Router<std::sync::Arc<crate::control_plane::ControlPlane>> {
@@ -102,25 +108,269 @@ async fn serve(
             .await
             .unwrap_or_else(no_such_file),
         Some(HostedTarget::ShortRoute(asset)) => {
-            let location = format!("/downloads/{}", asset.filename);
-            match HeaderValue::from_str(&location) {
-                Ok(location) => {
-                    let mut response = StatusCode::FOUND.into_response();
-                    let response_headers = response.headers_mut();
-                    response_headers.insert(axum::http::header::LOCATION, location);
-                    response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                    response_headers.insert(
-                        axum::http::header::X_CONTENT_TYPE_OPTIONS,
-                        HeaderValue::from_static("nosniff"),
-                    );
-                    add_hsts_if_https(response_headers, hosting, headers);
-                    response
-                }
-                Err(_) => no_such_file(),
+            if is_wechat_user_agent(headers) {
+                wechat_landing_response(&asset, hosting, headers, head_only)
+            } else {
+                short_route_redirect(&asset, hosting, headers)
             }
         }
         None => no_such_file(),
     }
+}
+
+/// Redirects a short platform route to its newest version-stamped asset.
+fn short_route_redirect(
+    asset: &HostedAsset,
+    hosting: &crate::control_plane::ControlPlane,
+    headers: &HeaderMap,
+) -> Response {
+    let location = format!("/downloads/{}", asset.filename);
+    match HeaderValue::from_str(&location) {
+        Ok(location) => {
+            let mut response = StatusCode::FOUND.into_response();
+            let response_headers = response.headers_mut();
+            response_headers.insert(LOCATION, location);
+            response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response_headers.insert(VARY, HeaderValue::from_static("User-Agent"));
+            response_headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            add_hsts_if_https(response_headers, hosting, headers);
+            response
+        }
+        Err(_) => no_such_file(),
+    }
+}
+
+/// Whether the request came from WeChat's built-in browser, which intercepts
+/// direct `.apk` and installer redirects instead of downloading them.
+fn is_wechat_user_agent(headers: &HeaderMap) -> bool {
+    headers
+        .get(USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|ua| ua.to_ascii_lowercase().contains("micromessenger"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LandingLocale {
+    En,
+    Zh,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WeChatDevice {
+    Ios,
+    Android,
+    Desktop,
+}
+
+/// Chooses English or Simplified Chinese from `Accept-Language`.
+fn landing_locale(headers: &HeaderMap) -> LandingLocale {
+    let mut best: Option<(LandingLocale, f32)> = None;
+    for raw in headers
+        .get_all(ACCEPT_LANGUAGE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        for range in raw.split(',') {
+            let mut parts = range.split(';');
+            let tag = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            let locale = if tag == "zh" || tag.starts_with("zh-") {
+                LandingLocale::Zh
+            } else if tag == "en" || tag.starts_with("en-") {
+                LandingLocale::En
+            } else {
+                continue;
+            };
+            let mut quality = 1.0_f32;
+            for parameter in parts {
+                let Some((name, value)) = parameter.split_once('=') else {
+                    continue;
+                };
+                if name.trim().eq_ignore_ascii_case("q") {
+                    quality = value.trim().parse::<f32>().unwrap_or(0.0);
+                }
+            }
+            if !(0.0 < quality && quality <= 1.0) {
+                continue;
+            }
+            if best.is_none_or(|(_, current)| quality > current) {
+                best = Some((locale, quality));
+            }
+        }
+    }
+    best.map_or(LandingLocale::En, |(locale, _)| locale)
+}
+
+fn wechat_device(headers: &HeaderMap) -> WeChatDevice {
+    let ua = headers
+        .get(USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ua.contains("iphone") || ua.contains("ipad") || ua.contains("ipod") {
+        WeChatDevice::Ios
+    } else if ua.contains("android") {
+        WeChatDevice::Android
+    } else {
+        WeChatDevice::Desktop
+    }
+}
+
+fn escape_html(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+/// Serves a lightweight paper-and-ink instruction page when WeChat scans a
+/// short download route, so the user opens the same URL in their system
+/// browser instead of hitting WeChat's silent `.apk` block.
+fn wechat_landing_response(
+    asset: &HostedAsset,
+    hosting: &crate::control_plane::ControlPlane,
+    headers: &HeaderMap,
+    head_only: bool,
+) -> Response {
+    let locale = landing_locale(headers);
+    let device = wechat_device(headers);
+    let html = render_wechat_landing_html(&asset.filename, locale, device);
+    let length = html.len();
+    let body = if head_only {
+        Body::empty()
+    } else {
+        Body::from(html)
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = StatusCode::OK;
+    let response_headers = response.headers_mut();
+    response_headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    response_headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response_headers.insert(
+        VARY,
+        HeaderValue::from_static("User-Agent, Accept-Language"),
+    );
+    response_headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    response_headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    response_headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    response_headers.insert(
+        "x-robots-tag",
+        HeaderValue::from_static("noindex, nofollow, noarchive"),
+    );
+    response_headers.insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(WECHAT_LANDING_CSP),
+    );
+    add_hsts_if_https(response_headers, hosting, headers);
+    response
+}
+
+fn render_wechat_landing_html(
+    filename: &str,
+    locale: LandingLocale,
+    device: WeChatDevice,
+) -> String {
+    let lang = match locale {
+        LandingLocale::Zh => "zh-CN",
+        LandingLocale::En => "en",
+    };
+    let escaped_filename = escape_html(filename);
+    let (title, body, steps_html, footer_html, show_pointer) = match (locale, device) {
+        (LandingLocale::Zh, WeChatDevice::Android) => (
+            "在浏览器中打开以下载 Neha",
+            "微信内置浏览器不支持直接下载安装包。",
+            "<ol><li>点击右上角「···」按钮</li><li>选择「在浏览器中打开」，打开此页后将自动开始下载</li></ol>",
+            format!("<p class=\"meta\">{escaped_filename}</p>"),
+            true,
+        ),
+        (LandingLocale::En, WeChatDevice::Android) => (
+            "Open in your browser to download Neha",
+            "WeChat cannot download installers directly inside its built-in browser.",
+            "<ol><li>Tap ··· in the top-right corner</li><li>Choose Open in Browser; the download starts automatically</li></ol>",
+            format!("<p class=\"meta\">{escaped_filename}</p>"),
+            true,
+        ),
+        (LandingLocale::Zh, WeChatDevice::Ios) => (
+            "在 Safari 中打开 Neha",
+            "iPhone 和 iPad 无需下载安装包，添加到主屏幕后即可全屏使用并接收通知。",
+            "<ol><li>先点击下方「前往 Neha 主页」离开当前下载页</li><li>进入主页后点击右上角「···」选择「在 Safari 中打开」，再通过底部「分享」添加到主屏幕</li></ol>",
+            "<a class=\"btn\" href=\"/\">前往 Neha 主页</a>".to_owned(),
+            false,
+        ),
+        (LandingLocale::En, WeChatDevice::Ios) => (
+            "Open Neha in Safari",
+            "No installer is needed on iPhone or iPad. Add Neha to your Home Screen in Safari for full-screen use and notifications.",
+            "<ol><li>Tap Open Neha below to leave this download link first</li><li>On the home page, tap ··· and choose Open in Safari, then Share and Add to Home Screen</li></ol>",
+            "<a class=\"btn\" href=\"/\">Open Neha</a>".to_owned(),
+            false,
+        ),
+        (LandingLocale::Zh, WeChatDevice::Desktop) => (
+            "在默认浏览器中打开以下载 Neha",
+            "微信内置浏览器可能无法直接下载安装包。请点击右上角菜单选择「在默认浏览器中打开」，打开后将自动开始下载。",
+            "",
+            format!("<p class=\"meta\">{escaped_filename}</p>"),
+            false,
+        ),
+        (LandingLocale::En, WeChatDevice::Desktop) => (
+            "Open in your default browser to download Neha",
+            "WeChat may block installer downloads in its built-in browser. Choose Open in Default Browser from the top-right menu to start the download.",
+            "",
+            format!("<p class=\"meta\">{escaped_filename}</p>"),
+            false,
+        ),
+    };
+    let pointer_html = if show_pointer {
+        "<div class=\"pointer\" aria-hidden=\"true\"><svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M7 17L17 7\"/><path d=\"M9 7h8v8\"/></svg></div>"
+    } else {
+        ""
+    };
+    format!(
+        "<!doctype html>\
+<html lang=\"{lang}\">\
+<head>\
+<meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"robots\" content=\"noindex,nofollow\">\
+<title>{title}</title>\
+<style>\
+:root{{color-scheme:light dark;--ground:#ffffff;--ink:#0a0a0a;--ink-2:#3c3c3c;--ink-3:#525252;--line:#e8e8e8;}}\
+@media(prefers-color-scheme:dark){{:root{{--ground:#0a0a0a;--ink:#f5f5f5;--ink-2:#c8c8c8;--ink-3:#a3a3a3;--line:#2a2a2a;}}}}\
+*{{box-sizing:border-box;}}\
+body{{margin:0;min-height:100dvh;padding:20px 20px 40px;background:var(--ground);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",\"PingFang SC\",\"Hiragino Sans GB\",sans-serif;line-height:1.6;-webkit-font-smoothing:antialiased;}}\
+.pointer{{display:flex;justify-content:flex-end;margin-bottom:12px;color:var(--ink-2);}}\
+main{{max-width:440px;margin:0 auto;padding:24px;border:1px solid var(--line);border-radius:12px;}}\
+.brand{{margin:0 0 12px;font-size:13px;font-weight:600;letter-spacing:0.04em;color:var(--ink-3);}}\
+h1{{margin:0 0 10px;font-size:20px;font-weight:600;line-height:1.35;}}\
+p{{margin:0 0 16px;font-size:15px;color:var(--ink-2);}}\
+ol{{margin:0 0 20px;padding-left:20px;font-size:15px;color:var(--ink);}}\
+li+li{{margin-top:8px;}}\
+.meta{{margin:0;padding-top:14px;border-top:1px solid var(--line);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:var(--ink-3);word-break:break-all;}}\
+.btn{{display:inline-block;padding:10px 16px;border:1px solid var(--ink);border-radius:8px;background:var(--ink);color:var(--ground);font-size:14px;font-weight:500;text-decoration:none;}}\
+</style>\
+</head>\
+<body>\
+{pointer_html}\
+<main>\
+<p class=\"brand\">Neha</p>\
+<h1>{title}</h1>\
+<p>{body}</p>\
+{steps_html}\
+{footer_html}\
+</main>\
+</body>\
+</html>"
+    )
 }
 
 /// The `404` every unmatched name answers, so a probe learns nothing about the

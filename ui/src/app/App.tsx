@@ -112,6 +112,8 @@ import {
   dismissBrowserConnectHint,
   lastKnownDeploymentMode,
   takeBrowserConnectHint,
+  wasAppInstalled,
+  watchAppInstalled,
 } from "@/shared/lib/browser";
 import {
   type AttentionGroups,
@@ -241,6 +243,15 @@ export default function App() {
   // The one home-screen hint a successful browser connect leaves behind. It is
   // consumed on the first workspace render.
   const [homeConnectHint, setHomeConnectHint] = createSignal(false);
+  // Once the browser confirms installation (from the banner, the Get the app
+  // dialog, or the address bar), close the banner and remember the choice.
+  onCleanup(
+    watchAppInstalled(() => {
+      if (!wasAppInstalled()) return;
+      dismissBrowserConnectHint();
+      setHomeConnectHint(false);
+    }),
+  );
   // A sign-out refusal the roster keeps in sight. The account menu closes on
   // selection, so a failure written only to Settings would leave no feedback.
   const [signOutError, setSignOutError] = createSignal<unknown | null>(null);

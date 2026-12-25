@@ -29,6 +29,11 @@ const core: Record<CoreKey, string> = {
   "auth.identifier.any": "邮箱或用户名",
   "auth.identifier.email": "邮箱",
   "auth.identifier.username": "用户名",
+  "auth.inAppBrowser.android":
+    "当前处于内置浏览器。建议先点击右上角「···」选择「在浏览器中打开」再登录，之后可接收通知或下载应用。",
+  "auth.inAppBrowser.desktop": "当前处于内置浏览器，建议在默认浏览器中打开此页后再登录。",
+  "auth.inAppBrowser.ios":
+    "当前处于内置浏览器。建议先点击右上角「···」选择「在 Safari 中打开」再登录，之后可直接添加到主屏幕并接收通知。",
   "auth.login.action": "登录",
   "auth.login.inviteRegister": "没有账号？用邀请链接创建账号",
   "auth.login.title": "登录 Neha",
@@ -323,7 +328,11 @@ const core: Record<CoreKey, string> = {
   "clientApps.android.title": "Android 应用",
   "clientApps.browser.add": "把此页安装为应用",
   "clientApps.browser.addHint": "浏览器直接安装 Neha 本身，装好即可接收通知，无需安装包。",
+  "clientApps.browser.alreadyInstalled": "此 Space 已安装为应用。",
+  "clientApps.browser.alreadyInstalledTitle": "已安装为应用",
+  "clientApps.browser.desktopHint": "点击地址栏右侧的安装图标，或在浏览器菜单中选择「安装应用」。",
   "clientApps.browser.https": "安装为应用需要 HTTPS 连接。",
+  "clientApps.browser.installNow": "安装为应用",
   "clientApps.close": "关闭",
   "clientApps.connect.openSettings": "打开「连接手机」设置",
   "clientApps.connect.afterInstall": "安装后可在「设置 → 账号 → 连接手机」扫码免密登录。",
@@ -342,6 +351,7 @@ const core: Record<CoreKey, string> = {
   "clientApps.desktop.previewHint": "预览版可能触发系统安全提示。确认来源后继续。",
   "clientApps.desktop.text": "把这台电脑接入该 Space，并在后台保持运行。",
   "clientApps.desktop.title": "桌面应用",
+  "clientApps.inapp.openSteps": "查看打开方式",
   "clientApps.ios.alreadyAdded": "该 Space 已添加到主屏幕。",
   "clientApps.ios.httpsNote": "添加到主屏幕后仍可全屏打开；开启推送通知需要 HTTPS 连接。",
   "clientApps.ios.notifications": "前往通知设置",
@@ -397,9 +407,16 @@ const core: Record<CoreKey, string> = {
   "connect.failed.hint": "连接未能发起，请重试。",
   "connect.failed.title": "无法连接",
   "connect.hint": "这里会显示一个连接码，请在一台已登录这个 Space 的电脑上同意它。",
+  "connect.homeScreen.androidInappBody":
+    "点击右上角菜单选择「在浏览器中打开」，再添加到主屏幕或下载 Android 应用。",
+  "connect.homeScreen.androidInappTitle": "在系统浏览器中打开，可开启通知或下载应用。",
+  "connect.homeScreen.androidMenu": "在浏览器菜单中选择「添加到主屏幕」或「安装应用」。",
+  "connect.homeScreen.androidPrompt": "直接安装当前 Space，可全屏使用并接收通知。",
   "connect.homeScreen.dismiss": "关闭",
-  "connect.homeScreen.ios":
-    "在 iOS 上点“分享”，再点“添加到主屏幕”。如果用多个 Space，需要把每个 Space 分别添加到主屏幕，可以放进同一个文件夹。",
+  "connect.homeScreen.ios": "点击下方「分享」，再选择「添加到主屏幕」。",
+  "connect.homeScreen.iosOtherBody":
+    "点击右上角菜单选择「在 Safari 中打开」，即可全屏使用并开启通知。",
+  "connect.homeScreen.iosOtherTitle": "在 Safari 中打开，可将 Neha 添加到主屏幕。",
   "connect.homeScreen.other":
     "在浏览器菜单里选择“添加到主屏幕”或“安装应用”。如果用多个 Space，需要把每个 Space 分别添加到主屏幕，可以放进同一个文件夹。",
   "connect.homeScreen.text": "把 Neha 添加到主屏幕，全屏使用并接收通知。",

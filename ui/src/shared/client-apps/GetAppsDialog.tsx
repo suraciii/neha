@@ -5,6 +5,8 @@ import {
   canInstallFromPrompt,
   notificationsGranted,
   promptInstall,
+  wasAppInstalled,
+  watchAppInstalled,
   watchInstallPrompt,
 } from "@/shared/lib/browser";
 import Badge from "@/shared/ui/Badge";
@@ -348,11 +350,25 @@ function AndroidGuide(props: {
           <Show when={props.guide.connectability.browserInstall === "available"}>
             <div class="get-apps__path">
               <p class="get-apps__text">{t("clientApps.browser.addHint")}</p>
-              <InstallAsAppButton />
+              <InstallAsAppButton surface="mobile" />
             </div>
           </Show>
+          <Show
+            when={
+              props.guide.connectability.browserInstall === "already-installed" && apk() === null
+            }
+          >
+            <p class="get-apps__note">{t("clientApps.browser.alreadyInstalled")}</p>
+          </Show>
+          <Show
+            when={props.guide.connectability.browserInstall === "needs-https" && apk() === null}
+          >
+            <p class="get-apps__note">{t("clientApps.browser.https")}</p>
+          </Show>
         </div>
-        <PairingHint guide={props.guide} onOpenConnect={props.onOpenConnect} showQr={false} />
+        <Show when={apk() !== null}>
+          <PairingHint guide={props.guide} onOpenConnect={props.onOpenConnect} showQr={false} />
+        </Show>
       </Show>
     </section>
   );
@@ -360,19 +376,39 @@ function AndroidGuide(props: {
 
 // The browser's own install offer, when it made one; otherwise the one-line
 // menu instruction. The offer arrives once per page load, so the button
-// follows it: a dialog open when it arrives gains the button, and a spent
-// prompt falls back to the instruction.
-function InstallAsAppButton() {
+// follows it: a dialog open when it arrives gains the button, a spent prompt
+// falls back to the instruction, and a confirmed `appinstalled` switches to
+// the quiet installed note.
+function InstallAsAppButton(props: { surface: "mobile" | "desktop" }) {
   const [offered, setOffered] = createSignal(canInstallFromPrompt());
+  const [installed, setInstalled] = createSignal(wasAppInstalled());
   onCleanup(watchInstallPrompt(() => setOffered(canInstallFromPrompt())));
+  onCleanup(watchAppInstalled(() => setInstalled(wasAppInstalled())));
   return (
     <Show
-      when={offered()}
-      fallback={<p class="get-apps__note">{t("clientApps.android.addHint")}</p>}
+      when={!installed()}
+      fallback={<p class="get-apps__note">{t("clientApps.browser.alreadyInstalled")}</p>}
     >
-      <Button variant="primary" size="sm" icon="download" onClick={() => void promptInstall()}>
-        {t("clientApps.android.addNow")}
-      </Button>
+      <Show
+        when={offered()}
+        fallback={
+          <p class="get-apps__note">
+            {t(
+              props.surface === "mobile"
+                ? "clientApps.android.addHint"
+                : "clientApps.browser.desktopHint",
+            )}
+          </p>
+        }
+      >
+        <Button variant="primary" size="sm" icon="download" onClick={() => void promptInstall()}>
+          {t(
+            props.surface === "mobile"
+              ? "clientApps.android.addNow"
+              : "clientApps.browser.installNow",
+          )}
+        </Button>
+      </Show>
     </Show>
   );
 }
@@ -430,6 +466,9 @@ function LinuxGuide(props: { guide: AppGuide }) {
         {t("clientApps.linux.title")}
       </h3>
       <p class="get-apps__text">{t("clientApps.linux.body")}</p>
+      <Show when={props.guide.connectability.browserInstall === "already-installed"}>
+        <p class="get-apps__note">{t("clientApps.browser.alreadyInstalled")}</p>
+      </Show>
       <Show when={props.guide.connectability.browserInstall === "needs-https"}>
         <p class="get-apps__note">{t("clientApps.browser.https")}</p>
       </Show>
@@ -495,14 +534,30 @@ function ShellGuide(props: {
 }
 
 function OtherDeviceGuide(props: { guide: AppGuide }) {
+  const alreadyInstalled = () => props.guide.connectability.browserInstall === "already-installed";
   return (
     <section class="get-apps__primary" aria-labelledby="get-apps-primary-title">
-      <h3 class="get-apps__primary-title" id="get-apps-primary-title">
-        {t("clientApps.browser.add")}
-      </h3>
-      <p class="get-apps__text">{t("clientApps.browser.addHint")}</p>
-      <Show when={props.guide.connectability.browserInstall === "needs-https"}>
-        <p class="get-apps__note">{t("clientApps.browser.https")}</p>
+      <Show
+        when={!alreadyInstalled()}
+        fallback={
+          <>
+            <h3 class="get-apps__primary-title" id="get-apps-primary-title">
+              {t("clientApps.browser.alreadyInstalledTitle")}
+            </h3>
+            <p class="get-apps__text">{t("clientApps.browser.alreadyInstalled")}</p>
+          </>
+        }
+      >
+        <h3 class="get-apps__primary-title" id="get-apps-primary-title">
+          {t("clientApps.browser.add")}
+        </h3>
+        <p class="get-apps__text">{t("clientApps.browser.addHint")}</p>
+        <Show when={props.guide.connectability.browserInstall === "available"}>
+          <InstallAsAppButton surface="desktop" />
+        </Show>
+        <Show when={props.guide.connectability.browserInstall === "needs-https"}>
+          <p class="get-apps__note">{t("clientApps.browser.https")}</p>
+        </Show>
       </Show>
     </section>
   );
@@ -512,6 +567,7 @@ function BrowserInstallBlock() {
   return (
     <section class="get-apps__secondary" aria-label={t("clientApps.browser.add")}>
       <p class="get-apps__text">{t("clientApps.browser.addHint")}</p>
+      <InstallAsAppButton surface="desktop" />
     </section>
   );
 }
