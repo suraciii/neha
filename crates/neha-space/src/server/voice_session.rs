@@ -16,8 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::Mutex as StdMutex;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::rejection::QueryRejection;
@@ -102,103 +101,8 @@ const FINAL_WAIT: Duration = Duration::from_secs(5);
 /// How long a tool may run before the listener hears the Bot is still working.
 const WORKING_AFTER: Duration = Duration::from_millis(1500);
 
-/// A test's stand-in for [`WORKING_AFTER`], so a held action is announced
-/// without a real wait.
 #[cfg(any(test, feature = "test-support"))]
-static WORKING_DELAY_FOR_TEST: StdMutex<Option<Duration>> = StdMutex::new(None);
-
-/// How long a tool may run before it is announced.
-fn working_delay() -> Duration {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(delay) = WORKING_DELAY_FOR_TEST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .filter(|delay| *delay != Duration::ZERO)
-    {
-        return delay;
-    }
-    WORKING_AFTER
-}
-
-/// Resets [`WORKING_DELAY_FOR_TEST`] when dropped so a panicking test cannot
-/// leak a shortened announce delay into the process.
-#[cfg(any(test, feature = "test-support"))]
-#[must_use]
-pub struct WorkingDelayGuard;
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for WorkingDelayGuard {
-    fn drop(&mut self) {
-        *WORKING_DELAY_FOR_TEST
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    }
-}
-
-/// Shortens the wait before a running tool is announced, for a test that
-/// holds an action open; dropping the returned guard restores the real wait.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn set_working_delay_for_test(delay: Duration) -> WorkingDelayGuard {
-    *WORKING_DELAY_FOR_TEST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-        (delay != Duration::ZERO).then_some(delay);
-    WorkingDelayGuard
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static HOLD_RECORD_EVENTS_FOR_TEST: StdMutex<Option<Id>> = StdMutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-static HELD_RECORD_EVENTS_FOR_TEST: StdMutex<usize> = StdMutex::new(0);
-#[cfg(any(test, feature = "test-support"))]
-static HOLD_RECORD_EVENTS_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
-
-/// Releases [`HOLD_RECORD_EVENTS_FOR_TEST`] when dropped so a panicking test
-/// cannot leave Run record events wedged.
-#[cfg(any(test, feature = "test-support"))]
-#[must_use]
-pub struct RecordEventsHoldGuard;
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for RecordEventsHoldGuard {
-    fn drop(&mut self) {
-        *HOLD_RECORD_EVENTS_FOR_TEST
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        HOLD_RECORD_EVENTS_NOTIFY.notify_waiters();
-    }
-}
-
-/// Holds the Run record events of one Chat's conversation before they are
-/// applied locally, so a test can put projected state ahead of the event
-/// queue and exercise the decision-time synchronization. Dropping the guard
-/// releases the hold.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn hold_record_events_for_test(chat: Id) -> RecordEventsHoldGuard {
-    *HOLD_RECORD_EVENTS_FOR_TEST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chat);
-    *HELD_RECORD_EVENTS_FOR_TEST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
-    HOLD_RECORD_EVENTS_NOTIFY.notify_waiters();
-    RecordEventsHoldGuard
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn record_events_held_for_test(chat: Id) -> bool {
-    *HOLD_RECORD_EVENTS_FOR_TEST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        == Some(chat)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn held_record_events_for_test() -> usize {
-    *HELD_RECORD_EVENTS_FOR_TEST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+pub use crate::commands::plane::{RecordEventsHoldGuard, WorkingDelayGuard};
 
 /// The most sentences synthesized at once.
 const MAX_SYNTHESIZING: usize = 3;
@@ -655,12 +559,14 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
     let (mut working_armed, mut finalize_armed) = (false, false);
     #[cfg(any(test, feature = "test-support"))]
     let mut held_record_events: VecDeque<Event> = VecDeque::new();
+    #[cfg(any(test, feature = "test-support"))]
+    let voice_sessions = Arc::clone(&conversation.server.plane.voice);
     loop {
         if conversation.server.is_closed() {
             break;
         }
         #[cfg(any(test, feature = "test-support"))]
-        let hold_released = HOLD_RECORD_EVENTS_NOTIFY.notified();
+        let hold_released = voice_sessions.record_events_notify().notified();
         #[cfg(any(test, feature = "test-support"))]
         tokio::pin!(hold_released);
         #[cfg(any(test, feature = "test-support"))]
@@ -669,12 +575,13 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
             // racing between this check and `select!` wakes the loop right away
             // instead of waiting for the 30-second liveness tick.
             hold_released.as_mut().enable();
-            if !record_events_held_for_test(conversation.chat)
+            if !voice_sessions.record_events_held_for_test(conversation.chat)
                 && let Some(event) = held_record_events.pop_front()
             {
-                *HELD_RECORD_EVENTS_FOR_TEST
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = held_record_events.len();
+                voice_sessions.set_held_record_events_count_for_test(
+                    conversation.chat,
+                    held_record_events.len(),
+                );
                 conversation.on_record_event(event).await;
                 continue;
             }
@@ -683,7 +590,7 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
             &mut working,
             &mut working_armed,
             conversation.working_tool.is_some(),
-            working_delay(),
+            conversation.server.plane.voice.working_delay(WORKING_AFTER),
             far_ahead,
         );
         sync_timer(
@@ -742,12 +649,12 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
                         break;
                     }
                     #[cfg(any(test, feature = "test-support"))]
-                    if record_events_held_for_test(conversation.chat) {
+                    if voice_sessions.record_events_held_for_test(conversation.chat) {
                         held_record_events.push_back(event);
-                        *HELD_RECORD_EVENTS_FOR_TEST
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                            held_record_events.len();
+                        voice_sessions.set_held_record_events_count_for_test(
+                            conversation.chat,
+                            held_record_events.len(),
+                        );
                         continue;
                     }
                     conversation.on_record_event(event).await;

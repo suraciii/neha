@@ -18,6 +18,7 @@ use sqlx::sqlite::{
 
 use crate::home::Home;
 use neha_record_sql::schema;
+use neha_record_sql::store::SqliteDurability;
 use neha_sql::db::{DbRead, DbTx};
 
 #[cfg(feature = "postgres")]
@@ -45,13 +46,6 @@ pub use pairing::{
 pub(crate) fn database<E: std::fmt::Display>(error: E) -> IdentityError {
     IdentityError::Database(error.to_string())
 }
-
-/// Test fixtures trade crash durability for speed; production keeps the
-/// normal synchronous setting.
-#[cfg(any(test, feature = "test-support"))]
-const SQLITE_SYNCHRONOUS: SqliteSynchronous = SqliteSynchronous::Off;
-#[cfg(not(any(test, feature = "test-support")))]
-const SQLITE_SYNCHRONOUS: SqliteSynchronous = SqliteSynchronous::Normal;
 
 /// One claimed local ticket and the User it admits.
 pub type LocalTicketClaim = (Id, [u8; 32]);
@@ -106,12 +100,17 @@ impl Identity {
         }
     }
 
-    fn connect_options(db_path: &Path) -> SqliteConnectOptions {
+    fn connect_options(db_path: &Path, durability: SqliteDurability) -> SqliteConnectOptions {
+        let synchronous = match durability {
+            SqliteDurability::Durable => SqliteSynchronous::Normal,
+            #[cfg(any(test, feature = "test-support"))]
+            SqliteDurability::Fast => SqliteSynchronous::Off,
+        };
         SqliteConnectOptions::new()
             .filename(db_path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SQLITE_SYNCHRONOUS)
+            .synchronous(synchronous)
             // Pairing writes are short transactions, but two of them can meet
             // on the writer lock (a claim, a reconciliation, two machines
             // starting at once). Wait for the other side like the record store
@@ -119,10 +118,14 @@ impl Identity {
             .busy_timeout(Duration::from_secs(5))
     }
 
-    async fn connect_and_migrate(db_path: &Path) -> Result<sqlx::SqliteConnection, IdentityError> {
-        let mut connection = sqlx::SqliteConnection::connect_with(&Self::connect_options(db_path))
-            .await
-            .map_err(crate::identity::database)?;
+    async fn connect_and_migrate(
+        db_path: &Path,
+        durability: SqliteDurability,
+    ) -> Result<sqlx::SqliteConnection, IdentityError> {
+        let mut connection =
+            sqlx::SqliteConnection::connect_with(&Self::connect_options(db_path, durability))
+                .await
+                .map_err(crate::identity::database)?;
         if !schema::verify_current_reader(&mut connection).await? {
             schema::migrate(&mut connection).await?;
         }
@@ -132,16 +135,34 @@ impl Identity {
     #[cfg(any(test, feature = "test-support"))]
     async fn connect_from_template(
         db_path: &Path,
+        durability: SqliteDurability,
     ) -> Result<sqlx::SqliteConnection, IdentityError> {
-        let mut connection = sqlx::SqliteConnection::connect_with(&Self::connect_options(db_path))
-            .await
-            .map_err(crate::identity::database)?;
+        let mut connection =
+            sqlx::SqliteConnection::connect_with(&Self::connect_options(db_path, durability))
+                .await
+                .map_err(crate::identity::database)?;
         neha_record_sql::schema::sqlite_template::verify_copy(&mut connection).await?;
         Ok(connection)
     }
 
-    /// Opens the Membership and pairing tables in a home.
+    /// Opens the Membership and pairing tables in a home with durable WAL sync.
     pub async fn open(home: &Home) -> Result<Self, IdentityError> {
+        Self::open_with_durability(home, SqliteDurability::Durable).await
+    }
+
+    /// Opens the Membership and pairing tables in a disposable test home with
+    /// fast synchronous mode (`PRAGMA synchronous = OFF`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn open_fast_for_test(home: &Home) -> Result<Self, IdentityError> {
+        Self::open_with_durability(home, SqliteDurability::Fast).await
+    }
+
+    /// Opens the Membership and pairing tables in a home with explicit SQLite
+    /// crash-durability settings.
+    pub async fn open_with_durability(
+        home: &Home,
+        durability: SqliteDurability,
+    ) -> Result<Self, IdentityError> {
         let db_path = home.db_path();
         // Test fixtures start from a pre-migrated template when one is
         // available; a damaged copy falls back to the real cold migration.
@@ -153,21 +174,21 @@ impl Identity {
         };
         #[cfg(any(test, feature = "test-support"))]
         let connection = if used_template {
-            match Self::connect_from_template(&db_path).await {
+            match Self::connect_from_template(&db_path, durability).await {
                 Ok(connection) => connection,
                 Err(_) => {
                     neha_record_sql::schema::sqlite_template::remove_database_files(&db_path);
-                    Self::connect_and_migrate(&db_path).await?
+                    Self::connect_and_migrate(&db_path, durability).await?
                 }
             }
         } else {
-            Self::connect_and_migrate(&db_path).await?
+            Self::connect_and_migrate(&db_path, durability).await?
         };
         #[cfg(not(any(test, feature = "test-support")))]
-        let connection = Self::connect_and_migrate(&db_path).await?;
+        let connection = Self::connect_and_migrate(&db_path, durability).await?;
         drop(connection);
 
-        let options = Self::connect_options(&db_path);
+        let options = Self::connect_options(&db_path, durability);
         let pool = SqlitePoolOptions::new()
             .max_connections(2)
             .connect_with(options)
@@ -761,10 +782,12 @@ mod tests {
         let home = Home::open(directory.path()).unwrap();
         let _initial = Identity::open(&home).await.unwrap();
 
-        let mut connection =
-            sqlx::SqliteConnection::connect_with(&Identity::connect_options(&home.db_path()))
-                .await
-                .unwrap();
+        let mut connection = sqlx::SqliteConnection::connect_with(&Identity::connect_options(
+            &home.db_path(),
+            SqliteDurability::Fast,
+        ))
+        .await
+        .unwrap();
         sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")
             .bind((SCHEMA_VERSION + 1).to_string())
             .execute(&mut connection)
@@ -786,5 +809,31 @@ mod tests {
             ),
             "expected ReaderTooNew, got {error:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn identity_open_defaults_to_durable_and_fast_uses_synchronous_off() {
+        let directory = tempfile::tempdir().unwrap();
+        let durable_home = Home::open(directory.path().join("durable")).unwrap();
+        let durable = Identity::open(&durable_home).await.unwrap();
+        let IdentityPool::Sqlite(durable_pool) = &durable.pool else {
+            panic!("expected SQLite identity pool");
+        };
+        let durable_sync: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(durable_pool)
+            .await
+            .unwrap();
+        assert_eq!(durable_sync, 1, "Durable open must set synchronous=NORMAL");
+
+        let fast_home = Home::open(directory.path().join("fast")).unwrap();
+        let fast = Identity::open_fast_for_test(&fast_home).await.unwrap();
+        let IdentityPool::Sqlite(fast_pool) = &fast.pool else {
+            panic!("expected SQLite identity pool");
+        };
+        let fast_sync: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(fast_pool)
+            .await
+            .unwrap();
+        assert_eq!(fast_sync, 0, "Fast open must set synchronous=OFF");
     }
 }

@@ -582,7 +582,7 @@ async fn connect_worker_channel(
         ))
         .await
         .unwrap();
-    socket
+    socket.into()
 }
 
 async fn next_device_frame(socket: &mut Socket) -> neha_computer::channel::HostFrame {
@@ -596,7 +596,7 @@ async fn next_device_frame(socket: &mut Socket) -> neha_computer::channel::HostF
 }
 
 /// Returns the next startup phase a worker-backed watch is told.
-async fn next_viewer_phase(viewer: &mut Socket) -> String {
+async fn next_viewer_phase(viewer: &mut crate::support::ws::WsStream) -> String {
     loop {
         match viewer.next().await.unwrap().unwrap() {
             Message::Text(text) => {
@@ -615,7 +615,7 @@ async fn next_viewer_phase(viewer: &mut Socket) -> String {
 }
 
 /// Returns the next non-phase text frame a watch is sent.
-async fn next_viewer_text(viewer: &mut Socket) -> Value {
+async fn next_viewer_text(viewer: &mut crate::support::ws::WsStream) -> Value {
     loop {
         match viewer.next().await.unwrap().unwrap() {
             Message::Text(text) => {
@@ -738,7 +738,11 @@ async fn open_viewer(running: &neha_space::Running, bot: Id, token: &str) -> Soc
     request
         .headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    tokio_tungstenite::connect_async(request).await.unwrap().0
+    tokio_tungstenite::connect_async(request)
+        .await
+        .unwrap()
+        .0
+        .into()
 }
 
 /// Waits until the Space has registered the viewer's screen session.
@@ -5517,7 +5521,7 @@ async fn connect_local_channel(
         ))
         .await
         .unwrap();
-    socket
+    socket.into()
 }
 
 /// Pairs a fake Local machine, approves it, and returns its online channel.

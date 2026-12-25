@@ -211,9 +211,12 @@ pub mod test_support {
 
     pub mod plugins;
 
-    /// Hashes a password with Argon2id for fixtures that seed a legacy account row.
+    /// Hashes a password with fast test Argon2id parameters for fixtures that
+    /// seed a legacy account row.
     pub fn password_hash(password: &str) -> String {
-        super::auth::password::hash_password(password).expect("the test password hash")
+        super::auth::password::PasswordHashParams::FAST_FOR_TEST
+            .hash_password(password)
+            .expect("the test password hash")
     }
 
     /// Signs one OIDC identity token with an RSA private key for a fixture

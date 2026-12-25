@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""Self-check for scripts/check_test_hygiene.py.
+
+Builds tiny synthetic workspaces in temporary directories to verify detection,
+exemptions (`thread_local!`, `tokio::task_local!`, immutable `OnceLock`,
+ID-keyed `HashMap`/`HashSet`, benign no-op pause stubs, comments/strings),
+and shrinking exact-match allowlists (including stale-entry failures).
+
+Run with: PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_check_test_hygiene.py
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_test_hygiene  # noqa: E402
+
+CHECKER = Path(__file__).resolve().with_name("check_test_hygiene.py")
+
+
+def write(root: Path, rel: str, content: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def test_detects_unkeyed_mutable_test_statics() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(
+            root,
+            "crates/demo/src/lib.rs",
+            """
+            #[cfg(test)]
+            static GLOBAL_FLAG: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+
+            #[cfg(feature = "test-support")]
+            static GLOBAL_OPT: std::sync::Mutex<Option<String>> =
+                std::sync::Mutex::new(None);
+
+            #[cfg(any(test, feature = "test-support"))]
+            static GLOBAL_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+            #[cfg(any(test, feature = "test-support"))]
+            static GLOBAL_BUS: std::sync::LazyLock<tokio::sync::broadcast::Sender<u64>> =
+                std::sync::LazyLock::new(|| tokio::sync::broadcast::channel(16).0);
+
+            #[cfg(test)]
+            static mut RAW_GLOBAL: usize = 0;
+
+            #[cfg(test)]
+            static ALIASED_MUTEX: StdMutex<Option<u64>> = StdMutex::new(None);
+
+            #[cfg(test)]
+            static lowercase_rwlock: AsyncRwLock<bool> = AsyncRwLock::const_new(false);
+
+            #[cfg(test)]
+            mod tests {
+                static INNER_COUNTER: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+            }
+            """,
+        )
+        write(
+            root,
+            "crates/demo/src/tests.rs",
+            """
+            static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            """,
+        )
+        problems = check_test_hygiene.check_unkeyed_test_statics(root, frozenset())
+        joined = "\n".join(problems)
+        for name in (
+            "GLOBAL_FLAG",
+            "GLOBAL_OPT",
+            "GLOBAL_NOTIFY",
+            "GLOBAL_BUS",
+            "RAW_GLOBAL",
+            "ALIASED_MUTEX",
+            "lowercase_rwlock",
+            "INNER_COUNTER",
+            "FILE_LOCK",
+        ):
+            assert f"`{name}:" in joined, f"missing {name} in:\n{joined}"
+        assert len(problems) == 9, problems
+
+
+def test_exempts_safe_statics_and_non_test_globals() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(
+            root,
+            "crates/demo/src/lib.rs",
+            """
+            // Production statics are not test globals.
+            static PROD_COUNTER: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+
+            // Thread-local and task-local test state is isolated.
+            #[cfg(test)]
+            thread_local! {
+                static TL_FLAG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            }
+
+            #[cfg(any(test, feature = "test-support"))]
+            tokio::task_local! {
+                static TASK_OVERRIDE: std::sync::Mutex<Option<String>>;
+            }
+
+            // Immutable statics and read-only OnceLock/LazyLock/OnceCell are safe.
+            #[cfg(test)]
+            static IMMUTABLE_FIXTURE: &str = "hello";
+
+            #[cfg(test)]
+            static READONLY_ONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+            #[cfg(test)]
+            static READONLY_LAZY: std::sync::LazyLock<Vec<u8>> =
+                std::sync::LazyLock::new(|| vec![1, 2, 3]);
+
+            // Identifier-keyed pause/hook maps and sets are safe.
+            #[cfg(any(test, feature = "test-support"))]
+            static PAUSE_MAP: std::sync::LazyLock<
+                std::sync::Mutex<std::collections::HashMap<Id, tokio::sync::Notify>>,
+            > = std::sync::LazyLock::new(Default::default);
+
+            #[cfg(feature = "test-support")]
+            static FAILED_IDS: std::sync::LazyLock<
+                std::sync::Mutex<std::collections::HashSet<Id>>,
+            > = std::sync::LazyLock::new(Default::default);
+
+            #[cfg(test)]
+            static ORDERED_MAP: std::sync::Mutex<std::collections::BTreeMap<u64, bool>> =
+                std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+            #[cfg(test)]
+            static ORDERED_SET: std::sync::Mutex<std::collections::BTreeSet<u64>> =
+                std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+            // Comments and strings mentioning statics must be ignored.
+            // #[cfg(test)] static COMMENTED_OUT: AtomicBool = AtomicBool::new(false);
+            #[cfg(test)]
+            const SAMPLE: &str = "static IN_STRING: Mutex<Option<u32>> = Mutex::new(None);";
+            """,
+        )
+        problems = check_test_hygiene.check_unkeyed_test_statics(root, frozenset())
+        assert problems == [], problems
+
+
+def test_detects_production_timing_durability_and_security_splits() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(
+            root,
+            "crates/demo/src/lib.rs",
+            """
+            #[cfg(not(any(test, feature = "test-support")))]
+            const RETRY_TIMEOUT: Duration = Duration::from_secs(30);
+
+            #[cfg(not(test))]
+            const SQLITE_SYNCHRONOUS: SqliteSynchronous = SqliteSynchronous::Normal;
+
+            fn write_secret(file: &std::fs::File) -> std::io::Result<()> {
+                #[cfg(not(any(test, feature = "test-support")))]
+                file.sync_all()?;
+                Ok(())
+            }
+
+            fn hash_params() -> Params {
+                #[cfg(not(test))]
+                {
+                    Params::new(19456, 2, 1, None).unwrap()
+                }
+                #[cfg(test)]
+                {
+                    Params::new(8, 1, 1, None).unwrap()
+                }
+            }
+
+            const NESTED_GRACE: Duration =
+                Duration::from_millis(if cfg!(test) { 20 } else { 1_000 });
+
+            fn default_policy() -> Policy {
+                Policy {
+                    other: Duration::from_secs(1),
+                    allow_loopback: cfg!(any(test, feature = "test-support")),
+                }
+            }
+
+            fn oauth_policy() -> Policy {
+                Policy {
+                    allow_private_endpoints: cfg!(any(test, feature = "test-support")),
+                }
+            }
+
+            fn scaled_wait(wait: Duration) -> Duration {
+                if cfg!(test) {
+                    wait / 50
+                } else {
+                    wait
+                }
+            }
+
+            fn restart_floor() -> Duration {
+                #[cfg(test)]
+                {
+                    RESTART_MIN / 100
+                }
+                #[cfg(not(test))]
+                {
+                    RESTART_MIN
+                }
+            }
+            """,
+        )
+        problems = check_test_hygiene.check_production_test_splits(root, frozenset())
+        joined = "\n".join(problems)
+        expected = (
+            "`RETRY_TIMEOUT` touches `Duration`",
+            "`SQLITE_SYNCHRONOUS` touches `SQLITE_SYNCHRONOUS`",
+            "`write_secret::sync_all` touches `sync_all`",
+            "`hash_params::Params::new` touches `Params::new`",
+            "`NESTED_GRACE` touches `Duration`",
+            "`default_policy::allow_loopback` touches `allow_loopback`",
+            "`oauth_policy::allow_private_endpoints` touches `allow_private_endpoints`",
+            "`scaled_wait::Duration` touches `Duration`",
+            "`restart_floor::Duration` touches `Duration`",
+        )
+        for item in expected:
+            assert item in joined, f"missing {item} in:\n{joined}"
+        assert len(problems) == len(expected), problems
+
+
+def test_exempts_benign_cfg_not_test_stubs_reexports_and_test_files() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(
+            root,
+            "crates/demo/src/lib.rs",
+            """
+            #[cfg(not(feature = "test-support"))]
+            async fn maybe_pause(_id: Id) {}
+
+            #[cfg(not(test))]
+            pub(crate) use inner::Thing;
+
+            // Optional test override getters and dead-arg silencers inside
+            // `-> Duration` / `-> Option<Duration>` are benign stubs.
+            fn optional_override(id: Id) -> Option<std::time::Duration> {
+                #[cfg(feature = "test-support")]
+                {
+                    lookup_override(id)
+                }
+                #[cfg(not(feature = "test-support"))]
+                {
+                    let _ = id;
+                    None
+                }
+            }
+
+            fn timeout_with_opt_override(spec: &Spec) -> Duration {
+                #[cfg(test)]
+                if let Some(delay) = spec.override_delay {
+                    return delay;
+                }
+                #[cfg(not(test))]
+                let _ = spec;
+                DEFAULT_TIMEOUT
+            }
+
+            // Sibling struct field with Duration must not taint an unrelated cfg!(test) field.
+            fn make_config() -> Config {
+                Config {
+                    timeout: Duration::from_secs(5),
+                    verbose: cfg!(test),
+                }
+            }
+
+            // Inside #[cfg(test)], cfg!(test) is already test-only code.
+            #[cfg(test)]
+            fn helper() -> Duration {
+                if cfg!(test) {
+                    Duration::from_millis(1)
+                } else {
+                    Duration::from_secs(1)
+                }
+            }
+
+            // Comments and strings must not trigger.
+            // #[cfg(not(test))] const FAKE: Duration = Duration::from_secs(1);
+            const DOC: &str = "if cfg!(test) { Duration::from_secs(1) }";
+            """,
+        )
+        write(
+            root,
+            "crates/demo/src/tests.rs",
+            """
+            #[cfg(not(test))]
+            const NEVER_COMPILED: Duration = Duration::from_secs(1);
+            """,
+        )
+        problems = check_test_hygiene.check_production_test_splits(root, frozenset())
+        assert problems == [], problems
+
+
+def test_shrinking_allowlists_pass_matching_and_reject_stale_entries() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(
+            root,
+            "crates/demo/src/lib.rs",
+            """
+            #[cfg(test)]
+            static LEGACY: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+
+            #[cfg(not(test))]
+            const LEGACY_TIMEOUT: Duration = Duration::from_secs(10);
+            """,
+        )
+        exact_statics = frozenset({("crates/demo/src/lib.rs", "LEGACY")})
+        exact_splits = frozenset({("crates/demo/src/lib.rs", "LEGACY_TIMEOUT")})
+        assert check_test_hygiene.run_checks(root, exact_statics, exact_splits) == []
+
+        stale_statics = exact_statics | {("crates/demo/src/lib.rs", "REMOVED_STATIC")}
+        stale_splits = exact_splits | {("crates/demo/src/lib.rs", "REMOVED_SPLIT")}
+        problems = check_test_hygiene.run_checks(root, stale_statics, stale_splits)
+        joined = "\n".join(problems)
+        assert "stale UNKEYED_TEST_STATIC_ALLOWLIST entry" in joined, joined
+        assert "REMOVED_STATIC" in joined, joined
+        assert "stale PRODUCTION_TEST_SPLIT_ALLOWLIST entry" in joined, joined
+        assert "REMOVED_SPLIT" in joined, joined
+        assert len(problems) == 2, problems
+
+
+def test_cli_entry_passes_on_clean_repo_and_fails_on_violation() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(root, "crates/demo/src/lib.rs", "pub fn clean() {}\n")
+        ok = subprocess.run(
+            [sys.executable, str(CHECKER), "--root", str(root)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        # Empty synthetic repo has no allowlist matches, so passing default
+        # allowlists fails on stale entries; verify `--root` wiring catches that.
+        assert ok.returncode == 1
+        assert "stale UNKEYED_TEST_STATIC_ALLOWLIST entry" in ok.stdout
+
+    # Running against the real workspace root must pass cleanly.
+    repo = subprocess.run(
+        [sys.executable, str(CHECKER)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert repo.returncode == 0, repo.stdout + repo.stderr
+
+
+def main() -> int:
+    tests = (
+        test_detects_unkeyed_mutable_test_statics,
+        test_exempts_safe_statics_and_non_test_globals,
+        test_detects_production_timing_durability_and_security_splits,
+        test_exempts_benign_cfg_not_test_stubs_reexports_and_test_files,
+        test_shrinking_allowlists_pass_matching_and_reject_stale_entries,
+        test_cli_entry_passes_on_clean_repo_and_fails_on_violation,
+    )
+    for test in tests:
+        test()
+    print(f"ok: {len(tests)} cases")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

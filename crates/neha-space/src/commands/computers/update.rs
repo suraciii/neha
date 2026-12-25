@@ -282,7 +282,7 @@ pub(crate) async fn computer_update(
             };
             let request = context.links.next_id();
             let answer = match tokio::time::timeout(
-                SCREEN_GEOMETRY_TIMEOUT,
+                context.links.screen_geometry_timeout(),
                 link.set_screen_geometry(request, geometry),
             )
             .await

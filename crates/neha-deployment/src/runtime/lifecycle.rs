@@ -641,6 +641,8 @@ impl DeploymentRuntime {
         opening.start_billing_reconciliation(delegated_models);
         let opened = async {
             let server = opening.server();
+            #[cfg(any(test, feature = "test-support"))]
+            self.channel_config.apply_to_space(&server.channels);
             let owner = self
                 .cp
                 .store

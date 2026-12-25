@@ -314,28 +314,34 @@ pub(crate) async fn queue_draft_alignment_run(
     Ok((!appended.existing).then_some(bot))
 }
 
-/// The one Board whose next scheduling pass a test makes fail.
+/// The Boards whose next scheduling pass a test makes fail, keyed by Board id.
 #[cfg(feature = "test-support")]
-static FAILED_SCHEDULE: std::sync::Mutex<Option<Id>> = std::sync::Mutex::new(None);
+static FAILED_SCHEDULE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<Id>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
 /// Makes the next scheduling pass of one Board fail, so a test can prove a
 /// committed command still wakes a ready Task when its retry runs.
 #[cfg(feature = "test-support")]
 pub(crate) fn fail_board_schedule_for_test(board: Id) {
-    *FAILED_SCHEDULE.lock().expect("board schedule failure lock") = Some(board);
+    FAILED_SCHEDULE
+        .lock()
+        .expect("board schedule failure lock")
+        .insert(board);
 }
 
 fn take_schedule_failure(board: Id) -> bool {
     #[cfg(feature = "test-support")]
     {
-        let mut pending = FAILED_SCHEDULE.lock().expect("board schedule failure lock");
-        if *pending == Some(board) {
-            *pending = None;
-            return true;
-        }
+        FAILED_SCHEDULE
+            .lock()
+            .expect("board schedule failure lock")
+            .remove(&board)
     }
-    let _ = board;
-    false
+    #[cfg(not(feature = "test-support"))]
+    {
+        let _ = board;
+        false
+    }
 }
 
 /// Claims ready Tasks while the caller already holds the container lock.

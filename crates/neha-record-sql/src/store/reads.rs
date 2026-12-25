@@ -80,7 +80,7 @@ pub use self::route::{
     read_events_from, read_last_run_locale, read_raw_events_from, read_routing,
     read_standing_prompt_source, read_task_created_origin,
 };
-pub use self::snapshot::read_projection_snapshot;
+pub use self::snapshot::{read_projection_snapshot, read_projection_snapshot_with_batch};
 
 /// Sums distinct File bytes in the active Space scope.
 ///
@@ -193,8 +193,8 @@ fn id_strings(ids: &[Id]) -> Vec<String> {
 }
 
 /// One SQL statement's row bound for a keyset-paginated read.
-fn read_batch_rows() -> Result<(usize, i64), StoreError> {
-    let rows = neha_record::store::read::effective_read_batch_rows();
+fn read_batch_rows(rows: usize) -> Result<(usize, i64), StoreError> {
+    let rows = rows.max(1);
     let limit =
         i64::try_from(rows).map_err(|_| corrupt("read batch size exceeds the SQL limit"))?;
     Ok((rows, limit))

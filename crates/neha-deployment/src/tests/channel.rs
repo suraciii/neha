@@ -25,26 +25,21 @@ use tokio::sync::Notify;
 use super::execute_test_command;
 use super::single_origin::SingleFixture;
 
-/// The mock iLink API base and the enabled manager are process-global, so the
-/// end-to-end channel tests that install them cannot overlap.
-static CHANNEL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Restores the process-global channel fixtures even when a test panics.
-///
-/// The manager switch, the mock iLink base, and the shortened reconcile
-/// cadence are global; the next test in this binary must start from the
-/// production defaults.
-struct ChannelGlobals;
-
-impl Drop for ChannelGlobals {
-    fn drop(&mut self) {
-        crate::channel::set_manager_for_test(false);
-        neha_space::channel::set_reconcile_interval_for_test(
-            neha_space::channel::RECONCILE_INTERVAL,
-        );
-        neha_space::channel::set_waiting_batch_window_for_test(Duration::ZERO);
-        neha_space::channel::service::set_test_api_base(None);
-        neha_space::channel::service::set_test_telegram_api_base(None);
+fn test_channel_config(
+    weixin_base: String,
+    telegram_base: Option<String>,
+) -> crate::channel::ChannelRuntimeConfig {
+    let config = crate::channel::ChannelRuntimeConfig::for_test()
+        .with_enabled(true)
+        // The manager's production cadence only exists to bound staleness, not to
+        // shape behavior: the fixture observes the first pass, so it does not pay
+        // the five-second floor.
+        .with_reconcile_interval(Duration::from_millis(100))
+        .with_waiting_batch_window(Duration::from_millis(50))
+        .with_weixin_api_base(weixin_base);
+    match telegram_base {
+        Some(base) => config.with_telegram_api_base(base),
+        None => config,
     }
 }
 
@@ -180,7 +175,7 @@ async fn wait_for_sent_where(
 }
 
 /// Starts a process-local iLink server whose QR status is already confirmed.
-async fn start_mock_ilink() -> (Arc<MockIlink>, tokio::task::JoinHandle<()>) {
+async fn start_mock_ilink() -> (Arc<MockIlink>, tokio::task::JoinHandle<()>, String) {
     let ilink = Arc::new(MockIlink::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -193,25 +188,21 @@ async fn start_mock_ilink() -> (Arc<MockIlink>, tokio::task::JoinHandle<()>) {
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
-    neha_space::channel::service::set_test_api_base(Some(mock_base));
-    crate::channel::enable_manager_for_test();
-    // The manager's production cadence only exists to bound staleness, not to
-    // shape behavior: the fixture observes the first pass, so it does not pay
-    // the five-second floor.
-    neha_space::channel::set_reconcile_interval_for_test(Duration::from_millis(100));
-    neha_space::channel::set_waiting_batch_window_for_test(Duration::from_millis(50));
-    (ilink, server)
+    (ilink, server, mock_base)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
-    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
-    let _globals = ChannelGlobals;
     // 1. A process-local iLink server whose status is already confirmed.
-    let (ilink, mock_server) = start_mock_ilink().await;
+    let (ilink, mock_server, mock_base) = start_mock_ilink().await;
 
     // 2. A Local deployment with its default Space and owner.
-    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let fixture = SingleFixture::start_with_channels(
+        neha_space::config::DeploymentMode::Local,
+        false,
+        test_channel_config(mock_base, None),
+    )
+    .await;
     let cookie = fixture.set_up(false).await;
     let space_id = fixture
         ._running
@@ -455,11 +446,14 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_channel_target_follows_the_primary_bot_and_keeps_the_connection_when_a_bot_is_deleted() {
-    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
-    let _globals = ChannelGlobals;
-    let (_ilink, mock_server) = start_mock_ilink().await;
+    let (_ilink, mock_server, mock_base) = start_mock_ilink().await;
 
-    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let fixture = SingleFixture::start_with_channels(
+        neha_space::config::DeploymentMode::Local,
+        false,
+        test_channel_config(mock_base, None),
+    )
+    .await;
     let cookie = fixture.set_up(false).await;
     let space_id = fixture
         ._running
@@ -845,11 +839,14 @@ async fn question_provider() -> (String, tokio::task::JoinHandle<()>) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wechat_question_card_is_answered_in_place() {
-    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
-    let _globals = ChannelGlobals;
-    let (ilink, mock_server) = start_mock_ilink().await;
+    let (ilink, mock_server, mock_base) = start_mock_ilink().await;
     let (provider_base, provider_task) = question_provider().await;
-    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let fixture = SingleFixture::start_with_channels(
+        neha_space::config::DeploymentMode::Local,
+        false,
+        test_channel_config(mock_base, None),
+    )
+    .await;
     let cookie = fixture.set_up(false).await;
     let space_id = fixture
         ._running
@@ -1008,11 +1005,14 @@ async fn a_wechat_question_card_is_answered_in_place() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wechat_bare_reply_settles_the_sole_delivered_shared_group_question() {
-    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
-    let _globals = ChannelGlobals;
-    let (ilink, mock_server) = start_mock_ilink().await;
+    let (ilink, mock_server, mock_base) = start_mock_ilink().await;
     let (provider_base, provider_task) = question_provider().await;
-    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let fixture = SingleFixture::start_with_channels(
+        neha_space::config::DeploymentMode::Local,
+        false,
+        test_channel_config(mock_base, None),
+    )
+    .await;
     let cookie = fixture.set_up(false).await;
     let space_id = fixture
         ._running
@@ -1370,10 +1370,13 @@ fn channel_election_uses_pod_id_text_and_the_database_clock() {
 async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
     use crate::runtime::control::{ControlDelivery, ControlRequest, Owner};
 
-    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
-    let _globals = ChannelGlobals;
-    let (_ilink, mock_server) = start_mock_ilink().await;
-    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let (_ilink, mock_server, mock_base) = start_mock_ilink().await;
+    let fixture = SingleFixture::start_with_channels(
+        neha_space::config::DeploymentMode::Local,
+        false,
+        test_channel_config(mock_base, None),
+    )
+    .await;
     let cookie = fixture.set_up(false).await;
     let space_id = fixture
         ._running
@@ -1837,7 +1840,7 @@ async fn mock_telegram_handler(
     }
 }
 
-async fn start_mock_telegram() -> (Arc<MockTelegram>, tokio::task::JoinHandle<()>) {
+async fn start_mock_telegram() -> (Arc<MockTelegram>, tokio::task::JoinHandle<()>, String) {
     let state = Arc::new(MockTelegram::default());
     let app = Router::new()
         .fallback(mock_telegram_handler)
@@ -1846,22 +1849,25 @@ async fn start_mock_telegram() -> (Arc<MockTelegram>, tokio::task::JoinHandle<()
         .await
         .expect("the mock Telegram listener");
     let addr = listener.local_addr().expect("an address");
-    neha_space::channel::service::set_test_telegram_api_base(Some(format!("http://{addr}")));
+    let base = format!("http://{addr}");
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    (state, task)
+    (state, task, base)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn telegram_pairing_media_group_voice_inline_keyboard_and_wechat_coexistence() {
-    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
-    let _globals = ChannelGlobals;
-    let (_ilink, ilink_server) = start_mock_ilink().await;
-    let (tg, tg_server) = start_mock_telegram().await;
+    let (_ilink, ilink_server, ilink_base) = start_mock_ilink().await;
+    let (tg, tg_server, tg_base) = start_mock_telegram().await;
     let (provider_base, provider_task) = question_provider().await;
 
-    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let fixture = SingleFixture::start_with_channels(
+        neha_space::config::DeploymentMode::Local,
+        false,
+        test_channel_config(ilink_base, Some(tg_base)),
+    )
+    .await;
     let cookie = fixture.set_up(false).await;
     let space_id = fixture
         ._running
@@ -2241,13 +2247,16 @@ async fn telegram_pairing_media_group_voice_inline_keyboard_and_wechat_coexisten
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pr4b_persisted_delivered_cards_cross_client_telegram_edit_missed_digest_and_user_locale() {
-    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
-    let _globals = ChannelGlobals;
-    let (ilink, ilink_server) = start_mock_ilink().await;
-    let (tg, tg_server) = start_mock_telegram().await;
+    let (ilink, ilink_server, ilink_base) = start_mock_ilink().await;
+    let (tg, tg_server, tg_base) = start_mock_telegram().await;
     let (provider_base, provider_task) = question_provider().await;
 
-    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let fixture = SingleFixture::start_with_channels(
+        neha_space::config::DeploymentMode::Local,
+        false,
+        test_channel_config(ilink_base, Some(tg_base)),
+    )
+    .await;
     let cookie = fixture.set_up(false).await;
     let space_id = fixture
         ._running

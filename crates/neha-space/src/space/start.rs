@@ -79,7 +79,9 @@ pub async fn start_with_tool_timeout(
     let mut options = SpaceOptions::from_env(home)?;
     options.tool_timeout = tool_timeout;
     options.public_url = public_url_from_env()?;
-    start_with_options(options, port).await
+    let running = start_with_options(options, port).await?;
+    running.apply_fast_test_timings_for_test();
+    Ok(running)
 }
 
 /// Starts one Space from its already-parsed options, binding its listener first.
@@ -99,7 +101,9 @@ pub async fn start_with_worker_config(
     let mut options = SpaceOptions::from_env(home)?;
     options.public_url = public_url_from_env()?;
     options.workers = WorkerPlan::from_parts(worker_config, false);
-    start_with_options(options, port).await
+    let running = start_with_options(options, port).await?;
+    running.apply_fast_test_timings_for_test();
+    Ok(running)
 }
 
 /// Starts one Space from explicit options in an integration test.
@@ -108,7 +112,9 @@ pub async fn start_with_options_for_test(
     options: SpaceOptions,
     port: u16,
 ) -> Result<Running, ServerError> {
-    start_with_options(options, port).await
+    let running = start_with_options(options, port).await?;
+    running.apply_fast_test_timings_for_test();
+    Ok(running)
 }
 
 /// Starts a test Space with an explicit clock for unattended expiry.
@@ -123,7 +129,9 @@ pub async fn start_with_clock(
     options.workers = WorkerPlan::LocalOnly;
     options.clock = clock;
     options.presence_clock = Box::new(crate::presence::SystemClock);
-    start_with_options(options, port).await
+    let running = start_with_options(options, port).await?;
+    running.apply_fast_test_timings_for_test();
+    Ok(running)
 }
 
 /// Starts a Local test Space with one external HTTPS origin.
@@ -137,7 +145,9 @@ pub async fn start_with_external_origin(
     options.public_url = None;
     options.external_origin = normalize_public_url(Some(external_origin.to_owned()))?;
     options.workers = WorkerPlan::LocalOnly;
-    start_with_options(options, port).await
+    let running = start_with_options(options, port).await?;
+    running.apply_fast_test_timings_for_test();
+    Ok(running)
 }
 
 /// Starts a test Space with independently advanceable expiry and presence clocks.
@@ -153,7 +163,9 @@ pub async fn start_with_presence_clock(
     options.workers = WorkerPlan::LocalOnly;
     options.clock = expiry_clock;
     options.presence_clock = presence_clock;
-    start_with_options(options, port).await
+    let running = start_with_options(options, port).await?;
+    running.apply_fast_test_timings_for_test();
+    Ok(running)
 }
 
 /// Validates the startup configuration and binds its listener.

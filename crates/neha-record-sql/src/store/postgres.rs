@@ -86,6 +86,8 @@ pub struct PostgresStore {
     workspace_archive_idle_days: AtomicU64,
     /// False when `NEHA_WORKER_ALWAYS_ON` keeps every Worker awake.
     workspace_archive_enabled: AtomicBool,
+    /// Per-statement row bound for keyset-paginated projection reads.
+    read_batch_rows: Arc<std::sync::atomic::AtomicUsize>,
     /// Live projection context for refreshing the wakeup index after an
     /// archive ledger mutation; absent on a bare `Store`.
     wakeup_context: std::sync::Mutex<Option<WakeupContext>>,
@@ -121,6 +123,20 @@ pub struct PostgresStore {
 pub struct PostgresReader {
     pool: PgPool,
     space_id: Id,
+    read_batch_rows: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl PostgresReader {
+    #[cfg(test)]
+    fn new(pool: PgPool, space_id: Id) -> Self {
+        Self {
+            pool,
+            space_id,
+            read_batch_rows: Arc::new(std::sync::atomic::AtomicUsize::new(
+                neha_record::store::read::READ_BATCH_ROWS,
+            )),
+        }
+    }
 }
 
 impl ReadBackend for PostgresReader {
@@ -191,8 +207,9 @@ impl ReadBackend for PostgresReader {
         &self,
         request: ReadRequest,
     ) -> BoxFuture<'_, Result<ReadResponse, StoreError>> {
+        let batch_rows = self.read_batch_rows.load(Ordering::Relaxed);
         Box::pin(async move {
-            read_projection_snapshot(&self.pool, self.space_id, request)
+            read_projection_snapshot_with_batch(&self.pool, self.space_id, request, batch_rows)
                 .await
                 .map_err(StoreError::from)
         })
@@ -274,8 +291,9 @@ impl ReadBackend for PostgresStore {
         &self,
         request: ReadRequest,
     ) -> BoxFuture<'_, Result<ReadResponse, StoreError>> {
+        let batch_rows = self.read_batch_rows.load(Ordering::Relaxed);
         Box::pin(async move {
-            read_projection_snapshot(&self.pool, self.space_id, request)
+            read_projection_snapshot_with_batch(&self.pool, self.space_id, request, batch_rows)
                 .await
                 .map_err(StoreError::from)
         })
@@ -352,6 +370,9 @@ impl PostgresStore {
                 closed: AtomicBool::new(false),
                 workspace_archive_idle_days: AtomicU64::new(0),
                 workspace_archive_enabled: AtomicBool::new(true),
+                read_batch_rows: Arc::new(std::sync::atomic::AtomicUsize::new(
+                    neha_record::store::read::READ_BATCH_ROWS,
+                )),
                 wakeup_context: std::sync::Mutex::new(None),
                 last_persisted_wakeup: std::sync::Mutex::new(None),
                 archive_wakeup_rows: std::sync::Mutex::new(None),
@@ -470,6 +491,14 @@ impl PostgresStore {
         let seq = auxiliary::read_last_seq(&mut tx.exec()).await?;
         tx.commit().await?;
         Ok(seq)
+    }
+
+    /// Overrides the per-statement keyset row bound for this store instance
+    /// and its readers in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_read_batch_rows_for_test(&self, rows: usize) {
+        assert!(rows > 0, "read batch rows must be positive");
+        self.read_batch_rows.store(rows, Ordering::Relaxed);
     }
 
     /// Makes the next append fail just before commit.
@@ -1268,6 +1297,7 @@ impl RecordBackend for PostgresStore {
         StoreReader::from_backend(Arc::new(PostgresReader {
             pool: self.pool.clone(),
             space_id: self.space_id,
+            read_batch_rows: Arc::clone(&self.read_batch_rows),
         }))
     }
 
@@ -2557,13 +2587,30 @@ async fn read_routing(pool: &PgPool, space_id: Id, ids: &RoutingIds) -> Result<R
     Ok(routing)
 }
 
+#[cfg(test)]
 async fn read_projection_snapshot(
     pool: &PgPool,
     space_id: Id,
     request: ReadRequest,
 ) -> Result<ReadResponse, SqlError> {
+    read_projection_snapshot_with_batch(
+        pool,
+        space_id,
+        request,
+        neha_record::store::read::READ_BATCH_ROWS,
+    )
+    .await
+}
+
+async fn read_projection_snapshot_with_batch(
+    pool: &PgPool,
+    space_id: Id,
+    request: ReadRequest,
+    batch_rows: usize,
+) -> Result<ReadResponse, SqlError> {
     let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
-    let response = reads::read_projection_snapshot(&mut tx.exec(), request).await?;
+    let response =
+        reads::read_projection_snapshot_with_batch(&mut tx.exec(), request, batch_rows).await?;
     tx.commit().await?;
     Ok(response)
 }
@@ -2930,10 +2977,7 @@ mod tests {
             .unwrap();
         }
         tx.commit().await.unwrap();
-        let reader = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: space,
-        };
+        let reader = PostgresReader::new((*pool).clone(), space);
         let response = reader
             .projection_read(ReadRequest::SearchMessages(MessageSearch {
                 query: "needle".to_owned(),
@@ -3106,10 +3150,7 @@ mod tests {
         assert_eq!(fresh.compactions.len(), 1);
         assert!(fresh.run(fixture.child).is_some());
 
-        let wrong_space = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: Id::new(),
-        };
+        let wrong_space = PostgresReader::new((*pool).clone(), Id::new());
         assert!(
             wrong_space
                 .projection_read(ReadRequest::HistorySnapshot(request))
@@ -3442,10 +3483,7 @@ mod tests {
             pages: vec![page],
             vault_requests: Vec::new(),
         };
-        let reader = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: space,
-        };
+        let reader = PostgresReader::new((*pool).clone(), space);
         let routing = reader.routing_for(&ids).await.unwrap();
         assert_eq!(routing.runs.len(), 1);
         assert_eq!(routing.runs[&run].chat, chat);
@@ -3460,10 +3498,7 @@ mod tests {
         assert_eq!(routing.pages[&page].access, PageAccess::Space);
         assert!(routing.pages[&page].read_only);
 
-        let other = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: other_space,
-        };
+        let other = PostgresReader::new((*pool).clone(), other_space);
         let other = other.routing_for(&ids).await.unwrap();
         assert_eq!(other.runs.len(), 1);
         assert_eq!(other.runs[&run].chat, other_chat);
@@ -5684,10 +5719,7 @@ mod tests {
                 ..Default::default()
             })
         };
-        let first_reader = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: first,
-        };
+        let first_reader = PostgresReader::new((*pool).clone(), first);
         let first_push = first_reader
             .projection_read(request())
             .await
@@ -5697,10 +5729,7 @@ mod tests {
         assert_eq!(first_push.runs.len(), 2);
         assert_eq!(first_push.bot_names[&bot], "First");
         assert_eq!(first_push.messages[&message].chat, chat);
-        let second_reader = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: second,
-        };
+        let second_reader = PostgresReader::new((*pool).clone(), second);
         let second_push = second_reader
             .projection_read(request())
             .await

@@ -39,15 +39,6 @@ use zeroize::{Zeroize, Zeroizing};
 use super::proxy::computer_origin;
 use super::{AcceptedSocket, ApiError, SpaceServer, bearer, computer_is_recorded, identity_error};
 
-/// How long a Computer may take to send its Hello.
-///
-/// Ten seconds in a release build; the test build uses a short limit so the
-/// timeout is asserted without slowing the suite.
-const COMPUTER_HELLO: Duration = if cfg!(any(test, feature = "test-support")) {
-    Duration::from_millis(200)
-} else {
-    Duration::from_secs(10)
-};
 /// How often the Space pings a Computer's channel.
 const COMPUTER_PING: Duration = Duration::from_secs(15);
 /// How long a Computer may stay silent before the channel is dropped.
@@ -152,10 +143,11 @@ pub(super) struct ScreenQuery {
     session: String,
 }
 
-/// The Computer whose next greeting fails the check its link's publication
-/// is gated on, for a test.
+/// Computers whose next greeting fails the check their link's publication
+/// is gated on, keyed by Computer id, for tests.
 #[cfg(any(test, feature = "test-support"))]
-static REFUSED_FINAL_CHECKS: Mutex<Option<Id>> = Mutex::new(None);
+static REFUSED_FINAL_CHECKS: std::sync::LazyLock<Mutex<std::collections::HashSet<Id>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 
 /// Makes the next connection of one Computer fail the check its link's
 /// publication is gated on, after the greeting itself passed; returns
@@ -163,23 +155,19 @@ static REFUSED_FINAL_CHECKS: Mutex<Option<Id>> = Mutex::new(None);
 /// the one it found.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn refuse_next_final_check_for_test(computer: Id) {
-    *REFUSED_FINAL_CHECKS
+    REFUSED_FINAL_CHECKS
         .lock()
-        .expect("refused final checks lock") = Some(computer);
+        .expect("refused final checks lock")
+        .insert(computer);
 }
 
 /// Whether one Computer's greeting fails the publication check for a test.
 #[cfg(any(test, feature = "test-support"))]
 fn final_check_refused_for_test(computer: Id) -> bool {
-    let mut next = REFUSED_FINAL_CHECKS
+    REFUSED_FINAL_CHECKS
         .lock()
-        .expect("refused final checks lock");
-    if *next == Some(computer) {
-        *next = None;
-        true
-    } else {
-        false
-    }
+        .expect("refused final checks lock")
+        .remove(&computer)
 }
 
 /// Copies a Computer's screen to the viewer waiting for it.
@@ -856,7 +844,7 @@ async fn handle_computer_socket(
                 .await;
             return;
         }
-        received = tokio::time::timeout(COMPUTER_HELLO, socket.recv()) => {
+        received = tokio::time::timeout(server.links.hello_timeout(), socket.recv()) => {
             match received {
                 Ok(Some(Ok(Message::Text(text)))) => {
                     match serde_json::from_str::<DeviceFrame>(text.as_str()) {
@@ -1242,13 +1230,12 @@ async fn handle_computer_socket(
                     server.links.disconnect(&link);
                     link.mark_writer_stopped();
                     if still_current && server.pod_draining() {
+                        let frame_timeout = server.links.frame_timeout();
                         if !server.is_closed() {
-                            let _ =
-                                tokio::time::timeout(computer_link::FRAME_TIMEOUT, stopping.recv())
-                                    .await;
+                            let _ = tokio::time::timeout(frame_timeout, stopping.recv()).await;
                         }
                         let _ = tokio::time::timeout(
-                            computer_link::FRAME_TIMEOUT,
+                            frame_timeout,
                             sink.send(super::socket::stopping_close(true)),
                         )
                         .await;
@@ -1354,8 +1341,7 @@ async fn handle_computer_socket(
                         let Some(message) = serialize_host_frame(&mut frame) else {
                             break;
                         };
-                        let deadline =
-                            tokio::time::Instant::now() + computer_link::FRAME_TIMEOUT;
+                        let deadline = tokio::time::Instant::now() + link.frame_timeout();
                         // `feed` accepts the frame into the sink's buffer but
                         // does not flush it. A close arriving while it waits
                         // must drop the socket without flushing: a buffered
@@ -1434,17 +1420,13 @@ async fn handle_computer_socket(
                         // it and the close before publishing writer completion:
                         // a revoke waiting on that signal must not acknowledge a
                         // channel whose buffered Action has not left.
-                        let _ =
-                            tokio::time::timeout(computer_link::FRAME_TIMEOUT, sink.send(frame))
-                                .await;
+                        let _ = tokio::time::timeout(link.frame_timeout(), sink.send(frame)).await;
                         link.mark_writer_stopped();
                     } else {
                         // Nothing is buffered: the revoke may answer before the
                         // courtesy Close is sent.
                         link.mark_writer_stopped();
-                        let _ =
-                            tokio::time::timeout(computer_link::FRAME_TIMEOUT, sink.send(frame))
-                                .await;
+                        let _ = tokio::time::timeout(link.frame_timeout(), sink.send(frame)).await;
                     }
                 }
             }
@@ -1716,7 +1698,7 @@ async fn handle_computer_socket(
     // it here keeps a Computer's final exit or sync in the durable state before
     // the handler reports the disconnect that reconciliation keys on.
     drop(session_events);
-    if tokio::time::timeout(computer_link::FRAME_TIMEOUT, &mut session_worker)
+    if tokio::time::timeout(server.links.frame_timeout(), &mut session_worker)
         .await
         .is_err()
     {
@@ -1769,7 +1751,7 @@ async fn handle_computer_socket(
     // The writer stops on the link's close signal; give it its deadline, then
     // abort it if the socket refuses to finish. A revoke may already have
     // aborted it, but this handler alone joins it and publishes completion.
-    if tokio::time::timeout(computer_link::FRAME_TIMEOUT, &mut writer)
+    if tokio::time::timeout(server.links.frame_timeout(), &mut writer)
         .await
         .is_err()
     {
@@ -1818,7 +1800,7 @@ async fn serve_maintenance(
             biased;
             _ = stopping.recv() => {
                 let _ = tokio::time::timeout(
-                    computer_link::FRAME_TIMEOUT,
+                    server.links.frame_timeout(),
                     sink.send(super::socket::stopping_close(server.pod_draining())),
                 )
                 .await;
@@ -1845,7 +1827,7 @@ async fn serve_maintenance(
                     biased;
                     _ = stopping.recv() => {
                         let _ = tokio::time::timeout(
-                            computer_link::FRAME_TIMEOUT,
+                            server.links.frame_timeout(),
                             sink.send(super::socket::stopping_close(server.pod_draining())),
                         )
                         .await;
@@ -1856,7 +1838,7 @@ async fn serve_maintenance(
                         break;
                     }
                     sent = tokio::time::timeout(
-                        computer_link::FRAME_TIMEOUT,
+                        server.links.frame_timeout(),
                         sink.send(message),
                     ) => sent,
                 };

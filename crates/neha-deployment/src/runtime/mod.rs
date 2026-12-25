@@ -187,6 +187,8 @@ pub struct DeploymentRuntime {
     /// router after shutdown starts, and handlers read live runtime and
     /// Control Plane state instead of snapshots taken while building routes.
     pub(crate) host_router: std::sync::RwLock<Option<Router>>,
+    /// Per-deployment channel manager and endpoint configuration.
+    pub(crate) channel_config: crate::channel::ChannelRuntimeConfig,
     #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
     pub(crate) cluster_test_pool: Option<(sqlx::PgPool, sqlx::PgPool)>,
     #[cfg(any(test, feature = "test-support"))]
@@ -214,6 +216,8 @@ struct RuntimeTimers {
     /// The interval between Cluster maintenance rounds.
     #[cfg(feature = "postgres")]
     cluster_round_interval: Duration,
+    /// Argon2id cost parameters for Control Plane password hashing.
+    password_hash_params: neha_host::password::PasswordHashParams,
 }
 
 impl RuntimeTimers {
@@ -229,6 +233,7 @@ impl RuntimeTimers {
         member_provision_rewake: Duration::from_secs(1),
         #[cfg(feature = "postgres")]
         cluster_round_interval: Duration::from_secs(1),
+        password_hash_params: neha_host::password::PasswordHashParams::PRODUCTION,
     };
 
     /// Short budgets for integration fixtures so no test waits out a
@@ -251,6 +256,7 @@ impl RuntimeTimers {
         member_provision_rewake: Duration::from_millis(50),
         #[cfg(feature = "postgres")]
         cluster_round_interval: Duration::from_millis(25),
+        password_hash_params: neha_host::password::PasswordHashParams::FAST_FOR_TEST,
     };
 }
 
@@ -513,18 +519,19 @@ pub mod test_support {
 
     use neha::id::Id;
 
-    /// Enables or disables the process-level channel manager for the
-    /// deployments a test starts afterwards.
     #[cfg(feature = "test-support")]
-    pub fn set_channel_manager_for_test(enabled: bool) {
-        crate::channel::set_manager_for_test(enabled);
-    }
+    pub use crate::channel::ChannelRuntimeConfig;
 
-    /// Shortens the channel manager's reconcile cadence for tests that must
-    /// observe a poller takeover without waiting out the production interval.
+    /// Updates one running deployment's channel reconciliation cadence in tests.
     #[cfg(feature = "test-support")]
-    pub fn set_channel_reconcile_interval_for_test(interval: std::time::Duration) {
-        neha_space::channel::set_reconcile_interval_for_test(interval);
+    pub fn set_channel_reconcile_interval_for_test(
+        running: &super::RunningHosting,
+        interval: std::time::Duration,
+    ) {
+        running
+            .hosting
+            .channel_config
+            .set_reconcile_interval(interval);
     }
 
     /// Returns the PostgreSQL Pod id of one running Cluster deployment.
@@ -753,13 +760,15 @@ pub(crate) async fn background_step<T>(
     }
 }
 
-/// Records the last steps of a handoff so tests can assert their order.
+/// Records the last steps of a handoff per Space so tests can assert their order.
 #[cfg(test)]
-static DRAIN_STEPS: std::sync::Mutex<Vec<(Id, &'static str)>> = std::sync::Mutex::new(Vec::new());
+static DRAIN_STEPS: std::sync::Mutex<Option<HashMap<Id, Vec<&'static str>>>> =
+    std::sync::Mutex::new(None);
 
 /// Records the pre-work steps of one Space open for drain-race tests.
 #[cfg(test)]
-static OPEN_STEPS: std::sync::Mutex<Vec<(Id, &'static str)>> = std::sync::Mutex::new(Vec::new());
+static OPEN_STEPS: std::sync::Mutex<Option<HashMap<Id, Vec<&'static str>>>> =
+    std::sync::Mutex::new(None);
 
 /// One installed pause: the first notification is reached, the second releases.
 #[cfg(test)]
@@ -776,20 +785,21 @@ pub(crate) fn record_drain_step(id: Id, step: &'static str) {
     DRAIN_STEPS
         .lock()
         .expect("the drain step trace")
-        .push((id, step));
+        .get_or_insert_with(HashMap::new)
+        .entry(id)
+        .or_default()
+        .push(step);
 }
 
 /// Returns the handoff steps recorded for one Space, in order, and clears them.
 #[cfg(test)]
 pub(crate) fn drain_steps_for_test(id: Id) -> Vec<&'static str> {
-    let mut steps = DRAIN_STEPS.lock().expect("the drain step trace");
-    let taken = steps
-        .iter()
-        .filter(|(space, _)| *space == id)
-        .map(|(_, step)| *step)
-        .collect();
-    steps.retain(|(space, _)| *space != id);
-    taken
+    DRAIN_STEPS
+        .lock()
+        .expect("the drain step trace")
+        .as_mut()
+        .and_then(|steps| steps.remove(&id))
+        .unwrap_or_default()
 }
 
 /// Records one pre-work open step for `id`.
@@ -798,20 +808,21 @@ pub(crate) fn record_open_step(id: Id, step: &'static str) {
     OPEN_STEPS
         .lock()
         .expect("the open step trace")
-        .push((id, step));
+        .get_or_insert_with(HashMap::new)
+        .entry(id)
+        .or_default()
+        .push(step);
 }
 
 /// Returns the pre-work open steps recorded for one Space, in order.
 #[cfg(test)]
 pub(crate) fn open_steps_for_test(id: Id) -> Vec<&'static str> {
-    let mut steps = OPEN_STEPS.lock().expect("the open step trace");
-    let taken = steps
-        .iter()
-        .filter(|(space, _)| *space == id)
-        .map(|(_, step)| *step)
-        .collect();
-    steps.retain(|(space, _)| *space != id);
-    taken
+    OPEN_STEPS
+        .lock()
+        .expect("the open step trace")
+        .as_mut()
+        .and_then(|steps| steps.remove(&id))
+        .unwrap_or_default()
 }
 
 /// Pauses the next open after its lease is acquired and before recovery.
@@ -1918,6 +1929,8 @@ impl DeploymentRuntime {
                 authenticators,
                 proxy,
                 password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+                password_hash_params: timers.password_hash_params,
+                dummy_password_hash: Arc::new(std::sync::OnceLock::new()),
                 account_changes: tokio::sync::Mutex::new(()),
                 mail_http,
                 catalog: neha_model_client::CatalogStore::with_cache(
@@ -1987,6 +2000,7 @@ impl DeploymentRuntime {
             passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
             gateway_url: std::sync::OnceLock::new(),
             host_router: std::sync::RwLock::new(None),
+            channel_config: crate::channel::ChannelRuntimeConfig::for_test(),
             #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
             cluster_test_pool: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -2046,6 +2060,27 @@ impl DeploymentRuntime {
             None,
             None,
             Some(client_downloads),
+        )
+        .await
+    }
+
+    /// Starts a real Hosting listener with an explicit policy and channel
+    /// configuration for tests.
+    #[cfg(test)]
+    pub(crate) async fn start_for_test_with_channels(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+        channel_config: crate::channel::ChannelRuntimeConfig,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_for_test_inner_with_downloads_and_channels(
+            config,
+            listener,
+            deployment,
+            None,
+            None,
+            None,
+            channel_config,
         )
         .await
     }
@@ -2119,6 +2154,28 @@ impl DeploymentRuntime {
         default_local_space_name: Option<String>,
         client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
     ) -> Result<RunningHosting, HostingError> {
+        Self::start_for_test_inner_with_downloads_and_channels(
+            config,
+            listener,
+            deployment,
+            auth,
+            default_local_space_name,
+            client_downloads,
+            crate::channel::ChannelRuntimeConfig::for_test(),
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    async fn start_for_test_inner_with_downloads_and_channels(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+        auth: Option<neha_space::config::AuthConfig>,
+        default_local_space_name: Option<String>,
+        client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
+        channel_config: crate::channel::ChannelRuntimeConfig,
+    ) -> Result<RunningHosting, HostingError> {
         let normalized_domain = config.domain.trim_end_matches('.').to_ascii_lowercase();
         let workers =
             neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
@@ -2153,6 +2210,7 @@ impl DeploymentRuntime {
             auth,
             RuntimeTimers::FOR_TEST,
             client_downloads,
+            channel_config,
         )
         .await
     }
@@ -2185,7 +2243,14 @@ impl DeploymentRuntime {
         timers: RuntimeTimers,
     ) -> Result<RunningHosting, HostingError> {
         Self::start_with_plan_and_auth_and_downloads(
-            config, plan, listener, role, auth, timers, None,
+            config,
+            plan,
+            listener,
+            role,
+            auth,
+            timers,
+            None,
+            crate::channel::ChannelRuntimeConfig::production(),
         )
         .await
     }
@@ -2194,6 +2259,7 @@ impl DeploymentRuntime {
     ///
     /// The environment is read only when the caller passes none, so a test can
     /// exercise each distribution plan without touching process-global state.
+    #[allow(clippy::too_many_arguments)]
     async fn start_with_plan_and_auth_and_downloads(
         mut config: Config,
         mut plan: neha_space::DeploymentPlan,
@@ -2202,6 +2268,7 @@ impl DeploymentRuntime {
         auth: Option<neha_space::config::AuthConfig>,
         timers: RuntimeTimers,
         client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
+        channel_config: crate::channel::ChannelRuntimeConfig,
     ) -> Result<RunningHosting, HostingError> {
         let deployment = plan.deployment;
         if !deployment.is_cluster() && role != Role::All {
@@ -2497,6 +2564,8 @@ impl DeploymentRuntime {
                 authenticators,
                 proxy,
                 password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+                password_hash_params: timers.password_hash_params,
+                dummy_password_hash: Arc::new(std::sync::OnceLock::new()),
                 account_changes: tokio::sync::Mutex::new(()),
                 mail_http,
                 catalog: neha_model_client::CatalogStore::with_cache(
@@ -2566,6 +2635,7 @@ impl DeploymentRuntime {
             passivation_idle,
             gateway_url,
             host_router: std::sync::RwLock::new(None),
+            channel_config,
             #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
             cluster_test_pool: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -2864,6 +2934,37 @@ impl DeploymentRuntime {
         trusted_proxies: &str,
         kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
     ) -> Result<RunningHosting, HostingError> {
+        Self::start_postgres_for_test_with_kek_and_channels(
+            config,
+            listener,
+            role,
+            pool,
+            control,
+            host_key,
+            gateway_secret,
+            trusted_proxies,
+            kek,
+            crate::channel::ChannelRuntimeConfig::for_test(),
+        )
+        .await
+    }
+
+    /// Starts one Cluster deployment node with explicit KEK and per-deployment
+    /// channel configuration for integration tests.
+    #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_postgres_for_test_with_kek_and_channels(
+        config: Config,
+        listener: TcpListener,
+        role: Role,
+        pool: sqlx::PgPool,
+        control: sqlx::PgPool,
+        host_key: [u8; 32],
+        gateway_secret: &str,
+        trusted_proxies: &str,
+        kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
+        channel_config: crate::channel::ChannelRuntimeConfig,
+    ) -> Result<RunningHosting, HostingError> {
         let pool_config = ComputePoolConfig::default();
         let workers =
             neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
@@ -2952,6 +3053,8 @@ impl DeploymentRuntime {
                 authenticators,
                 proxy,
                 password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+                password_hash_params: timers.password_hash_params,
+                dummy_password_hash: Arc::new(std::sync::OnceLock::new()),
                 account_changes: tokio::sync::Mutex::new(()),
                 mail_http,
                 catalog: neha_model_client::CatalogStore::with_cache(
@@ -3020,6 +3123,7 @@ impl DeploymentRuntime {
             passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
             gateway_url: std::sync::OnceLock::new(),
             host_router: std::sync::RwLock::new(None),
+            channel_config,
             #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
             cluster_test_pool: Some((pool, control)),
             #[cfg(any(test, feature = "test-support"))]

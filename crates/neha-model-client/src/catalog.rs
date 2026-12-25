@@ -93,6 +93,10 @@ pub struct CatalogStore {
     loaded: Mutex<Option<Arc<Loaded>>>,
     /// Serializes fetches so two callers never write the cache at once.
     fetching: tokio::sync::Mutex<()>,
+    /// Opts a test fixture into parsing the full shipped models.dev seed
+    /// instead of the small single-vendor test seed.
+    #[cfg(all(feature = "test-support", not(test)))]
+    use_full_seed: std::sync::atomic::AtomicBool,
 }
 
 /// One loaded catalog and the metadata of the cache it came from.
@@ -132,6 +136,8 @@ impl CatalogStore {
             http: None,
             loaded: Mutex::new(None),
             fetching: tokio::sync::Mutex::new(()),
+            #[cfg(all(feature = "test-support", not(test)))]
+            use_full_seed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -150,7 +156,38 @@ impl CatalogStore {
             http: Some(http),
             loaded: Mutex::new(None),
             fetching: tokio::sync::Mutex::new(()),
+            #[cfg(all(feature = "test-support", not(test)))]
+            use_full_seed: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Opts this store into parsing the full shipped models.dev seed instead of
+    /// the small test seed.
+    ///
+    /// Tests that assert the real seed's size or vendor set call this on their
+    /// own store instance; other tests keep the small built-in seed.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn use_full_seed_for_test(&self) {
+        #[cfg(all(feature = "test-support", not(test)))]
+        {
+            self.use_full_seed
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut loaded = self
+                .loaded
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if loaded.as_ref().is_some_and(|entry| entry.cache.is_none()) {
+                *loaded = None;
+            }
+        }
+    }
+
+    /// Builder form of [`Self::use_full_seed_for_test`].
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_full_seed_for_test(self) -> Self {
+        self.use_full_seed_for_test();
+        self
     }
 
     /// Returns the injected pool for hosting structure tests.
@@ -411,13 +448,17 @@ impl CatalogStore {
     /// blocking worker so they never hold a Tokio worker thread.
     async fn load(&self) -> Loaded {
         let cache = self.cache.clone();
+        #[cfg(all(feature = "test-support", not(test)))]
+        let use_full_seed = self.use_full_seed.load(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(all(feature = "test-support", not(test))))]
+        let use_full_seed = true;
         match tokio::task::spawn_blocking(move || match read_cache(&cache) {
             Some((catalog, metadata)) => Loaded {
                 catalog: Arc::new(catalog),
                 cache: Some(metadata),
             },
             None => Loaded {
-                catalog: seed(),
+                catalog: seed(use_full_seed),
                 cache: None,
             },
         })
@@ -429,7 +470,7 @@ impl CatalogStore {
             // instead of panicking on a non-panic join error.
             Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
             Err(_) => Loaded {
-                catalog: seed(),
+                catalog: seed(use_full_seed),
                 cache: None,
             },
         }
@@ -1349,11 +1390,11 @@ fn catalog_error_kind(error: &CatalogError) -> &'static str {
 /// The full models.dev seed is 6.85 MB and costs about 0.35 s to decompress
 /// and parse in every test process. Most tests use the catalog only as a
 /// fixture and need one connectable vendor; tests that assert the shipped
-/// catalog's contents ask for the full seed with [`force_full_seed_for_test`].
+/// catalog's contents opt their [`CatalogStore`] into the full seed with
+/// [`CatalogStore::use_full_seed_for_test`].
 #[cfg(all(feature = "test-support", not(test)))]
 mod test_seed {
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::Catalog;
 
@@ -1379,20 +1420,7 @@ mod test_seed {
         }
     }"#;
 
-    static FULL_SEED: AtomicBool = AtomicBool::new(false);
     static MINIMAL_CATALOG: OnceLock<std::sync::Arc<Catalog>> = OnceLock::new();
-
-    /// Asks this process for the full shipped seed instead of the minimal one.
-    ///
-    /// Call before the first catalog read. Twin tests run one per process
-    /// under `nextest`; a cargo test binary shares one process across tests.
-    pub fn force_full_seed() {
-        FULL_SEED.store(true, Ordering::SeqCst);
-    }
-
-    pub(super) fn full_seed_requested() -> bool {
-        FULL_SEED.load(Ordering::SeqCst)
-    }
 
     pub(super) fn minimal() -> std::sync::Arc<Catalog> {
         MINIMAL_CATALOG
@@ -1406,21 +1434,13 @@ mod test_seed {
     }
 }
 
-/// Asks a test process to parse the full shipped models.dev seed.
-///
-/// Tests that assert the real seed's size or vendor set call this before their
-/// first catalog read; other tests use a small built-in seed.
-#[cfg(all(feature = "test-support", not(test)))]
-pub fn force_full_seed_for_test() {
-    test_seed::force_full_seed();
-}
-
 /// Returns the seed catalog, parsed once per process.
-fn seed() -> Arc<Catalog> {
+fn seed(use_full: bool) -> Arc<Catalog> {
     #[cfg(all(feature = "test-support", not(test)))]
-    if !test_seed::full_seed_requested() {
+    if !use_full {
         return test_seed::minimal();
     }
+    let _ = use_full;
     full_seed()
 }
 

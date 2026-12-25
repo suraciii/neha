@@ -7,47 +7,53 @@ use thiserror::Error;
 /// The shortest password the Control Plane accepts.
 pub const MIN_PASSWORD_BYTES: usize = 8;
 
-/// Production Argon2id parameters (OWASP / `argon2` crate defaults: 19 MiB, 2 iterations, 1 lane).
-#[cfg(any(test, not(feature = "test-support")))]
-const PRODUCTION_M_COST_KIB: u32 = Params::DEFAULT_M_COST;
-#[cfg(any(test, not(feature = "test-support")))]
-const PRODUCTION_T_COST: u32 = Params::DEFAULT_T_COST;
-#[cfg(any(test, not(feature = "test-support")))]
-const PRODUCTION_P_COST: u32 = Params::DEFAULT_P_COST;
-
-/// Lightweight Argon2id parameters used only in test and `test-support` builds
-/// so debug test fixtures do not pay ~150 ms per password hash. Verification
-/// reads cost parameters from the PHC string, so production hashes still verify
-/// unchanged.
-#[cfg(any(test, feature = "test-support"))]
-const TEST_M_COST_KIB: u32 = 256;
-#[cfg(any(test, feature = "test-support"))]
-const TEST_T_COST: u32 = 1;
-#[cfg(any(test, feature = "test-support"))]
-const TEST_P_COST: u32 = 1;
-
-#[cfg(any(test, not(feature = "test-support")))]
-fn production_hasher() -> Argon2<'static> {
-    let params = Params::new(
-        PRODUCTION_M_COST_KIB,
-        PRODUCTION_T_COST,
-        PRODUCTION_P_COST,
-        None,
-    )
-    .expect("production Argon2id parameters are valid");
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+/// Argon2id cost parameters for password hashing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PasswordHashParams {
+    m_cost_kib: u32,
+    t_cost: u32,
+    p_cost: u32,
 }
 
-fn active_hasher() -> Argon2<'static> {
+impl PasswordHashParams {
+    /// Production Argon2id parameters (OWASP / `argon2` crate defaults: 19 MiB,
+    /// 2 iterations, 1 lane).
+    pub const PRODUCTION: Self = Self {
+        m_cost_kib: Params::DEFAULT_M_COST,
+        t_cost: Params::DEFAULT_T_COST,
+        p_cost: Params::DEFAULT_P_COST,
+    };
+
+    /// Lightweight Argon2id parameters for test fixtures that hash passwords
+    /// repeatedly. Verification reads cost parameters from the PHC string, so
+    /// production hashes still verify unchanged.
     #[cfg(any(test, feature = "test-support"))]
-    {
-        let params = Params::new(TEST_M_COST_KIB, TEST_T_COST, TEST_P_COST, None)
-            .expect("test Argon2id parameters are valid");
+    pub const FAST_FOR_TEST: Self = Self {
+        m_cost_kib: 256,
+        t_cost: 1,
+        p_cost: 1,
+    };
+
+    /// Builds an Argon2id hasher with these cost parameters.
+    #[must_use]
+    pub fn hasher(self) -> Argon2<'static> {
+        let params = Params::new(self.m_cost_kib, self.t_cost, self.p_cost, None)
+            .expect("configured Argon2id parameters are valid");
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
     }
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        production_hasher()
+
+    /// Hashes a password with these Argon2id cost parameters.
+    pub fn hash_password(self, password: &str) -> Result<String, PasswordHashError> {
+        self.hasher()
+            .hash_password(password.as_bytes())
+            .map(|hash| hash.to_string())
+            .map_err(|error| PasswordHashError(error.to_string()))
+    }
+}
+
+impl Default for PasswordHashParams {
+    fn default() -> Self {
+        Self::PRODUCTION
     }
 }
 
@@ -56,12 +62,9 @@ fn active_hasher() -> Argon2<'static> {
 #[error("password hash error: {0}")]
 pub struct PasswordHashError(pub String);
 
-/// Hashes a password with Argon2id.
+/// Hashes a password with the production Argon2id parameters.
 pub fn hash_password(password: &str) -> Result<String, PasswordHashError> {
-    active_hasher()
-        .hash_password(password.as_bytes())
-        .map(|hash| hash.to_string())
-        .map_err(|error| PasswordHashError(error.to_string()))
+    PasswordHashParams::PRODUCTION.hash_password(password)
 }
 
 /// Checks a password against a stored hash without revealing a bad hash.
@@ -81,20 +84,20 @@ mod tests {
     #[test]
     fn production_argon2_parameters_meet_owasp_floor_and_verify() {
         const {
-            assert!(PRODUCTION_M_COST_KIB >= 19_456);
-            assert!(PRODUCTION_T_COST >= 2);
-            assert!(PRODUCTION_P_COST >= 1);
+            assert!(PasswordHashParams::PRODUCTION.m_cost_kib >= 19_456);
+            assert!(PasswordHashParams::PRODUCTION.t_cost >= 2);
+            assert!(PasswordHashParams::PRODUCTION.p_cost >= 1);
         }
 
-        let prod_hash = production_hasher()
-            .hash_password(b"correct horse battery")
-            .unwrap()
-            .to_string();
+        let prod_hash = hash_password("correct horse battery").unwrap();
         assert!(prod_hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
         assert!(password_matches(&prod_hash, "correct horse battery"));
         assert!(!password_matches(&prod_hash, "wrong password"));
 
-        let test_hash = hash_password("correct horse battery").unwrap();
+        let test_hash = PasswordHashParams::FAST_FOR_TEST
+            .hash_password("correct horse battery")
+            .unwrap();
+        assert!(test_hash.starts_with("$argon2id$v=19$m=256,t=1,p=1$"));
         assert!(password_matches(&test_hash, "correct horse battery"));
         assert!(!password_matches(&test_hash, "wrong password"));
         assert!(!password_matches("not-a-phc-hash", "correct horse battery"));

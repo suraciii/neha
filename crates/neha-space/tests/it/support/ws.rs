@@ -1,5 +1,6 @@
 //! Shared WebSocket client helpers for `neha-space/tests/it`.
 
+use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -10,17 +11,76 @@ use neha::surface::{ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame};
 use neha_space::Running;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
+use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Client WebSocket carrying optional instance-scoped Space event/link buses
+/// for deterministic integration-test waits.
+pub(crate) struct Socket {
+    stream: WsStream,
+    events: Option<broadcast::Sender<neha::record::Event>>,
+    links: Option<broadcast::Sender<Id>>,
+}
+
+impl Socket {
+    pub(crate) fn from_stream(stream: WsStream) -> Self {
+        Self {
+            stream,
+            events: None,
+            links: None,
+        }
+    }
+
+    pub(crate) fn with_running(mut self, running: &Running) -> Self {
+        self.events = Some(running.events_sender_for_test());
+        self.links = Some(running.links_sender_for_test());
+        self
+    }
+
+    pub(crate) fn subscribe_events(&self) -> broadcast::Receiver<neha::record::Event> {
+        self.events
+            .as_ref()
+            .expect("Socket opened against a Running Space carries an events bus")
+            .subscribe()
+    }
+
+    pub(crate) fn subscribe_links(&self) -> broadcast::Receiver<Id> {
+        self.links
+            .as_ref()
+            .expect("Socket opened against a Running Space carries a links bus")
+            .subscribe()
+    }
+}
+
+impl From<WsStream> for Socket {
+    fn from(stream: WsStream) -> Self {
+        Self::from_stream(stream)
+    }
+}
+
+impl Deref for Socket {
+    type Target = WsStream;
+
+    fn deref(&self) -> &Self::Target {
+        &self.stream
+    }
+}
+
+impl DerefMut for Socket {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.stream
+    }
+}
 
 /// Reads the next decoded server frame.
 ///
 /// With a timeout the test fails when no frame arrives in time; without one
 /// it waits for the connection to answer, as the protocol suites expect.
-pub(crate) async fn next_frame(socket: &mut Socket, timeout: Option<Duration>) -> ServerFrame {
+pub(crate) async fn next_frame(socket: &mut WsStream, timeout: Option<Duration>) -> ServerFrame {
     loop {
         let message = match timeout {
             Some(timeout) => tokio::time::timeout(timeout, socket.next())
@@ -47,7 +107,7 @@ pub(crate) async fn open_silent_socket(running: &Running, token: &str) -> Socket
         .headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
     let (socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    socket
+    Socket::from_stream(socket).with_running(running)
 }
 
 /// Opens an authenticated socket against a Space base URL (`http://...`,
@@ -73,7 +133,8 @@ pub(crate) async fn open_socket_at(
     request
         .headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let (socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let mut socket = Socket::from_stream(socket);
     socket
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Hello {
@@ -109,6 +170,7 @@ pub(crate) async fn open_socket_with_zone(
         None,
     )
     .await
+    .with_running(running)
 }
 
 /// Opens a socket against `running` with explicit capabilities.
@@ -128,7 +190,7 @@ pub(crate) async fn open_socket_with_files(running: &Running, token: &str) -> So
 /// Sends one command and returns the raw wire `Confirmed` result alongside the
 /// optional committed sequence number, without transforming `MessageSend`.
 pub(crate) async fn try_command_raw(
-    socket: &mut Socket,
+    socket: &mut WsStream,
     id: Id,
     command: CommandCall,
     timeout: Option<Duration>,
@@ -158,7 +220,7 @@ pub(crate) async fn try_command_raw(
 
 /// Sends one command and returns its raw wire `Confirmed` result, panicking on error.
 pub(crate) async fn send_command_raw(
-    socket: &mut Socket,
+    socket: &mut WsStream,
     id: Id,
     command: CommandCall,
     timeout: Option<Duration>,

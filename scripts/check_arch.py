@@ -330,7 +330,7 @@ INFORMATION_SCHEMA_SCAN_CRATES = (
 INFORMATION_SCHEMA_RE = re.compile(r"information_schema\.", re.IGNORECASE)
 
 CFG_START_RE = re.compile(r"#\[\s*cfg\s*\(")
-_STRIP_TOKEN_RE = re.compile(r'//|/\*|#\[\s*cfg\s*\(|b?r#*"|"|\'')
+_STRIP_TOKEN_RE = re.compile(r'//|/\*|#\[\s*cfg\s*\(|\bcfg\s*!\s*\(|b?r#*"|"|\'')
 MOD_DECL_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*;")
 ITEM_START_RE = re.compile(
     r"^(?:(?:pub(?:\s*\([^)]*\))?|default|unsafe|async|const|extern(?:\s+\"[^\"]*\")?)\s+)*"
@@ -366,6 +366,26 @@ def _scan_bracketed(src: str, i: int) -> int:
         if ch == "[":
             depth += 1
         elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return n
+
+
+def _scan_parenthesized(src: str, i: int) -> int:
+    """Return index just past a balanced `(...)` starting at `i`, respecting strings."""
+    n = len(src)
+    depth = 0
+    j = i
+    while j < n:
+        ch = src[j]
+        if ch == '"':
+            j = _scan_quoted(src, j)
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
             depth -= 1
             if depth == 0:
                 return j + 1
@@ -461,9 +481,14 @@ def strip_comments_and_strings(src: str, *, preserve_strings: bool = False) -> s
             out.append(" ")
             i = j
             continue
-        # Preserve only #[cfg(...)] attributes intact (respecting strings inside).
+        # Preserve #[cfg(...)] attributes and cfg!(...) macros intact (respecting strings inside).
         if tok[0] == "#":
             end = _scan_bracketed(src, pos + 1)
+            out.append(src[pos:end])
+            i = end
+            continue
+        if tok.startswith("cfg"):
+            end = _scan_parenthesized(src, match.end() - 1)
             out.append(src[pos:end])
             i = end
             continue

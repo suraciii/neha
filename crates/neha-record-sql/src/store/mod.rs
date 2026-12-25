@@ -50,6 +50,7 @@ pub use handle::ProjectedStorePostgresExt;
 pub use handle::raw_store;
 pub use handle::{Store, StoreDbPath};
 pub use sql_error::{SqlError, sql_error};
+pub use sqlite::{SqliteDurability, SqliteOpenOptions};
 
 /// Radix used to store a non-negative 64-bit counter as an `(hi, lo)` pair.
 ///

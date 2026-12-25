@@ -738,16 +738,6 @@ pub enum HostingError {
     InvitationLimitReached,
 }
 
-/// A hash an unknown email is checked against, so the answer takes the same
-/// work as a wrong password.
-pub(crate) fn dummy_hash() -> &'static str {
-    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HASH.get_or_init(|| {
-        crate::auth::password::hash_password("neha deployment dummy password")
-            .expect("a dummy password hash")
-    })
-}
-
 impl From<SpaceBackendError> for HostingError {
     fn from(error: SpaceBackendError) -> Self {
         match error {

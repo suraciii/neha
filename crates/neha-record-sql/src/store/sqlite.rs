@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -51,12 +51,74 @@ use super::shared::{
 };
 use super::sql_error::{SqlError, sql_error};
 
-/// Test databases trade crash durability for speed; production keeps the
-/// normal synchronous setting.
-#[cfg(any(test, feature = "test-support"))]
-const SQLITE_SYNCHRONOUS: SqliteSynchronous = SqliteSynchronous::Off;
-#[cfg(not(any(test, feature = "test-support")))]
-const SQLITE_SYNCHRONOUS: SqliteSynchronous = SqliteSynchronous::Normal;
+/// Crash-durability policy (`PRAGMA synchronous`) for a SQLite store.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SqliteDurability {
+    /// Production WAL durability (`PRAGMA synchronous = NORMAL`).
+    #[default]
+    Durable,
+    /// Disables fsync on WAL checkpoints (`PRAGMA synchronous = OFF`) for
+    /// disposable test fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    Fast,
+}
+
+impl SqliteDurability {
+    pub(crate) const fn synchronous(self) -> SqliteSynchronous {
+        match self {
+            Self::Durable => SqliteSynchronous::Normal,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Fast => SqliteSynchronous::Off,
+        }
+    }
+}
+
+/// Options controlling how [`SqliteStore`] opens a SQLite database file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SqliteOpenOptions {
+    /// Crash-durability mode (`PRAGMA synchronous`).
+    pub durability: SqliteDurability,
+    /// Whether fresh test databases copy the pre-migrated schema template.
+    #[cfg(any(test, feature = "test-support"))]
+    pub use_template: bool,
+}
+
+impl Default for SqliteOpenOptions {
+    fn default() -> Self {
+        Self::durable()
+    }
+}
+
+impl SqliteOpenOptions {
+    /// Production open options (`Durable` synchronous mode).
+    #[must_use]
+    pub const fn durable() -> Self {
+        Self {
+            durability: SqliteDurability::Durable,
+            #[cfg(any(test, feature = "test-support"))]
+            use_template: true,
+        }
+    }
+
+    /// Disposable test-fixture options (`Fast` synchronous mode, template on).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub const fn fast_for_test() -> Self {
+        Self {
+            durability: SqliteDurability::Fast,
+            use_template: true,
+        }
+    }
+
+    /// Forces cold schema creation through the full migration chain instead of
+    /// copying the pre-migrated test template.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub const fn without_template(mut self) -> Self {
+        self.use_template = false;
+        self
+    }
+}
 
 type WriterJob = Box<dyn FnOnce(&mut SqliteConnection) -> BoxFuture<'_, ()> + Send>;
 
@@ -152,6 +214,8 @@ pub struct SqliteStore {
     workspace_archive_idle_days: AtomicU64,
     /// False when `NEHA_WORKER_ALWAYS_ON` keeps every Worker awake.
     workspace_archive_enabled: AtomicBool,
+    /// Per-statement row bound for keyset-paginated projection reads.
+    read_batch_rows: Arc<AtomicUsize>,
     database_path: PathBuf,
     /// The append fingerprints a test makes the record refuse, under
     /// `test-support`.
@@ -172,6 +236,17 @@ pub struct SqliteStore {
 
 pub struct SqliteReader {
     pool: SqlitePool,
+    read_batch_rows: Arc<AtomicUsize>,
+}
+
+impl SqliteReader {
+    #[cfg(test)]
+    fn from_pool(pool: SqlitePool) -> Self {
+        Self {
+            pool,
+            read_batch_rows: Arc::new(AtomicUsize::new(neha_record::store::read::READ_BATCH_ROWS)),
+        }
+    }
 }
 
 impl ReadBackend for SqliteReader {
@@ -218,7 +293,8 @@ impl ReadBackend for SqliteReader {
         &self,
         request: ReadRequest,
     ) -> BoxFuture<'_, Result<ReadResponse, StoreError>> {
-        Box::pin(read_projection(&self.pool, request))
+        let batch_rows = self.read_batch_rows.load(Ordering::Relaxed);
+        Box::pin(read_projection_with_batch(&self.pool, request, batch_rows))
     }
 
     fn read_cold(
@@ -273,7 +349,12 @@ impl ReadBackend for SqliteStore {
         &self,
         request: ReadRequest,
     ) -> BoxFuture<'_, Result<ReadResponse, StoreError>> {
-        Box::pin(read_projection(&self.reader, request))
+        let batch_rows = self.read_batch_rows.load(Ordering::Relaxed);
+        Box::pin(read_projection_with_batch(
+            &self.reader,
+            request,
+            batch_rows,
+        ))
     }
 
     fn read_cold(
@@ -289,77 +370,42 @@ impl SqliteStore {
 
     /// Opens the record in a home, creating or migrating it as needed.
     pub async fn open(db_path: &Path) -> Result<Self, StoreError> {
-        Self::open_with_space(db_path, None).await
+        Self::open_with_options(db_path, None, SqliteOpenOptions::default()).await
     }
 
-    fn connect_options(db_path: &Path) -> SqliteConnectOptions {
-        SqliteConnectOptions::new()
-            .filename(db_path)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SQLITE_SYNCHRONOUS)
-            .busy_timeout(Duration::from_secs(5))
-            // The default 2 MiB page cache is far too small for projection
-            // reads over a Space's history; 16 MiB per connection keeps the
-            // hot pages resident, and in-memory temp tables avoid spilling
-            // small sorts/grouping to disk.
-            .pragma("cache_size", "-16384")
-            .pragma("temp_store", "MEMORY")
-    }
-
-    async fn open_writer(db_path: &Path) -> Result<SqliteConnection, StoreError> {
-        let mut writer = SqliteConnection::connect_with(&Self::connect_options(db_path))
-            .await
-            .map_err(sql_error)?;
-        Box::pin(schema::migrate(&mut writer))
-            .await
-            .map_err(|error| StoreError::Schema(error.to_string()))?;
-        Ok(writer)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    async fn open_writer_from_template(db_path: &Path) -> Result<SqliteConnection, StoreError> {
-        let mut writer = SqliteConnection::connect_with(&Self::connect_options(db_path))
-            .await
-            .map_err(sql_error)?;
-        schema::sqlite_template::verify_copy(&mut writer)
-            .await
-            .map_err(|error| StoreError::Schema(error.to_string()))?;
-        Ok(writer)
-    }
-
-    /// Opens the record, using a known hosted Space identity on first open.
-    pub async fn open_with_space(
+    /// Opens the record with explicit durability and template options.
+    pub async fn open_with_options(
         db_path: &Path,
         space_id: Option<&str>,
+        options: SqliteOpenOptions,
     ) -> Result<Self, StoreError> {
         // Test fixtures start from a pre-migrated template when one is
         // available; a damaged copy falls back to the real cold migration.
         #[cfg(any(test, feature = "test-support"))]
-        let used_template = if db_path.exists() {
+        let used_template = if !options.use_template || db_path.exists() {
             false
         } else {
             schema::sqlite_template::copy_to(db_path).await
         };
         #[cfg(any(test, feature = "test-support"))]
         let mut writer = if used_template {
-            match Self::open_writer_from_template(db_path).await {
+            match Self::open_writer_from_template(db_path, options.durability).await {
                 Ok(writer) => writer,
                 Err(_) => {
                     schema::sqlite_template::remove_database_files(db_path);
-                    Self::open_writer(db_path).await?
+                    Self::open_writer(db_path, options.durability).await?
                 }
             }
         } else {
-            Self::open_writer(db_path).await?
+            Self::open_writer(db_path, options.durability).await?
         };
         #[cfg(not(any(test, feature = "test-support")))]
-        let mut writer = Self::open_writer(db_path).await?;
+        let mut writer = Self::open_writer(db_path, options.durability).await?;
         let space_scope = initialize_space_scope(&mut writer, space_id).await?;
 
         let reader = SqlitePoolOptions::new()
             .max_connections(4)
-            .connect_with(Self::connect_options(db_path))
+            .connect_with(Self::connect_options(db_path, options.durability))
             .await
             .map_err(sql_error)?;
         let (writer, writer_task) = SqliteWriter::spawn(writer);
@@ -371,6 +417,7 @@ impl SqliteStore {
             space_scope,
             workspace_archive_idle_days: AtomicU64::new(0),
             workspace_archive_enabled: AtomicBool::new(true),
+            read_batch_rows: Arc::new(AtomicUsize::new(neha_record::store::read::READ_BATCH_ROWS)),
             database_path: db_path.to_path_buf(),
             #[cfg(any(test, feature = "test-support"))]
             refused_appends: std::sync::Mutex::new(Vec::new()),
@@ -381,6 +428,66 @@ impl SqliteStore {
             #[cfg(any(test, feature = "test-support"))]
             marker_guard_bypass: AtomicBool::new(true),
         })
+    }
+
+    /// Overrides the per-statement keyset row bound for this store instance
+    /// and its readers in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_read_batch_rows_for_test(&self, rows: usize) {
+        assert!(rows > 0, "read batch rows must be positive");
+        self.read_batch_rows.store(rows, Ordering::Relaxed);
+    }
+
+    fn connect_options(db_path: &Path, durability: SqliteDurability) -> SqliteConnectOptions {
+        SqliteConnectOptions::new()
+            .filename(db_path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(durability.synchronous())
+            .busy_timeout(Duration::from_secs(5))
+            // The default 2 MiB page cache is far too small for projection
+            // reads over a Space's history; 16 MiB per connection keeps the
+            // hot pages resident, and in-memory temp tables avoid spilling
+            // small sorts/grouping to disk.
+            .pragma("cache_size", "-16384")
+            .pragma("temp_store", "MEMORY")
+    }
+
+    async fn open_writer(
+        db_path: &Path,
+        durability: SqliteDurability,
+    ) -> Result<SqliteConnection, StoreError> {
+        let mut writer =
+            SqliteConnection::connect_with(&Self::connect_options(db_path, durability))
+                .await
+                .map_err(sql_error)?;
+        Box::pin(schema::migrate(&mut writer))
+            .await
+            .map_err(|error| StoreError::Schema(error.to_string()))?;
+        Ok(writer)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    async fn open_writer_from_template(
+        db_path: &Path,
+        durability: SqliteDurability,
+    ) -> Result<SqliteConnection, StoreError> {
+        let mut writer =
+            SqliteConnection::connect_with(&Self::connect_options(db_path, durability))
+                .await
+                .map_err(sql_error)?;
+        schema::sqlite_template::verify_copy(&mut writer)
+            .await
+            .map_err(|error| StoreError::Schema(error.to_string()))?;
+        Ok(writer)
+    }
+
+    /// Opens the record, using a known hosted Space identity on first open.
+    pub async fn open_with_space(
+        db_path: &Path,
+        space_id: Option<&str>,
+    ) -> Result<Self, StoreError> {
+        Self::open_with_options(db_path, space_id, SqliteOpenOptions::default()).await
     }
 
     /// Reads the cursor and trust markers first, loading required DTOs only
@@ -521,6 +628,7 @@ impl RecordBackend for SqliteStore {
     fn reader(&self) -> StoreReader {
         StoreReader::from_backend(Arc::new(SqliteReader {
             pool: self.reader.clone(),
+            read_batch_rows: Arc::clone(&self.read_batch_rows),
         }))
     }
 
@@ -1589,14 +1697,27 @@ async fn read_routing(pool: &SqlitePool, ids: &RoutingIds) -> Result<Routing, St
     Ok(routing)
 }
 
+#[cfg(test)]
 async fn read_projection(
     pool: &SqlitePool,
     request: ReadRequest,
 ) -> Result<ReadResponse, StoreError> {
+    read_projection_with_batch(pool, request, neha_record::store::read::READ_BATCH_ROWS).await
+}
+
+async fn read_projection_with_batch(
+    pool: &SqlitePool,
+    request: ReadRequest,
+    batch_rows: usize,
+) -> Result<ReadResponse, StoreError> {
     let mut transaction = pool.begin().await.map_err(sql_error)?;
-    let response = reads::read_projection_snapshot(&mut DbExec::Sqlite(&mut transaction), request)
-        .await
-        .map_err(StoreError::from)?;
+    let response = reads::read_projection_snapshot_with_batch(
+        &mut DbExec::Sqlite(&mut transaction),
+        request,
+        batch_rows,
+    )
+    .await
+    .map_err(StoreError::from)?;
     transaction.commit().await.map_err(sql_error)?;
     Ok(response)
 }
@@ -1956,7 +2077,7 @@ mod search_tests {
     #[tokio::test]
     async fn fts_rowid_updates_and_deletes_are_visible_to_search() {
         let pool = pool().await;
-        let reader = SqliteReader { pool: pool.clone() };
+        let reader = SqliteReader::from_pool(pool.clone());
         let chat = Id::new();
         let message = Id::new();
         let author = json!({"kind": "user", "id": Id::new()}).to_string();
@@ -2297,7 +2418,7 @@ mod cold_read_tests {
         insert_run(&pool, chat_run, chat_b, bot, "waiting", 3).await;
         insert_run(&pool, unrelated, other_chat, other_bot, "running", 4).await;
 
-        let reader = SqliteReader { pool: pool.clone() };
+        let reader = SqliteReader::from_pool(pool.clone());
         let scope = RunScope::Bot {
             bot,
             chats: vec![chat_a, chat_b],
@@ -2373,7 +2494,7 @@ mod cold_read_tests {
         let decoy = Id::new();
         insert_run(&pool, decoy, decoy_chat, bot, "running", 2).await;
 
-        let reader = SqliteReader { pool: pool.clone() };
+        let reader = SqliteReader::from_pool(pool.clone());
         let scope = RunScope::Chats(chats);
         let batch = reader
             .read_cold(run_request(9, vec![scope.clone()]))
@@ -2401,7 +2522,7 @@ mod cold_read_tests {
         insert_file(&pool, by_scope, chat_a, 2).await;
         insert_file(&pool, shared, chat_b, 3).await;
 
-        let reader = SqliteReader { pool: pool.clone() };
+        let reader = SqliteReader::from_pool(pool.clone());
         let batch = reader
             .read_cold(request(
                 5,
@@ -2445,7 +2566,7 @@ mod cold_read_tests {
         insert_file(&pool, file, chat_a, 1).await;
         insert_file(&pool, file, chat_b, 2).await;
 
-        let reader = SqliteReader { pool: pool.clone() };
+        let reader = SqliteReader::from_pool(pool.clone());
         let batch = reader
             .read_cold(request(5, [file], [], &[(file, chat_a), (file, chat_b)]))
             .await
@@ -2471,7 +2592,7 @@ mod cold_read_tests {
         )
         .await;
         let (chat, file) = (Id::new(), Id::new());
-        let reader = SqliteReader { pool: pool.clone() };
+        let reader = SqliteReader::from_pool(pool.clone());
 
         let batch = reader
             .read_cold(request(5, [file], [chat], &[(file, chat)]))
@@ -2492,7 +2613,7 @@ mod cold_read_tests {
         .await;
         insert_file(&pool, Id::new(), Id::new(), 1).await;
 
-        let reader = SqliteReader { pool: pool.clone() };
+        let reader = SqliteReader::from_pool(pool.clone());
         let batch = reader
             .read_cold(request(5, [Id::new()], [Id::new()], &[]))
             .await
@@ -2510,7 +2631,7 @@ mod cold_read_tests {
             Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
         )
         .await;
-        let reader = SqliteReader { pool: pool.clone() };
+        let reader = SqliteReader::from_pool(pool.clone());
         let error = reader
             .read_cold(request(0, [Id::new()], [], &[]))
             .await
@@ -2523,7 +2644,7 @@ mod cold_read_tests {
         let pool = pool().await;
         insert_markers(&pool, Some("5"), Some("2")).await;
         insert_file(&pool, Id::new(), Id::new(), 1).await;
-        let reader = SqliteReader { pool: pool.clone() };
+        let reader = SqliteReader::from_pool(pool.clone());
         let error = reader
             .read_cold(request(5, [Id::new()], [], &[]))
             .await
@@ -2553,7 +2674,7 @@ mod cold_read_tests {
         }
 
         let pairs = ids.iter().map(|id| (*id, chat)).collect::<Vec<_>>();
-        let reader = SqliteReader { pool: pool.clone() };
+        let reader = SqliteReader::from_pool(pool.clone());
         let batch = reader
             .read_cold(request(9, [], [chat], &pairs))
             .await
@@ -2578,7 +2699,7 @@ mod cold_read_tests {
         // this point read and must not be connected to it.
         insert_file(&pool, file, unrelated_chat, 2).await;
 
-        let reader = SqliteReader { pool: pool.clone() };
+        let reader = SqliteReader::from_pool(pool.clone());
         let batch = reader
             .read_cold(request(5, [], [], &[(file, chat_a)]))
             .await
@@ -4962,21 +5083,23 @@ mod archive_tests {
 
 #[cfg(test)]
 mod sqlite_template_tests {
-    use super::SqliteStore;
+    use super::{SqliteDurability, SqliteOpenOptions, SqliteStore};
     use crate::schema::{SCHEMA_VERSION, sqlite_template};
     use crate::store::RecordBackend as _;
-
-    static TEMPLATE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// The template is an optimization; the cold migration path must keep
     /// creating a complete current database on its own.
     #[tokio::test]
     async fn a_cold_database_migrates_through_the_whole_chain() {
-        let _guard = TEMPLATE_TEST_LOCK.lock().await;
-        let _bypass = sqlite_template::bypass_for_test();
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("neha.sqlite3");
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = SqliteStore::open_with_options(
+            &path,
+            None,
+            SqliteOpenOptions::fast_for_test().without_template(),
+        )
+        .await
+        .unwrap();
 
         let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
             .await
@@ -4995,8 +5118,39 @@ mod sqlite_template_tests {
     }
 
     #[tokio::test]
+    async fn durable_open_defaults_to_synchronous_normal_and_fast_uses_off() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let durable_path = directory.path().join("durable.sqlite3");
+        let durable = SqliteStore::open(&durable_path).await.unwrap();
+        let durable_sync: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&durable.reader)
+            .await
+            .unwrap();
+        assert_eq!(
+            durable_sync, 1,
+            "Durable mode must use PRAGMA synchronous=NORMAL"
+        );
+
+        let fast_path = directory.path().join("fast.sqlite3");
+        let fast = SqliteStore::open_with_options(
+            &fast_path,
+            None,
+            SqliteOpenOptions {
+                durability: SqliteDurability::Fast,
+                use_template: true,
+            },
+        )
+        .await
+        .unwrap();
+        let fast_sync: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&fast.reader)
+            .await
+            .unwrap();
+        assert_eq!(fast_sync, 0, "Fast mode must use PRAGMA synchronous=OFF");
+    }
+
+    #[tokio::test]
     async fn a_template_database_opens_in_wal_mode_at_the_current_schema() {
-        let _guard = TEMPLATE_TEST_LOCK.lock().await;
         let directory = tempfile::TempDir::new().unwrap();
         let copied = directory.path().join("template-copy.sqlite3");
         assert!(
@@ -5009,7 +5163,9 @@ mod sqlite_template_tests {
         );
 
         let path = directory.path().join("neha.sqlite3");
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = SqliteStore::open_with_options(&path, None, SqliteOpenOptions::fast_for_test())
+            .await
+            .unwrap();
 
         let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
             .await

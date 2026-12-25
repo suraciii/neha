@@ -134,7 +134,7 @@ impl TestSpaceBuilder {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
         let home_lock = Arc::new(HomeLock::acquire(&home).unwrap());
-        let store = ProjectedStore::open(Arc::new(Store::open(&home).await.unwrap()))
+        let store = ProjectedStore::open(Arc::new(Store::open_fast_for_test(&home).await.unwrap()))
             .await
             .unwrap();
         let state = store.shared_state();
@@ -159,11 +159,11 @@ impl TestSpaceBuilder {
         });
         let blobs = Blobs::open(&home.blobs_dir(), &Storage::Local).unwrap();
         let secrets = Arc::new(
-            Secrets::load(&home, store.record(), store.space_scope().to_owned())
+            Secrets::load_fast_for_test(&home, store.record(), store.space_scope().to_owned())
                 .await
                 .unwrap(),
         );
-        let identity = Identity::open(&home).await.unwrap();
+        let identity = Identity::open_fast_for_test(&home).await.unwrap();
         let catalog = CatalogStore::open(
             home.root(),
             &CatalogConfig::default(),
@@ -182,6 +182,9 @@ impl TestSpaceBuilder {
             neha_ssh::SshEgress::of(&config.policy.security),
         );
         let screens = Arc::new(crate::screens::Screens::with_state(state.clone()));
+        screens.use_fast_timings_for_test();
+        let links = Arc::new(ComputerLinks::new());
+        links.use_fast_timeouts_for_test();
         let plane = Arc::new(crate::commands::plane::CommandPlane {
             store,
             state,
@@ -205,7 +208,7 @@ impl TestSpaceBuilder {
             suggestions: crate::commands::suggestions::SuggestionCache::new(),
             digests: crate::commands::attention::DigestCache::new(),
             identity,
-            links: Arc::new(ComputerLinks::new()),
+            links,
             ssh,
             screens,
             presence: crate::presence::Presence::default(),
@@ -215,7 +218,9 @@ impl TestSpaceBuilder {
             worker_runtime: None,
             compute_meter: None,
             mcp_tools: McpToolsCache::default(),
-            runs: Arc::new(RunQueue::new()),
+            runs: Arc::new(RunQueue::with_retry_delays(
+                neha_bot::run::FAST_RETRY_DELAYS_FOR_TEST,
+            )),
             expiry: Expiry::with_clock(
                 Arc::new(neha_record::clock::SystemClock),
                 std::time::Duration::from_secs(30 * 60),

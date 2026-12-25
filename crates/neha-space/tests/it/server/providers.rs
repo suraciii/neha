@@ -83,8 +83,8 @@ async fn a_provider_models_update_reaches_every_account() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_catalog_gates_and_connects_a_known_vendor() {
     // This case asserts the shipped models.dev seed, not the minimal test seed.
-    neha_model_client::catalog::force_full_seed_for_test();
     let (_dir, running, invite) = running().await;
+    neha_space::test_support::server::use_full_catalog_seed_for_test(&running);
     let mut socket = admin_socket(&running, &invite).await;
 
     let providers = command(&mut socket, Id::new(), CommandCall::CatalogList).await;
@@ -5292,7 +5292,6 @@ async fn custom_provider_matches_known_models_from_catalog_and_searches_specs() 
     use axum::Router;
     use axum::routing::get;
 
-    neha_model_client::catalog::force_full_seed_for_test();
     let endpoint = Router::new().route(
         "/v1/models",
         get(|| async {
@@ -5308,6 +5307,7 @@ async fn custom_provider_matches_known_models_from_catalog_and_searches_specs() 
         let _ = axum::serve(listener, endpoint).await;
     });
     let (_dir, running, invite) = running().await;
+    neha_space::test_support::server::use_full_catalog_seed_for_test(&running);
     let mut socket = admin_socket(&running, &invite).await;
 
     let added = command(

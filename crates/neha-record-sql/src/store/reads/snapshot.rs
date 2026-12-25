@@ -3,10 +3,21 @@
 use super::*;
 
 /// Executes one typed projection read against an active SQLite or PostgreSQL
-/// read transaction/connection.
+/// read transaction/connection using the default keyset batch size.
 pub async fn read_projection_snapshot(
     exec: &mut DbExec<'_>,
     request: ReadRequest,
+) -> Result<ReadResponse, StoreError> {
+    read_projection_snapshot_with_batch(exec, request, neha_record::store::read::READ_BATCH_ROWS)
+        .await
+}
+
+/// Executes one typed projection read against an active SQLite or PostgreSQL
+/// read transaction/connection with an explicit per-statement keyset batch bound.
+pub async fn read_projection_snapshot_with_batch(
+    exec: &mut DbExec<'_>,
+    request: ReadRequest,
+    batch_rows: usize,
 ) -> Result<ReadResponse, StoreError> {
     match request {
         ReadRequest::Messages {
@@ -177,7 +188,7 @@ pub async fn read_projection_snapshot(
             Ok(ReadResponse::LastMessagePreviews(previews))
         }
         ReadRequest::Threads { group } => {
-            let (batch_rows, batch) = read_batch_rows()?;
+            let (batch_rows, batch) = read_batch_rows(batch_rows)?;
             let mut threads = Vec::new();
             let mut after: Option<(i64, String)> = None;
             loop {
@@ -1097,7 +1108,7 @@ pub async fn read_projection_snapshot(
             Ok(ReadResponse::Tasks(tasks))
         }
         ReadRequest::TasksByAssignee { bot } => {
-            let (batch_rows, batch) = read_batch_rows()?;
+            let (batch_rows, batch) = read_batch_rows(batch_rows)?;
             let mut after: Option<Id> = None;
             let mut assignments = Vec::new();
             loop {
@@ -1250,7 +1261,7 @@ pub async fn read_projection_snapshot(
             read_page_window(exec, PageScope::Bot(bot), after, limit).await?,
         )),
         ReadRequest::BotMemories { bot, active_only } => {
-            let (batch_rows, batch) = read_batch_rows()?;
+            let (batch_rows, batch) = read_batch_rows(batch_rows)?;
             let mut memories = Vec::new();
             let mut after: Option<i64> = None;
             loop {
@@ -1294,7 +1305,7 @@ pub async fn read_projection_snapshot(
             kind,
             scope,
         } => {
-            let (batch_rows, batch) = read_batch_rows()?;
+            let (batch_rows, batch) = read_batch_rows(batch_rows)?;
             let mut memories = Vec::new();
             let mut after: Option<i64> = None;
             loop {
@@ -1517,7 +1528,7 @@ pub async fn read_projection_snapshot(
             Ok(ReadResponse::VaultRequests(requests))
         }
         ReadRequest::VaultUsesOnComputer { computer } => {
-            let (batch_rows, batch) = read_batch_rows()?;
+            let (batch_rows, batch) = read_batch_rows(batch_rows)?;
             let mut entries = Vec::new();
             let mut after: Option<String> = None;
             loop {

@@ -149,7 +149,7 @@ async fn a_stop_ends_active_screens_before_the_home_opens() {
     .expect("the home opens immediately after a stop");
 
     for (label, peer) in [
-        ("browser viewer", &mut viewer),
+        ("browser viewer", &mut *viewer),
         ("computer screen", &mut picture),
     ] {
         let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {

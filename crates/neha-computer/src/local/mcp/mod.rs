@@ -215,6 +215,10 @@ struct HostInner {
     controls: Mutex<HashMap<u64, Arc<ProcessControl>>>,
     shutdown: AtomicBool,
     next_slot_id: AtomicU64,
+    #[cfg(test)]
+    tasks_spawned: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    tasks_reaped: std::sync::atomic::AtomicUsize,
 }
 
 struct ConfigState {
@@ -469,6 +473,10 @@ impl McpHost {
                 controls: Mutex::new(HashMap::new()),
                 shutdown: AtomicBool::new(false),
                 next_slot_id: AtomicU64::new(next_slot_id),
+                #[cfg(test)]
+                tasks_spawned: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                tasks_reaped: std::sync::atomic::AtomicUsize::new(0),
             }),
         }
     }
@@ -487,8 +495,31 @@ impl McpHost {
                 controls: Mutex::new(HashMap::new()),
                 shutdown: AtomicBool::new(false),
                 next_slot_id: AtomicU64::new(0),
+                #[cfg(test)]
+                tasks_spawned: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                tasks_reaped: std::sync::atomic::AtomicUsize::new(0),
             }),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_task_spawned(&self) {
+        self.inner.tasks_spawned.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_task_reaped(&self) {
+        self.inner.tasks_reaped.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    #[cfg_attr(not(all(unix, feature = "test-support")), allow(dead_code))]
+    pub(crate) fn task_counts_for_test(&self) -> (usize, usize) {
+        (
+            self.inner.tasks_spawned.load(Ordering::SeqCst),
+            self.inner.tasks_reaped.load(Ordering::SeqCst),
+        )
     }
 
     /// The directory whose `mcp.json` this host reads.

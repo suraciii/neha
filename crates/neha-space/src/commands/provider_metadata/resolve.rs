@@ -861,13 +861,13 @@ mod tests {
 
     #[tokio::test]
     async fn the_metadata_reference_finds_deepseek_v4_1_flash_across_the_catalog() {
-        neha_model_client::catalog::force_full_seed_for_test();
         let directory = tempfile::tempdir().unwrap();
         let store = CatalogStore::open(
             directory.path(),
             &CatalogConfig::default(),
             SecurityPolicy::default(),
-        );
+        )
+        .with_full_seed_for_test();
         let catalog = store.catalog().await.unwrap();
 
         let exact = lookup_catalog_model(

@@ -1081,9 +1081,10 @@ impl ControlPlane {
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let password = password.to_owned();
+        let password_hash_params = self.password_hash_params;
         let hash = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            crate::password::hash_password(&password)
+            password_hash_params.hash_password(&password)
         })
         .await
         .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;

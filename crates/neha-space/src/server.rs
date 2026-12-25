@@ -827,19 +827,6 @@ pub mod test_support {
         super::AcceptedSocket::enter(Arc::clone(server))
     }
 
-    /// Subscribes to every recorded event this process publishes.
-    ///
-    /// `nextest` gives each test its own process, so a wait helper can wake on
-    /// the event that settles its view instead of polling with sleeps.
-    pub fn subscribe_test_events() -> tokio::sync::broadcast::Receiver<neha::record::Event> {
-        crate::fanout::test_bus::subscribe()
-    }
-
-    /// Subscribes to Computer channel connect and disconnect changes.
-    pub fn subscribe_test_links() -> tokio::sync::broadcast::Receiver<neha::id::Id> {
-        crate::computer_link::test_bus::subscribe()
-    }
-
     /// Registers one live Control Plane Session for a fixture that seeds
     /// push state or a Record directly instead of signing in over HTTP.
     pub fn register_test_session(
@@ -2030,22 +2017,51 @@ pub mod test_support {
 
         /// Resets the child-pump iteration counter.
         pub fn reset_child_iterations_for_test(&self) {
-            neha_bot::run::reset_child_iterations_for_test();
+            self.server.runs.reset_child_iterations_for_test();
         }
 
         /// Returns the child-pump iteration counter.
         pub fn child_iterations_for_test(&self) -> u64 {
-            neha_bot::run::child_iterations_for_test()
+            self.server.runs.child_iterations_for_test()
         }
 
         /// Resets the delivery reconciliation counter of the main-lane pumps.
         pub fn reset_reconcile_passes_for_test(&self) {
-            neha_bot::run::reset_reconcile_passes_for_test();
+            self.server.runs.reset_reconcile_passes_for_test();
         }
 
         /// Returns the delivery reconciliations the main-lane pumps finished.
         pub fn reconcile_passes_for_test(&self) -> (u64, u64) {
-            neha_bot::run::reconcile_passes_for_test()
+            self.server.runs.reconcile_passes_for_test()
+        }
+
+        /// Overrides the Run queue's recoverable-failure retry delays on this Space.
+        pub fn set_run_retry_delays_for_test(&self, delays: [std::time::Duration; 4]) {
+            self.server.runs.set_retry_delays_for_test(delays);
+        }
+
+        /// Returns a clone of this Space's recorded-event broadcast sender.
+        #[must_use]
+        pub fn events_sender_for_test(
+            &self,
+        ) -> tokio::sync::broadcast::Sender<neha::record::Event> {
+            self.server.plane.events.clone()
+        }
+
+        /// Returns a clone of this Space's Computer link-change broadcast sender.
+        #[must_use]
+        pub fn links_sender_for_test(&self) -> tokio::sync::broadcast::Sender<neha::id::Id> {
+            self.server.plane.links.channel_changes_sender_for_test()
+        }
+
+        /// Configures fast retry/backoff/frame/greeting timeouts on this running
+        /// Space instance for integration tests.
+        pub fn apply_fast_test_timings_for_test(&self) {
+            self.server
+                .runs
+                .set_retry_delays_for_test(neha_bot::run::FAST_RETRY_DELAYS_FOR_TEST);
+            self.server.plane.screens.use_fast_timings_for_test();
+            self.server.plane.links.use_fast_timeouts_for_test();
         }
 
         /// Returns how many Subagent lanes the queue holds.
@@ -2193,9 +2209,10 @@ pub mod test_support {
     /// Shortens how long a voice conversation's tool must run before the
     /// listener hears the Bot is working; dropping the returned guard restores it.
     pub fn set_voice_working_delay_for_test(
+        running: &Running,
         delay: std::time::Duration,
     ) -> super::voice_session::WorkingDelayGuard {
-        super::voice_session::set_working_delay_for_test(delay)
+        running.server.plane.voice.set_working_delay_for_test(delay)
     }
 
     /// Shortens the assist LLM timeout on one running Space for tests;
@@ -2204,17 +2221,23 @@ pub mod test_support {
         running.server.plane.assist.set_timeout_for_test(timeout);
     }
 
+    /// Opts one running Space's catalog into the full shipped models.dev seed.
+    pub fn use_full_catalog_seed_for_test(running: &Running) {
+        running.server.plane.catalog.use_full_seed_for_test();
+    }
+
     /// Holds one Chat's voice Run events before local application so a test
     /// can put projected state ahead of the event queue; dropping the guard releases it.
     pub fn hold_voice_record_events_for_test(
+        running: &Running,
         chat: neha::id::Id,
     ) -> super::voice_session::RecordEventsHoldGuard {
-        super::voice_session::hold_record_events_for_test(chat)
+        running.server.plane.voice.hold_record_events_for_test(chat)
     }
 
-    /// The number of voice Run events currently held by the test hook.
-    pub fn held_voice_record_events_for_test() -> usize {
-        super::voice_session::held_record_events_for_test()
+    /// The number of voice Run events currently held for `chat` by the test hook.
+    pub fn held_voice_record_events_for_test(running: &Running, chat: neha::id::Id) -> usize {
+        running.server.plane.voice.held_record_events_for_test(chat)
     }
 
     /// Installs a pause after a process frame's last awaited preparation and

@@ -144,7 +144,9 @@ impl LocalFixture {
 
     async fn account_cookie(&self, username: &str, operator: bool) -> (String, Value) {
         let password = "correct horse battery";
-        let hash = neha_host::password::hash_password(password).expect("the password hash");
+        let hash = neha_host::password::PasswordHashParams::FAST_FOR_TEST
+            .hash_password(password)
+            .expect("the password hash");
         let _account = self
             .hosting
             .cp
@@ -1841,7 +1843,9 @@ async fn local_email_invitation_registration_is_refused_without_consuming_anythi
 async fn local_login_account_and_source_rate_budgets_are_independent() {
     let fixture = LocalFixture::start().await;
     fixture.set_up().await;
-    let hash = neha_host::password::hash_password("correct horse battery").unwrap();
+    let hash = neha_host::password::PasswordHashParams::FAST_FOR_TEST
+        .hash_password("correct horse battery")
+        .unwrap();
     fixture
         .hosting
         .cp

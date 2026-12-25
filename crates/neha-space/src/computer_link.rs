@@ -113,25 +113,6 @@ use neha_computer::{
 use tokio::sync::Notify;
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// Channel-change notifications for test waits.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_bus {
-    use std::sync::LazyLock;
-
-    use super::Id;
-    use tokio::sync::broadcast;
-
-    static LINKS: LazyLock<broadcast::Sender<Id>> = LazyLock::new(|| broadcast::channel(256).0);
-
-    pub(crate) fn publish(computer: Id) {
-        let _ = LINKS.send(computer);
-    }
-
-    pub(crate) fn subscribe() -> broadcast::Receiver<Id> {
-        LINKS.subscribe()
-    }
-}
-
 /// Why a request failed because its Computer left.
 pub const OFFLINE: &str = "the Computer went offline";
 
@@ -146,29 +127,25 @@ pub const FRAME_QUEUE: usize = 64;
 /// Computer cannot push an unbounded batch of pictures into one Model turn.
 pub const MAX_DOCUMENT_PICTURES: usize = neha_computer::MAX_RENDER_IMAGES;
 
-/// How long one frame may wait to enter the queue or leave the socket.
+/// Default deadline for one frame to enter the queue or leave the socket.
 ///
-/// Ten seconds in a release build; the test build uses a short limit so the
-/// blocked-writer paths are asserted without slowing the suite. A frame that
-/// misses its deadline fails its request and closes the channel, so a Computer
-/// that stops reading cannot grow the Space's memory or strand a run.
-pub const FRAME_TIMEOUT: Duration = if cfg!(any(test, feature = "test-support")) {
-    Duration::from_millis(250)
-} else {
-    Duration::from_secs(10)
-};
+/// A frame that misses its deadline fails its request and closes the channel,
+/// so a Computer that stops reading cannot grow the Space's memory or strand a
+/// run. Test fixtures can shorten it on [`ComputerLinks`] via
+/// `use_fast_timeouts_for_test`.
+pub const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a Hosted screen-size request waits for its acknowledgement.
+/// Default deadline for a Hosted screen-size request acknowledgement.
 ///
-/// Ten seconds in a release build; the test build uses a short limit so a
-/// Computer that never answers is asserted without slowing the suite. A timeout
-/// drops the request and cancels it on the Computer, and the caller records
-/// nothing.
-pub const SCREEN_GEOMETRY_TIMEOUT: Duration = if cfg!(any(test, feature = "test-support")) {
-    Duration::from_millis(500)
-} else {
-    Duration::from_secs(10)
-};
+/// A timeout drops the request and cancels it on the Computer, and the caller
+/// records nothing.
+pub const SCREEN_GEOMETRY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Default deadline for a Computer to send its `Hello` greeting.
+pub const COMPUTER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Default interval between background process-session sweeps.
+pub const PROCESS_SESSION_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
 /// One writer paused around an Action, for a revoke race test.
 #[cfg(feature = "test-support")]
@@ -876,6 +853,8 @@ pub struct ComputerLink {
     mcp_epoch: AtomicU64,
     /// The Space-wide request id source for background MCP list requests.
     next_id: Arc<AtomicU64>,
+    /// Shared per-Space frame send timeout (in milliseconds).
+    frame_timeout_ms: Arc<AtomicU64>,
     /// The version metadata this Computer's Hello declared.
     metadata: HelloMetadata,
     /// Recognized optional capabilities negotiated for this channel.
@@ -975,6 +954,7 @@ impl ComputerLink {
         frames: mpsc::Sender<HostFrame>,
         mut screen: ScreenDeclaration,
         next_id: Arc<AtomicU64>,
+        frame_timeout_ms: Arc<AtomicU64>,
         metadata: HelloMetadata,
     ) -> Self {
         screen.restrict_control(screen.requires_macos_permissions());
@@ -1004,9 +984,16 @@ impl ComputerLink {
             mcp_lists: Mutex::new(McpListFlights::default()),
             mcp_epoch: AtomicU64::new(0),
             next_id,
+            frame_timeout_ms,
             metadata,
             capabilities,
         }
+    }
+
+    /// Returns this Space's current frame-send timeout.
+    #[must_use]
+    pub fn frame_timeout(&self) -> Duration {
+        Duration::from_millis(self.frame_timeout_ms.load(Ordering::Relaxed))
     }
 
     /// Records the Computer-local MCP servers one greeting reported.
@@ -2043,7 +2030,8 @@ impl ComputerLink {
         // waiting forever. A writer that went away while the frame waited is
         // not the same loss: the receiver is dropped, nothing entered the
         // queue, and the request may be sent again over a replacement channel.
-        let room = tokio::time::timeout(FRAME_TIMEOUT, self.frames.clone().reserve_owned()).await;
+        let room =
+            tokio::time::timeout(self.frame_timeout(), self.frames.clone().reserve_owned()).await;
         let room = match room {
             Ok(Ok(room)) => room,
             // The writer dropped its receiving half, so no frame can leave
@@ -2445,6 +2433,17 @@ pub struct ComputerLinks {
     stopping_maintenance: Mutex<HashMap<Id, Arc<MaintenanceLink>>>,
     /// The Space-wide request counter; every request on every channel uses it.
     next_id: Arc<AtomicU64>,
+    /// Shared per-Space frame-send timeout (ms).
+    frame_timeout_ms: Arc<AtomicU64>,
+    /// Per-Space Hosted screen-size acknowledgement timeout (ms).
+    screen_geometry_timeout_ms: AtomicU64,
+    /// Per-Space Computer WebSocket `Hello` timeout (ms).
+    hello_timeout_ms: AtomicU64,
+    /// Per-Space Computer MCP discovery budget (ms).
+    mcp_discovery_budget_ms: AtomicU64,
+    /// Per-Space process-session sweep interval (broadcast via `watch` so a
+    /// running test fixture switches immediately).
+    process_session_sweep_interval: watch::Sender<Duration>,
     /// The live `update_only` maintenance channels, by Computer.
     ///
     /// A Local Computer that is online in no working link but still paired may
@@ -2559,11 +2558,76 @@ impl ComputerLinks {
             stopping: Mutex::new(HashMap::new()),
             stopping_maintenance: Mutex::new(HashMap::new()),
             next_id: Arc::new(AtomicU64::new(1)),
+            frame_timeout_ms: Arc::new(AtomicU64::new(
+                u64::try_from(FRAME_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+            )),
+            screen_geometry_timeout_ms: AtomicU64::new(
+                u64::try_from(SCREEN_GEOMETRY_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+            ),
+            hello_timeout_ms: AtomicU64::new(
+                u64::try_from(COMPUTER_HELLO_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+            ),
+            mcp_discovery_budget_ms: AtomicU64::new(
+                u64::try_from(neha::computer::COMPUTER_MCP_DISCOVERY_BUDGET.as_millis())
+                    .unwrap_or(u64::MAX),
+            ),
+            process_session_sweep_interval: watch::channel(PROCESS_SESSION_SWEEP_INTERVAL).0,
             maintenance_links: Mutex::new(HashMap::new()),
             last_rejection: Mutex::new(HashMap::new()),
             update_notices: Mutex::new(UpdateNotices::default()),
             updates: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Returns this Space's frame-send timeout.
+    #[must_use]
+    pub fn frame_timeout(&self) -> Duration {
+        Duration::from_millis(self.frame_timeout_ms.load(Ordering::Relaxed))
+    }
+
+    /// Returns this Space's Hosted screen-geometry acknowledgement timeout.
+    #[must_use]
+    pub fn screen_geometry_timeout(&self) -> Duration {
+        Duration::from_millis(self.screen_geometry_timeout_ms.load(Ordering::Relaxed))
+    }
+
+    /// Returns this Space's Computer `Hello` greeting timeout.
+    #[must_use]
+    pub fn hello_timeout(&self) -> Duration {
+        Duration::from_millis(self.hello_timeout_ms.load(Ordering::Relaxed))
+    }
+
+    /// Returns this Space's Computer MCP automatic discovery budget.
+    #[must_use]
+    pub fn mcp_discovery_budget(&self) -> Duration {
+        Duration::from_millis(self.mcp_discovery_budget_ms.load(Ordering::Relaxed))
+    }
+
+    /// Subscribes to this Space's process-session sweep interval.
+    #[must_use]
+    pub(crate) fn process_session_sweep_interval(&self) -> watch::Receiver<Duration> {
+        self.process_session_sweep_interval.subscribe()
+    }
+
+    /// Returns a clone of the channel-lifecycle broadcast sender for test waits.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn channel_changes_sender_for_test(&self) -> tokio::sync::broadcast::Sender<Id> {
+        self.channel_changes.clone()
+    }
+
+    /// Shortens Computer link, greeting, discovery, and sweep timeouts on this
+    /// instance for fast test fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn use_fast_timeouts_for_test(&self) {
+        self.frame_timeout_ms.store(250, Ordering::Relaxed);
+        self.screen_geometry_timeout_ms
+            .store(500, Ordering::Relaxed);
+        self.hello_timeout_ms.store(200, Ordering::Relaxed);
+        self.mcp_discovery_budget_ms.store(200, Ordering::Relaxed);
+        let _ = self
+            .process_session_sweep_interval
+            .send(Duration::from_millis(250));
     }
 
     /// Builds a Space whose Hosted Computers are worker-backed.
@@ -2628,8 +2692,6 @@ impl ComputerLinks {
     fn notify_channel_change(&self, computer: Id) {
         let _ = self.channel_changes.send(computer);
         let _ = self.changes.send(computer);
-        #[cfg(any(test, feature = "test-support"))]
-        test_bus::publish(computer);
     }
 
     pub(crate) fn local_viewer<'a>(&'a self, link: &'a ComputerLink) -> LocalViewer<'a> {
@@ -3610,6 +3672,7 @@ impl ComputerLinks {
             frames,
             screen,
             Arc::clone(&self.next_id),
+            Arc::clone(&self.frame_timeout_ms),
             metadata,
         ));
         let replaced = {
@@ -3780,10 +3843,11 @@ impl ComputerLinks {
         };
         self.clear_metadata(computer);
         let mut all_stopped = true;
+        let frame_timeout = self.frame_timeout();
         if let Some(maintenance) = maintenance {
             let mut stopped = maintenance.writer_stopped_signal();
             maintenance.close();
-            if tokio::time::timeout(FRAME_TIMEOUT, stopped.wait_for(|stopped| *stopped))
+            if tokio::time::timeout(frame_timeout, stopped.wait_for(|stopped| *stopped))
                 .await
                 .is_err()
             {
@@ -3805,7 +3869,7 @@ impl ComputerLinks {
         self.notify_channel_change(computer);
         let mut stopped = link.writer_stopped_signal();
         link.close();
-        if tokio::time::timeout(FRAME_TIMEOUT, stopped.wait_for(|stopped| *stopped))
+        if tokio::time::timeout(frame_timeout, stopped.wait_for(|stopped| *stopped))
             .await
             .is_err()
         {
@@ -3813,7 +3877,7 @@ impl ComputerLinks {
             // connection handler owns its join and marks completion only after
             // the writer is gone, so wait for that same completion.
             link.abort_writer();
-            if tokio::time::timeout(FRAME_TIMEOUT, stopped.wait_for(|stopped| *stopped))
+            if tokio::time::timeout(frame_timeout, stopped.wait_for(|stopped| *stopped))
                 .await
                 .is_err()
             {
@@ -3877,6 +3941,7 @@ mod tests {
         mpsc::Receiver<HostFrame>,
     ) {
         let links = ComputerLinks::new();
+        links.use_fast_timeouts_for_test();
         let computer = Id::new();
         let (frames, outgoing) = mpsc::channel(FRAME_QUEUE);
         let link = links.connect(computer, frames, super::AccessCapabilities::SUPPORTED);
@@ -6158,6 +6223,7 @@ mod tests {
     #[tokio::test]
     async fn sweep_timeouts_notice_release_missing_capability_and_forget_maintenance_writer() {
         let links = ComputerLinks::new();
+        links.use_fast_timeouts_for_test();
         let computer = Id::new();
         {
             let mut updates = links.updates.lock().unwrap();

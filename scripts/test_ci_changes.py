@@ -45,7 +45,12 @@ def test_pure_docs_skips_code_builds() -> None:
         ".agents/skills/verify-formal-neha/SKILL.md",
     ]
     assert active(classify_paths(paths)) == {"docs"}
-    for arch_script in ("scripts/check_arch.py", "scripts/test_check_arch.py"):
+    for arch_script in (
+        "scripts/check_arch.py",
+        "scripts/check_test_hygiene.py",
+        "scripts/test_check_arch.py",
+        "scripts/test_check_test_hygiene.py",
+    ):
         assert active(classify_paths([arch_script])) == {"docs", "rust"}, arch_script
 
 
