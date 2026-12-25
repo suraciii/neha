@@ -23,7 +23,7 @@ import {
   androidDownloadLink,
   type DownloadLink,
   type LoginPlatform,
-  macDownloadLinks,
+  macDownloadLink,
   releasesLink,
   resolveAppGuide,
   windowsDownloadLink,
@@ -38,8 +38,6 @@ export interface GetAppsDialogProps {
   location: { origin: string; protocol: string; hostname: string };
   /** The browser facts this page runs in. */
   env: ClientEnvironment;
-  /** The Mac's CPU architecture, when the browser would say. */
-  macArchitecture: "arm64" | "x64" | null;
   /** Platform explicitly picked by the reader (e.g. from the login platform row). */
   initialPlatform?: LoginPlatform;
   /** Close the dialog. */
@@ -74,7 +72,7 @@ export default function GetAppsDialog(props: GetAppsDialogProps) {
     const value = guide();
     if (releasesLink(value.downloads) === null) return false;
     if (value.branch === "macos") {
-      return macDownloadLinks(value.downloads, props.macArchitecture) === null;
+      return macDownloadLink(value.downloads) === null;
     }
     if (value.branch === "windows") {
       return windowsDownloadLink(value.downloads) === null;
@@ -103,14 +101,10 @@ export default function GetAppsDialog(props: GetAppsDialogProps) {
           <IosDesktopGuide guide={guide()} location={props.location} />
         </Show>
         <Show when={guide().branch === "macos"}>
-          <DesktopGuide
-            platform="macos"
-            guide={guide()}
-            macArchitecture={props.env.platform === "macos" ? props.macArchitecture : null}
-          />
+          <DesktopGuide platform="macos" guide={guide()} />
         </Show>
         <Show when={guide().branch === "windows"}>
-          <DesktopGuide platform="windows" guide={guide()} macArchitecture={null} />
+          <DesktopGuide platform="windows" guide={guide()} />
         </Show>
         <Show when={guide().branch === "android-browser" || guide().branch === "android-inapp"}>
           <AndroidGuide
@@ -306,15 +300,9 @@ function AndroidDesktopGuide(props: { guide: AppGuide; onOpenConnect?: () => voi
 
 // The macOS and Windows primary blocks: the download, the preview badge, and
 // the handoff that opens the page in the app once it is installed.
-function DesktopGuide(props: {
-  platform: "macos" | "windows";
-  guide: AppGuide;
-  macArchitecture: "arm64" | "x64" | null;
-}) {
-  const macLinks = createMemo(() =>
-    props.platform === "macos"
-      ? macDownloadLinks(props.guide.downloads, props.macArchitecture)
-      : null,
+function DesktopGuide(props: { platform: "macos" | "windows"; guide: AppGuide }) {
+  const mac = createMemo(() =>
+    props.platform === "macos" ? macDownloadLink(props.guide.downloads) : null,
   );
   const windows = createMemo(() =>
     props.platform === "windows" ? windowsDownloadLink(props.guide.downloads) : null,
@@ -335,18 +323,9 @@ function DesktopGuide(props: {
         {t(props.platform === "macos" ? "clientApps.desktop.text" : "clientApps.windows.text")}
       </p>
       <div class="get-apps__actions">
-        <Show when={macLinks()}>
-          {(links) => (
-            <>
-              <DownloadAnchor link={links().primary} variant="primary" />
-              <Show when={links().secondary}>
-                {(secondary) => <DownloadAnchor link={secondary()} variant="link" />}
-              </Show>
-            </>
-          )}
-        </Show>
+        <Show when={mac()}>{(link) => <DownloadAnchor link={link()} variant="primary" />}</Show>
         <Show when={windows()}>{(link) => <DownloadAnchor link={link()} variant="primary" />}</Show>
-        <Show when={macLinks() === null && windows() === null}>
+        <Show when={mac() === null && windows() === null}>
           <Show when={releases()}>
             {(link) => (
               <Button
@@ -748,17 +727,8 @@ function OtherDevices(props: {
             </Show>
             <Show when={device === "macos"}>
               <div class="get-apps__device-body">
-                <Show when={macDownloadLinks(props.guide.downloads, null)}>
-                  {(links) => (
-                    <>
-                      <DownloadAnchor link={links().primary} variant="link" />
-                      {/* Both architectures: an Intel Mac reader on an intranet
-                          with no releases page has nowhere else to go. */}
-                      <Show when={links().secondary}>
-                        {(secondary) => <DownloadAnchor link={secondary()} variant="link" />}
-                      </Show>
-                    </>
-                  )}
+                <Show when={macDownloadLink(props.guide.downloads)}>
+                  {(link) => <DownloadAnchor link={link()} variant="link" />}
                 </Show>
               </div>
             </Show>
@@ -797,7 +767,6 @@ function DownloadAnchor(props: { link: DownloadLink; variant: "primary" | "link"
   const icon = (): IconName => {
     switch (props.link.label) {
       case "apple-silicon":
-      case "intel":
         return "platform-apple";
       case "windows":
         return "platform-windows";
@@ -811,8 +780,6 @@ function DownloadAnchor(props: { link: DownloadLink; variant: "primary" | "link"
     switch (props.link.label) {
       case "apple-silicon":
         return t("clientApps.macos.silicon");
-      case "intel":
-        return t("clientApps.macos.intel");
       case "windows":
         return t("clientApps.windows.download");
       case "android":

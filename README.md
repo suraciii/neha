@@ -45,7 +45,7 @@ Paste this prompt into your AI agent:
 
 ### Desktop and Android
 
-- **macOS** (Apple Silicon & Intel): download `Neha-<version>-mac-arm64.dmg` or `Neha-<version>-mac-x64.dmg` and choose **Start on this computer** for a Local Space, or **Connect to Neha remotely** to join an existing Space. See [Use Neha Desktop](docs/desktop.md).
+- **macOS** (Apple Silicon): download `Neha-<version>-mac-arm64.dmg` and choose **Start on this computer** for a Local Space, or **Connect to Neha remotely** to join an existing Space. See [Use Neha Desktop](docs/desktop.md).
 - **Windows**: download `Neha-Setup-<version>.exe` to run a Local Space or join an existing Space. See [Use Neha Desktop](docs/desktop.md).
 - **Android**: install `Neha-<version>-release.apk` and pair by scanning your Space's QR code. See [Use Neha on Android](docs/android.md).
 

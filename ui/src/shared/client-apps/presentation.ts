@@ -7,7 +7,7 @@
 // alternative. Nothing here reads the browser; the dialog hands everything in.
 
 import type { MessageKey } from "@/shared/i18n";
-import type { ClientEnvironment, MacArchitecture } from "@/shared/lib/browser";
+import type { ClientEnvironment } from "@/shared/lib/browser";
 import type { IconName } from "@/shared/ui/Icon";
 
 import {
@@ -74,30 +74,13 @@ export interface AppGuide {
 }
 
 export interface DownloadLink {
-  label: "apple-silicon" | "intel" | "windows" | "android" | "releases";
+  label: "apple-silicon" | "windows" | "android" | "releases";
   href: string;
 }
 
-/** The macOS downloads in offer order: the reader's architecture first, the other one beside it. */
-export function macDownloadLinks(
-  view: ClientDownloadsView | null,
-  architecture: MacArchitecture | null,
-): { primary: DownloadLink; secondary: DownloadLink | null } | null {
-  const arm64 = view?.macos_arm64;
-  const intel = view?.macos_x64;
-  if (arm64 === undefined && intel === undefined) return null;
-  const silicon: DownloadLink | null =
-    arm64 === undefined ? null : { label: "apple-silicon", href: arm64 };
-  const x64: DownloadLink | null = intel === undefined ? null : { label: "intel", href: intel };
-  // At least one link exists here, so the primary is always defined.
-  const primary = silicon === null ? x64 : x64 === null ? silicon : null;
-  if (primary !== null) {
-    return { primary, secondary: null };
-  }
-  const intelFirst = architecture === "x64";
-  return intelFirst
-    ? { primary: x64 as DownloadLink, secondary: silicon }
-    : { primary: silicon as DownloadLink, secondary: x64 };
+/** The Apple Silicon macOS installer download, when the Operator's source offers one. */
+export function macDownloadLink(view: ClientDownloadsView | null): DownloadLink | null {
+  return view?.macos_arm64 ? { label: "apple-silicon", href: view.macos_arm64 } : null;
 }
 
 /** The Windows installer download, when the Operator's source offers one. */
@@ -122,7 +105,7 @@ export function hasDesktopOffer(
   platform: "macos" | "windows",
 ): boolean {
   return (
-    (platform === "macos" ? macDownloadLinks(view, null) : windowsDownloadLink(view)) !== null ||
+    (platform === "macos" ? macDownloadLink(view) : windowsDownloadLink(view)) !== null ||
     releasesLink(view) !== null
   );
 }
@@ -132,7 +115,7 @@ function hasNativePackage(view: ClientDownloadsView | null): boolean {
   return (
     view !== null &&
     (androidDownloadLink(view) !== null ||
-      macDownloadLinks(view, null) !== null ||
+      macDownloadLink(view) !== null ||
       windowsDownloadLink(view) !== null)
   );
 }
@@ -183,7 +166,7 @@ export function loginPlatformEntries(
   if (!hasNativePackage(view)) return [];
 
   const entries: LoginPlatformEntry[] = [];
-  if (!env.inNehaDesktopApp && macDownloadLinks(view, null) !== null) {
+  if (!env.inNehaDesktopApp && macDownloadLink(view) !== null) {
     entries.push({
       platform: "macos",
       icon: "platform-apple",
@@ -292,7 +275,7 @@ export function resolveAppGuide(input: AppGuideInput): AppGuide {
   // The other-device blocks exist to carry a download of their own. A
   // releases page alone is already the primary action for this reader, and
   // an empty "Windows" heading would name a device with nothing to open.
-  const macosOffered = native && macDownloadLinks(view, null) !== null;
+  const macosOffered = native && macDownloadLink(view) !== null;
   const windowsOffered = native && windowsDownloadLink(view) !== null;
   const desktopOthers: OtherDevice[] = [
     ...(androidOffered ? ["android" as const] : []),

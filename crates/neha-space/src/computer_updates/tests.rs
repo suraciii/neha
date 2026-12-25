@@ -1068,14 +1068,6 @@ fn a_desktop_release_needs_declared_files_and_exactly_one_installer() {
             size: 9,
         },
     );
-    files.insert(
-        "Neha-9.9.9-mac-x64.zip".to_owned(),
-        ReleaseArtifact {
-            filename: "Neha-9.9.9-mac-x64.zip".to_owned(),
-            sha256: sha256(b"mac-x64"),
-            size: 7,
-        },
-    );
     assert!(
         matches!(
             super::desktop_installer(&files, None),
@@ -1095,12 +1087,10 @@ fn a_desktop_release_needs_declared_files_and_exactly_one_installer() {
             .0,
         "Neha-9.9.9-mac-arm64.zip"
     );
-    assert_eq!(
-        super::desktop_installer(&files, Some("x86_64-apple-darwin"))
-            .unwrap()
-            .0,
-        "Neha-9.9.9-mac-x64.zip"
-    );
+    assert!(matches!(
+        super::desktop_installer(&files, Some("x86_64-apple-darwin")),
+        Err(UpdateError::NoArtifact { .. })
+    ));
     // When both .zip and .dmg exist for macOS arm64, prefer .zip for auto-update.
     files.insert(
         "Neha-9.9.9-mac-arm64.dmg".to_owned(),
@@ -1267,7 +1257,7 @@ async fn desktop_and_client_artifacts_are_excluded_from_cli_manifest_and_cli_loc
     // Every non-CLI namespace a signed release carries: the Desktop feed, the
     // public client installers, and a client entry spelling the CLI kind,
     // which its reserved target must still refuse.
-    let foreign: [(String, &str, &[u8]); 5] = [
+    let foreign: [(String, &str, &[u8]); 4] = [
         (
             format!("{DESKTOP_ARTIFACT_KIND}/Neha-2026.12.1-arm64.dmg"),
             "Neha-2026.12.1-arm64.dmg",
@@ -1277,11 +1267,6 @@ async fn desktop_and_client_artifacts_are_excluded_from_cli_manifest_and_cli_loc
             format!("{CLIENT_ARTIFACT_KIND}/macos-arm64"),
             "Neha-2026.12.1-mac-arm64.dmg",
             b"client-installer-arm64",
-        ),
-        (
-            format!("{CLIENT_ARTIFACT_KIND}/macos-x64"),
-            "Neha-2026.12.1-mac-x64.dmg",
-            b"client-installer-x64",
         ),
         (
             format!("{CLIENT_ARTIFACT_KIND}/android"),

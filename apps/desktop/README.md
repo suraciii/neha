@@ -463,14 +463,11 @@ pnpm --dir ../../ui install --frozen-lockfile
 pnpm package:mac
 ```
 
-The script builds the release sidecar for the host architecture
-(`aarch64-apple-darwin` on Apple Silicon, `x86_64-apple-darwin` on Intel), builds
-the UI, stages both under `resources/`, and runs electron-builder for `dmg` and
-`zip`. Use `--arch arm64` or `--arch x64` to choose an architecture, and
-`--version YYYY.M.N` to package a Stable version without editing `package.json`.
-The result is `dist/Neha-<version>-mac-<arch>.dmg` and `.zip`. Add
-`x86_64-apple-darwin` with `rustup target add` before packaging `--arch x64` on
-Apple Silicon.
+The script builds the Apple Silicon release sidecar (`aarch64-apple-darwin`),
+builds the UI, stages both under `resources/`, and runs electron-builder for
+`dmg` and `zip`. Pass `--version YYYY.M.N` to package a Stable version without
+editing `package.json`. The result is `dist/Neha-<version>-mac-arm64.dmg`,
+`.zip`, and `latest-mac.yml`.
 
 Signing reads `CSC_LINK` and `CSC_KEY_PASSWORD`. Notarization also needs
 `APPLE_API_KEY`, `APPLE_API_KEY_ID`, and `APPLE_API_ISSUER`, with `APPLE_API_KEY`
@@ -479,9 +476,8 @@ discovery, appends `-preview` to a non-nightly default version so the updater tr
 as a test build, and writes an ad-hoc-signed preview package. `--publish always`
 requires a Stable `YYYY.M.N` version plus signing and notarization credentials; it checks the app and sidecar
 architecture, hardened-runtime signatures, `spctl`, and stapled notarization
-ticket first, then uploads the architecture-specific `.dmg`, `.zip`, and
-`.zip.blockmap` files to the draft release `v<version>` with `gh` (leaving a
-merged dual-architecture `latest-mac.yml` to the release workflow).
+ticket first, then uploads the Apple Silicon `.dmg`, `.zip`, `.zip.blockmap`,
+and `latest-mac.yml` files to the draft release `v<version>` with `gh`.
 
 ## Test
 

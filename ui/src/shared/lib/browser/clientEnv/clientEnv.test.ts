@@ -5,7 +5,6 @@ import {
   type ClientEnvFacts,
   clientEnvironmentFrom,
   detectClientPlatform,
-  detectMacArchitecture,
   inNehaAndroidApp,
   inNehaDesktopApp,
   isIosBrowser,
@@ -171,38 +170,6 @@ describe("the client platform", () => {
   });
 });
 
-describe("the Mac architecture", () => {
-  it("reads the architecture Chromium exposes and treats x86 as the Intel build", async () => {
-    const read = async (hints: string[]) => {
-      expect(hints).toEqual(["architecture"]);
-      return { architecture: "x86" };
-    };
-    expect(await detectMacArchitecture({ getHighEntropyValues: read })).toBe("x64");
-    expect(
-      await detectMacArchitecture({
-        getHighEntropyValues: async () => ({ architecture: "arm" }),
-      }),
-    ).toBe("arm64");
-  });
-
-  it("defaults to Apple Silicon when the browser will not say, refuses, or fails", async () => {
-    expect(await detectMacArchitecture()).toBe("arm64");
-    expect(await detectMacArchitecture({})).toBe("arm64");
-    expect(
-      await detectMacArchitecture({
-        getHighEntropyValues: async () => ({}),
-      }),
-    ).toBe("arm64");
-    expect(
-      await detectMacArchitecture({
-        getHighEntropyValues: async () => {
-          throw new Error("NotAllowedError");
-        },
-      }),
-    ).toBe("arm64");
-  });
-});
-
 describe("the answered client environment", () => {
   it("answers every question once for the live facts", () => {
     const wechat = clientEnvironmentFrom({
@@ -220,7 +187,6 @@ describe("the answered client environment", () => {
       inNehaDesktopApp: false,
       inNehaAndroidApp: false,
     });
-    expect("userAgentData" in wechat).toBe(false);
 
     const shell = clientEnvironmentFrom({
       userAgent: UA.desktopShellSpace,
@@ -228,7 +194,6 @@ describe("the answered client environment", () => {
       maxTouchPoints: 0,
       standalone: true,
       desktopShell: true,
-      userAgentData: { getHighEntropyValues: async () => ({ architecture: "arm" }) },
     });
     expect(shell).toMatchObject({
       platform: "macos",
@@ -236,6 +201,5 @@ describe("the answered client environment", () => {
       inNehaDesktopApp: true,
       iosSafari: false,
     });
-    expect(shell.userAgentData).toBeDefined();
   });
 });

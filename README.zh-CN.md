@@ -45,7 +45,7 @@
 
 ### 桌面端与 Android
 
-- **macOS**（Apple Silicon 与 Intel）：下载 `Neha-<version>-mac-arm64.dmg` 或 `Neha-<version>-mac-x64.dmg`，首次启动选择**在这台电脑上开始**即可运行本地 Space，或选择**连接到远程 Neha** 加入已有 Space。详见[桌面端使用指南](docs/zh-CN/desktop.md)。
+- **macOS**（Apple Silicon）：下载 `Neha-<version>-mac-arm64.dmg`，首次启动选择**在这台电脑上开始**即可运行本地 Space，或选择**连接到远程 Neha** 加入已有 Space。详见[桌面端使用指南](docs/zh-CN/desktop.md)。
 - **Windows**：下载 `Neha-Setup-<version>.exe`，同样支持本地 Space 或远程连接。详见[桌面端使用指南](docs/zh-CN/desktop.md)。
 - **Android**：安装 `Neha-<version>-release.apk`，扫描 Space 二维码即可配对连接。详见[Android 使用指南](docs/zh-CN/android.md)。
 

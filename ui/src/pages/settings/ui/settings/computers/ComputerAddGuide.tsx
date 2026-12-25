@@ -2,14 +2,10 @@
 // install and sign-in help for a browser, the real pairing action when the
 // desktop shell can pair this machine, and the other ways to add a Computer.
 // The section owns navigation and focus; this view offers the next step.
-import { createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, Loading, Show } from "solid-js";
 import { appDownloadStateFrom, desktopOpenHref, GetAppsDialog } from "@/shared/client-apps";
 import { t } from "@/shared/i18n";
-import {
-  currentClientEnvironment,
-  detectMacArchitecture,
-  type MacArchitecture,
-} from "@/shared/lib/browser";
+import { currentClientEnvironment } from "@/shared/lib/browser";
 import Button from "@/shared/ui/Button";
 import CopyableValue from "@/shared/ui/CopyableValue";
 import Disclosure from "@/shared/ui/Disclosure";
@@ -135,10 +131,6 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
   // download plan, so a Hosted mirror or an Operator's off switch is honoured
   // here the same way the Get the app dialog honours it.
   const clientEnv = currentClientEnvironment();
-  const [macArchitecture, setMacArchitecture] = createSignal<MacArchitecture | null>(null);
-  onSettled(() => {
-    void detectMacArchitecture(clientEnv.userAgentData).then(setMacArchitecture);
-  });
   const pageLocation = {
     origin: window.location.origin,
     protocol: window.location.protocol,
@@ -149,7 +141,6 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
     desktopInstallOffer({
       env: clientEnv,
       downloads: downloads(),
-      macArchitecture: macArchitecture(),
     }),
   );
   const [appsOpen, setAppsOpen] = createSignal(false);
@@ -229,18 +220,6 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
                   >
                     {t(downloadLabel(pkg.primary))}
                   </Button>
-                  <Show when={pkg.secondary} keyed>
-                    {(secondary) => (
-                      <Button
-                        variant="link"
-                        class="computer-guide__download"
-                        href={secondary.href}
-                        icon={pkg.platform === "macos" ? "platform-apple" : "platform-windows"}
-                      >
-                        {t(downloadLabel(secondary))}
-                      </Button>
-                    )}
-                  </Show>
                   {/* Once the app is installed it opens this Space directly in
                       the Add Computer flow; where it cannot reach this page,
                       the other devices are the remaining ways in. */}
@@ -363,7 +342,6 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
               downloads={downloads()}
               location={pageLocation}
               env={clientEnv}
-              macArchitecture={macArchitecture()}
               onClose={() => setAppsOpen(false)}
             />
           </Loading>

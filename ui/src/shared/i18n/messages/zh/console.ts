@@ -253,11 +253,9 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.system.clientApps.none": "尚未配置",
   "console.admin.system.clientApps.unknown": "未报告",
   "console.admin.system.clientApps.platform.macosArm": "macOS（Apple 处理器）",
-  "console.admin.system.clientApps.platform.macosIntel": "macOS（Intel）",
   "console.admin.system.clientApps.platform.windows": "Windows",
   "console.admin.system.clientApps.platform.android": "Android",
-  "console.admin.system.clientApps.platforms":
-    "macOS（Apple 处理器）、macOS（Intel）、Windows、Android",
+  "console.admin.system.clientApps.platforms": "macOS（Apple 处理器）、Windows、Android",
   "console.admin.system.egress": "出站连接",
   "console.admin.system.egress.direct": "直连",
   "console.admin.system.egress.privateAllowed": "允许私网端点",

@@ -82,31 +82,6 @@ export function detectClientPlatform(env: ClientEnvFacts): ClientPlatform {
   return "other";
 }
 
-export type MacArchitecture = "arm64" | "x64";
-
-/** The slice of `navigator.userAgentData` the architecture read needs, so a test can hand in a stand-in. */
-export interface UserAgentDataLike {
-  getHighEntropyValues?(hints: string[]): Promise<{ architecture?: string }>;
-}
-
-/**
- * The Mac's CPU architecture, or `arm64` when the browser will not say. Safari
- * exposes no `userAgentData`, so there the Apple Silicon download stays the
- * primary and the Intel link stays beside it.
- */
-export async function detectMacArchitecture(
-  userAgentData?: UserAgentDataLike,
-): Promise<MacArchitecture> {
-  const read = userAgentData?.getHighEntropyValues;
-  if (typeof read !== "function") return "arm64";
-  try {
-    const values = await read.call(userAgentData, ["architecture"]);
-    return values.architecture === "x86" ? "x64" : "arm64";
-  } catch {
-    return "arm64";
-  }
-}
-
 /** Everything the app guidance decides on, already answered for this page. */
 export interface ClientEnvironment extends ClientEnvFacts {
   platform: ClientPlatform;
@@ -116,8 +91,6 @@ export interface ClientEnvironment extends ClientEnvFacts {
   iosSafari: boolean;
   inNehaDesktopApp: boolean;
   inNehaAndroidApp: boolean;
-  /** Present only in Chromium; Safari and Firefox have none. */
-  userAgentData?: UserAgentDataLike;
 }
 
 /** Answers every client question for one set of browser facts. */
@@ -127,7 +100,6 @@ export function clientEnvironmentFrom(facts: {
   maxTouchPoints: number;
   standalone: boolean;
   desktopShell: boolean;
-  userAgentData?: UserAgentDataLike;
 }): ClientEnvironment {
   const { userAgent, navigatorPlatform, maxTouchPoints } = facts;
   return {
@@ -140,7 +112,6 @@ export function clientEnvironmentFrom(facts: {
     iosSafari: isIosSafari(userAgent, navigatorPlatform, maxTouchPoints),
     inNehaDesktopApp: inNehaDesktopApp(userAgent, facts.desktopShell),
     inNehaAndroidApp: inNehaAndroidApp(userAgent),
-    ...(facts.userAgentData === undefined ? {} : { userAgentData: facts.userAgentData }),
   };
 }
 
@@ -155,13 +126,11 @@ export function currentClientEnvironment(): ClientEnvironment {
       desktopShell: false,
     });
   }
-  const agentData = (navigator as Navigator & { userAgentData?: UserAgentDataLike }).userAgentData;
   return clientEnvironmentFrom({
     userAgent: navigator.userAgent,
     navigatorPlatform: navigator.platform,
     maxTouchPoints: navigator.maxTouchPoints ?? 0,
     standalone: isStandalone(),
     desktopShell: isDesktopShell(),
-    ...(agentData === undefined ? {} : { userAgentData: agentData }),
   });
 }

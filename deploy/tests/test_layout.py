@@ -375,7 +375,7 @@ class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
             )
             if any(u.startswith("actions/attest-build-provenance@") for u in uses):
                 attested_jobs += 1
-        self.assertGreaterEqual(attested_jobs, 6)
+        self.assertGreaterEqual(attested_jobs, 5)
 
     def test_release_publish_gates_on_all_platform_and_container_jobs(self) -> None:
         jobs = self.release["jobs"]
@@ -385,13 +385,13 @@ class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
                 "validate",
                 "windows",
                 "macos-arm64",
-                "macos-x64",
                 "linux",
                 "linux-arm64",
                 "android",
                 "containers",
             },
         )
+        self.assertNotIn("macos-x64", jobs)
         self.assertEqual(
             set(jobs["containers"]["needs"]),
             {"validate", "containers-amd64", "containers-arm64"},
@@ -436,12 +436,12 @@ class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
 
     def test_nightly_keeps_short_artifact_retention_and_native_containers(self) -> None:
         jobs = self.nightly["jobs"]
-        self.assertEqual(jobs["containers-amd64"]["runs-on"], "ubuntu-24.04")
-        self.assertEqual(jobs["containers-arm64"]["runs-on"], "ubuntu-24.04-arm")
-        self.assertEqual(
-            set(jobs["containers"]["needs"]),
-            {"changes", "containers-amd64", "containers-arm64"},
-        )
+        self.assertEqual(jobs["containers"]["runs-on"], "ubuntu-24.04")
+        self.assertEqual(jobs["containers"]["needs"], "changes")
+        self.assertNotIn("containers-amd64", jobs)
+        self.assertNotIn("containers-arm64", jobs)
+        self.assertNotIn("linux-arm64", jobs)
+        self.assertNotIn("macos-intel", jobs)
         upload_steps = 0
         for job_name, job in jobs.items():
             for step in job.get("steps", []):

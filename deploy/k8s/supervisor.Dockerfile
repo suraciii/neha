@@ -2,6 +2,7 @@
 FROM rust:1.100.1-bookworm AS rust-build
 ARG TARGETARCH
 ARG CARGO_PROFILE=release
+ARG CARGO_INCREMENTAL=""
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -11,6 +12,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     --mount=type=cache,id=neha-cargo-git-${TARGETARCH},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=neha-target-${TARGETARCH},target=/src/target,sharing=locked \
     set -eu; \
+    if [ -z "${CARGO_INCREMENTAL}" ]; then unset CARGO_INCREMENTAL; fi; \
     cargo build --locked --profile "${CARGO_PROFILE}" -p neha-supervisor-k8s; \
     profile_dir="${CARGO_PROFILE}"; \
     if [ "${profile_dir}" = "dev" ]; then profile_dir="debug"; fi; \

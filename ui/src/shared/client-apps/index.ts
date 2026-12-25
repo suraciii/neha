@@ -34,7 +34,7 @@ export {
   type LoginPlatform,
   type LoginPlatformEntry,
   loginPlatformEntries,
-  macDownloadLinks,
+  macDownloadLink,
   type OtherDevice,
   releasesLink,
   resolveAppGuide,

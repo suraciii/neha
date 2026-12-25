@@ -985,7 +985,7 @@ describe("ConsoleApp administration", () => {
           source: "official",
           disabled: false,
           version: "2026.12.1",
-          platforms: ["macos_arm64", "macos_x64", "windows_x64", "android"],
+          platforms: ["macos_arm64", "windows_x64", "android"],
         },
       },
     });

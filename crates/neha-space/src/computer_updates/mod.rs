@@ -1230,9 +1230,8 @@ fn desktop_artifacts(
 ///
 /// When `target_triple` is supplied, multi-platform manifests pick the
 /// installer belonging to that OS/architecture (`windows` -> `.exe`,
-/// `aarch64-apple-darwin` -> `arm64` `.zip`, `x86_64-apple-darwin` -> `x64`
-/// `.zip`). A manifest with multiple installers and no matching target fails
-/// closed instead of guessing.
+/// `aarch64-apple-darwin` -> `arm64` `.zip`). A manifest with multiple
+/// installers and no matching target fails closed instead of guessing.
 fn desktop_installer<'a>(
     files: &'a BTreeMap<String, ReleaseArtifact>,
     target_triple: Option<&str>,
@@ -1295,9 +1294,6 @@ fn desktop_installer_matches_target(filename: &str, target_triple: &str) -> bool
     } else if target_triple == "aarch64-apple-darwin" {
         (lower.ends_with(".zip") || lower.ends_with(".dmg"))
             && (lower.contains("mac-arm64") || lower.contains("arm64"))
-    } else if target_triple == "x86_64-apple-darwin" {
-        (lower.ends_with(".zip") || lower.ends_with(".dmg"))
-            && (lower.contains("mac-x64") || lower.contains("x64"))
     } else {
         false
     }

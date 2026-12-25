@@ -32,6 +32,10 @@ variable "CARGO_PROFILE" {
   default = "release-fast"
 }
 
+variable "CARGO_INCREMENTAL" {
+  default = ""
+}
+
 variable "NEHA_BUILD_ID" {
   default = ""
 }
@@ -58,6 +62,7 @@ target "space" {
   target     = "space"
   args = {
     CARGO_PROFILE        = "${CARGO_PROFILE}"
+    CARGO_INCREMENTAL    = "${CARGO_INCREMENTAL}"
     NEHA_BUILD_ID        = "${NEHA_BUILD_ID}"
     NEHA_RELEASE_CHANNEL = "${NEHA_RELEASE_CHANNEL}"
   }
@@ -76,7 +81,8 @@ target "supervisor" {
   dockerfile = "deploy/space.Dockerfile"
   target     = "supervisor"
   args = {
-    CARGO_PROFILE = "${CARGO_PROFILE}"
+    CARGO_PROFILE     = "${CARGO_PROFILE}"
+    CARGO_INCREMENTAL = "${CARGO_INCREMENTAL}"
   }
   tags = concat(
     [REGISTRY == "" ? "neha-supervisor:${TAG}" : "${REGISTRY}/neha-supervisor:${TAG}"],
@@ -93,7 +99,8 @@ target "worker" {
   dockerfile = "deploy/space.Dockerfile"
   target     = "worker"
   args = {
-    CARGO_PROFILE = "${CARGO_PROFILE}"
+    CARGO_PROFILE     = "${CARGO_PROFILE}"
+    CARGO_INCREMENTAL = "${CARGO_INCREMENTAL}"
   }
   tags = concat(
     [REGISTRY == "" ? "neha-worker:${TAG}" : "${REGISTRY}/neha-worker:${TAG}"],
@@ -109,7 +116,8 @@ target "supervisor-k8s" {
   context    = "."
   dockerfile = "deploy/k8s/supervisor.Dockerfile"
   args = {
-    CARGO_PROFILE = "${CARGO_PROFILE}"
+    CARGO_PROFILE     = "${CARGO_PROFILE}"
+    CARGO_INCREMENTAL = "${CARGO_INCREMENTAL}"
   }
   tags = concat(
     [REGISTRY == "" ? "neha-supervisor-k8s:${TAG}" : "${REGISTRY}/neha-supervisor-k8s:${TAG}"],
@@ -126,7 +134,8 @@ target "relay" {
   dockerfile = "deploy/space.Dockerfile"
   target     = "relay"
   args = {
-    CARGO_PROFILE = "${CARGO_PROFILE}"
+    CARGO_PROFILE     = "${CARGO_PROFILE}"
+    CARGO_INCREMENTAL = "${CARGO_INCREMENTAL}"
   }
   tags = concat(
     [REGISTRY == "" ? "neha-relay:${TAG}" : "${REGISTRY}/neha-relay:${TAG}"],

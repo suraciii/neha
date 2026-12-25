@@ -171,7 +171,6 @@ export default function ConnectHintBanner(props: {
               downloads={known().downloads}
               location={pageLocation}
               env={clientEnv}
-              macArchitecture={null}
               onClose={() => setAppsOpen(false)}
             />
           </Loading>

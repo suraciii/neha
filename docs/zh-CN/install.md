@@ -28,7 +28,7 @@ Neha 既可以在你的个人电脑上本地运行，也可以自托管部署到
 - **Stable**（`YYYY.M.N`，如 `2026.12.0`）：稳定版，容器镜像标签为 `:latest`。
 - **Beta**（`YYYY.M.N-beta.K`，如 `2026.12.0-beta.1`）：预览版，容器镜像标签为 `:beta`。
 
-如需测试 `main` 分支尚未发布的改动，Nightly 工作流会将多架构容器镜像发布到 `ghcr.io/suraciii`，标签为 `:nightly` 与按日期命名的 `:nightly-YYYYMMDD-g<sha>`，并将 Linux 压缩包、桌面安装包和 Android APK 作为 GitHub Actions 构建产物保留 5 天。
+如需测试 `main` 分支尚未发布的改动，Nightly 工作流会将 `linux/amd64` 容器镜像发布到 `ghcr.io/suraciii`，标签为 `:nightly` 与按日期命名的 `:nightly-YYYYMMDD-g<sha>`，并将 Linux `x86_64` 压缩包、桌面安装包和 Android APK 作为 GitHub Actions 构建产物保留 5 天。
 
 桌面端与 Android 应用均内置**接收 Beta 预览版**开关。关闭该开关后会停止推送 Beta 更新，且不会降级已安装的应用；下一个 Stable 版本发布时应用会自动回到 Stable 通道。详见[切回 Stable 通道](../upgrading.md#return-to-the-stable-track)。
 
@@ -107,7 +107,7 @@ Android 应用可连接到你运行的或加入的任意本地或托管 Space。
 
 macOS 桌面应用打包了桌面客户端、本地 Space 运行时与本地电脑守护进程，需要 macOS 13 或更高版本。
 
-1. 从 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载 `Neha-<version>-mac-arm64.dmg`（Apple Silicon）或 `Neha-<version>-mac-x64.dmg`（Intel）。
+1. 从 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载 `Neha-<version>-mac-arm64.dmg`（Apple Silicon）。
 2. 打开 `.dmg` 镜像，将 **Neha** 拖入 **应用程序（Applications）**。
 3. 首次启动选择**在这台电脑上开始**即可立即打开本地 Space，或选择**连接到远程 Neha** 加入已有 Space。
 

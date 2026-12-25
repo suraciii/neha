@@ -11,7 +11,7 @@ installer for this computer. After it is installed, the same dialog opens the
 Space in the app. You can also download the installer for your platform from
 [GitHub Releases](https://github.com/suraciii/neha/releases):
 
-- **macOS**: `Neha-<version>-mac-arm64.dmg` (Apple Silicon) or `Neha-<version>-mac-x64.dmg` (Intel). Requires macOS 13 or later. Open the disk image and drag **Neha** to **Applications**.
+- **macOS**: `Neha-<version>-mac-arm64.dmg` (Apple Silicon). Requires macOS 13 or later. Open the disk image and drag **Neha** to **Applications**.
 - **Windows**: `Neha-Setup-<version>.exe`. Run the installer to install Neha for your user account.
 
 If an experimental preview installer is not code-signed, macOS Gatekeeper or Windows SmartScreen may ask you to confirm before opening it. Download installers only from the official Releases page, and verify build provenance as shown in [Install Neha](install.md#verify-downloads).

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Loading, Show } from "solid-js";
 import type { DeploymentConfig } from "@/shared/api";
 import {
   type AppGuide,
@@ -8,7 +8,7 @@ import {
   resolveAppGuide,
 } from "@/shared/client-apps";
 import { t } from "@/shared/i18n";
-import { currentClientEnvironment, detectMacArchitecture } from "@/shared/lib/browser";
+import { currentClientEnvironment } from "@/shared/lib/browser";
 import Avatar from "@/shared/ui/Avatar";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
@@ -44,7 +44,6 @@ export default function RosterAccountMenu(props: {
   // The Get the app dialog the item opens, resolved from the Deployment's
   // download plan before it is drawn.
   const [appsOpen, setAppsOpen] = createSignal(false);
-  const [macArchitecture, setMacArchitecture] = createSignal<"arm64" | "x64" | null>(null);
   const clientEnv = currentClientEnvironment();
   const pageLocation = {
     origin: window.location.origin,
@@ -66,9 +65,6 @@ export default function RosterAccountMenu(props: {
   const appEntry = createMemo(() => {
     const guide = appGuide();
     return guide === null ? null : getAppsEntry(clientEnv, guide);
-  });
-  onSettled(() => {
-    void detectMacArchitecture(clientEnv.userAgentData).then(setMacArchitecture);
   });
   // A quick jump leaves the dialog first, so the Settings pane it opens is
   // never stacked under a still-open Get the app modal.
@@ -193,7 +189,6 @@ export default function RosterAccountMenu(props: {
               downloads={appDownloads()}
               location={pageLocation}
               env={clientEnv}
-              macArchitecture={macArchitecture()}
               onOpenNotifications={jump(props.onOpenNotifications)}
               onOpenConnect={jump(props.onOpenConnect)}
               onOpenRemoteAccess={jump(props.onOpenRemoteAccess)}

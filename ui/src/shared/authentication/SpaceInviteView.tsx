@@ -1,12 +1,4 @@
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  Loading,
-  onCleanup,
-  onSettled,
-  Show,
-} from "solid-js";
+import { createEffect, createMemo, createSignal, Loading, onCleanup, Show } from "solid-js";
 import {
   api,
   type DeploymentConfig,
@@ -20,11 +12,7 @@ import {
   resolveAppGuide,
 } from "@/shared/client-apps";
 import { t } from "@/shared/i18n";
-import {
-  currentClientEnvironment,
-  detectMacArchitecture,
-  type MacArchitecture,
-} from "@/shared/lib/browser";
+import { currentClientEnvironment } from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -112,7 +100,6 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   // signed-in pages open. A signed-out page knows its Deployment only through
   // the config the Control Plane answered, so that is every fact it hands on.
   const [appsOpen, setAppsOpen] = createSignal(false);
-  const [macArchitecture, setMacArchitecture] = createSignal<MacArchitecture | null>(null);
   const clientEnv = currentClientEnvironment();
   const pageLocation = {
     origin: window.location.origin,
@@ -129,9 +116,6 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
     }),
   );
   const appEntry = createMemo(() => getAppsEntry(clientEnv, appGuide()));
-  onSettled(() => {
-    void detectMacArchitecture(clientEnv.userAgentData).then(setMacArchitecture);
-  });
   function readPreference(): string | null {
     try {
       return window.localStorage.getItem(PREFERENCE_KEY);
@@ -810,7 +794,6 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
             downloads={downloads()}
             location={pageLocation}
             env={clientEnv}
-            macArchitecture={macArchitecture()}
             onClose={() => setAppsOpen(false)}
           />
         </Loading>

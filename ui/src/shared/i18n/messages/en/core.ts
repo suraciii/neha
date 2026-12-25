@@ -410,7 +410,6 @@ const core = {
   "clientApps.linux.body":
     "There is no Linux desktop app. Run the server with the command line, or use this Space in a browser.",
   "clientApps.linux.title": "Linux",
-  "clientApps.macos.intel": "Intel Mac version",
   "clientApps.macos.silicon": "Apple Silicon version",
   "clientApps.other.android": "Android",
   "clientApps.other.androidHint": "Multi-Space switching and LAN direct access.",
