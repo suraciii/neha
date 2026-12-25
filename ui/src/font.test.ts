@@ -230,6 +230,11 @@ describe("the interface font wiring", () => {
     expect(stack.trim().split(/\s*,\s*/)[0]).toBe('"Inter"');
     const worker = readFileSync(resolve(process.cwd(), "public", "sw.js"), "utf8");
     expect(worker).toContain('"/fonts/Inter-latin.woff2"');
+    const html = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    expect(html).toMatch(
+      /<link\s+rel="preload"\s+href="\/fonts\/Inter-latin\.woff2"\s+as="font"\s+type="font\/woff2"\s+crossorigin\s*\/>/,
+    );
+    expect(html).not.toContain("NehaSansSC");
   });
 
   it("declares Neha Sans SC across 400/500/600 disjoint unicode-range tiers, wires it after Inter, and precaches core", () => {

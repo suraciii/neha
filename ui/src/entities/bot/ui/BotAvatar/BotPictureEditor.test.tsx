@@ -3,12 +3,11 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BotPicture } from "@/shared/api";
+import { BotPictureDialog, BotPictureEditor } from "./BotPictureEditor";
 import {
   type AnyAvatarEngine,
   AVATAR_ENGINES,
   type BotColour,
-  BotPictureDialog,
-  BotPictureEditor,
   ColourPicker,
   eraseAvatarEngine,
   grokbotEngine,
@@ -94,7 +93,7 @@ function makeSecondEngine(): AnyAvatarEngine {
 }
 
 describe("BotPictureEditor", () => {
-  it("hides the series switcher when only one engine is registered", () => {
+  it("hides the series switcher when only one engine is registered", async () => {
     const onChange = vi.fn();
     const view = render(() => (
       <BotPictureEditor
@@ -105,10 +104,12 @@ describe("BotPictureEditor", () => {
       />
     ));
     expect(view.container.querySelector(".bpe__series")).toBeNull();
-    expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(11),
+    );
   });
 
-  it("shows all built-in series by default and switches between them with colour adaptation", () => {
+  it("shows all built-in series by default and switches between them with colour adaptation", async () => {
     const [picture, setPicture] = createSignal<BotPicture>({
       engine: "grokbot",
       shape: "blob",
@@ -138,9 +139,11 @@ describe("BotPictureEditor", () => {
     const gummySeries = series[1];
     if (!gummySeries) throw new Error("missing gummy series button");
     flush(() => fireEvent.click(gummySeries));
-    expect(picture()).toEqual({ engine: "gummy", material: "amber" });
+    await waitFor(() => expect(picture()).toEqual({ engine: "gummy", material: "amber" }));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("[data-gummy-material-option]")).toHaveLength(6),
+    );
     expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
-    expect(view.container.querySelectorAll("[data-gummy-material-option]")).toHaveLength(6);
     const amberTile = view.container.querySelector<HTMLButtonElement>(
       '[data-gummy-material-option="amber"]',
     );
@@ -164,17 +167,21 @@ describe("BotPictureEditor", () => {
     const vermilionSeries = series[0];
     if (!vermilionSeries) throw new Error("missing vermilion series button");
     flush(() => fireEvent.click(vermilionSeries));
-    expect(picture()).toEqual({ engine: "vermilion" });
+    await waitFor(() => expect(picture()).toEqual({ engine: "vermilion" }));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("[data-vermilion-preview]")).toHaveLength(5),
+    );
     expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
-    expect(view.container.querySelectorAll("[data-vermilion-preview]")).toHaveLength(5);
 
     const grokbotSeries = series[2];
     if (!grokbotSeries) throw new Error("missing grokbot series button");
     flush(() => fireEvent.click(grokbotSeries));
+    await waitFor(() => expect(picture().engine).toBe("grokbot"));
     const afterGrok = picture();
-    expect(afterGrok.engine).toBe("grokbot");
     expect("colour" in afterGrok ? afterGrok.colour : null).toBe("orange");
-    expect(view.container.querySelectorAll("[data-grokbot-shape-option]")).toHaveLength(8);
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("[data-grokbot-shape-option]")).toHaveLength(8),
+    );
     expect(view.container.querySelectorAll("[data-grokbot-gaze-option]")).toHaveLength(2);
 
     const cloud = view.container.querySelector<HTMLButtonElement>(
@@ -217,10 +224,12 @@ describe("BotPictureEditor", () => {
     const catCoatsSeries = series[4];
     if (!catEarsSeries || !catCoatsSeries) throw new Error("missing cat series buttons");
     flush(() => fireEvent.click(catEarsSeries));
+    await waitFor(() => expect(picture().engine).toBe("cat_ears"));
     const afterEars = picture();
-    expect(afterEars.engine).toBe("cat_ears");
     expect(afterEars.engine === "cat_ears" ? afterEars.colour : null).toBe("orange");
-    expect(view.container.querySelectorAll("[data-cat-option]")).toHaveLength(8);
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("[data-cat-option]")).toHaveLength(8),
+    );
     expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
     const winkOption = view.container.querySelector<HTMLButtonElement>('[data-cat-option="wink"]');
     const waitingState = view.container.querySelector<HTMLButtonElement>(
@@ -236,7 +245,10 @@ describe("BotPictureEditor", () => {
 
     // Switch to Series B (cat_coats): resets preview state to idle, omits coat swatches.
     flush(() => fireEvent.click(catCoatsSeries));
-    expect(picture().engine).toBe("cat_coats");
+    await waitFor(() => expect(picture().engine).toBe("cat_coats"));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-cat-option="calico"]')).toBeTruthy(),
+    );
     expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
     expect(
       view.container.querySelector(".bpe__preview .bav")?.classList.contains("bav--idle"),
@@ -252,9 +264,11 @@ describe("BotPictureEditor", () => {
     const pixelSeries = series[5];
     if (!pixelSeries) throw new Error("missing pixel_guild series button");
     flush(() => fireEvent.click(pixelSeries));
-    expect(picture().engine).toBe("pixel_guild");
+    await waitFor(() => expect(picture().engine).toBe("pixel_guild"));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("[data-pixel-companion-option]")).toHaveLength(16),
+    );
     expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
-    expect(view.container.querySelectorAll("[data-pixel-companion-option]")).toHaveLength(16);
     const dragonOption = view.container.querySelector<HTMLButtonElement>(
       '[data-pixel-companion-option="dragon"]',
     );
@@ -274,7 +288,7 @@ describe("BotPictureEditor", () => {
     expect(picture()).not.toEqual({ engine: "pixel_guild", companion: "dragon", variant: "b" });
   });
 
-  it("switches series cleanly, inherits colour, preserves drafts, and never persists before commit", () => {
+  it("switches series cleanly, inherits colour, preserves drafts, and never persists before commit", async () => {
     const engines: readonly AnyAvatarEngine[] = [
       eraseAvatarEngine(grokbotEngine),
       makeSecondEngine(),
@@ -325,19 +339,23 @@ describe("BotPictureEditor", () => {
     expect(picture()).toEqual({ engine: "mock_bot", colour: "red", variant: "heart" });
 
     flush(() => fireEvent.click(seriesButtons[0]!));
-    expect(picture()).toEqual({
-      engine: "grokbot",
-      shape: "cloud",
-      gaze: "left",
-      colour: "red",
-    });
+    await waitFor(() =>
+      expect(picture()).toEqual({
+        engine: "grokbot",
+        shape: "cloud",
+        gaze: "left",
+        colour: "red",
+      }),
+    );
 
     // Switching back to the second engine restores its chosen variant ("heart").
     flush(() => fireEvent.click(seriesButtons[1]!));
-    expect(picture()).toEqual({ engine: "mock_bot", colour: "red", variant: "heart" });
+    await waitFor(() =>
+      expect(picture()).toEqual({ engine: "mock_bot", colour: "red", variant: "heart" }),
+    );
   });
 
-  it("keeps unvisited series thumbnails stable and matches what clicking them selects", () => {
+  it("keeps unvisited series thumbnails stable and matches what clicking them selects", async () => {
     const engines: readonly AnyAvatarEngine[] = [
       eraseAvatarEngine(grokbotEngine),
       makeSecondEngine(),
@@ -363,8 +381,8 @@ describe("BotPictureEditor", () => {
       view.container
         .querySelector('[data-avatar-series="grokbot"] svg[data-grokbot-shape]')
         ?.getAttribute("data-grokbot-shape");
+    await waitFor(() => expect(grokbotThumbShape()).toBeTruthy());
     const firstShown = grokbotThumbShape();
-    expect(firstShown).toBeTruthy();
 
     // Changing colour on the active series updates the unvisited grokbot thumbnail
     // colour without changing its shape.
@@ -402,6 +420,11 @@ describe("BotPictureEditor", () => {
     ));
 
     const dialog = () => document.querySelector<HTMLElement>(".bpe-dialog");
+    await waitFor(() =>
+      expect(
+        dialog()?.querySelector<HTMLButtonElement>('[data-colour-swatch][aria-label="Green"]'),
+      ).toBeTruthy(),
+    );
     const green = dialog()?.querySelector<HTMLButtonElement>(
       '[data-colour-swatch][aria-label="Green"]',
     );
@@ -433,7 +456,7 @@ describe("BotPictureEditor", () => {
     expect(buttonByText("Save")?.disabled).toBe(false);
   });
 
-  it("re-announces consecutive shuffles and clears stale status on external picture changes", () => {
+  it("re-announces consecutive shuffles and clears stale status on external picture changes", async () => {
     const [picture, setPicture] = createSignal<BotPicture>({
       engine: "grokbot",
       shape: "blob",
@@ -451,7 +474,9 @@ describe("BotPictureEditor", () => {
     ));
 
     const status = view.container.querySelector('[role="status"]');
-    const shuffleButton = view.getByRole<HTMLButtonElement>("button", { name: "Shuffle" });
+    const shuffleButton = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "Shuffle" }),
+    );
     if (!status) throw new Error("missing status");
 
     expect(status.textContent).toBe("Violet · Look up");

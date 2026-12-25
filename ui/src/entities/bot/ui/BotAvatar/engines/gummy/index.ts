@@ -1,16 +1,19 @@
+import { lazy } from "solid-js";
 import type { AvatarEngine } from "../../engine";
 import { pictureColour } from "../../palette";
 import GummyAvatar, { type GummyPicture } from "./GummyAvatar";
-import GummyControls, { gummyMaterialLabel } from "./GummyControls";
 import {
   GUMMY_ASSETS,
   GUMMY_MATERIALS,
   gummyMaterialForColour,
   gummyMaterialForName,
+  gummyMaterialLabel,
   isValidGummyMaterial,
   nextGummyMaterial,
   randomGummyMaterial,
 } from "./gummyArt";
+
+const LazyGummyControls = lazy(() => import("./GummyControls"));
 
 export type { GummyPicture } from "./GummyAvatar";
 export type { GummyAssetSet } from "./gummyArt";
@@ -63,5 +66,5 @@ export const gummyEngine: AvatarEngine<GummyPicture> = {
     return gummyMaterialLabel(picture.material);
   },
   Render: GummyAvatar,
-  Controls: GummyControls,
+  Controls: LazyGummyControls,
 };

@@ -1,30 +1,10 @@
 import type { CatCoatsId, CatEarsId } from "@/shared/api";
 import rawArt from "./artData.json";
 import { type CatMotionState, type CatPose, step } from "./beats";
+import { CAT_COATS_IDS, CAT_EARS_IDS } from "./meta";
 
 export type CatSeries = "A" | "B";
-
-export const CAT_EARS_IDS: readonly CatEarsId[] = [
-  "listen",
-  "side",
-  "grin",
-  "wink",
-  "perch",
-  "hello",
-  "nap",
-  "wonder",
-];
-
-export const CAT_COATS_IDS: readonly CatCoatsId[] = [
-  "calico",
-  "tuxedo",
-  "marmalade",
-  "siamese",
-  "silver",
-  "peach",
-  "butter",
-  "snow",
-];
+export { CAT_COATS_IDS, CAT_EARS_IDS };
 
 interface SvgNodeData {
   readonly tag: string;

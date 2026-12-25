@@ -54,7 +54,7 @@ describe("Bot pictures", () => {
     const view = await openChat();
 
     const expected = { engine: "grokbot", colour: "bav-c--green", shape: "cloud", gaze: "left" };
-    expect(pictureOf(element(view, ".chat__head .bav"))).toEqual(expected);
+    await waitFor(() => expect(pictureOf(element(view, ".chat__head .bav"))).toEqual(expected));
     expect(pictureOf(element(view, ".roster__row.is-active .bav"))).toEqual(expected);
     expect(pictureOf(element(view, ".chat__empty-avatar .bav"))).toEqual(expected);
   });
@@ -85,7 +85,7 @@ describe("Bot pictures", () => {
         (known) => known.textContent?.trim() === label,
       );
 
-    expect(swatches()).toHaveLength(11);
+    await waitFor(() => expect(swatches()).toHaveLength(11));
     const saveButton = () => buttonByText("Save");
     expect(saveButton()?.disabled).toBe(true);
 
@@ -274,10 +274,12 @@ describe("Bot pictures", () => {
     );
     if (!catSeries) throw new Error("missing cat_coats series option");
     flush(() => fireEvent.click(catSeries));
+    const calico = await waitFor(() => {
+      const option = dialog()?.querySelector<HTMLButtonElement>('[data-cat-option="calico"]');
+      expect(option).toBeTruthy();
+      return option as HTMLButtonElement;
+    });
     expect(dialog()?.querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
-
-    const calico = dialog()?.querySelector<HTMLButtonElement>('[data-cat-option="calico"]');
-    if (!calico) throw new Error("missing calico option");
     flush(() => fireEvent.click(calico));
 
     const save = Array.from(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
@@ -323,9 +325,15 @@ describe("Bot pictures", () => {
     if (!pixelSeries) throw new Error("missing pixel_guild series option");
     flush(() => fireEvent.click(pixelSeries));
 
-    const owl = dialog()?.querySelector<HTMLButtonElement>('[data-pixel-companion-option="owl"]');
+    const owl = await waitFor(() => {
+      const option = dialog()?.querySelector<HTMLButtonElement>(
+        '[data-pixel-companion-option="owl"]',
+      );
+      expect(option).toBeTruthy();
+      return option as HTMLButtonElement;
+    });
     const variantB = dialog()?.querySelector<HTMLButtonElement>('[data-pixel-variant-option="b"]');
-    if (!owl || !variantB) throw new Error("missing pixel guild controls");
+    if (!variantB) throw new Error("missing pixel guild controls");
     flush(() => fireEvent.click(owl));
     flush(() => fireEvent.click(variantB));
 
@@ -370,10 +378,13 @@ describe("Bot pictures", () => {
     if (!gummySeries) throw new Error("missing gummy series option");
     flush(() => fireEvent.click(gummySeries));
 
-    const amber = dialog()?.querySelector<HTMLButtonElement>(
-      '[data-gummy-material-option="amber"]',
-    );
-    if (!amber) throw new Error("missing amber gummy option");
+    const amber = await waitFor(() => {
+      const option = dialog()?.querySelector<HTMLButtonElement>(
+        '[data-gummy-material-option="amber"]',
+      );
+      expect(option).toBeTruthy();
+      return option as HTMLButtonElement;
+    });
     flush(() => fireEvent.click(amber));
 
     const save = Array.from(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(

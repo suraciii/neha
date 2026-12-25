@@ -1,30 +1,20 @@
 import { For } from "solid-js";
 
-import type { GrokbotGaze, GrokbotShape } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import ColourPicker from "../../ColourPicker";
 import type { AvatarControlsProps } from "../../engine";
 import { botColourLabel } from "../../palette";
 import ShapeOptionButton from "../ShapeOptionButton";
 import type { GrokbotPicture } from "./GrokbotAvatar";
-import { GROKBOT_GAZES, GROKBOT_SHAPES, grokbotArt, nextGrokbotLook } from "./grokbotArt";
-
-export const GROKBOT_SHAPE_LABEL_KEYS: Record<GrokbotShape, MessageKey> = {
-  blob: "bot.picture.grokbot.shape.blob",
-  pebble: "bot.picture.grokbot.shape.pebble",
-  squircle: "bot.picture.grokbot.shape.squircle",
-  tablet: "bot.picture.grokbot.shape.tablet",
-  wedge: "bot.picture.grokbot.shape.wedge",
-  hex: "bot.picture.grokbot.shape.hex",
-  cloud: "bot.picture.grokbot.shape.cloud",
-  teardrop: "bot.picture.grokbot.shape.teardrop",
-};
-
-export const GROKBOT_GAZE_LABEL_KEYS: Record<GrokbotGaze, MessageKey> = {
-  up: "bot.picture.grokbot.gaze.up",
-  left: "bot.picture.grokbot.gaze.left",
-};
+import { grokbotArt } from "./grokbotArt";
+import {
+  GROKBOT_GAZE_LABEL_KEYS,
+  GROKBOT_GAZES,
+  GROKBOT_SHAPE_LABEL_KEYS,
+  GROKBOT_SHAPES,
+  nextGrokbotLook,
+} from "./meta";
 
 export default function GrokbotControls(props: AvatarControlsProps<GrokbotPicture>) {
   return (

@@ -22,28 +22,17 @@ export type {
   CatSeries,
 } from "./cats";
 export {
-  act as catAct,
-  botStateToCatMotion,
   CAT_COATS_IDS,
-  CAT_DURATIONS,
   CAT_EARS_IDS,
-  CAT_MOTION_STATES,
-  CAT_PEAKS,
   catCoatsEngine,
   catCoatsForName,
   catEarsEngine,
   catEarsForName,
-  mixPose as mixCatPose,
-  renderCatSvg,
-  reshapePath as reshapeCatPath,
-  staticCatPose,
 } from "./cats";
 export type { GrokbotArt, GrokbotArtOptions, GrokbotPicture, GrokbotPoseArt } from "./grokbot";
 export {
-  GROKBOT_ART_TABLE,
   GROKBOT_GAZES,
   GROKBOT_SHAPES,
-  grokbotArt,
   grokbotEngine,
   grokbotGazeForName,
   grokbotShapeForName,
@@ -63,7 +52,6 @@ export {
   nextPixelGuildLook,
   PIXEL_GUILD_COMPANIONS,
   PIXEL_GUILD_VARIANTS,
-  pixelGuildArt,
   pixelGuildCompanionForName,
   pixelGuildEngine,
   pixelGuildVariantForName,

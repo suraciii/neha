@@ -1,3 +1,4 @@
+import { lazy } from "solid-js";
 import { t } from "@/shared/i18n";
 import type { AvatarEngine } from "../../engine";
 import {
@@ -7,13 +8,11 @@ import {
   pictureColour,
   randomBotColour,
 } from "../../palette";
-import GrokbotAvatar, { type GrokbotPicture } from "./GrokbotAvatar";
-import GrokbotControls, { GROKBOT_GAZE_LABEL_KEYS } from "./GrokbotControls";
+import type { GrokbotPicture } from "./GrokbotAvatar";
 import {
-  GROKBOT_ART_TABLE,
+  GROKBOT_GAZE_LABEL_KEYS,
   GROKBOT_GAZES,
   GROKBOT_SHAPES,
-  grokbotArt,
   grokbotGazeForName,
   grokbotShapeForName,
   isValidGrokbotGaze,
@@ -21,19 +20,14 @@ import {
   nextGrokbotLook,
   randomGrokbotGaze,
   randomGrokbotShape,
-} from "./grokbotArt";
+} from "./meta";
 
 export type { GrokbotPicture } from "./GrokbotAvatar";
 export type { GrokbotArt, GrokbotArtOptions, GrokbotPoseArt } from "./grokbotArt";
-export {
-  GROKBOT_ART_TABLE,
-  GROKBOT_GAZES,
-  GROKBOT_SHAPES,
-  grokbotArt,
-  grokbotGazeForName,
-  grokbotShapeForName,
-  nextGrokbotLook,
-};
+export { GROKBOT_GAZES, GROKBOT_SHAPES, grokbotGazeForName, grokbotShapeForName, nextGrokbotLook };
+
+const LazyGrokbotAvatar = lazy(() => import("./GrokbotAvatar"));
+const LazyGrokbotControls = lazy(() => import("./GrokbotControls"));
 
 export const grokbotEngine: AvatarEngine<GrokbotPicture> = {
   id: "grokbot",
@@ -84,6 +78,6 @@ export const grokbotEngine: AvatarEngine<GrokbotPicture> = {
       gaze: t(GROKBOT_GAZE_LABEL_KEYS[picture.gaze]),
     });
   },
-  Render: GrokbotAvatar,
-  Controls: GrokbotControls,
+  Render: LazyGrokbotAvatar,
+  Controls: LazyGrokbotControls,
 };

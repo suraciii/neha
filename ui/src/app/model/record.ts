@@ -307,14 +307,17 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
               saveCursor(cursor);
             }
             const wasInitialHandled = initialSnapshotHandled;
-            const skipInitialDuplicates =
-              !resumed && !wasInitialHandled && (workspaceLoading || workspaceRead);
+            const isInitialWorkspaceSnapshot =
+              !wasInitialHandled && (workspaceLoading || workspaceRead);
             initialSnapshotHandled = true;
-            queueCalibrate(skipInitialDuplicates);
+            queueCalibrate(isInitialWorkspaceSnapshot);
             if (clearSyncError) clearSyncError();
             else updateShell({ syncError: false });
-            // A resumed snapshot may have missed ephemeral Computer notices.
-            if (resumed) {
+            // A mid-session resumed snapshot may have missed ephemeral Computer
+            // notices, mute updates, or feature flag changes while disconnected.
+            // On initial page boot, `loadWorkspace()` and `startFollowing()`
+            // already read those fresh over this newly-opened socket.
+            if (resumed && !isInitialWorkspaceSnapshot) {
               void refreshAfterResume();
               if (mutesLoadedThisSession) void loadMutes();
               if (wasInitialHandled) void loadFeatureFlags();

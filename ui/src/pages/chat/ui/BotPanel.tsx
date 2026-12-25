@@ -5,6 +5,7 @@ import {
   createSignal,
   createTrackedEffect,
   For,
+  Loading,
   Match,
   onCleanup,
   onSettled,
@@ -2817,13 +2818,15 @@ export default function BotPanel(props: BotPanelProps) {
             </Show>
 
             <Show when={editingPicture() && isOwner()}>
-              <BotPictureDialog
-                name={bot().name}
-                initial={bot().picture}
-                busy={props.busy}
-                onClose={() => setEditingPicture(false)}
-                onSave={(next) => props.onPicture(next)}
-              />
+              <Loading fallback={null}>
+                <BotPictureDialog
+                  name={bot().name}
+                  initial={bot().picture}
+                  busy={props.busy}
+                  onClose={() => setEditingPicture(false)}
+                  onSave={(next) => props.onPicture(next)}
+                />
+              </Loading>
             </Show>
           </div>
         )}

@@ -164,4 +164,72 @@ describe("snapshot cursor persistence", () => {
     expect(setItem).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(CURSOR_KEY)).toBe("8");
   });
+
+  it("skips duplicate calibration and resume refreshes on warm initial boot but runs both on reconnect", async () => {
+    let handlers!: SubscriptionHandlers;
+    const apply = vi.fn();
+    const calibrate = vi.fn(async () => {});
+    const refreshAfterResume = vi.fn(async () => {});
+    const loadMutes = vi.fn(async () => {});
+    const command = vi.fn(async (name: string) => {
+      if (name === "space_settings") return { solo_local: false };
+      if (name === "feature_flags") return { flags: {}, labs: [] };
+      return [];
+    });
+    const record = createRecordFeed({
+      commands: {
+        command,
+        subscribe: vi.fn(async (value: SubscriptionHandlers) => {
+          handlers = value;
+        }),
+        supportsAutomations: () => false,
+        supportsFeatureFlags: () => true,
+      } as unknown as Commands,
+      updateShell: vi.fn(),
+      updateChat: vi.fn(),
+      applyRecordEvent: apply,
+      applyMutedEvent: vi.fn(),
+      calibrate,
+      refreshAfterResume,
+      loadMutes,
+      startPresence: vi.fn(),
+      setAutomationsSupported: vi.fn(),
+      markMutesLoaded: vi.fn(),
+      orderBots: (bots) => bots,
+      seedChats: vi.fn(),
+      seedGroups: vi.fn(),
+      activeConversation: () => null,
+      activeId: () => null,
+      isMobile: () => false,
+      remember: vi.fn(),
+      selectConversation: vi.fn(async () => {}),
+    });
+
+    // Warm boot: `startFollowing()` and `loadWorkspace()` run together on a fresh socket.
+    const follow = record.startFollowing();
+    const workspace = record.loadWorkspace(false);
+    await Promise.all([follow, workspace]);
+
+    // First snapshot arrives with `resumed = true` from a persisted cursor.
+    handlers.onSnapshot?.(snapshotEvents(2), "12", true);
+    await Promise.resolve();
+
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(CURSOR_KEY)).toBe("12");
+    expect(calibrate).toHaveBeenCalledTimes(1);
+    expect(calibrate).toHaveBeenCalledWith({ skipListsAndActive: true });
+    expect(refreshAfterResume).not.toHaveBeenCalled();
+    expect(loadMutes).toHaveBeenCalledTimes(1);
+    expect(command.mock.calls.filter(([name]) => name === "feature_flags")).toHaveLength(1);
+
+    // Mid-session reconnect: `resumed = true` after initial boot must still run full calibration.
+    handlers.onSnapshot?.([], "15", true);
+    await Promise.resolve();
+
+    expect(calibrate).toHaveBeenCalledTimes(2);
+    expect(calibrate).toHaveBeenLastCalledWith(undefined);
+    expect(refreshAfterResume).toHaveBeenCalledTimes(1);
+    expect(loadMutes).toHaveBeenCalledTimes(2);
+    expect(command.mock.calls.filter(([name]) => name === "feature_flags")).toHaveLength(2);
+  });
 });
