@@ -32,6 +32,8 @@ export interface ButtonProps {
   hidden?: boolean;
   class?: string;
   ariaLabel?: string;
+  /** Use `ariaLabel` instead of `aria-label`. */
+  "aria-label"?: never;
   ariaPressed?: boolean;
   ariaExpanded?: boolean;
   ariaHasPopup?: JSX.AriaAttributes["aria-haspopup"];

@@ -65,9 +65,7 @@ export default function ScreenHeader(props: {
           onClick={props.onDismiss}
         />
       </Show>
-      <h2 class="screen__title" title={props.title}>
-        {props.title}
-      </h2>
+      <h2 class="screen__title">{props.title}</h2>
       <StatePill
         class="screen__state"
         state={props.state === "live" ? "connected" : props.state === "failed" ? "failed" : "idle"}

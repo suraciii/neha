@@ -5,6 +5,7 @@ import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import "./SpaceList.css";
 
 interface SpaceListProps {
@@ -44,13 +45,6 @@ export default function SpaceList(props: SpaceListProps) {
   // Space, and every remote Space this machine was added to.
   const servedHere = (entry: SpaceEntry) => entry.thisComputer === true;
   const computerOffline = (entry: SpaceEntry) => entry.computerOnline === false;
-  // The marker speaks the relationship in words for a remote Space. The Local
-  // Space already carries "This computer" as its own name, so its marker stays
-  // a quiet dot and keeps the words for assistive tech and the tooltip.
-  const computerLabel = (entry: SpaceEntry) =>
-    computerOffline(entry)
-      ? `${t("settings.computers.thisComputer")} · ${t("spaces.offline")}`
-      : t("settings.computers.thisComputer");
   // The row's own "Offline" already says the Space cannot be reached; the
   // marker only adds the computer's state when the Space itself answers.
   const computerOfflineInRow = (entry: SpaceEntry) => computerOffline(entry) && entry.online;
@@ -197,16 +191,12 @@ export default function SpaceList(props: SpaceListProps) {
                 {spaceInitial(nameOf(entry))}
               </span>
               <span class="spacelist__text">
-                <span class="spacelist__name" title={nameOf(entry)}>
-                  {nameOf(entry)}
-                </span>
+                <span class="spacelist__name">{nameOf(entry)}</span>
                 <Show
                   when={entry.kind === "local"}
                   fallback={
                     <Show when={entry.host !== nameOf(entry)}>
-                      <span class="spacelist__host" title={entry.host}>
-                        {entry.host}
-                      </span>
+                      <span class="spacelist__host">{entry.host}</span>
                     </Show>
                   }
                 >
@@ -215,30 +205,11 @@ export default function SpaceList(props: SpaceListProps) {
                   </span>
                 </Show>
                 <Show when={servedHere(entry)}>
-                  <span
-                    class={`spacelist__computer${computerOffline(entry) ? " is-offline" : ""}`}
-                    title={computerLabel(entry)}
-                  >
-                    <span class="spacelist__computer-dot" aria-hidden="true" />
-                    <Show
-                      when={entry.kind !== "local"}
-                      fallback={
-                        <>
-                          <span class="sr-only">{t("settings.computers.thisComputer")}</span>{" "}
-                          <Show when={computerOfflineInRow(entry)}>
-                            <span class="spacelist__computer-offline">{t("spaces.offline")}</span>
-                          </Show>
-                        </>
-                      }
-                    >
-                      <span class="spacelist__computer-label">
-                        {t("settings.computers.thisComputer")}
-                        <Show when={computerOfflineInRow(entry)}>
-                          <span class="spacelist__computer-offline"> · {t("spaces.offline")}</span>
-                        </Show>
-                      </span>
-                    </Show>
-                  </span>
+                  <SpaceComputerMarker
+                    entry={entry}
+                    offline={computerOffline(entry)}
+                    offlineInRow={computerOfflineInRow(entry)}
+                  />
                 </Show>
                 <Show when={!entry.online || entry.waiting > 0}>
                   <Show
@@ -315,5 +286,62 @@ export default function SpaceList(props: SpaceListProps) {
         </For>
       </Show>
     </ul>
+  );
+}
+
+function SpaceComputerMarker(props: {
+  entry: SpaceEntry;
+  offline: boolean;
+  offlineInRow: boolean;
+}) {
+  const [anchor, setAnchor] = createSignal<HTMLSpanElement>();
+  const label = () =>
+    props.offline
+      ? `${t("settings.computers.thisComputer")} · ${t("spaces.offline")}`
+      : t("settings.computers.thisComputer");
+  const tip = useTooltip({
+    content: label,
+    anchor,
+    describe: () => false,
+  });
+
+  return (
+    <>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: hover-only tooltip revealing the Local Computer status alongside the dot. */}
+      <span
+        ref={setAnchor}
+        class={`spacelist__computer${props.offline ? " is-offline" : ""}`}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+      >
+        <span class="spacelist__computer-dot" aria-hidden="true" />
+        <Show
+          when={props.entry.kind !== "local"}
+          fallback={
+            <>
+              <span class="sr-only">{t("settings.computers.thisComputer")}</span>{" "}
+              <Show when={props.offlineInRow}>
+                <span class="spacelist__computer-offline">{t("spaces.offline")}</span>
+              </Show>
+            </>
+          }
+        >
+          <span class="spacelist__computer-label">
+            {t("settings.computers.thisComputer")}
+            <Show when={props.offlineInRow}>
+              <span class="spacelist__computer-offline"> · {t("spaces.offline")}</span>
+            </Show>
+          </span>
+        </Show>
+      </span>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={label()}
+        onClose={tip.hide}
+      />
+    </>
   );
 }

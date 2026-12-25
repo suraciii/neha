@@ -338,9 +338,7 @@ export function BotTemplateImportReview(props: BotTemplateImportReviewProps) {
     <Show when={hasOrigin()}>
       <div class="bot-import-review__origin">
         <Icon name="file" size="sm" />
-        <span class="bot-import-review__origin-name" title={props.originName ?? undefined}>
-          {originLabel()}
-        </span>
+        <span class="bot-import-review__origin-name">{originLabel()}</span>
         <Show when={props.onReplace}>
           <Button
             variant="link"

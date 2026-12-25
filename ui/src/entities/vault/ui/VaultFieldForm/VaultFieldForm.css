@@ -8,14 +8,14 @@
   }
 
   .vault-field {
-    gap: 6px;
+    gap: var(--gap-cluster);
   }
 
   .vault-field .field__label {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: var(--gap-cluster);
   }
 
   .vault-field__title {
@@ -74,20 +74,16 @@
      collapsible optional billing address fields. */
 
   .vault-card-number {
-    position: relative;
     display: flex;
     align-items: center;
   }
 
   .vault-card-number__input {
     font-variant-numeric: tabular-nums;
-    padding-inline-end: 136px;
   }
 
   .vault-card-number__brand {
-    position: absolute;
-    inset-inline-end: var(--sp-3);
-    pointer-events: none;
+    margin-inline-start: auto;
     color: var(--ink-3);
     font-size: var(--text-sm);
     font-weight: 500;
@@ -107,21 +103,19 @@
     align-items: start;
   }
 
-  .vault-card-billing__toggle {
-    justify-content: flex-start;
-    width: 100%;
-    min-height: var(--h-ctl-md);
-    padding-inline: var(--sp-3);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-md);
+  .vault-card-billing__disclosure > .disclosure__trigger,
+  .vault-card-billing__disclosure > .disclosure__content {
+    padding-inline: 0;
+  }
+
+  .vault-card-billing__summary {
     color: var(--ink-2);
-    font-weight: 400;
+    font-weight: 500;
   }
 
   .vault-card-billing__fields {
     display: grid;
     gap: var(--gap-item);
-    padding-top: var(--sp-1);
   }
 
   .vault-field__optional {

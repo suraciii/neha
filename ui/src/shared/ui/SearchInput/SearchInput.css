@@ -144,7 +144,7 @@
     /* iOS zooms a focused field under 16px, then leaves the page scrolled. */
     .search-input__field,
     .search-input--sm .search-input__field {
-      font-size: 16px;
+      font-size: var(--text-lg);
     }
 
     .search-input .search-input__shortcut {

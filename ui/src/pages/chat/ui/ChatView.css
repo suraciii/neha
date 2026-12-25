@@ -104,7 +104,7 @@
 
   @media (max-width: 900px) {
     .composer__input {
-      font-size: 16px;
+      font-size: var(--text-lg);
     }
   }
 
@@ -3730,7 +3730,7 @@
       padding: 8px 2px;
       /* The component stylesheet loads after the global floor, so the composer
        restates the phone's 16px itself or its 14px base would win. */
-      font-size: 16px;
+      font-size: var(--text-lg);
     }
 
     .chat--single .composer__input {
@@ -4407,7 +4407,17 @@
     margin: 0 auto 16px;
     padding: 10px 16px;
     border-radius: var(--r-lg);
-    background: var(--raised);
+    background: var(--card-surface);
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
     box-shadow: var(--elev-card);
     color: var(--ink-2);
     font-size: var(--text-sm);
@@ -4712,10 +4722,11 @@
 
   .chat__coding-note {
     position: fixed;
-    bottom: calc(var(--sp-8) + env(safe-area-inset-bottom, 0px));
+    bottom: calc(var(--sp-8) + var(--safe-bottom));
     left: 50%;
     z-index: var(--z-overlay);
     transform: translateX(-50%);
+    max-width: calc(100vw - 2 * var(--sp-4) - var(--safe-left) - var(--safe-right));
     padding: var(--sp-2) var(--sp-4);
     border-radius: var(--r-pill);
     background: var(--ink);
@@ -4730,5 +4741,15 @@
   .chat__coding-bar {
     flex: none;
     padding: 0 var(--sp-4) var(--sp-1);
+  }
+
+  @media (forced-colors: active) {
+    .mention,
+    .chat--single .chat__back,
+    .chat--single .chat__more,
+    .thread-view__question-wait,
+    .chat__coding-note {
+      outline: 1px solid CanvasText;
+    }
   }
 }

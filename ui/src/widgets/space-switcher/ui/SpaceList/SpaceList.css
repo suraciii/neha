@@ -249,7 +249,7 @@
 
     .spacelist__rename-input {
       height: var(--h-ctl-md);
-      font-size: 16px;
+      font-size: var(--text-lg);
     }
   }
 }

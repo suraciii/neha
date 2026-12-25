@@ -6,15 +6,6 @@
     overflow: hidden;
   }
 
-  /* The dialog close keeps a full 44px target on desktop as well as the
-     phone's larger circle. */
-  .coding-dir .dialog__close {
-    width: calc(var(--h-ctl-lg) + var(--sp-1));
-    height: calc(var(--h-ctl-lg) + var(--sp-1));
-    min-width: calc(var(--h-ctl-lg) + var(--sp-1));
-    min-height: calc(var(--h-ctl-lg) + var(--sp-1));
-  }
-
   .coding-dir__list {
     display: flex;
     flex-direction: column;

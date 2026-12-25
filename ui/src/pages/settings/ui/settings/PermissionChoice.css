@@ -119,8 +119,13 @@
   }
 
   .permission-choice__option:focus-visible {
-    outline: none;
     box-shadow: var(--focus-ring);
+  }
+
+  @media (forced-colors: none) {
+    .permission-choice__option:focus-visible {
+      outline: none;
+    }
   }
 
   :where(html:not([data-touch]))

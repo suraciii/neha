@@ -200,6 +200,11 @@ function CustomMcp(props: {
           </Field>
         </Show>
         <div class="plugin-manual__local-actions">
+          <Show when={!detected}>
+            <Button variant="quiet" size="sm" onClick={() => setLocalPickerOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+          </Show>
           <Show
             when={eligibleComputers().length > 0}
             fallback={
@@ -223,11 +228,6 @@ function CustomMcp(props: {
                   : t("plugins.manual.local.continueSelected")}
               </Button>
             </Show>
-          </Show>
-          <Show when={!detected}>
-            <Button variant="quiet" size="sm" onClick={() => setLocalPickerOpen(false)}>
-              {t("common.cancel")}
-            </Button>
           </Show>
         </div>
       </div>
@@ -851,6 +851,7 @@ function CustomSkill(props: {
                 </Field>
                 <IconButton
                   icon="minus"
+                  size="md"
                   tone="danger-hover"
                   label={t("skills.script.remove")}
                   onClick={() =>

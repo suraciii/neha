@@ -19,6 +19,8 @@ export type IconButtonVariant = "ghost" | "quiet" | "primary" | "soft";
 export interface IconButtonProps {
   icon: IconName;
   label: string;
+  /** Use `label` instead of `aria-label`. */
+  "aria-label"?: never;
   /** Optional shorter tooltip when the accessible label is more descriptive. */
   title?: string;
   /** Show the built-in design-system tooltip on hover and keyboard focus (default true). */

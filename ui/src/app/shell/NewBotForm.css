@@ -78,6 +78,12 @@
     pointer-events: none;
   }
 
+  @media (forced-colors: active) {
+    .create-bot__edit {
+      outline: 1px solid CanvasText;
+    }
+  }
+
   .create-bot__identity .field {
     min-width: 0;
   }

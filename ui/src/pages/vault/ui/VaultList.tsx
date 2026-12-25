@@ -122,6 +122,7 @@ export default function VaultList(props: {
         <Show when={showInlineBotScope()}>
           <Select
             class="vault-toolbar__scope"
+            size="sm"
             ariaLabel={t("vault.filter.bot")}
             value={w.botScope() ?? "all"}
             onChange={(event) =>
@@ -182,7 +183,7 @@ export default function VaultList(props: {
               </For>
             </Select>
           </Show>
-          <IconButton icon="x" size="sm" label={t("search.close")} onClick={props.onCloseSearch} />
+          <IconButton icon="x" size="md" label={t("search.close")} onClick={props.onCloseSearch} />
         </div>
       </Show>
 

@@ -951,7 +951,7 @@ export default function SearchDialog(props: SearchDialogProps) {
       // Cancel sits beside the field, where the eye already is, and is the
       // surface's one close control.
       headerActions={
-        <Button variant="ghost" class="search__cancel" onClick={props.onClose}>
+        <Button variant="quiet" class="search__cancel" onClick={props.onClose}>
           {t("common.cancel")}
         </Button>
       }

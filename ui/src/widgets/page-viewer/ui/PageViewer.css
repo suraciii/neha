@@ -911,6 +911,7 @@
     --line-strong: var(--control-line);
     --sunken: var(--card-surface-subtle);
     --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
     --accent-soft: var(--card-pill-active);
     --attention-soft: var(--card-pill-active);
     --accent-line: var(--card-line);
@@ -919,6 +920,7 @@
 
   @media (forced-colors: active) {
     .page-card,
+    .file-card__details,
     .app-card:not(.app-card--fullscreen) {
       outline: 1px solid CanvasText;
     }

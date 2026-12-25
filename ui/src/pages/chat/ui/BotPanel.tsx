@@ -1719,13 +1719,11 @@ export default function BotPanel(props: BotPanelProps) {
                       </span>
                     </div>
                     <div class="bot-settings__identity">
-                      <h2 class="bot-settings__name-text" title={bot().name}>
-                        {bot().name}
-                      </h2>
+                      <h2 class="bot-settings__name-text">{bot().name}</h2>
                       <Show when={isOwner()}>
                         <IconButton
                           icon={identityOpen() ? "chevron-up" : "edit"}
-                          size="sm"
+                          size="lg"
                           class="bot-settings__identity-toggle"
                           label={
                             identityOpen()

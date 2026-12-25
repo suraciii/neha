@@ -4207,14 +4207,32 @@ describe("the Bot overview's identity head", () => {
   });
 
   it("keeps Bot settings pencil target, mobile share circle, and touch avatar mark consistent", () => {
+    const botPanelTsx = readProduction(".tsx").find((f) => f.path === "pages/chat/ui/BotPanel.tsx");
+    expect(botPanelTsx).toBeTruthy();
+    const pencilButton = botPanelTsx
+      ? jsxElements(botPanelTsx).find(
+          (el) =>
+            el.tag === "IconButton" &&
+            el.attributes.some(
+              (a) =>
+                !("spread" in a) &&
+                a.name === "class" &&
+                a.value.kind === "string" &&
+                a.value.value.includes("bot-settings__identity-toggle"),
+            ),
+        )
+      : undefined;
+    expect(pencilButton).toBeTruthy();
+    const pencilSize = pencilButton?.attributes.find((a) => !("spread" in a) && a.name === "size");
+    expect(
+      pencilSize && !("spread" in pencilSize) && pencilSize.value.kind === "string"
+        ? pencilSize.value.value
+        : undefined,
+    ).toBe("lg");
+
     const rules = readAllSheets()
       .filter((known) => known.path === "pages/chat/ui/BotPanel.css")
       .flatMap((known) => flatten(known));
-    const pencil = rules
-      .filter((entry) => entry.selectors.includes(".bot-settings__identity-toggle"))
-      .flatMap((entry) => entry.declarations);
-    expect(pencil.find((decl) => decl.prop === "width")?.value).toBe("var(--h-ctl-lg)");
-    expect(pencil.find((decl) => decl.prop === "height")?.value).toBe("var(--h-ctl-lg)");
     const touchVeil = rules
       .filter(
         (entry) =>
@@ -4279,48 +4297,156 @@ describe("design-system convergence invariants", () => {
     expect(iconLg.get("border-radius")).toBe(btnMd.get("border-radius"));
   });
 
-  it("remaps internal hairline and sunken tokens on every elevated card surface", () => {
-    const requiredCardContainers: [string, string][] = [
-      ["widgets/answer-cards/ui/ApprovalCard.css", ".approval"],
-      ["widgets/answer-cards/ui/InvitationCard.css", ".invitation-card"],
-      ["widgets/answer-cards/ui/ActionBarCard.css", ".action-bar"],
-      ["widgets/view-card/ui/ViewCard.css", ".view-card"],
-      ["widgets/page-viewer/ui/PageViewer.css", ".page-card"],
-      ["widgets/message-files/ui/MessageFiles.css", ".message-docs"],
-      ["widgets/message-files/ui/AudioPlayer/AudioPlayer.css", ".audio-player"],
-      ["entities/file/ui/FileCard/FileCard.css", ".file-card"],
-      ["pages/chat/ui/chat/DigestCard.css", ".digest-card"],
-      ["pages/chat/ui/chat/CreatedBotCard.css", ".created-bot"],
-      ["pages/chat/ui/chat/BotTemplateCard.css", ".bot-template-card"],
-      ["pages/chat/ui/chat/SkillSaveCard.css", ".skill-save-card"],
-      ["pages/chat/ui/TaskCard/TaskCard.css", ".task-card"],
-      ["app/shell/BoardRequestsSheet.css", ".board-requests-sheet__list"],
-    ];
-    for (const [path, selector] of requiredCardContainers) {
+  it("remaps internal hairline, sunken, and wash tokens on every --card-surface container", () => {
+    const LEAF_CARD_SURFACE = new Set([
+      "widgets/message-files/ui/MessageFiles.css :: .message-images__stack-img",
+    ]);
+    const violations: string[] = [];
+    for (const entry of flat) {
+      if (entry.media.length > 0) continue;
+      const bg = entry.declarations.find(
+        (decl) => decl.prop === "background" || decl.prop === "background-color",
+      );
+      if (!bg || bg.value.trim() !== "var(--card-surface)") continue;
+      const key = `${entry.path} :: ${entry.selectors.join(", ")}`;
+      if (LEAF_CARD_SURFACE.has(key)) continue;
+
       const decls = new Map<string, string>();
-      for (const entry of findFlatRules(selector, { path })) {
-        if (entry.media.length > 0) continue;
-        for (const decl of entry.declarations) decls.set(decl.prop, decl.value.trim());
+      for (const same of flat) {
+        if (same.path !== entry.path || same.media.length > 0) continue;
+        if (same.selectors.join(", ") !== entry.selectors.join(", ")) continue;
+        for (const decl of same.declarations) decls.set(decl.prop, decl.value.trim());
       }
-      expect(decls.get("--line"), `${path} ${selector} remaps --line`).toBe("var(--card-line)");
-      expect(decls.get("--line-strong"), `${path} ${selector} remaps --line-strong`).toBe(
-        "var(--control-line)",
-      );
-      expect(decls.get("--sunken"), `${path} ${selector} remaps --sunken`).toBe(
-        "var(--card-surface-subtle)",
-      );
+      if (decls.get("--line") !== "var(--card-line)") {
+        violations.push(`${key}: missing --line: var(--card-line)`);
+      }
+      if (decls.get("--line-strong") !== "var(--control-line)") {
+        violations.push(`${key}: missing --line-strong: var(--control-line)`);
+      }
+      if (decls.get("--sunken") !== "var(--card-surface-subtle)") {
+        violations.push(`${key}: missing --sunken: var(--card-surface-subtle)`);
+      }
+      if (decls.get("--accent-wash") !== "var(--card-surface-subtle)") {
+        violations.push(`${key}: missing --accent-wash: var(--card-surface-subtle)`);
+      }
     }
+    expect(violations).toEqual([]);
   });
 
-  it("never overrides --focus-ring to a non-blue focus colour", () => {
+  it("never overrides --focus-ring or :focus-visible outline to a non-blue focus colour or drops forced-colors focus", () => {
+    // Selectors that explicitly delegate the forced-colors Highlight outline
+    // to a parent or child element while clearing the default outline here.
+    const DELEGATED_FORCED_COLORS_FOCUS = new Set([
+      "pages/chat/ui/botPanel/BotShare.css :: .bot-share__face:focus-visible",
+      "widgets/page-viewer/ui/PageViewer.css :: .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return])) > .file-card__preview",
+      "widgets/space-switcher/ui/SpaceList/SpaceList.css :: .spacelist--compact .spacelist__open:focus-visible",
+    ]);
     const violations: string[] = [];
     for (const entry of flat) {
       for (const decl of entry.declarations) {
-        if (decl.prop !== "--focus-ring") continue;
-        if (!decl.value.includes("var(--focus)")) {
+        if (decl.prop === "--focus-ring" && !decl.value.includes("var(--focus)")) {
           violations.push(
             `${entry.path}: ${entry.selectors.join(", ")} ${decl.prop}: ${decl.value}`,
           );
+        }
+        if (decl.prop !== "outline" && decl.prop !== "outline-color") continue;
+        // Strip `:not(...)` so `:focus:not(:focus-visible)` is not treated as `:focus-visible`.
+        const isFocusVisible = entry.selectors.some((sel) =>
+          sel.replace(/:not\([^)]*\)/g, "").includes(":focus-visible"),
+        );
+        if (!isFocusVisible) continue;
+        const val = decl.value.trim();
+        const isClear = decl.prop === "outline" && (val === "none" || val === "0" || val === "0px");
+        const inForcedColorsNone = entry.media.some((m) => /forced-colors\s*:\s*none/.test(m));
+        const inForcedColorsActive = entry.media.some((m) => /forced-colors\s*:\s*active/.test(m));
+        const isPointerSuppress = entry.selectors.every((s) => /data-pointer|--pointer/.test(s));
+        const key = `${entry.path} :: ${entry.selectors.join(", ")}`;
+        if (isClear) {
+          if (
+            entry.layer !== "reset" &&
+            !inForcedColorsNone &&
+            !isPointerSuppress &&
+            !DELEGATED_FORCED_COLORS_FOCUS.has(key)
+          ) {
+            violations.push(
+              `${entry.path}: ${entry.selectors.join(", ")} clears outline on :focus-visible in @layer ${entry.layer ?? "unlayered"} without @media (forced-colors: none)`,
+            );
+          }
+          continue;
+        }
+        if (inForcedColorsActive && /\b(?:Highlight|CanvasText)\b/.test(val)) continue;
+        if (!val.includes("var(--focus)")) {
+          violations.push(
+            `${entry.path}: ${entry.selectors.join(", ")} ${decl.prop}: ${val} must use var(--focus)`,
+          );
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("gives every --elev-* floating surface a @media (forced-colors: active) outline", () => {
+    const CLEAR_VAL = /^(?:none|0(?:px)?)$/;
+    const leafClassOf = (selector: string): string | undefined => {
+      const stripped = selector.replace(/:(?:has|not|is|where)\([^)]*\)/g, "");
+      return stripped.match(/\.[a-zA-Z0-9_-]+/g)?.at(-1);
+    };
+    const forcedByPath = new Map<string, Set<string>>();
+    const forcedGlobal = new Set<string>();
+    for (const entry of flat) {
+      if (!entry.media.some((m) => /forced-colors\s*:\s*active/.test(m))) continue;
+      const paintsBoundary = entry.declarations.some(
+        (d) => (d.prop === "outline" || d.prop === "border") && !CLEAR_VAL.test(d.value.trim()),
+      );
+      if (!paintsBoundary) continue;
+      let set = forcedByPath.get(entry.path);
+      if (!set) {
+        set = new Set<string>();
+        forcedByPath.set(entry.path, set);
+      }
+      for (const sel of entry.selectors) {
+        const leaf = leafClassOf(sel);
+        if (!leaf) continue;
+        set.add(leaf);
+        if (entry.layer === "primitives") forcedGlobal.add(leaf);
+      }
+    }
+    const violations: string[] = [];
+    for (const entry of flat) {
+      if (entry.media.length > 0) continue;
+      const shadow = entry.declarations.find((d) => d.prop === "box-shadow");
+      if (!shadow || !/var\(--elev-(?:card|popover|dialog|composer)\)/.test(shadow.value)) continue;
+      const covered = forcedByPath.get(entry.path);
+      for (const sel of entry.selectors) {
+        // Pseudo-element/focus/hover-only shadows do not define a resting surface.
+        if (/:focus|:hover|::/.test(sel)) continue;
+        const stripped = sel.replace(/:(?:has|not|is|where)\([^)]*\)/g, "");
+        const classes = stripped.match(/\.[a-zA-Z0-9_-]+/g) ?? [];
+        const leaf = classes.at(-1);
+        if (!leaf) continue;
+        const hasSharedPrimitiveCoverage = classes.some((cls) => forcedGlobal.has(cls));
+        if (!hasSharedPrimitiveCoverage && !covered?.has(leaf)) {
+          violations.push(`${entry.path}: ${sel} missing forced-colors outline`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('requires an explicit variant on every <Button type="submit">', () => {
+    const violations: string[] = [];
+    for (const file of readProduction(".tsx")) {
+      for (const element of jsxElements(file)) {
+        if (element.tag !== "Button") continue;
+        const attrs = element.attributes.filter(
+          (attr): attr is Exclude<typeof attr, { spread: true }> => !("spread" in attr),
+        );
+        const typeAttr = attrs.find((a) => a.name === "type");
+        if (!typeAttr || typeAttr.value.kind !== "string" || typeAttr.value.value !== "submit") {
+          continue;
+        }
+        if (!attrs.some((a) => a.name === "variant")) {
+          violations.push(`${file.path}: <Button type="submit"> omits explicit variant prop`);
         }
       }
     }

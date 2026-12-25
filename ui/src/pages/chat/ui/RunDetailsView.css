@@ -839,7 +839,7 @@
     }
 
     .run-details__title {
-      font-size: 17px;
+      font-size: var(--text-title);
       line-height: 1.35;
     }
 
@@ -847,12 +847,15 @@
       gap: var(--gap-cluster);
     }
 
+    .run-details__back,
     .run-details__stop {
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
     }
 
     .run-details__close {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
       border: 1px solid var(--line);
       border-radius: 50%;
       background: var(--raised);

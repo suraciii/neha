@@ -469,15 +469,6 @@ export default function SkillSaveCard(props: SkillSaveCardProps) {
         {actionErrorBanner()}
         <div class="skill-save-card__actions">
           <Button
-            variant="quiet"
-            size="sm"
-            loading={dismissing()}
-            disabled={busy()}
-            onClick={() => void dismiss()}
-          >
-            {t("chat.skillSave.cancel")}
-          </Button>
-          <Button
             variant="primary"
             size="sm"
             loading={submitting()}
@@ -485,6 +476,15 @@ export default function SkillSaveCard(props: SkillSaveCardProps) {
             onClick={() => void confirm()}
           >
             {current().reference.updated ? t("chat.skillSave.update") : t("chat.skillSave.save")}
+          </Button>
+          <Button
+            variant="quiet"
+            size="sm"
+            loading={dismissing()}
+            disabled={busy()}
+            onClick={() => void dismiss()}
+          >
+            {t("chat.skillSave.cancel")}
           </Button>
         </div>
       </Show>

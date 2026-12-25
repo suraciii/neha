@@ -42,7 +42,6 @@
     flex: 0 1 auto;
     gap: 4px;
     min-width: 0;
-    max-width: calc(100% - 96px);
     min-height: var(--h-ctl-lg);
     margin-left: -5px;
     padding: 0 8px 0 0;
@@ -188,7 +187,7 @@
   .plugin-manual {
     display: grid;
     gap: var(--sp-4);
-    width: min(100% - 40px, 640px);
+    width: min(100%, 640px);
     margin: var(--sp-4) auto 0;
     padding: var(--sp-4) 0 var(--sp-6);
     border-bottom: 1px solid var(--line);
@@ -312,13 +311,14 @@
 
   .plugin-connections__token {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-end;
     gap: var(--sp-2);
     max-width: 560px;
   }
 
   .plugin-connections__token .field {
-    flex: 1;
+    flex: 1 1 12rem;
     min-width: 0;
   }
 
@@ -718,6 +718,7 @@
 
   .package-detail__auto {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
@@ -739,6 +740,7 @@
 
   .package-detail__homepage {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-3);
@@ -1074,9 +1076,10 @@
       font-size: 19px;
     }
 
+    .library__add,
     .library__more {
-      width: 44px;
-      height: 44px;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
     }
   }
 

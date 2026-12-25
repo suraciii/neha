@@ -182,8 +182,13 @@
   }
 
   .added__row > .plugin-row__action:focus-visible {
-    outline: none;
     box-shadow: var(--focus-ring);
+  }
+
+  @media (forced-colors: none) {
+    .added__row > .plugin-row__action:focus-visible {
+      outline: none;
+    }
   }
 
   .added__row > .plugin-row__action:hover:not(:disabled) {
@@ -200,7 +205,7 @@
   .added__manage {
     display: grid;
     gap: var(--sp-4);
-    padding: var(--sp-2) 0 var(--sp-5) 52px;
+    padding: var(--sp-2) 0 var(--sp-5) 56px;
     border-bottom: 1px solid var(--line-soft);
   }
 
@@ -286,6 +291,21 @@
 
     .added__manage {
       padding-left: 0;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .added__row {
+      grid-template-columns: 44px minmax(0, 1fr) auto;
+      grid-template-areas:
+        "icon copy chevron"
+        "icon status chevron"
+        "icon use chevron";
+    }
+
+    .added__use {
+      justify-self: start;
+      padding-top: var(--sp-1);
     }
   }
 }

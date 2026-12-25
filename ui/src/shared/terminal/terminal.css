@@ -20,10 +20,11 @@
     flex-wrap: nowrap;
     flex: none;
     gap: var(--sp-4);
-    padding: calc(20px + var(--safe-top)) calc(clamp(20px, 5vw, 48px) + var(--safe-right)) 20px
-      calc(clamp(20px, 5vw, 48px) + var(--safe-left));
-    border-bottom: 1px solid var(--line-soft);
-    background: transparent;
+    min-height: var(--h-head-page);
+    padding: calc(var(--sp-2) + var(--safe-top)) calc(var(--gutter-page) + var(--safe-right))
+      var(--sp-2) calc(var(--gutter-page) + var(--safe-left));
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
   }
 
   .terminal-approval__head .page__head-inner {
@@ -35,7 +36,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: var(--sp-7) var(--sp-5);
+    padding: var(--sp-7) calc(var(--sp-5) + var(--safe-right))
+      calc(var(--sp-7) + var(--safe-bottom)) calc(var(--sp-5) + var(--safe-left));
   }
 
   .terminal-approval__column {

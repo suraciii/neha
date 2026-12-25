@@ -2346,7 +2346,19 @@ describe("ConsoleApp administration", () => {
     const row = rowByText(view.baseElement, member.email);
     const id = row.querySelector<HTMLElement>(".host__account-id");
     expect(id?.textContent).toBe(member.id);
-    expect(id?.getAttribute("title")).toBe(member.id);
+    expect(id?.getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      const anchor = id?.parentElement ?? (id as HTMLElement);
+      fireEvent.mouseEnter(anchor);
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(member.id);
+      fireEvent.mouseLeave(anchor);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
     expect(row.querySelector(".host__email")?.textContent).toBe(member.email);
   });
 

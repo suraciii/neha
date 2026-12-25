@@ -244,10 +244,15 @@ def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
 
 
 def test_board_lanes_browser_gate_selects_ui_checks() -> None:
-    for path in ("ui/browser/board-lanes.tsx", "ui/vite.browser.config.ts"):
+    for path in (
+        "ui/browser/board-lanes.tsx",
+        "ui/browser/ui-geometry.tsx",
+        "ui/vite.browser.config.ts",
+    ):
         assert active(classify_paths([path])) == {"docs", "ui"}, path
     for path in (
         "scripts/e2e/board-lanes.mjs",
+        "scripts/e2e/ui-geometry.mjs",
         "scripts/e2e/package.json",
         "scripts/e2e/pnpm-lock.yaml",
     ):

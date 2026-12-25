@@ -1031,6 +1031,7 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                             name: name(),
                           })}
                           tone="danger"
+                          actionSize="sm"
                           disabled={locked()}
                           onArm={() => setArmedDelete(client.id)}
                           onCancel={() => setArmedDelete(null)}

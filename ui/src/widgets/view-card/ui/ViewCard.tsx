@@ -260,9 +260,7 @@ function renderNode(
     case "badge":
       return (
         <Badge tone={node.tone ?? "neutral"} class="view-card__badge">
-          <span class="view-card__badge-label" title={node.label}>
-            {node.label}
-          </span>
+          <span class="view-card__badge-label">{node.label}</span>
         </Badge>
       );
     case "meter": {

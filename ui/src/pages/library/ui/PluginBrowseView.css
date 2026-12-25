@@ -186,14 +186,24 @@
   }
 
   .browse__directory-form {
-    display: flex;
-    align-items: flex-end;
-    gap: var(--sp-3);
+    display: grid;
     margin-top: var(--sp-3);
   }
 
   .browse__directory-field {
-    flex: 1;
+    min-width: 0;
+  }
+
+  .browse__directory-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .browse__directory-row .input {
+    flex: 1 1 12rem;
     min-width: 0;
   }
 

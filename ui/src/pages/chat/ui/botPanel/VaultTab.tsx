@@ -450,6 +450,7 @@ export default function VaultTab(props: VaultTabProps) {
                 </Select>
               </Field>
               <Button
+                variant="primary"
                 type="submit"
                 disabled={selectedEntry() === undefined || writing() !== null}
                 ariaLabel={
@@ -500,10 +501,7 @@ export default function VaultTab(props: VaultTabProps) {
                           <span class="row__meta bot-vault__meta">
                             <For each={vaultShownValues(entry)}>
                               {(value) => (
-                                <span
-                                  class="bot-vault__value"
-                                  title={`${value.title}: ${value.text}`}
-                                >
+                                <span class="bot-vault__value">
                                   {value.title}: {value.text}
                                 </span>
                               )}

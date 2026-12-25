@@ -637,7 +637,8 @@ export default function PluginConnection(props: PluginConnectionProps) {
                   </Field>
                   <div class="plugin-connections__oauth-actions">
                     <Button
-                      variant="quiet"
+                      variant="primary"
+                      size="sm"
                       type="submit"
                       disabled={props.busy || oauthClientId().trim() === "" || needsSecret()}
                     >

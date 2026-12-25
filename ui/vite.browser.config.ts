@@ -72,6 +72,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         boardLanes: fileURLToPath(new URL("./browser/board-lanes.html", import.meta.url)),
+        uiGeometry: fileURLToPath(new URL("./browser/ui-geometry.html", import.meta.url)),
       },
     },
   },

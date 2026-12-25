@@ -351,20 +351,33 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                 forId="browse-directory-search"
                 class="browse__directory-field"
               >
-                <Input
-                  id="browse-directory-search"
-                  ref={(element) => {
-                    directoryInput = element;
-                  }}
-                  class="mono"
-                  name="directory_search"
-                  type="search"
-                  autocomplete="off"
-                  spellcheck={false}
-                  placeholder={t("plugins.directory.placeholder")}
-                  value={directoryQuery()}
-                  onInput={(event) => setDirectoryQuery(event.currentTarget.value)}
-                />
+                <div class="browse__directory-row">
+                  <Input
+                    id="browse-directory-search"
+                    ref={(element) => {
+                      directoryInput = element;
+                    }}
+                    class="mono"
+                    name="directory_search"
+                    type="search"
+                    autocomplete="off"
+                    spellcheck={false}
+                    placeholder={t("plugins.directory.placeholder")}
+                    value={directoryQuery()}
+                    onInput={(event) => setDirectoryQuery(event.currentTarget.value)}
+                  />
+                  <Button
+                    variant="primary"
+                    size="md"
+                    type="submit"
+                    data-directory-submit=""
+                    disabled={props.directoryBusy || !directoryReady()}
+                  >
+                    {props.directoryBusy
+                      ? t("plugins.directory.busy")
+                      : t("plugins.directory.submit")}
+                  </Button>
+                </div>
                 <span
                   class="field__hint"
                   data-directory-hint={directoryTooShort() ? "short" : "ready"}
@@ -374,15 +387,6 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                     : t("plugins.directory.privacy")}
                 </span>
               </Field>
-              <Button
-                variant="primary"
-                size="sm"
-                type="submit"
-                data-directory-submit=""
-                disabled={props.directoryBusy || !directoryReady()}
-              >
-                {props.directoryBusy ? t("plugins.directory.busy") : t("plugins.directory.submit")}
-              </Button>
             </form>
           </Show>
           <Show when={props.directoryError}>

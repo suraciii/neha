@@ -419,6 +419,20 @@
     }
   }
 
+  @media (max-width: 560px) {
+    .approvals-form-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: var(--gap-cluster);
+    }
+
+    .approvals-form-row .permission-choice,
+    .approvals-tool-input {
+      width: 100%;
+      max-width: none;
+    }
+  }
+
   @media (max-width: 360px) {
     .approvals-row:not(.approvals-form-row) .permission-choice__trigger {
       padding-inline: var(--sp-2);

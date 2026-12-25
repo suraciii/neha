@@ -318,9 +318,7 @@ export default function GroupCanvas(props: GroupCanvasProps) {
           <div class="group-canvas__heading">
             <Icon name="book" size="sm" />
             <h2 class="group-canvas__title">{t("canvas.title")}</h2>
-            <span class="group-canvas__group" title={props.group.name}>
-              {props.group.name}
-            </span>
+            <span class="group-canvas__group">{props.group.name}</span>
           </div>
         )}
       >

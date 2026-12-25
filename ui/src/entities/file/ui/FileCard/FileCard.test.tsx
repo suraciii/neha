@@ -533,7 +533,18 @@ describe("FileCard document rows", () => {
     ));
     const name = element<HTMLElement>(view.container, ".file-card-doc__name");
     expect(name.textContent).toBe("学生版");
-    expect(name.getAttribute("title")).toBe("西湖晨读 · 学生版.pdf");
+    expect(name.getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(name);
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("西湖晨读 · 学生版.pdf");
+      fireEvent.mouseLeave(name);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
     expect(view.container.querySelectorAll("a[download]")).toHaveLength(1);
     const download = element<HTMLAnchorElement>(view.container, "a[download]");
     expect(download.getAttribute("href")).toBe("/api/files/d1");

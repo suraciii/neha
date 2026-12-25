@@ -1056,6 +1056,14 @@
     .roster__row:not(.roster__row--primary) .roster__avatar > .bav {
       --bav-size: 38px;
     }
+    .roster__row:not(.roster__row--primary) .member-pictures {
+      width: 38px;
+      height: 38px;
+    }
+    .roster__board-avatar {
+      width: 38px;
+      height: 38px;
+    }
     .roster__row-more .icon {
       width: 18px;
       height: 18px;
@@ -1122,7 +1130,7 @@
 
   @media (max-width: 900px) {
     .group-members__role-select {
-      font-size: 16px;
+      font-size: var(--text-lg);
     }
   }
 }

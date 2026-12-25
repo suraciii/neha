@@ -162,7 +162,19 @@
   .bav--desktop-orb[data-avatar-engine="pixel_guild"] {
     border-radius: var(--r-pill);
     background: var(--card-surface);
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
     box-shadow: var(--elev-card);
+  }
+
+  @media (forced-colors: active) {
+    .bav--desktop-orb[data-avatar-engine="pixel_guild"] {
+      outline: 1px solid CanvasText;
+    }
   }
 
   .bav--desktop-orb[data-avatar-engine="pixel_guild"] .bav__art {

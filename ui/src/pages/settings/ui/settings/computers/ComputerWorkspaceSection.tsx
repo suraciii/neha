@@ -159,10 +159,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
                 <span class="computer-advanced__label">
                   {t("settings.computers.workspace.title")}
                 </span>
-                <span
-                  class="mono computer-working-dir__path"
-                  title={computer().workspace === "" ? undefined : computer().workspace}
-                >
+                <span class="mono computer-working-dir__path">
                   {computer().workspace.trim() === "" ? "—" : computer().workspace}
                 </span>
               </span>
@@ -220,6 +217,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
                 {t("common.cancel")}
               </Button>
               <Button
+                variant="primary"
                 type="submit"
                 disabled={
                   props.busy ||

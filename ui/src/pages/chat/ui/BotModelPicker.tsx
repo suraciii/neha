@@ -894,7 +894,6 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                                         class="model-note"
                                         role="img"
                                         aria-label={t("model.metadataUnavailable")}
-                                        title={t("model.metadataUnavailable")}
                                       >
                                         <Icon name="info" size="sm" />
                                       </span>

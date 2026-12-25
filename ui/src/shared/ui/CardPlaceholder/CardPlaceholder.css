@@ -8,6 +8,12 @@
     padding: 10px var(--sp-3);
     border-radius: var(--r-xl);
     background: var(--card-surface);
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
     box-shadow: var(--elev-card);
     color: var(--ink-3);
     font-size: var(--text-sm);

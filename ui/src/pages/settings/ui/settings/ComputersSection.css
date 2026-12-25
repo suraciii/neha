@@ -467,14 +467,6 @@
     line-height: 1.45;
   }
 
-  .computer-mcp__error {
-    margin: 0;
-    color: var(--danger);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-    overflow-wrap: anywhere;
-  }
-
   .computer-mcp__missing {
     margin: 0;
     color: var(--ink-2);
@@ -492,7 +484,6 @@
 
   .computer-mcp__list {
     display: grid;
-    gap: 2px;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -500,12 +491,16 @@
 
   .computer-mcp__row {
     display: grid;
-    gap: var(--sp-1);
+    gap: var(--gap-cluster);
     min-width: 0;
-    padding: 4px 0;
+    padding: var(--sp-3) 0;
     color: var(--ink-2);
     font-size: var(--text-sm);
     line-height: 1.45;
+  }
+
+  .computer-mcp__row + .computer-mcp__row {
+    border-top: 1px solid var(--line-soft);
   }
 
   .computer-mcp__row-main {

@@ -151,6 +151,7 @@ ui-browser-deps: ui-deps
 [group('check')]
 ui-browser-check: ui-browser-deps
     node scripts/e2e/board-lanes.mjs
+    node scripts/e2e/ui-geometry.mjs
 
 # Install the desktop shell's locked dependencies.
 [group('check')]

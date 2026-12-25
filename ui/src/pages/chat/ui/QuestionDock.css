@@ -11,7 +11,17 @@
     margin: 0 auto 16px;
     overflow: hidden;
     border-radius: var(--r-lg);
-    background: var(--raised);
+    background: var(--card-surface);
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
     box-shadow: var(--elev-card);
   }
 
@@ -114,6 +124,12 @@
 
     .question-dock__heading {
       font-size: var(--text-md);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .question-dock {
+      outline: 1px solid CanvasText;
     }
   }
 }

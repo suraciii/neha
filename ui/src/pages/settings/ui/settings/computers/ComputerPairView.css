@@ -26,6 +26,7 @@
 
   .computer-pair__head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-3);
@@ -135,7 +136,7 @@
     color: transparent;
     caret-color: transparent;
     opacity: 0;
-    font-size: 16px;
+    font-size: var(--text-lg);
     cursor: text;
   }
 
@@ -168,6 +169,7 @@
 
   .computer-pair__issue-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);

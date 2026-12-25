@@ -1734,9 +1734,19 @@ describe("ActivityCard failure codes", () => {
     expect(titleOf(idle.view)).not.toBe(t("runDetails.viewProcess"));
     const voice = renderCard(running, { jobline: true, voiceJobline: true });
     expect(titleOf(voice.view)).toBe(t("runDetails.viewProcess"));
-    expect(voice.view.container.querySelector(".activity__title")?.getAttribute("title")).toBe(
-      titleOf(idle.view),
-    );
+    const voiceTitle = voice.view.container.querySelector<HTMLElement>(".activity__title");
+    expect(voiceTitle?.getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(voiceTitle as HTMLElement);
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(titleOf(idle.view));
+      fireEvent.mouseLeave(voiceTitle as HTMLElement);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
 
     // A finished or stopped row keeps its own outcome rather than becoming a
     // generic details entry.
