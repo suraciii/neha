@@ -563,7 +563,7 @@ test("enforces fail-closed macOS signing credential gating and verifies full ext
   for (const name of [
     "neha",
     "app-update.yml",
-    "checksums-v1.4.0.txt",
+    "checksums-v1.4.1.txt",
     "manifest-v0.4.0-alpha.1.json",
     "manifest-v1.json",
     "sitecustomize.py",

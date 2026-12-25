@@ -139,7 +139,7 @@ impl LocalApps {
         self.installation
             .as_ref()
             .map(|(binary, home)| (binary.as_path(), home.path()))
-            .ok_or_else(|| "unsupported: verified agent-desktop 1.4.0 is unavailable".into())
+            .ok_or_else(|| "unsupported: verified agent-desktop 1.4.1 is unavailable".into())
     }
 
     async fn status(&self) -> Result<Value, String> {

@@ -126,7 +126,7 @@ function fakeSpawn({ failFirstRun = false } = {}) {
 }
 
 function installVerifiedDriver(home) {
-  const directory = path.join(home, "computer", "agent-desktop", "1.4.0");
+  const directory = path.join(home, "computer", "agent-desktop", "1.4.1");
   fs.mkdirSync(directory, { recursive: true });
   const files = ["agent-desktop", "agent-desktop-linux-clipboard-owner"];
   const sums = [];

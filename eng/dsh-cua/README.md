@@ -14,7 +14,7 @@ repository at tag `dsh-v0.4.0-alpha.1` (commit
 | Windows x64 | `@deepseek-ai/dsh-cua-windows@0.4.0-alpha.1` | `dsh-cua-windows-0.4.0-alpha.1.tgz` | `dsh-cua-windows.exe` |
 
 Linux and Windows arm64 are not covered by these packages; those hosts keep
-using the `agent-desktop` v1.4.0 driver from [`../agent-desktop`](../agent-desktop).
+using the `agent-desktop` v1.4.1 driver from [`../agent-desktop`](../agent-desktop).
 
 ## Licenses and attribution
 

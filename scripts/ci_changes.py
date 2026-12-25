@@ -217,6 +217,8 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["rust"] = True
             domains["platform"] = True
             domains["platform_runtime"] = True
+            if path == "Cargo.lock":
+                domains["android"] = True
             continue
 
         if path == "deny.toml" or path.startswith(".config/"):

@@ -1102,7 +1102,7 @@ pub enum AppControlDriver {
     None,
     /// The verified resident DSH Computer Use helper.
     DshCua,
-    /// The v1.4.0 external `agent-desktop` CLI.
+    /// The v1.4.1 external `agent-desktop` CLI.
     AgentDesktop,
 }
 

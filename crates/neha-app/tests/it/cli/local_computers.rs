@@ -1042,7 +1042,7 @@ case $command in
         if [ -f "$here/slow" ]; then exec sleep 8; fi
         ( trap '' HUP; exec sleep 8 ) </dev/null >/dev/null 2>&1 &
         printf '%s %s\n' group-child "$!" >> "$here/calls"
-        data='{"version":"1.4.0","platform":"linux","permissions":{"accessibility":{"state":"granted"}},"supported_surfaces":["window"]}' ;;
+        data='{"version":"1.4.1","platform":"linux","permissions":{"accessibility":{"state":"granted"}},"supported_surfaces":["window"]}' ;;
     permissions)
         if [ -f "$here/slow" ]; then exec sleep 8; fi
         data='{"accessibility":{"state":"granted"}}' ;;
@@ -1061,7 +1061,7 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
     impl SlowDriver {
         /// Installs the pinned driver shape without a desktop or a real binary.
         fn install(config: &Path) -> Self {
-            let install = config.join("agent-desktop/1.4.0");
+            let install = config.join("agent-desktop/1.4.1");
             std::fs::create_dir_all(&install).unwrap();
             let mut receipt = String::new();
             for (name, bytes) in [

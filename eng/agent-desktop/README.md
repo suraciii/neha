@@ -2,19 +2,19 @@
 
 This directory pins the native command-line distribution of
 [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop),
-version **1.4.0**, licensed under **Apache-2.0**. It does not use the
+version **1.4.1**, licensed under **Apache-2.0**. It does not use the
 `agent-desktop` 0.1.3 crate from crates.io or any `agent-desktop-ffi` archive.
 
 ## Source and verification
 
-- Release: <https://github.com/vercel-labs/agent-desktop/releases/tag/v1.4.0>
+- Release: <https://github.com/vercel-labs/agent-desktop/releases/tag/v1.4.1>
 - Official checksum list:
-  <https://github.com/vercel-labs/agent-desktop/releases/download/v1.4.0/checksums.txt>
+  <https://github.com/vercel-labs/agent-desktop/releases/download/v1.4.1/checksums.txt>
 - SHA-256 of the official `checksums.txt` used to prepare the manifest:
-  `001431b696103840934f68ae933c1292057254e8b5863179949ff5851aa5e705`
-- License: <https://github.com/vercel-labs/agent-desktop/blob/v1.4.0/LICENSE>
+  `d00ba68a553a450a3e82f8a3ea0a1f1a81f109164c261deb0e9cf2403589412f`
+- License: <https://github.com/vercel-labs/agent-desktop/blob/v1.4.1/LICENSE>
 
-[`checksums-v1.4.0.txt`](checksums-v1.4.0.txt) contains only the six native
+[`checksums-v1.4.1.txt`](checksums-v1.4.1.txt) contains only the six native
 tarballs, in standard `sha256sum` format. The installer selects one archive from
 the host OS and architecture, downloads it over HTTPS into a temporary
 directory, and compares its SHA-256 before extraction. A missing, duplicate, or
@@ -28,10 +28,10 @@ The desktop shell installs on demand. For a Windows CLI daemon, run
 Both Windows installers use the system `System32\tar.exe`.
 
 For the shell script, supply the exact installation directory. For Neha this is the
-Local Computer's `config_directory()/agent-desktop/1.4.0/`:
+Local Computer's `config_directory()/agent-desktop/1.4.1/`:
 
 ```sh
-eng/agent-desktop/install.sh "${NEHA_COMPUTER_HOME:?set this to the Local Computer configuration directory}/agent-desktop/1.4.0"
+eng/agent-desktop/install.sh "${NEHA_COMPUTER_HOME:?set this to the Local Computer configuration directory}/agent-desktop/1.4.1"
 ```
 
 The script requires a POSIX shell, `curl`, `tar`, `awk`, `mktemp`, and either
@@ -57,7 +57,7 @@ on success or failure.
 | Windows x86_64 | `x86_64-pc-windows-msvc` | `agent-desktop.exe` |
 | Windows ARM64 | `aarch64-pc-windows-msvc` | `agent-desktop.exe` |
 
-The v1.4.0 Windows native tarball contains no separate helper file. macOS and
+The v1.4.1 Windows native tarball contains no separate helper file. macOS and
 Linux helpers are installed beside the executable, as required by agent-desktop.
 
 The installer writes `SHA256SUMS` beside the native files. It is a standard

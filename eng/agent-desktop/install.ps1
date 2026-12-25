@@ -5,7 +5,7 @@ param([string]$ComputerHome = $env:NEHA_COMPUTER_HOME)
 $ErrorActionPreference = 'Stop'
 if (!$ComputerHome) { $ComputerHome = Join-Path $env:LOCALAPPDATA 'Neha\computer' }
 if (![IO.Path]::IsPathRooted($ComputerHome)) { throw 'ComputerHome must be an absolute path.' }
-$version = '1.4.0'
+$version = '1.4.1'
 $parent = Join-Path $ComputerHome 'agent-desktop'
 $target = Join-Path $parent $version
 $nativeArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }

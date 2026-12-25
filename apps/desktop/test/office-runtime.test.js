@@ -991,7 +991,7 @@ test("enforces HTTPS on manifest, override, and mirror URLs and rejects malforme
     },
     (manifest) => {
       manifest.uv.artifacts["linux-x64"].url =
-        "http://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz";
+        "http://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz";
     },
     (manifest) => {
       manifest.uv.artifacts["linux-x64"].sha256 = "not-a-hash";
@@ -1420,19 +1420,19 @@ test("NEHA_UV_MIRROR overrides the uv archive mirror and prefers it directly", a
   assert.equal(official.requests.length, 0);
   assert.deepEqual(custom.requests, [`/custom/${fixture.artifact.archive}`]);
   assert.equal(
-    expandMirrorValue("https://mirror.invalid/{version}/{archive}", "0.13.13", "uv.tar.gz"),
-    "https://mirror.invalid/0.13.13/uv.tar.gz",
+    expandMirrorValue("https://mirror.invalid/{version}/{archive}", "0.14.0", "uv.tar.gz"),
+    "https://mirror.invalid/0.14.0/uv.tar.gz",
   );
   assert.equal(
-    expandMirrorValue("https://mirror.invalid/uv/", "0.13.13", "uv.tar.gz"),
+    expandMirrorValue("https://mirror.invalid/uv/", "0.14.0", "uv.tar.gz"),
     "https://mirror.invalid/uv/uv.tar.gz",
   );
   assert.equal(
-    expandMirrorValue("https://mirror.invalid/uv/uv.tar.gz", "0.13.13", "uv.tar.gz"),
+    expandMirrorValue("https://mirror.invalid/uv/uv.tar.gz", "0.14.0", "uv.tar.gz"),
     "https://mirror.invalid/uv/uv.tar.gz",
   );
   assert.throws(
-    () => expandMirrorValue("not a url", "0.13.13", "uv.tar.gz"),
+    () => expandMirrorValue("not a url", "0.14.0", "uv.tar.gz"),
     /Invalid uv mirror URL/,
   );
   const urls = resolveUvDownloadUrls(fixture.manifest, fixture.artifact, {
@@ -1980,7 +1980,7 @@ test("installDriver queues the office runtime after the driver without blocking 
     preferencesView: () => ({ systemTimeZone: "UTC" }),
   };
   const lib = {
-    MANIFEST: "checksums-v1.4.0.txt",
+    MANIFEST: "checksums-v1.4.1.txt",
     OFFICE_RUNTIME_MANIFEST: "manifest-v1.json",
     ensureAgentDesktop: async () => false,
     ensureOfficeRuntime: ensureOfficeRuntimeStub,

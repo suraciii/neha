@@ -90,13 +90,19 @@ def test_non_cluster_rust_skips_chaos_and_ui() -> None:
             "rust",
             "platform",
         }, path
-    for path in ("crates/neha-computer/src/local.rs", "Cargo.lock"):
-        assert active(classify_paths([path])) == {
-            "docs",
-            "rust",
-            "platform",
-            "platform_runtime",
-        }, path
+    assert active(classify_paths(["crates/neha-computer/src/local.rs"])) == {
+        "docs",
+        "rust",
+        "platform",
+        "platform_runtime",
+    }
+    assert active(classify_paths(["Cargo.lock"])) == {
+        "docs",
+        "rust",
+        "platform",
+        "platform_runtime",
+        "android",
+    }
     for path in ("deny.toml", ".config/nextest.toml"):
         assert active(classify_paths([path])) == {
             "docs",
@@ -174,7 +180,7 @@ def test_platform_runtime_covers_the_neha_binary_and_probe() -> None:
         "rust-toolchain.toml",
         ".cargo/config.toml",
         "eng/test_headless_watch.py",
-        "eng/agent-desktop/checksums-v1.4.0.txt",
+        "eng/agent-desktop/checksums-v1.4.1.txt",
     ):
         domains = classify_paths([path])
         assert domains["platform"], path
