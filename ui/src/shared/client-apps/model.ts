@@ -107,6 +107,7 @@ export function phoneReachableUrl(...candidates: Array<string | undefined>): str
 }
 
 /** The `neha://open` handoff the Desktop app answers after it is installed. */
-export function desktopOpenHref(origin: string): string {
-  return `neha://open?origin=${encodeURIComponent(origin)}`;
+export function desktopOpenHref(origin: string, options?: { action?: "add-computer" }): string {
+  const base = `neha://open?origin=${encodeURIComponent(origin)}`;
+  return options?.action === "add-computer" ? `${base}&action=add-computer` : base;
 }

@@ -1707,7 +1707,9 @@ describe("ComputersSection confirmations", () => {
         "https://neha.test/downloads/Neha-2026.12.1-mac-x64.dmg",
       );
       const open = view.getByRole("link", { name: "Open in the desktop app" });
-      expect(open.getAttribute("href")).toBe("neha://open?origin=https%3A%2F%2Fhome.example.test");
+      expect(open.getAttribute("href")).toBe(
+        "neha://open?origin=https%3A%2F%2Fhome.example.test&action=add-computer",
+      );
       expect(view.queryByText("Download Neha for desktop")).toBeNull();
     } finally {
       client.userAgent = "";
@@ -1872,7 +1874,7 @@ describe("ComputersSection confirmations", () => {
     notifyConnected({ phase: "connected" });
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.connect.done"));
     await waitFor(() =>
-      expect(view.getByRole("status").textContent).toBe("This computer is connected"),
+      expect(view.getByRole("status").textContent).toContain("This computer is connected."),
     );
     expect(view.queryByRole("button", { name: /Add this computer/ })).toBeNull();
   });
@@ -2029,7 +2031,7 @@ describe("ComputersSection confirmations", () => {
     const view = renderSection();
 
     await waitFor(() =>
-      expect(view.getByRole("status").textContent).toBe("This computer is connected"),
+      expect(view.getByRole("status").textContent).toContain("This computer is connected."),
     );
     expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
   });
@@ -2059,7 +2061,7 @@ describe("ComputersSection confirmations", () => {
     notifyConnected({ phase: "connected" });
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.connect.done"));
     await waitFor(() =>
-      expect(view.getByRole("status").textContent).toBe("This computer is connected"),
+      expect(view.getByRole("status").textContent).toContain("This computer is connected."),
     );
   });
 
@@ -5109,5 +5111,36 @@ describe("ComputersSection detail identity", () => {
     expect(detail.querySelector(".computer-working-dir__path")?.textContent).toBe(
       "/workspace/second",
     );
+  });
+
+  it("reconnects an offline Hosted thisComputer via retryLocalComputer without re-pairing", async () => {
+    const retryLocalComputer = vi.fn(async () => ({ ok: true }));
+    const pairLocalComputer = vi.fn(async () => ({ ok: true, code: "UNUSED" }));
+    const bridge = desktopBridge({
+      isLocalSpace: false,
+      localComputerId: async () => "p-hosted",
+      retryLocalComputer,
+      pairLocalComputer,
+    });
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: bridge,
+    });
+    const offlineHosted = makeComputer({
+      id: "p-hosted",
+      kind: "local",
+      name: "Work Mac",
+      online: false,
+      paired: true,
+      owner: "u1",
+    });
+    const view = renderSection({ computers: [offlineHosted] });
+    const detail = openDetail(view, "Work Mac");
+    const reconnect = await within(detail).findByRole("button", {
+      name: "Reconnect this computer",
+    });
+    press(reconnect);
+    await waitFor(() => expect(retryLocalComputer).toHaveBeenCalledTimes(1));
+    expect(pairLocalComputer).not.toHaveBeenCalled();
   });
 });

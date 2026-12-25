@@ -16,6 +16,7 @@ describe("browserHandoff", () => {
   it("reads only a browser-handoff fragment", () => {
     expect(handoffCodeIn("#browser-handoff=abc_DEF-123")).toBe("abc_DEF-123");
     expect(handoffCodeIn("#connect-phone")).toBeNull();
+    expect(handoffCodeIn("#add-computer")).toBeNull();
     expect(handoffCodeIn("#")).toBeNull();
     expect(handoffCodeIn("#browser-handoff=")).toBeNull();
   });

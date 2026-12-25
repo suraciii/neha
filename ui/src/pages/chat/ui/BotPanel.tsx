@@ -365,6 +365,9 @@ interface BotPanelProps {
   onReadGrantRemove: (path: string) => void | Promise<void>;
   // Opens Settings → Approvals from the Bot's Computer page.
   onOpenApprovals?: () => void;
+  // Opens Settings → Computers in its Add flow when the Bot has no other
+  // Computer to move to yet.
+  onOpenComputers?: () => void;
   onFullAccess: (on: boolean) => void | Promise<void>;
   onMove: (computer: string) => void | Promise<void>;
   onReset: () => void | Promise<void>;
@@ -2524,6 +2527,7 @@ export default function BotPanel(props: BotPanelProps) {
                       onGrantRemove={props.onGrantRemove}
                       onReadGrantRemove={props.onReadGrantRemove}
                       onOpenApprovals={props.onOpenApprovals}
+                      onOpenComputers={props.onOpenComputers}
                     />
                   </Match>
 

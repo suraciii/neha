@@ -748,6 +748,7 @@ function createComputer({ ctx, electron, lib }) {
     controller.generation += 1;
     controller.restartRequested = false;
     controller.pendingRestart = false;
+    controller.reportConnectFailure = false;
     cancelIdleRestart(controller);
     cancelControllerRestart(controller);
     if (controller.pairingRequest && !preservePairingRequest) {
@@ -1383,6 +1384,107 @@ function createComputer({ ctx, electron, lib }) {
   }
 
   /**
+   * Restarts a paired Hosted Space's Local Computer daemon without creating a
+   * duplicate Computer record. Returns `{ ok: false, needsRePair: true }` when
+   * no valid saved pairing exists or the Space rejected its token.
+   * @param {string} key
+   */
+  async function retryRemoteComputer(key) {
+    if (key === null || key === undefined || key === selection.LOCAL_KEY) {
+      return { ok: false, message: "This page is not a remote Space." };
+    }
+    const controller = ctx.computerController(key);
+    const origin = ctx.spaceOriginFor(key);
+    if (origin === null) return { ok: false, message: "That Space has no address." };
+    if (
+      controller.retrying ||
+      controller.pairing ||
+      controller.connect ||
+      controller.pairingRequest
+    ) {
+      return { ok: false, message: "This computer is already connecting to this Space." };
+    }
+    if (
+      ctx.controllerDaemonLive(controller) &&
+      !controller.credentialRejected &&
+      ctx.controllerOnline(controller)
+    ) {
+      ctx.emitComputerState(controller, "connected");
+      return { ok: true };
+    }
+    const state = ctx.pairingState(controller);
+    if (state.error !== null || controller.credentialRejected) {
+      return {
+        ok: false,
+        needsRePair: true,
+        message: credentialRejectedMessage(key),
+      };
+    }
+    if (!state.paired) {
+      return {
+        ok: false,
+        needsRePair: true,
+        message: "This computer is not paired with this Space.",
+      };
+    }
+    controller.retrying = true;
+    try {
+      if (ctx.controllerDaemonLive(controller)) {
+        await ctx.stopController(controller, { force: true });
+      }
+      if (
+        ctx.quitting ||
+        ctx.computerControllers.get(key) !== controller ||
+        ctx.spaceOriginFor(key) === null
+      ) {
+        return { ok: false, cancelled: true };
+      }
+      const afterStop = ctx.pairingState(controller);
+      if (afterStop.error !== null || controller.credentialRejected) {
+        return { ok: false, needsRePair: true, message: credentialRejectedMessage(key) };
+      }
+      if (!afterStop.paired) {
+        return {
+          ok: false,
+          needsRePair: true,
+          message: "This computer is not paired with this Space.",
+        };
+      }
+      const generation = controller.generation;
+      controller.lastFailure = null;
+      controller.reportConnectFailure = true;
+      cancelControllerRestart(controller);
+      scheduleOfficeInstalls();
+      try {
+        await ctx.startControllerDaemon(controller, origin);
+      } catch (error) {
+        controller.reportConnectFailure = false;
+        if (controller.generation !== generation) {
+          if (ctx.controllerDaemonLive(controller)) {
+            await ctx.stopController(controller, { force: true });
+          }
+          return { ok: false, cancelled: true };
+        }
+        const failure = daemonStartFailure(error).message;
+        controller.lastFailure = failure;
+        ctx.emitComputerState(controller, "failed", failure);
+        return { ok: false, message: failure };
+      }
+      if (controller.generation !== generation) {
+        controller.reportConnectFailure = false;
+        if (ctx.controllerDaemonLive(controller)) {
+          await ctx.stopController(controller, { force: true });
+        }
+        return { ok: false, cancelled: true };
+      }
+      return { ok: true };
+    } finally {
+      controller.retrying = false;
+      ctx.installMenu();
+    }
+  }
+
+  /**
    * The Local Space page's view of this machine's own Computer.
    *
    * A saved pairing is not connectivity: the daemon may be stopped, still
@@ -1589,6 +1691,12 @@ function createComputer({ ctx, electron, lib }) {
       ctx.log(
         `the Local Computer for ${ctx.labelFor(controller.key)} did not connect; restarting it`,
       );
+      if (controller.reportConnectFailure) {
+        controller.reportConnectFailure = false;
+        const message = "This computer could not connect to the Space.";
+        controller.lastFailure = message;
+        ctx.emitComputerState(controller, "failed", message);
+      }
       // The close handler below schedules the bounded retry once the old child
       // is gone.
       void stopComputerDaemon(child, { force: true, log: ctx.log });
@@ -1666,6 +1774,7 @@ function createComputer({ ctx, electron, lib }) {
           }
           controller.credentialRejected = false;
           controller.restartAttempt = 0;
+          controller.reportConnectFailure = false;
           ctx.emitComputerState(controller, "connected");
         }
       }
@@ -1714,7 +1823,16 @@ function createComputer({ ctx, electron, lib }) {
         if (startedGeneration !== controller.generation) return;
         // A refused credential already explained itself and waits for an explicit
         // new pairing; nothing may restart the daemon on its own.
-        if (controller.credentialRejected) return;
+        if (controller.credentialRejected) {
+          controller.reportConnectFailure = false;
+          return;
+        }
+        if (controller.reportConnectFailure && !controller.restartRequested) {
+          controller.reportConnectFailure = false;
+          const message = "This computer could not connect to the Space.";
+          controller.lastFailure = message;
+          ctx.emitComputerState(controller, "failed", message);
+        }
         if (controller.restartRequested) {
           controller.restartRequested = false;
           const origin = ctx.spaceOriginFor(controller.key);
@@ -2359,6 +2477,7 @@ function createComputer({ ctx, electron, lib }) {
     resumeComputerControllers,
     resumeLocalComputer,
     retryLocalComputer,
+    retryRemoteComputer,
     runLocalComputer,
     runPairing,
     sessionCookieName,

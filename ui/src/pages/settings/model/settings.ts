@@ -1535,8 +1535,9 @@ export function createSettings(deps: SettingsDeps) {
   async function addComputer(code: string): Promise<string | null> {
     const fail = beginWrite();
     try {
-      // Pairing from Settings is separate from choosing a Bot in the detail view.
-      const added = await commands.command("computer_add", { code, grant_primary: false });
+      // Pairing adds the Computer and lets the Space's default Primary Bot
+      // grant apply (under Ask once), matching CLI and Primary Bot pairing.
+      const added = await commands.command("computer_add", { code });
       await refreshComputerLists();
       patch({ managing: false });
       return typeof added.id === "string" && added.id !== "" ? added.id : null;

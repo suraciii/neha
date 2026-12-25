@@ -354,6 +354,9 @@ export interface SpacePageBridge {
   // The shell's "Connect phone…" menu entry. A signed-in Space opens Settings
   // at Account and the Connect phone dialog; an older shell has no such method.
   onOpenPhoneConnect?(callback: () => void): () => void;
+  // An `neha://open?origin=...&action=add-computer` link asks this Space page
+  // to open Settings at Computers -> Add; an older shell omits the method.
+  onAddComputerRequest?(callback: () => void): () => void;
   // Opens the Local Space's Remote Access settings in the shell. Only the Local
   // Space's main frame receives it; an older shell omits the method.
   spaceOpenRemoteAccess?(): Promise<{ ok: boolean }>;
@@ -386,6 +389,9 @@ export interface LocalComputerPairResult {
   // A pairing was written before a later step failed; the saved token is still
   // usable, so the next attempt must reuse it.
   paired?: boolean;
+  // A Hosted retry found no usable saved pairing or a rejected token, so the
+  // page should re-pair instead of restarting an existing daemon.
+  needsRePair?: boolean;
 }
 
 /** The shell's answer to opening a folder on this computer. */

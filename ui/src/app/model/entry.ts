@@ -61,6 +61,43 @@ export function consumePhoneConnectDeepLink(onRequested: () => void): void {
   onRequested();
 }
 
+const ADD_COMPUTER_PENDING_KEY = "neha.addComputer.pending";
+
+export function rememberAddComputerRequest(): void {
+  try {
+    window.sessionStorage.setItem(ADD_COMPUTER_PENDING_KEY, "1");
+  } catch {
+    // Restricted storage keeps the request in memory for this document only.
+  }
+}
+
+export function hasPendingAddComputerRequest(): boolean {
+  try {
+    return window.sessionStorage.getItem(ADD_COMPUTER_PENDING_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function clearPendingAddComputerRequest(): void {
+  try {
+    window.sessionStorage.removeItem(ADD_COMPUTER_PENDING_KEY);
+  } catch {
+    // Nothing to clear when sessionStorage is unavailable.
+  }
+}
+
+// Opening a Hosted Space via `neha://open?origin=...&action=add-computer` lands
+// on `#add-computer`. Clear the one-shot fragment so a refresh never replays it,
+// and persist the pending request in sessionStorage so a signed-out login reload
+// or OIDC round-trip still opens Add Computer once the workspace is ready.
+export function consumeAddComputerDeepLink(onRequested: () => void): void {
+  if (location.hash !== "#add-computer") return;
+  history.replaceState(history.state, "", `${location.pathname}${location.search}`);
+  rememberAddComputerRequest();
+  onRequested();
+}
+
 // The address bar names the entry the page shows. Reading it on every history
 // change keeps Back, Forward and a refresh on the page it names.
 export function syncEntryRoute(

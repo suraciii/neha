@@ -26,6 +26,7 @@ test("every IPC channel is named once and the preload names exactly those", () =
     "setTheme",
     "preferencesChanged",
     "spaceOpenPhoneConnect",
+    "spaceOpenAddComputer",
     "spaceOpenRemoteAccess",
     "pickLocalFolder",
     "openLocalWorkspace",

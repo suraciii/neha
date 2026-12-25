@@ -225,7 +225,7 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
                     variant="primary"
                     class="computer-guide__download"
                     href={pkg.primary.href}
-                    icon="download"
+                    icon={pkg.platform === "macos" ? "platform-apple" : "platform-windows"}
                   >
                     {t(downloadLabel(pkg.primary))}
                   </Button>
@@ -235,15 +235,15 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
                         variant="link"
                         class="computer-guide__download"
                         href={secondary.href}
-                        icon="download"
+                        icon={pkg.platform === "macos" ? "platform-apple" : "platform-windows"}
                       >
                         {t(downloadLabel(secondary))}
                       </Button>
                     )}
                   </Show>
-                  {/* Once the app is installed it opens this Space itself;
-                      where it cannot reach this page, the other devices are
-                      the remaining ways in. */}
+                  {/* Once the app is installed it opens this Space directly in
+                      the Add Computer flow; where it cannot reach this page,
+                      the other devices are the remaining ways in. */}
                   <Show
                     when={origin()}
                     fallback={
@@ -262,7 +262,7 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
                       <Button
                         variant="quiet"
                         class="computer-guide__download"
-                        href={desktopOpenHref(address())}
+                        href={desktopOpenHref(address(), { action: "add-computer" })}
                         icon="arrow-up-right"
                       >
                         {t("clientApps.desktop.openInstalled")}

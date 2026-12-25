@@ -226,6 +226,7 @@ test("the Space bridge maps each method to its own channel", async () => {
   );
   page.exposed.nehaDesktop.onLocalComputerState(() => {});
   page.exposed.nehaDesktop.onOpenPhoneConnect(() => {});
+  page.exposed.nehaDesktop.onAddComputerRequest(() => {});
   page.exposed.nehaDesktop.onSpaceAttention(() => {});
   page.exposed.nehaDesktop.onPreferencesChanged(() => {});
   page.exposed.nehaDesktop.onCompanionCommand(() => {});
@@ -236,6 +237,7 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.notificationOpen,
       CHANNELS.localComputerState,
       CHANNELS.spaceOpenPhoneConnect,
+      CHANNELS.spaceOpenAddComputer,
       CHANNELS.spaceAttention,
       CHANNELS.preferencesChanged,
       CHANNELS.companionCommand,

@@ -316,6 +316,62 @@ export function createThisComputer(props: ComputersSectionProps) {
     }
   }
 
+  // Restarts an offline Hosted Space pairing without minting a duplicate
+  // Computer record; only falls back to explicit pairing when the shell says no
+  // valid pairing exists or its credential was rejected.
+  async function reconnectThisComputer(onRePaired?: (id: string) => void) {
+    const current = bridge();
+    if (!current || connecting() || thisComputerOnline()) return;
+    props.onNote(null);
+    setConnectFailed(false);
+    setConnected(false);
+    setConnecting(true);
+    try {
+      if (current.retryLocalComputer) {
+        const result = await current.retryLocalComputer();
+        if (result.cancelled) {
+          setConnecting(false);
+          return;
+        }
+        if (result.ok) {
+          // Daemon restart is running; terminal state arrives on onLocalComputerState.
+          return;
+        }
+        if (!result.needsRePair) {
+          setConnectFailed(true);
+          setConnecting(false);
+          return;
+        }
+      }
+      const pair = current.pairLocalComputer;
+      if (!pair) {
+        setConnectFailed(true);
+        setConnecting(false);
+        return;
+      }
+      const result = await pair();
+      if (result.cancelled) {
+        setConnecting(false);
+        return;
+      }
+      if (!result.ok || typeof result.code !== "string" || result.code === "") {
+        setConnectFailed(true);
+        setConnecting(false);
+        return;
+      }
+      const added = await props.onAdd(result.code);
+      if (added !== null) {
+        onRePaired?.(added);
+      } else if (!pairedHereNow() && !connectedHere()) {
+        setConnectFailed(true);
+        setConnecting(false);
+      }
+    } catch {
+      setConnectFailed(true);
+      setConnecting(false);
+    }
+  }
+
   return {
     connecting,
     setConnecting,
@@ -340,5 +396,6 @@ export function createThisComputer(props: ComputersSectionProps) {
     localSpaceOwn,
     thisComputerOnline,
     connectThisComputer,
+    reconnectThisComputer,
   };
 }

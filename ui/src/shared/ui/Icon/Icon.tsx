@@ -97,7 +97,13 @@ export type IconName =
   | "phone-off"
   | "channel-weixin"
   | "channel-telegram"
-  | "credit-card";
+  | "credit-card"
+  | "platform-apple"
+  | "platform-windows"
+  | "platform-android"
+  | "smartphone"
+  | "share-ios"
+  | "app-download";
 
 interface IconProps {
   name: IconName;

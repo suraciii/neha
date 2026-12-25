@@ -101,6 +101,7 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "localComputerId",
     "localComputerStatus",
     "notify",
+    "onAddComputerRequest",
     "onCompanionCommand",
     "onCompanionSettingsChanged",
     "onLocalComputerState",

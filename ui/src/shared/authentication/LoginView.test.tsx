@@ -830,10 +830,10 @@ describe("LoginView Space invitation", () => {
   });
 });
 
-describe("LoginView Get the app link", () => {
+describe("LoginView Get the app entry", () => {
   const apk = "https://neha.test/downloads/Neha-2026.12.1-release.apk";
 
-  it("offers the Get the app dialog under the form when the Deployment serves an installer", async () => {
+  it("shows monochrome platform icon buttons on desktop when native packages exist", async () => {
     const view = render(() => (
       <LoginView
         config={{ ...baseConfig, client_downloads: { source: "hosted", android_apk: apk } }}
@@ -841,15 +841,33 @@ describe("LoginView Get the app link", () => {
       />
     ));
 
-    // A quiet text link on its own line under the form, never a second button
-    // beside Sign in.
+    const androidButton = view.getByRole("button", { name: "Get the Android app" });
+    expect(androidButton.closest("form")).toBeNull();
+    expect(view.queryByRole("button", { name: "Get the desktop or Android app" })).toBeNull();
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
+    flush(() => fireEvent.click(androidButton));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeTruthy());
+    expect(view.baseElement.querySelector(`[role="dialog"] a[href="${apk}"]`)).toBeTruthy();
+  });
+
+  it("falls back to the quiet text link when only a releases page is offered", async () => {
+    const releases = "https://github.com/suraciii/neha/releases";
+    const view = render(() => (
+      <LoginView
+        config={{
+          ...baseConfig,
+          client_downloads: { source: "official", releases_url: releases },
+        }}
+        onAuthed={() => {}}
+      />
+    ));
+
     const link = view.getByRole("button", { name: "Get the desktop or Android app" });
     expect(link.className).toContain("auth__link");
     expect(link.closest("form")).toBeNull();
-    expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
     flush(() => fireEvent.click(link));
     await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeTruthy());
-    expect(view.baseElement.querySelector(`[role="dialog"] a[href="${apk}"]`)).toBeTruthy();
+    expect(view.baseElement.querySelector(`[role="dialog"] a[href="${releases}"]`)).toBeTruthy();
   });
 
   it("names the Home Screen step on an iPhone that has not added the page", async () => {
@@ -881,6 +899,7 @@ describe("LoginView Get the app link", () => {
     ));
     expect(view.getByRole("button", { name: "Sign in" })).toBeTruthy();
     expect(view.queryByRole("button", { name: "Get the desktop or Android app" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Get the Android app" })).toBeNull();
     expect(view.queryByRole("button", { name: "Add to Home Screen" })).toBeNull();
   });
 });

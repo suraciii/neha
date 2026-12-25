@@ -457,7 +457,7 @@ describe("App computer management", () => {
     ).toBeNull();
   });
 
-  it("opens the new Computer without granting access to the Primary Bot", async () => {
+  it("opens the new Computer and uses the default Primary Bot grant", async () => {
     const view = await openSettings("Computers", "computers");
     openAddChoice(view, "Pair via command line");
     flush(() =>
@@ -467,13 +467,11 @@ describe("App computer management", () => {
     );
     press(view, "Add computer");
 
-    await waitFor(() =>
-      expect(space.computerAdds).toEqual([{ code: "ABCD-2345", grant_primary: false }]),
-    );
+    await waitFor(() => expect(space.computerAdds).toEqual([{ code: "ABCD-2345" }]));
     const detail = await waitFor(() => element<HTMLElement>(view, ".computers-detail"));
     expect(detail.querySelector(".computers-detail__name")?.textContent).toBe("Paired Computer");
     expect(detail.textContent).toContain("Reconnect Paired Computer");
-    expect(detail.querySelector(".computer-bot__row")).toBeNull();
+    expect(detail.querySelector(".computer-bot__row")?.textContent).toContain("Scout");
     expect(element(view, ".dialog__note").textContent).toBe("Computer added");
   });
 

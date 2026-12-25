@@ -6,6 +6,7 @@ import {
   androidDownloadLink,
   getAppsEntry,
   hasDesktopOffer,
+  loginPlatformEntries,
   macDownloadLinks,
   releasesLink,
   resolveAppGuide,
@@ -343,9 +344,9 @@ describe("the entry that opens the dialog", () => {
         location,
       }),
     );
-  const GET = { label: "clientApps.title", icon: "download" };
-  const MOBILE = { label: "clientApps.mobile", icon: "download" };
-  const HOME_SCREEN = { label: "clientApps.ios.safariTitle", icon: "share" };
+  const GET = { label: "clientApps.title", icon: "app-download" };
+  const MOBILE = { label: "clientApps.mobile", icon: "smartphone" };
+  const HOME_SCREEN = { label: "clientApps.ios.safariTitle", icon: "share-ios" };
 
   it("offers nothing inside the Android app, and only the Android installer inside the Desktop app", () => {
     expect(entry(UA.nehaAndroid, downloads(FULL))).toBeNull();
@@ -397,6 +398,72 @@ describe("the entry that opens the dialog", () => {
     expect(entry(UA.macChrome, downloads(pageOnly))).toEqual(GET);
     // Downloads off leaves no page either.
     expect(entry(UA.macChrome, downloads(pageOnly, true), lan)).toBeNull();
+  });
+});
+
+describe("login platform icons and explicit platform focus", () => {
+  const https = at("https://neha.example.com");
+  const loopback = at("http://127.0.0.1:7337");
+
+  it("lists only platforms the deployment serves, omitting iOS on loopback and desktop inside the desktop shell", () => {
+    expect(
+      loginPlatformEntries(downloads(FULL), https, env(UA.macChrome)).map((e) => e.platform),
+    ).toEqual(["macos", "windows", "android", "ios"]);
+    expect(
+      loginPlatformEntries(downloads(FULL), loopback, env(UA.macChrome)).map((e) => e.platform),
+    ).toEqual(["macos", "windows", "android"]);
+    expect(
+      loginPlatformEntries(
+        downloads(FULL),
+        https,
+        env(UA.desktopShell, { desktopShell: true }),
+      ).map((e) => e.platform),
+    ).toEqual(["android", "ios"]);
+    expect(loginPlatformEntries(downloads(FULL), https, env(UA.nehaAndroid))).toEqual([]);
+    // Releases page alone or downloads off falls back to the single text link.
+    expect(
+      loginPlatformEntries(
+        downloads({
+          source: "official",
+          releases_url: "https://github.com/suraciii/neha/releases",
+        }),
+        https,
+        env(UA.macChrome),
+      ),
+    ).toEqual([]);
+    expect(loginPlatformEntries(downloads(FULL, true), https, env(UA.macChrome))).toEqual([]);
+  });
+
+  it("uses desktop-friendly iOS and Android branches when picked from a computer", () => {
+    const iosPicked = resolveAppGuide({
+      env: env(UA.macChrome),
+      deployment: HOSTED_SINGLE,
+      downloads: downloads(FULL),
+      location: https,
+      initialPlatform: "ios",
+    });
+    expect(iosPicked.branch).toBe("ios-desktop");
+    expect(iosPicked.others).toEqual(["android", "macos", "windows"]);
+
+    const androidPicked = resolveAppGuide({
+      env: env(UA.macChrome),
+      deployment: HOSTED_SINGLE,
+      downloads: downloads(FULL),
+      location: https,
+      initialPlatform: "android",
+    });
+    expect(androidPicked.branch).toBe("android-desktop");
+    expect(androidPicked.others).toEqual(["macos", "windows", "ios"]);
+
+    const windowsPicked = resolveAppGuide({
+      env: env(UA.macChrome),
+      deployment: HOSTED_SINGLE,
+      downloads: downloads(FULL),
+      location: https,
+      initialPlatform: "windows",
+    });
+    expect(windowsPicked.branch).toBe("windows");
+    expect(windowsPicked.others).toEqual(["android", "macos", "ios"]);
   });
 });
 

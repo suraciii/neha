@@ -765,8 +765,8 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
    * throws, the address is refused and nothing is saved. A deployment without
    * the endpoint answers `null` and stays an ordinary Space address, as before.
    */
-  /** @param {unknown} input @param {unknown} [probedBootstrap] */
-  async function addRemoteSpace(input, probedBootstrap) {
+  /** @param {unknown} input @param {unknown} [probedBootstrap] @param {{ fragment?: string }} [options] */
+  async function addRemoteSpace(input, probedBootstrap, options = {}) {
     const normalized = selection.normalizeRemoteUrl(input);
     let location;
     try {
@@ -829,7 +829,12 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       return;
     }
     ctx.writeModel(selection.withRemote(ctx.model, normalized, bootstrap));
-    await ctx.showSpace(key, null, false, { bootstrapProbed: true });
+    await ctx.showSpace(key, null, false, {
+      bootstrapProbed: true,
+      ...(typeof options.fragment === "string" && options.fragment !== ""
+        ? { fragment: options.fragment }
+        : {}),
+    });
   }
 
   /**

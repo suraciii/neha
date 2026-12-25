@@ -587,7 +587,8 @@ export function createRoute(deps: RouteDeps) {
     // import hands that step to its Chat: otherwise Back would land on a stale
     // dialog marker, leaving Android one step short of the Chats root.
     const fromNewBot =
-      history.state?.nehaNewBotForm === true && next.view === "chats" && next.chat !== null;
+      history.state?.nehaNewBotForm === true &&
+      ((next.view === "chats" && next.chat !== null) || next.settings);
     if (replace || swapping || fromNewBot) history.replaceState(next, "");
     else history.pushState(next, "");
   }

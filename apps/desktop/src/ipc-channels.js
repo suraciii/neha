@@ -68,6 +68,8 @@ const CHANNELS = Object.freeze({
   notificationOpen: "desktop:notification-open",
   // The shell asks the Local Space page to open its Connect phone dialog.
   spaceOpenPhoneConnect: "desktop:space-open-phone-connect",
+  // The shell asks a Space page to open Settings -> Computers -> Add.
+  spaceOpenAddComputer: "desktop:space-open-add-computer",
   // The Local Space page asks the shell to open Remote Access settings; a
   // Hosted Space or subframe never reaches it.
   spaceOpenRemoteAccess: "desktop:space-open-remote-access",

@@ -48,7 +48,7 @@ const DEFAULT_LAUNCHER_URL = "neha://ui/desktop.html";
  * state, and the functions the modules call by name. The composition root
  * assembles it from this file and the module exports.
  * @typedef {import("./shell-context").ShellContext} ShellContext
- * @typedef {{ key: string, view: import("electron").WebContentsView | null, origin: string | null, url: string, waiting: number, online: boolean, lastUsed: number, handoffRoot?: string | null, loading?: boolean, rootRedirect?: string | null, consoleProbe?: Promise<void> | null, loadError?: { failedUrl: string }, direct?: import("./selection").DirectEntry }} SpaceEntry
+ * @typedef {{ key: string, view: import("electron").WebContentsView | null, origin: string | null, url: string, waiting: number, online: boolean, lastUsed: number, handoffRoot?: string | null, loading?: boolean, rootRedirect?: string | null, pendingFragment?: string | null, consoleProbe?: Promise<void> | null, loadError?: { failedUrl: string }, direct?: import("./selection").DirectEntry }} SpaceEntry
  * @typedef {import("electron").WebContentsView} ViewLike
  * @typedef {{
  *   permission: unknown,
@@ -2328,6 +2328,7 @@ function createWindows({ ctx, electron, lib }) {
       const current = view.webContents.getURL();
       const root = selection.savedRootFor(ctx.model, entry.key);
       if (root !== null && selection.canonicalRootLogin(root, current)) {
+        if (options.fragment === "add-computer") entry.pendingFragment = "add-computer";
         ctx.writeModel({ ...ctx.model, last: entry.key });
         return await ctx.openRoot(root, current, entry.key);
       }
@@ -2335,10 +2336,18 @@ function createWindows({ ctx, electron, lib }) {
     // A live view keeps the page it reached. Loading its address again would
     // revisit the invitation that page consumed, or drop what the User typed. A
     // Space whose last load failed is the exception: coming back is the retry.
+    const requestedAddComputer = options.fragment === "add-computer";
+    let loadedWithFragment = false;
     if (fresh || !entry.online || entry.loadError !== undefined || handoff !== null) {
       entry.loading = true;
       if (handoffRoot !== null) entry.handoffRoot = handoffRoot;
-      const fragment = key === selection.LOCAL_KEY && handoffUrl === null ? options.fragment : null;
+      const fragment =
+        handoffUrl === null &&
+        (requestedAddComputer ||
+          (key === selection.LOCAL_KEY && options.fragment === "connect-phone"))
+          ? options.fragment
+          : null;
+      loadedWithFragment = fragment === "add-computer";
       const target = handoffUrl ?? entry.url;
       try {
         await view.webContents.loadURL(
@@ -2358,18 +2367,26 @@ function createWindows({ ctx, electron, lib }) {
           // The trusted error page now owns the window; returning false lets
           // retryLoadError report that the reload did not recover while
           // keeping callers from replacing it with the launcher.
+          delete entry.pendingFragment;
           return false;
         } else {
+          delete entry.pendingFragment;
           throw error;
         }
       } finally {
         entry.loading = false;
         delete entry.handoffRoot;
       }
+    } else if (requestedAddComputer && !view.webContents.isDestroyed()) {
+      const liveUrl = view.webContents.getURL?.() ?? "";
+      if (!ctx.isSetupPath(liveUrl)) {
+        view.webContents.send(CHANNELS.spaceOpenAddComputer);
+      }
     }
     const rootRedirect = entry.rootRedirect;
     delete entry.rootRedirect;
     if (rootRedirect) {
+      if (requestedAddComputer) entry.pendingFragment = "add-computer";
       const savedRoot = selection.savedRootFor(ctx.model, entry.key);
       // A SingleOrigin Console shares the Space's origin; the Console opens
       // there, but that origin is not a deployment root worth remembering.
@@ -2383,6 +2400,17 @@ function createWindows({ ctx, electron, lib }) {
         return await ctx.openRoot(root, rootRedirect, returnKey, {
           rememberRoot: savedRoot !== null || knownRoot !== null,
         });
+      }
+    }
+    // If an add-computer request survived a Subdomain root login redirect,
+    // deliver it now that the returning handoff loaded the Space page.
+    if (entry.pendingFragment === "add-computer") {
+      delete entry.pendingFragment;
+      if (!loadedWithFragment && !view.webContents.isDestroyed()) {
+        const liveUrl = view.webContents.getURL?.() ?? "";
+        if (!ctx.isSetupPath(liveUrl)) {
+          view.webContents.send(CHANNELS.spaceOpenAddComputer);
+        }
       }
     }
     ctx.evictBeyondCap();

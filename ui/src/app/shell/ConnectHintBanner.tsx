@@ -146,7 +146,7 @@ export default function ConnectHintBanner(props: {
           </Show>
           <Show when={androidHref()}>
             {(href) => (
-              <Button variant="link" size="sm" href={href()} icon="download">
+              <Button variant="link" size="sm" href={href()} icon="platform-android">
                 {t("clientApps.android.apkOr")}
               </Button>
             )}

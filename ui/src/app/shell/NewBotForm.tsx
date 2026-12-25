@@ -19,7 +19,7 @@ import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
-import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import NewBotTemplateForm from "./NewBotTemplateForm";
 import "./NewBotForm.css";
 
@@ -62,6 +62,9 @@ export default function NewBotForm(props: {
     computer?: string,
     plugins?: string[],
   ) => Promise<string | null>;
+  // Closes the form without returning focus to the New Bot button and opens
+  // Settings → Computers in its Add flow.
+  onOpenComputers?: () => void;
   onCancel: () => void;
   onCreated: () => void;
 }) {
@@ -89,6 +92,7 @@ export default function NewBotForm(props: {
   const [refused, setRefused] = createSignal<string | null>(null);
   const [nameError, setNameError] = createSignal<string | null>(null);
   const [discardOpen, setDiscardOpen] = createSignal(false);
+  const [pendingOpenComputers, setPendingOpenComputers] = createSignal(false);
   let nameInput: HTMLInputElement | undefined;
   let instructionsInput: HTMLTextAreaElement | undefined;
   let instructionsButton: HTMLButtonElement | undefined;
@@ -113,6 +117,7 @@ export default function NewBotForm(props: {
       }
       if (sending()) return true;
       if (discardOpen()) {
+        setPendingOpenComputers(false);
         setDiscardOpen(false);
         return true;
       }
@@ -221,9 +226,27 @@ export default function NewBotForm(props: {
     setComputerMenuOpen(false);
   }
 
+  function leaveForComputers(): void {
+    setPendingOpenComputers(false);
+    dialog.dismiss();
+    props.onOpenComputers?.();
+  }
+
+  function openAddComputer(): void {
+    setComputerMenuOpen(false);
+    if (sending() || discardOpen()) return;
+    if (!dirty()) {
+      leaveForComputers();
+      return;
+    }
+    setPendingOpenComputers(true);
+    setDiscardOpen(true);
+  }
+
   function canClose(): boolean {
     if (sending() || discardOpen()) return false;
     if (!dirty()) return true;
+    setPendingOpenComputers(false);
     setDiscardOpen(true);
     return false;
   }
@@ -319,6 +342,14 @@ export default function NewBotForm(props: {
             checked
             disabled
             onSelect={() => {}}
+          />
+        </Show>
+        <Show when={props.onOpenComputers && machines().length > 0}>
+          <MenuSeparator />
+          <MenuItem
+            icon="plus"
+            label={t("bots.new.computer.addAnother")}
+            onSelect={openAddComputer}
           />
         </Show>
       </MenuPanel>
@@ -525,10 +556,16 @@ export default function NewBotForm(props: {
             confirmLabel={t("bots.new.discard.confirm")}
             closeLabel={t("bots.new.discard.stay")}
             tone="danger"
-            onCancel={() => setDiscardOpen(false)}
-            onConfirm={() => {
+            onCancel={() => {
+              setPendingOpenComputers(false);
               setDiscardOpen(false);
-              closeForm();
+            }}
+            onConfirm={() => {
+              const goToComputers = pendingOpenComputers();
+              setPendingOpenComputers(false);
+              setDiscardOpen(false);
+              if (goToComputers) leaveForComputers();
+              else closeForm();
             }}
           />
         </Show>

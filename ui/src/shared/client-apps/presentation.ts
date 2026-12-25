@@ -20,16 +20,19 @@ import {
   type ClientDownloadsView,
   effectiveClientDownloads,
   httpsOrigin,
+  isLoopbackHostname,
 } from "./model";
 
 export type AppGuideBranch =
   | "ios-safari"
   | "ios-other"
   | "ios-installed"
+  | "ios-desktop"
   | "macos"
   | "windows"
   | "android-browser"
   | "android-inapp"
+  | "android-desktop"
   | "linux"
   | "other"
   | "desktop-shell"
@@ -37,11 +40,21 @@ export type AppGuideBranch =
 
 export type OtherDevice = "android" | "macos" | "windows" | "ios";
 
+export type LoginPlatform = "macos" | "windows" | "android" | "ios";
+
+export interface LoginPlatformEntry {
+  platform: LoginPlatform;
+  icon: IconName;
+  label: MessageKey;
+}
+
 export interface AppGuideInput {
   env: ClientEnvironment;
   deployment: AppDeploymentFacts;
   downloads: AppDownloadState;
   location: { origin: string; protocol: string; hostname: string };
+  /** Platform explicitly picked by the reader (for example from the login icon row). */
+  initialPlatform?: LoginPlatform;
 }
 
 export interface AppGuide {
@@ -142,16 +155,63 @@ export function getAppsEntry(env: ClientEnvironment, guide: AppGuide): AppEntry 
   const androidOffered =
     androidDownloadLink(guide.downloads) !== null || guide.connectability.androidQrTarget !== null;
   if (env.inNehaDesktopApp) {
-    return androidOffered ? { label: "clientApps.mobile", icon: "download" } : null;
+    return androidOffered ? { label: "clientApps.mobile", icon: "smartphone" } : null;
   }
   if (env.platform === "ios" && !env.standalone) {
-    return { label: "clientApps.ios.safariTitle", icon: "share" };
+    return { label: "clientApps.ios.safariTitle", icon: "share-ios" };
   }
   return hasNativePackage(guide.downloads) ||
     releasesLink(guide.downloads) !== null ||
     guide.connectability.browserInstall === "available"
-    ? { label: "clientApps.title", icon: "download" }
+    ? { label: "clientApps.title", icon: "app-download" }
     : null;
+}
+
+/**
+ * The monochrome platform icons shown under the desktop login form. Each entry
+ * represents a client this deployment actually serves so a reader never clicks
+ * an icon only to meet an empty card; deployments that offer only a releases
+ * link or browser install return an empty list and keep the single text link.
+ */
+export function loginPlatformEntries(
+  downloads: AppDownloadState,
+  location: { hostname: string },
+  env: ClientEnvironment,
+): LoginPlatformEntry[] {
+  if (env.inNehaAndroidApp) return [];
+  const view = effectiveClientDownloads(downloads);
+  if (!hasNativePackage(view)) return [];
+
+  const entries: LoginPlatformEntry[] = [];
+  if (!env.inNehaDesktopApp && macDownloadLinks(view, null) !== null) {
+    entries.push({
+      platform: "macos",
+      icon: "platform-apple",
+      label: "clientApps.login.platform.macos",
+    });
+  }
+  if (!env.inNehaDesktopApp && windowsDownloadLink(view) !== null) {
+    entries.push({
+      platform: "windows",
+      icon: "platform-windows",
+      label: "clientApps.login.platform.windows",
+    });
+  }
+  if (androidDownloadLink(view) !== null) {
+    entries.push({
+      platform: "android",
+      icon: "platform-android",
+      label: "clientApps.login.platform.android",
+    });
+  }
+  if (!isLoopbackHostname(location.hostname)) {
+    entries.push({
+      platform: "ios",
+      icon: "smartphone",
+      label: "clientApps.login.platform.ios",
+    });
+  }
+  return entries;
 }
 
 const BRANCH_BROWSER_ALTERNATIVE: ReadonlySet<AppGuideBranch> = new Set([
@@ -161,7 +221,7 @@ const BRANCH_BROWSER_ALTERNATIVE: ReadonlySet<AppGuideBranch> = new Set([
 ]);
 
 export function resolveAppGuide(input: AppGuideInput): AppGuide {
-  const { env, deployment, downloads, location } = input;
+  const { env, deployment, downloads, location, initialPlatform } = input;
   const connectability = resolveAppConnectability({
     deployment,
     downloads,
@@ -172,10 +232,39 @@ export function resolveAppGuide(input: AppGuideInput): AppGuide {
   const view = effectiveClientDownloads(downloads);
   const native = view !== null;
 
+  const androidOffered =
+    native && (connectability.androidQrTarget !== null || androidDownloadLink(view) !== null);
+
   let branch: AppGuideBranch;
-  if (env.inNehaDesktopApp) branch = "desktop-shell";
-  else if (env.inNehaAndroidApp) branch = "android-shell";
-  else
+  if (initialPlatform === "macos" && !env.inNehaDesktopApp && hasDesktopOffer(view, "macos")) {
+    branch = "macos";
+  } else if (
+    initialPlatform === "windows" &&
+    !env.inNehaDesktopApp &&
+    hasDesktopOffer(view, "windows")
+  ) {
+    branch = "windows";
+  } else if (initialPlatform === "android" && !env.inNehaAndroidApp && androidOffered) {
+    branch =
+      env.platform === "android"
+        ? env.inAppBrowser
+          ? "android-inapp"
+          : "android-browser"
+        : "android-desktop";
+  } else if (initialPlatform === "ios") {
+    branch =
+      env.platform === "ios"
+        ? env.standalone
+          ? "ios-installed"
+          : env.iosSafari
+            ? "ios-safari"
+            : "ios-other"
+        : "ios-desktop";
+  } else if (env.inNehaDesktopApp) {
+    branch = "desktop-shell";
+  } else if (env.inNehaAndroidApp) {
+    branch = "android-shell";
+  } else {
     switch (env.platform) {
       case "ios":
         branch = env.standalone ? "ios-installed" : env.iosSafari ? "ios-safari" : "ios-other";
@@ -198,9 +287,8 @@ export function resolveAppGuide(input: AppGuideInput): AppGuide {
       default:
         branch = "other";
     }
+  }
 
-  const androidOffered =
-    native && (connectability.androidQrTarget !== null || androidDownloadLink(view) !== null);
   // The other-device blocks exist to carry a download of their own. A
   // releases page alone is already the primary action for this reader, and
   // an empty "Windows" heading would name a device with nothing to open.
@@ -221,6 +309,9 @@ export function resolveAppGuide(input: AppGuideInput): AppGuide {
     case "ios-installed":
       others = desktopOthers;
       break;
+    case "ios-desktop":
+      others = env.inNehaDesktopApp ? (androidOffered ? ["android"] : []) : desktopOthers;
+      break;
     case "macos":
       others = [...desktopOthers.filter((device) => device !== "macos"), "ios"];
       break;
@@ -231,6 +322,11 @@ export function resolveAppGuide(input: AppGuideInput): AppGuide {
     case "android-inapp":
       // A phone does not scan its own screen, and this reader is the phone.
       others = desktopOthers.filter((device) => device !== "android");
+      break;
+    case "android-desktop":
+      others = env.inNehaDesktopApp
+        ? ["ios"]
+        : [...desktopOthers.filter((device) => device !== "android"), "ios"];
       break;
     case "android-shell":
       // Inside the app the reader is on Android already, so the remaining

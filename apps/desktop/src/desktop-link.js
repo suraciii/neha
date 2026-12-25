@@ -22,7 +22,7 @@ const REDEEM_TIMEOUT_MS = 10_000;
 
 /**
  * One link the OS handed over.
- * @typedef {{ kind: "join", code: string, origin: string } | { kind: "open", origin: string }} DesktopLink
+ * @typedef {{ kind: "join", code: string, origin: string } | { kind: "open", origin: string, action: "add-computer" | null }} DesktopLink
  */
 
 /** @typedef {import("./shell-context").ShellContext} ShellContext */
@@ -64,8 +64,18 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
       if (link.username !== "" || link.password !== "" || link.href.includes("#")) {
         return null;
       }
-      const origin = openOrigin(link.searchParams.get("origin"));
-      return origin === null ? null : { kind: "open", origin };
+      for (const key of link.searchParams.keys()) {
+        if (key !== "origin" && key !== "action") return null;
+      }
+      const origins = link.searchParams.getAll("origin");
+      if (origins.length !== 1) return null;
+      const actions = link.searchParams.getAll("action");
+      if (actions.length > 1) return null;
+      if (actions.length === 1 && actions[0] !== "add-computer") return null;
+      const origin = openOrigin(origins[0]);
+      return origin === null
+        ? null
+        : { kind: "open", origin, action: actions[0] === "add-computer" ? "add-computer" : null };
     }
     if (link.hostname !== "join") return null;
     // The invitation parser keeps the rules it always had: a bare `join` host
@@ -238,18 +248,20 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
    * view and is never saved as a Space. Asking only after the person agreed
    * is the point: a link cannot make the app contact a host unasked.
    * @param {string} origin
+   * @param {"add-computer" | null} [action]
    */
-  async function open(origin) {
+  async function open(origin, action = null) {
+    const fragment = action === "add-computer" ? "add-computer" : undefined;
     try {
       // Showing a Space or the root view needs the window, so it comes first.
       if (selection.addressOf(ctx.model, origin) !== null) {
         ctx.showMainWindow();
-        await ctx.showSpace(origin);
+        await ctx.showSpace(origin, null, false, fragment ? { fragment } : {});
         return;
       }
       if (!(await confirmLink("address", origin))) return;
       ctx.showMainWindow();
-      await ctx.addRemoteSpace(origin);
+      await ctx.addRemoteSpace(origin, undefined, fragment ? { fragment } : {});
     } catch (error) {
       const failure = /** @type {{ message?: string }} */ (error);
       const reason = failure?.message || String(error);
@@ -315,7 +327,7 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
   async function follow(value) {
     const link = parse(value);
     if (link === null) return;
-    if (link.kind === "open") await open(link.origin);
+    if (link.kind === "open") await open(link.origin, link.action);
     else await redeem(link);
   }
 

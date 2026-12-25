@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, Loading, onSettled, Show } from "solid-js";
 import {
   ApiError,
   api,
@@ -10,6 +10,8 @@ import {
   appDownloadStateFrom,
   GetAppsDialog,
   getAppsEntry,
+  type LoginPlatform,
+  loginPlatformEntries,
   resolveAppGuide,
 } from "@/shared/client-apps";
 import { t } from "@/shared/i18n";
@@ -24,6 +26,7 @@ import { browserLocation } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
+import IconButton from "@/shared/ui/IconButton";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
 import AuthShell from "./AuthShell";
@@ -101,6 +104,7 @@ export default function LoginView(props: LoginViewProps) {
   // page knows its Deployment only through the config the Control Plane
   // answered, so that is every fact it hands on.
   const [appsOpen, setAppsOpen] = createSignal(false);
+  const [appsPlatform, setAppsPlatform] = createSignal<LoginPlatform | undefined>(undefined);
   const [macArchitecture, setMacArchitecture] = createSignal<MacArchitecture | null>(null);
   const clientEnv = currentClientEnvironment();
   const pageLocation = {
@@ -119,6 +123,15 @@ export default function LoginView(props: LoginViewProps) {
         location: pageLocation,
       }),
     ),
+  );
+  // Desktop browsers show a quiet monochrome row of platform icons with hover
+  // tooltips; touch mobile platforms keep a plain text link because touch has
+  // no hover tooltips.
+  const isMobilePlatform = clientEnv.platform === "ios" || clientEnv.platform === "android";
+  const platformEntries = createMemo(() =>
+    isMobilePlatform || appEntry() === null
+      ? []
+      : loginPlatformEntries(downloads(), pageLocation, clientEnv),
   );
   onSettled(() => {
     void detectMacArchitecture(clientEnv.userAgentData).then(setMacArchitecture);
@@ -693,20 +706,47 @@ export default function LoginView(props: LoginViewProps) {
                 </Button>
               )}
             </Show>
-            <Show when={appEntry()}>
-              {(entry) => (
-                <Button
-                  variant="link"
-                  type="button"
-                  class="auth__link"
-                  disabled={pending()}
-                  onClick={() => setAppsOpen(true)}
-                >
-                  {t(
-                    entry().label === "clientApps.title" ? "clientApps.login.entry" : entry().label,
+            <Show
+              when={platformEntries().length > 0}
+              fallback={
+                <Show when={appEntry()}>
+                  {(entry) => (
+                    <Button
+                      variant="link"
+                      type="button"
+                      class="auth__link"
+                      disabled={pending()}
+                      onClick={() => {
+                        setAppsPlatform(undefined);
+                        setAppsOpen(true);
+                      }}
+                    >
+                      {t(
+                        entry().label === "clientApps.title"
+                          ? "clientApps.login.entry"
+                          : entry().label,
+                      )}
+                    </Button>
                   )}
-                </Button>
-              )}
+                </Show>
+              }
+            >
+              <section class="auth__platforms" aria-label={t("clientApps.title")}>
+                <For each={platformEntries()}>
+                  {(item) => (
+                    <IconButton
+                      icon={item.icon}
+                      size="sm"
+                      label={t(item.label)}
+                      disabled={pending()}
+                      onClick={() => {
+                        setAppsPlatform(item.platform);
+                        setAppsOpen(true);
+                      }}
+                    />
+                  )}
+                </For>
+              </section>
             </Show>
           </>
         }
@@ -723,7 +763,11 @@ export default function LoginView(props: LoginViewProps) {
             location={pageLocation}
             env={clientEnv}
             macArchitecture={macArchitecture()}
-            onClose={() => setAppsOpen(false)}
+            initialPlatform={appsPlatform()}
+            onClose={() => {
+              setAppsOpen(false);
+              setAppsPlatform(undefined);
+            }}
           />
         </Loading>
       </Show>

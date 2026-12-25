@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotTemplatePreviewResult } from "@/pages/chat";
@@ -1282,5 +1282,26 @@ describe("NewBotTemplateForm creation failures", () => {
     click(confirmButton());
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
     expect(onCreateFromTemplate).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("NewBotForm Add another computer menu item", () => {
+  it("opens Computers from the Computer menu when custom computers exist", () => {
+    const onOpenComputers = vi.fn();
+    const onCancel = vi.fn();
+    render(() => (
+      <NewBotForm
+        computers={[hostedDefault, localOne]}
+        onCreate={vi.fn(async () => null)}
+        onOpenComputers={onOpenComputers}
+        onCancel={onCancel}
+        onCreated={vi.fn()}
+      />
+    ));
+    click(computerRow());
+    const addAnother = screen.getByRole("menuitem", { name: "Add another computer…" });
+    click(addAnother);
+    expect(onOpenComputers).toHaveBeenCalledTimes(1);
+    expect(onCancel).not.toHaveBeenCalled();
   });
 });
