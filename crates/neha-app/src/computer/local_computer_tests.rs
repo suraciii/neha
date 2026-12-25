@@ -675,6 +675,8 @@ async fn a_bot_file_tool_cannot_read_the_credential_the_cli_saved() {
     let read = runtime
         .execute(Action::ReadFile {
             path: credential.to_string_lossy().into_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Failed, "{read:?}");

@@ -12,7 +12,7 @@
 // `mkdirat`, `fchmod`, and Win32 handle identity) requires OS syscall FFI.
 #![allow(unsafe_code)]
 
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use std::ffi::OsStr;
@@ -20,7 +20,10 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 
 use crate::action::{ActionResult, ByteError, ToolOutput};
-use crate::output::{FileContent, HEAD_BYTES, MAX_READ_BYTES, TAIL_BYTES, render_file, truncate};
+use crate::output::{FileContent, MAX_READ_BYTES, render_file, truncate};
+use neha::computer::{
+    BINARY_SNIFF_BYTES, TextReadWindow, apply_text_edit, looks_binary, picture_format,
+};
 use neha::folder::{PathStyle, action_path_for, has_safe_components};
 
 #[cfg(windows)]
@@ -491,7 +494,12 @@ impl LocalRuntime {
         format!("the path escapes the workspace: {input}")
     }
 
-    pub(super) async fn read_file(&self, path: &str) -> ActionResult {
+    pub(super) async fn read_file(
+        &self,
+        path: &str,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> ActionResult {
         let path = match self.resolve_read(path) {
             Ok(path) => path,
             Err(error) => return ActionResult::failed(error),
@@ -504,28 +512,78 @@ impl LocalRuntime {
             return ActionResult::failed(format!("{} is not a file", self.relative(&path)));
         }
         let length = metadata.len();
-        let mut bytes = Vec::new();
-        let read: std::io::Result<Option<Vec<u8>>> = if length <= MAX_READ_BYTES as u64 {
-            (&mut file)
-                .take(MAX_READ_BYTES as u64)
-                .read_to_end(&mut bytes)
-                .map(|_| None)
-        } else {
-            read_head_and_tail(&mut file, length, &mut bytes)
-        };
-        let tail = match read {
-            Ok(Some(tail)) => Some(tail),
-            Ok(None) => None,
-            Err(error) => {
-                return ActionResult::failed(format!("cannot read {}: {error}", path.display()));
-            }
-        };
         let shown = self.relative(&path);
-        // Image decoding and JPEG re-encoding are CPU-bound; render off the
-        // Tokio worker so a large image cannot stall other work on the runtime.
+        let display_path = path.display().to_string();
+        // Streaming file reads, binary sniffing, and image decoding run off
+        // the Tokio worker so a large file or image cannot stall other tasks.
         let rendered = tokio::task::spawn_blocking({
             let shown = shown.clone();
-            move || render_file(&bytes, tail.as_deref(), length, &shown)
+            move || -> Result<FileContent, String> {
+                let mut sniff = Vec::with_capacity(BINARY_SNIFF_BYTES.min(length as usize));
+                let mut reached_eof = false;
+                while sniff.len() < BINARY_SNIFF_BYTES {
+                    let mut buf = [0_u8; 4096];
+                    let need = (BINARY_SNIFF_BYTES - sniff.len()).min(buf.len());
+                    match file.read(&mut buf[..need]) {
+                        Ok(0) => {
+                            reached_eof = true;
+                            break;
+                        }
+                        Ok(n) => sniff.extend_from_slice(&buf[..n]),
+                        Err(error) => {
+                            return Err(format!("cannot read {display_path}: {error}"));
+                        }
+                    }
+                }
+                if picture_format(&sniff).is_some() {
+                    if offset.is_some() || limit.is_some() {
+                        return Err(format!(
+                            "cannot use offset or limit when reading image {shown}"
+                        ));
+                    }
+                    if length > MAX_READ_BYTES as u64 {
+                        return Err(format!(
+                            "the image is larger than the {MAX_READ_BYTES}-byte read limit: {shown}"
+                        ));
+                    }
+                    if !reached_eof {
+                        let remaining = (MAX_READ_BYTES - sniff.len()) as u64 + 1;
+                        if let Err(error) = (&mut file).take(remaining).read_to_end(&mut sniff) {
+                            return Err(format!("cannot read {display_path}: {error}"));
+                        }
+                        if sniff.len() > MAX_READ_BYTES {
+                            return Err(format!(
+                                "the image is larger than the {MAX_READ_BYTES}-byte read limit: {shown}"
+                            ));
+                        }
+                    }
+                    return render_file(&sniff, None, length, &shown);
+                }
+                if looks_binary(&sniff) {
+                    return Err(format!(
+                        "cannot read {shown} as text: binary file ({length} bytes); use a script or tool to inspect it"
+                    ));
+                }
+
+                let mut window = TextReadWindow::new(offset, limit);
+                window.push_bytes(&sniff);
+                if !reached_eof && !window.should_stop() {
+                    let mut buf = vec![0_u8; 64 * 1024];
+                    loop {
+                        if window.should_stop() {
+                            break;
+                        }
+                        match file.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => window.push_bytes(&buf[..n]),
+                            Err(error) => {
+                                return Err(format!("cannot read {display_path}: {error}"));
+                            }
+                        }
+                    }
+                }
+                window.finish(&shown).map(FileContent::Text)
+            }
         })
         .await;
         let rendered = match rendered {
@@ -557,6 +615,80 @@ impl LocalRuntime {
                 )))
             }
             Err(error) => ActionResult::failed(error.to_string()),
+        }
+    }
+
+    pub(super) async fn edit_file(
+        &self,
+        path: &str,
+        old_string: &str,
+        new_string: &str,
+        replace_all: bool,
+    ) -> ActionResult {
+        if old_string.is_empty() {
+            return ActionResult::failed("old_string must not be empty");
+        }
+        if old_string == new_string {
+            return ActionResult::failed("old_string and new_string must differ");
+        }
+        if old_string.len() > MAX_WRITE_BYTES {
+            return ActionResult::failed(format!(
+                "old_string is larger than {MAX_WRITE_BYTES} bytes"
+            ));
+        }
+        if new_string.len() > MAX_WRITE_BYTES {
+            return ActionResult::failed(format!(
+                "new_string is larger than {MAX_WRITE_BYTES} bytes"
+            ));
+        }
+        let handle = self.read_handle();
+        let path = path.to_owned();
+        let old_string = old_string.to_owned();
+        let new_string = new_string.to_owned();
+        // File reading, literal replacement, and write-back run off the Tokio
+        // worker so editing up to 8 MiB files never stalls async tasks.
+        let outcome = tokio::task::spawn_blocking(move || -> ActionResult {
+            let resolved = match handle.resolve_read(&path) {
+                Ok(resolved) => resolved,
+                Err(error) => return ActionResult::failed(error),
+            };
+            let (file, metadata) = match handle.open_read(&resolved) {
+                Ok(opened) => opened,
+                Err(error) => return ActionResult::failed(error),
+            };
+            let shown = handle.relative(&resolved);
+            if !metadata.is_file() {
+                return ActionResult::failed(format!("{shown} is not a file"));
+            }
+            if metadata.len() > MAX_READ_BYTES as u64 {
+                return ActionResult::failed(format!(
+                    "the file is larger than {MAX_READ_BYTES} bytes"
+                ));
+            }
+            let bytes = match read_file_bounded(file, MAX_READ_BYTES as u64, &shown) {
+                Ok(bytes) => bytes,
+                Err(error) => return ActionResult::failed(error.to_string()),
+            };
+            let edited =
+                match apply_text_edit(&bytes, &shown, &old_string, &new_string, replace_all) {
+                    Ok(edited) => edited,
+                    Err(error) => return ActionResult::failed(error),
+                };
+            // Pass `None` as mode: overwriting the existing file in place
+            // preserves its Unix permissions without a redundant `chmod` that
+            // would fail with `EPERM` on group-writable files owned by another
+            // user or re-apply special mode bits.
+            match handle.write_to_root(&path, edited.updated.as_bytes(), None, false) {
+                Ok(written_shown) => {
+                    ActionResult::succeeded(ToolOutput::full(edited.confirmation(&written_shown)))
+                }
+                Err(error) => ActionResult::failed(error.to_string()),
+            }
+        })
+        .await;
+        match outcome {
+            Ok(result) => result,
+            Err(error) => ActionResult::failed(format!("cannot edit file: {error}")),
         }
     }
 
@@ -1676,24 +1808,6 @@ fn open_target_file(
         Some(libc::ENXIO) => Err(ByteError::Failed(format!("{shown} is not a regular file"))),
         _ => Err(ByteError::Failed(format!("cannot write {shown}: {error}"))),
     }
-}
-
-/// Reads the head and the tail of an opened file, which the caller already
-/// checked against the hidden roots.
-fn read_head_and_tail(
-    file: &mut std::fs::File,
-    length: u64,
-    bytes: &mut Vec<u8>,
-) -> std::io::Result<Option<Vec<u8>>> {
-    let head = HEAD_BYTES.min(length as usize);
-    bytes.resize(head, 0);
-    file.read_exact(bytes)?;
-    let tail = TAIL_BYTES.min(length as usize - head);
-    let mut tail_bytes = vec![0_u8; tail];
-    file.seek(SeekFrom::End(-(tail as i64)))?;
-    file.read_exact(&mut tail_bytes)?;
-
-    Ok(Some(tail_bytes))
 }
 
 #[cfg(test)]

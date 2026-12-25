@@ -964,6 +964,7 @@ fn plan_approval_bound_with_taint(
         let changes_machine = matches!(
             call.tool.as_str(),
             neha_loop::tools::WRITE_FILE
+                | neha_loop::tools::EDIT_FILE
                 | neha_loop::tools::RUN_SKILL_SCRIPT
                 | neha_loop::tools::PROCESS_START
                 | neha_loop::tools::TRANSFER_FILE

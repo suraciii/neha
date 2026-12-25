@@ -223,6 +223,60 @@ pub fn ssh_only_for_run(state: &State, run: Option<Id>, bot: Id) -> bool {
         .all(is_ssh)
 }
 
+/// Returns whether at least one Computer this Run may reach supports
+/// `file_edit_window` (`edit_file` and `read_file` `offset`/`limit`).
+///
+/// In-process Hosted runtimes and SSH Computers always support it. A live
+/// remote Local daemon or Hosted Worker must explicitly advertise
+/// [`neha::computer::FILE_EDIT_WINDOW_CAPABILITY`]; if every reachable
+/// Computer is an online older daemon that lacks it, the Run omits `edit_file`
+/// and `read_file`'s window arguments from its offered tool schemas.
+#[must_use]
+pub fn file_edit_window_offered_for_run(
+    state: &State,
+    run: Option<Id>,
+    bot: Id,
+    links: Option<&dyn BotLinksPort>,
+) -> bool {
+    let Some(bot_view) = state.bots.get(&bot) else {
+        return true;
+    };
+    let run_view = run.and_then(|id| state.runs.get(&id));
+    let home = run_view
+        .map(|run_view| home_computer(run_view, bot_view))
+        .unwrap_or(bot_view.computer);
+    let supports = |id: Id| -> bool {
+        let Some(view) = state.computers.get(&id) else {
+            return true;
+        };
+        match view.kind.as_str() {
+            "ssh" => true,
+            "hosted" => match links {
+                Some(links) if links.hosted_workers() && links.online(id) => {
+                    links.has_capability(id, neha::computer::FILE_EDIT_WINDOW_CAPABILITY)
+                }
+                _ => true,
+            },
+            "local" => match links {
+                Some(links) if links.online(id) || links.channel_version(id).is_some() => {
+                    links.has_capability(id, neha::computer::FILE_EDIT_WINDOW_CAPABILITY)
+                }
+                _ => true,
+            },
+            _ => true,
+        }
+    };
+    if supports(home) {
+        return true;
+    }
+    let Some(run_view) = run_view else {
+        return false;
+    };
+    eligible_granted_computers(state, run_view, bot_view)
+        .into_iter()
+        .any(supports)
+}
+
 /// How a Run reaches one Computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComputerUseKind {
@@ -927,6 +981,7 @@ pub fn is_computer_action_tool(tool: &str) -> bool {
         "shell"
             | "read_file"
             | "write_file"
+            | "edit_file"
             | "list_files"
             | "run_skill_script"
             | "screenshot"

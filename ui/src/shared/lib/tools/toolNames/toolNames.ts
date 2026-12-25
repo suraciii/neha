@@ -20,6 +20,7 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   process_list: "tool.processList",
   read_file: "tool.readFile",
   write_file: "tool.writeFile",
+  edit_file: "tool.editFile",
   list_files: "tool.listFiles",
   list_computers: "tool.listComputers",
   transfer_file: "tool.transferFile",
@@ -127,7 +128,7 @@ export function isBuiltInTool(tool: string): boolean {
 }
 
 // The built-in tools whose action reaches a file path.
-const FILE_TOOLS = new Set(["read_file", "write_file", "list_files"]);
+const FILE_TOOLS = new Set(["read_file", "write_file", "edit_file", "list_files"]);
 
 /**
  * The name a surface shows for a tool.

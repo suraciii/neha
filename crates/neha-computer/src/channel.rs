@@ -24,10 +24,10 @@ pub use neha::computer::{
     APPEND_FILE_CAPABILITY, AccessFrame, AppControlDriver, CHANNEL_VERSION,
     CODING_CONVERSATION_CAPABILITY, CODING_CONVERSATION_CHANNEL_VERSION, COMPUTER_MCP_CAPABILITY,
     ChannelCapabilities, ComputerMcpServerConfig, DOCUMENT_ENGINE_CAPABILITY,
-    MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION, MIN_SPACE_CHANNEL_VERSION,
-    McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, McpToolResult, ProcessReadView,
-    ProcessSignal, REMOTE_UPDATE_CAPABILITY, ReadIsolationReport, SyncedProcessSession,
-    UpdateStage, WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason, WirePicture,
+    FILE_EDIT_WINDOW_CAPABILITY, MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION,
+    MIN_SPACE_CHANNEL_VERSION, McpContentBlock, McpServerInfo, McpServerState, McpToolInfo,
+    McpToolResult, ProcessReadView, ProcessSignal, REMOTE_UPDATE_CAPABILITY, ReadIsolationReport,
+    SyncedProcessSession, UpdateStage, WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason, WirePicture,
 };
 
 const _: () = assert!(
@@ -1380,6 +1380,12 @@ pub enum WireAction {
     ReadFile {
         /// The path, relative to the Bot's folder or absolute.
         path: String,
+        /// Optional 1-based first line to return for text files.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+        /// Optional maximum number of lines to return for text files.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     /// Writes a file.
     WriteFile {
@@ -1394,6 +1400,18 @@ pub enum WireAction {
         path: String,
         /// The content to append.
         content: String,
+    },
+    /// Edits an existing UTF-8 text file in place by replacing exact literal text.
+    EditFile {
+        /// The path, relative to the Bot's folder or absolute.
+        path: String,
+        /// Non-empty literal text to replace.
+        old_string: String,
+        /// Replacement literal text; empty deletes the match.
+        new_string: String,
+        /// Replace all matches instead of requiring one unique match.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace_all: bool,
     },
     /// Lists a directory.
     ListFiles {
@@ -1428,9 +1446,28 @@ impl From<Action> for WireAction {
     fn from(action: Action) -> Self {
         match action {
             Action::Shell { command } => Self::Shell { command },
-            Action::ReadFile { path } => Self::ReadFile { path },
+            Action::ReadFile {
+                path,
+                offset,
+                limit,
+            } => Self::ReadFile {
+                path,
+                offset,
+                limit,
+            },
             Action::WriteFile { path, content } => Self::WriteFile { path, content },
             Action::AppendFile { path, content } => Self::AppendFile { path, content },
+            Action::EditFile {
+                path,
+                old_string,
+                new_string,
+                replace_all,
+            } => Self::EditFile {
+                path,
+                old_string,
+                new_string,
+                replace_all,
+            },
             Action::ListFiles { path } => Self::ListFiles { path },
             Action::Screen { command } => Self::Screen { command },
             Action::RunScript {
@@ -1451,9 +1488,28 @@ impl From<WireAction> for Action {
     fn from(action: WireAction) -> Self {
         match action {
             WireAction::Shell { command } => Self::Shell { command },
-            WireAction::ReadFile { path } => Self::ReadFile { path },
+            WireAction::ReadFile {
+                path,
+                offset,
+                limit,
+            } => Self::ReadFile {
+                path,
+                offset,
+                limit,
+            },
             WireAction::WriteFile { path, content } => Self::WriteFile { path, content },
             WireAction::AppendFile { path, content } => Self::AppendFile { path, content },
+            WireAction::EditFile {
+                path,
+                old_string,
+                new_string,
+                replace_all,
+            } => Self::EditFile {
+                path,
+                old_string,
+                new_string,
+                replace_all,
+            },
             WireAction::ListFiles { path } => Self::ListFiles { path },
             WireAction::Screen { command } => Self::Screen { command },
             WireAction::RunScript {
@@ -1993,6 +2049,8 @@ mod tests {
                     ensure_shared: false,
                     action: WireAction::ReadFile {
                         path: "notes.txt".to_owned(),
+                        offset: None,
+                        limit: None,
                     },
                     working_dir: None,
                     access: super::AccessFrame::default(),
@@ -3338,6 +3396,13 @@ mod tests {
             },
             Action::ReadFile {
                 path: "notes.txt".to_owned(),
+                offset: None,
+                limit: None,
+            },
+            Action::ReadFile {
+                path: "notes.txt".to_owned(),
+                offset: Some(10),
+                limit: Some(50),
             },
             Action::WriteFile {
                 path: "notes.txt".to_owned(),
@@ -3346,6 +3411,18 @@ mod tests {
             Action::AppendFile {
                 path: "notes.txt".to_owned(),
                 content: " world".to_owned(),
+            },
+            Action::EditFile {
+                path: "notes.txt".to_owned(),
+                old_string: "hello".to_owned(),
+                new_string: "hi".to_owned(),
+                replace_all: false,
+            },
+            Action::EditFile {
+                path: "notes.txt".to_owned(),
+                old_string: "a".to_owned(),
+                new_string: "b".to_owned(),
+                replace_all: true,
             },
             Action::ListFiles {
                 path: ".".to_owned(),
@@ -3361,6 +3438,85 @@ mod tests {
             let wire = WireAction::from(action.clone());
             assert_eq!(Action::from(wire), action);
         }
+    }
+
+    #[test]
+    fn read_file_window_and_edit_file_preserve_wire_compatibility() {
+        // Omitted offset/limit keeps the exact legacy JSON shape for older daemons.
+        let legacy_read = WireAction::ReadFile {
+            path: "notes.txt".to_owned(),
+            offset: None,
+            limit: None,
+        };
+        let legacy_json = serde_json::to_value(&legacy_read).unwrap();
+        assert_eq!(
+            legacy_json,
+            json!({"kind": "read_file", "path": "notes.txt"})
+        );
+        assert_eq!(
+            serde_json::from_value::<WireAction>(legacy_json).unwrap(),
+            legacy_read
+        );
+
+        // Present offset/limit round-trips cleanly.
+        let windowed_read = WireAction::ReadFile {
+            path: "notes.txt".to_owned(),
+            offset: Some(15),
+            limit: Some(100),
+        };
+        let windowed_json = serde_json::to_value(&windowed_read).unwrap();
+        assert_eq!(
+            windowed_json,
+            json!({"kind": "read_file", "path": "notes.txt", "offset": 15, "limit": 100})
+        );
+        assert_eq!(
+            serde_json::from_value::<WireAction>(windowed_json).unwrap(),
+            windowed_read
+        );
+
+        // EditFile omits default `replace_all: false` and preserves `replace_all: true`.
+        let single_edit = WireAction::EditFile {
+            path: "notes.txt".to_owned(),
+            old_string: "before".to_owned(),
+            new_string: "after".to_owned(),
+            replace_all: false,
+        };
+        let single_json = serde_json::to_value(&single_edit).unwrap();
+        assert_eq!(
+            single_json,
+            json!({
+                "kind": "edit_file",
+                "path": "notes.txt",
+                "old_string": "before",
+                "new_string": "after"
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<WireAction>(single_json).unwrap(),
+            single_edit
+        );
+
+        let all_edit = WireAction::EditFile {
+            path: "notes.txt".to_owned(),
+            old_string: "before".to_owned(),
+            new_string: "".to_owned(),
+            replace_all: true,
+        };
+        let all_json = serde_json::to_value(&all_edit).unwrap();
+        assert_eq!(
+            all_json,
+            json!({
+                "kind": "edit_file",
+                "path": "notes.txt",
+                "old_string": "before",
+                "new_string": "",
+                "replace_all": true
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<WireAction>(all_json).unwrap(),
+            all_edit
+        );
     }
 }
 

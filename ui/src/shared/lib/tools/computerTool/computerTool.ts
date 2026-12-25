@@ -1,7 +1,7 @@
 // Whether a built-in tool executes on a Computer rather than inside the Space
 // or on an external MCP server.
 const COMPUTER_TOOL =
-  /^(shell|read_file|write_file|list_files|run_skill_script|screenshot|screen_act|transfer_file|process_|app_)/;
+  /^(shell|read_file|write_file|edit_file|list_files|run_skill_script|screenshot|screen_act|transfer_file|process_|app_)/;
 
 // The screen tools Neha retired from the active set. Older rules and records
 // can still name them, so one authoritative set serves the tool vocabulary,

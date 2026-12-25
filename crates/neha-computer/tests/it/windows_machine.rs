@@ -56,6 +56,8 @@ async fn a_windows_machine_reads_and_lists_the_whole_machine() {
 
     let read = runtime.execute(Action::ReadFile {
         path: file.to_string_lossy().into_owned(),
+        offset: None,
+        limit: None,
     });
     let read = read.await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
@@ -87,7 +89,11 @@ async fn windows_hidden_and_denied_paths_use_case_insensitive_component_boundari
         .with_denied(vec![marker.clone()]);
 
     let lower = marker.to_string_lossy().to_lowercase();
-    let read = runtime.execute(Action::ReadFile { path: lower });
+    let read = runtime.execute(Action::ReadFile {
+        path: lower,
+        offset: None,
+        limit: None,
+    });
     assert_eq!(read.await.status, ActionStatus::Failed);
     let write = runtime.execute(Action::WriteFile {
         path: marker.to_string_lossy().into_owned(),
@@ -98,6 +104,8 @@ async fn windows_hidden_and_denied_paths_use_case_insensitive_component_boundari
 
     let read = runtime.execute(Action::ReadFile {
         path: sibling_file.to_string_lossy().into_owned(),
+        offset: None,
+        limit: None,
     });
     let read = read.await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
@@ -117,6 +125,8 @@ async fn a_windows_denied_verbatim_path_is_compared_in_dos_form() {
         .with_denied(vec![verbatim]);
     let read = runtime.execute(Action::ReadFile {
         path: file.to_string_lossy().into_owned(),
+        offset: None,
+        limit: None,
     });
     assert_eq!(read.await.status, ActionStatus::Failed);
 }
@@ -167,6 +177,8 @@ async fn a_windows_hidden_short_name_refuses_a_read_with_a_missing_tail() {
         let read = runtime
             .execute(Action::ReadFile {
                 path: path.to_string_lossy().into_owned(),
+                offset: None,
+                limit: None,
             })
             .await;
         assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
@@ -223,6 +235,8 @@ async fn windows_local_reads_writes_and_shells_outside_the_bot_folder() {
 
     let read = runtime.execute(Action::ReadFile {
         path: outside_file.to_string_lossy().into_owned(),
+        offset: None,
+        limit: None,
     });
     let read = read.await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
@@ -256,6 +270,8 @@ async fn a_windows_machine_path_follows_an_ancestor_junction() {
 
     let read = runtime.execute(Action::ReadFile {
         path: junction.join("outside.txt").to_string_lossy().into_owned(),
+        offset: None,
+        limit: None,
     });
     let read = read.await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");

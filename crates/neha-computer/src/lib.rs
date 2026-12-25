@@ -64,12 +64,12 @@ pub use action::{
 pub use channel::{
     APPEND_FILE_CAPABILITY, CHANNEL_VERSION, CODING_CONVERSATION_CAPABILITY,
     CODING_CONVERSATION_CHANNEL_VERSION, COMPUTER_MCP_CAPABILITY, ChannelCapabilities, ChannelMode,
-    ControlEvent, DOCUMENT_ENGINE_CAPABILITY, DeviceFrame, HelloRejectReason, HostFrame,
-    MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS,
-    MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION, MIN_SPACE_CHANNEL_VERSION, PlatformOs,
-    ProcessReadView, ProcessSignal, REMOTE_UPDATE_CAPABILITY, SCREEN_CHANGED_WHILE_READY,
-    SyncedProcessSession, WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason, WireAction, WirePicture,
-    screen_input_is_stale,
+    ControlEvent, DOCUMENT_ENGINE_CAPABILITY, DeviceFrame, FILE_EDIT_WINDOW_CAPABILITY,
+    HelloRejectReason, HostFrame, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
+    MAX_CONTROL_TEXT_CHARS, MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION, MIN_SPACE_CHANNEL_VERSION,
+    PlatformOs, ProcessReadView, ProcessSignal, REMOTE_UPDATE_CAPABILITY,
+    SCREEN_CHANGED_WHILE_READY, SyncedProcessSession, WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason,
+    WireAction, WirePicture, screen_input_is_stale,
 };
 pub use local::{
     DocumentPreview, LocalRuntime, MAX_RENDER_IMAGES, PreviewError, ProcessCall, ProcessChunk,

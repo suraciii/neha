@@ -1364,6 +1364,8 @@ async fn vault_delivery_follows_the_action_not_the_selection() {
     let (read, ()) = tokio::join!(
         runtime.execute(Action::ReadFile {
             path: "notes.txt".to_owned(),
+            offset: None,
+            limit: None,
         }),
         async {
             let neha_computer::channel::HostFrame::Action {

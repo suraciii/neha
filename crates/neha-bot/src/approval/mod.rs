@@ -329,6 +329,7 @@ pub fn derived_rule(
         }
         neha_loop::tools::READ_FILE
         | neha_loop::tools::WRITE_FILE
+        | neha_loop::tools::EDIT_FILE
         | neha_loop::tools::LIST_FILES => {
             if view
                 .arguments
@@ -349,7 +350,14 @@ pub fn derived_rule(
                 BotError::invalid_argument("the action path cannot make a lasting rule")
             })?;
 
-            Ok(plain(None, Some(scope)))
+            Ok(DerivedRule {
+                tool: neha_loop::tools::approval_tool(&view.tool).to_owned(),
+                command_prefix: None,
+                path_prefix: Some(scope),
+                server: None,
+                skill: None,
+                script: None,
+            })
         }
         _ => Ok(plain(None, None)),
     }
@@ -391,7 +399,10 @@ pub fn recorded_derived_rule(
     }
     if matches!(
         view.tool.as_str(),
-        neha_loop::tools::READ_FILE | neha_loop::tools::WRITE_FILE | neha_loop::tools::LIST_FILES
+        neha_loop::tools::READ_FILE
+            | neha_loop::tools::WRITE_FILE
+            | neha_loop::tools::EDIT_FILE
+            | neha_loop::tools::LIST_FILES
     ) {
         let path = match view.lasting_scope.as_ref() {
             Some(ApprovalScope::Root {}) => ".".to_owned(),
@@ -403,7 +414,7 @@ pub fn recorded_derived_rule(
             }
         };
         return Ok(DerivedRule {
-            tool: view.tool.clone(),
+            tool: neha_loop::tools::approval_tool(&view.tool).to_owned(),
             command_prefix: None,
             path_prefix: Some(path),
             server: None,
@@ -491,6 +502,7 @@ pub fn ambiguous_rule_at(
             .is_some_and(ambiguous_shell),
         neha_loop::tools::READ_FILE
         | neha_loop::tools::WRITE_FILE
+        | neha_loop::tools::EDIT_FILE
         | neha_loop::tools::LIST_FILES => call
             .arguments
             .get("path")
@@ -531,6 +543,7 @@ pub fn lasting_scope_at(
         }
         neha_loop::tools::READ_FILE
         | neha_loop::tools::WRITE_FILE
+        | neha_loop::tools::EDIT_FILE
         | neha_loop::tools::LIST_FILES => {
             let scope = lasting_rule_path_at_for(&call.arguments, cwd, style)?;
             if scope == "." {

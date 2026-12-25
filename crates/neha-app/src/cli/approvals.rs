@@ -1357,9 +1357,12 @@ pub(super) fn validate_rule_arguments(
         if tool == "shell" {
             bail!("--path-prefix matches file actions; shell uses --command-prefix");
         }
-        if !matches!(tool, "read_file" | "write_file" | "list_files") {
+        if !matches!(
+            tool,
+            "read_file" | "write_file" | "edit_file" | "list_files"
+        ) {
             bail!(
-                "--path-prefix matches file actions (read_file, write_file, list_files); \
+                "--path-prefix matches file actions (read_file, write_file, edit_file, list_files); \
                  {tool} is not one"
             );
         }

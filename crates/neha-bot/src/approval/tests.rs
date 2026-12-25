@@ -2247,6 +2247,7 @@ mod read_tests {
             neha_loop::tools::SHELL,
             neha_loop::tools::PROCESS_START,
             neha_loop::tools::WRITE_FILE,
+            neha_loop::tools::EDIT_FILE,
             neha_loop::tools::RUN_SKILL_SCRIPT,
         ]);
         for tool in neha_loop::tools::NAMES
@@ -2271,6 +2272,7 @@ mod read_tests {
             "mcp__srv__shell",
             "mcp__srv__process_start",
             "mcp__srv__write_file",
+            "mcp__srv__edit_file",
             "mcp__srv__run_skill_script",
         ] {
             assert!(
@@ -2278,6 +2280,67 @@ mod read_tests {
                 "MCP tool {mcp_tool} must not emit built-in cautions"
             );
         }
+    }
+
+    #[test]
+    fn edit_file_matches_write_file_approval_scopes_rules_and_grants() {
+        let edit = super::call(
+            neha_loop::tools::EDIT_FILE,
+            json!({"path": "/data/notes/todo.md", "old_string": "a", "new_string": "b"}),
+        );
+        assert_eq!(
+            crate::approval::lasting_scope(&edit),
+            Some(neha::record::ApprovalScope::Files {
+                path: "/data/notes".to_owned()
+            })
+        );
+        let access = neha_record::state::AccessView::default();
+        assert_eq!(
+            crate::approval::grant_folder(&access, None, &edit),
+            Some(("/data/notes".to_owned(), "writes".to_owned()))
+        );
+        // Existing `Ask write_file` rules (including path-prefixed rules) must
+        // gate `edit_file` so `edit_file` cannot bypass `write_file` protection.
+        let write_ask = super::ask(neha_loop::tools::WRITE_FILE, None, Some("/etc"));
+        let etc_edit = super::call(
+            neha_loop::tools::EDIT_FILE,
+            json!({"path": "/etc/hosts", "old_string": "a", "new_string": "b"}),
+        );
+        assert!(
+            crate::approval::rule_matches(&write_ask, &etc_edit),
+            "Ask write_file --path-prefix /etc must cover edit_file on /etc/hosts"
+        );
+        let ambiguous = super::call(
+            neha_loop::tools::EDIT_FILE,
+            json!({"path": "notes/../secret.txt", "old_string": "a", "new_string": "b"}),
+        );
+        assert!(crate::approval::ambiguous_rule_at(
+            &ambiguous,
+            &[write_ask],
+            None,
+            neha::folder::PathStyle::Posix
+        ));
+        // A lasting rule derived from an `edit_file` approval normalizes to
+        // `write_file` (matching `process_start` -> `shell`).
+        let mut view = super::shell_view(neha_loop::tools::EDIT_FILE, "");
+        view.arguments =
+            json!({"path": "/data/notes/todo.md", "old_string": "a", "new_string": "b"});
+        view.lasting_scope = Some(neha::record::ApprovalScope::Files {
+            path: "/data/notes".to_owned(),
+        });
+        let derived =
+            crate::approval::derived_rule(&view, None, neha::folder::PathStyle::Posix).unwrap();
+        assert_eq!(derived.tool, neha_loop::tools::WRITE_FILE);
+        assert_eq!(derived.path_prefix.as_deref(), Some("/data/notes"));
+        let recorded =
+            crate::approval::recorded_derived_rule(&view, neha::folder::PathStyle::Posix).unwrap();
+        assert_eq!(recorded.tool, neha_loop::tools::WRITE_FILE);
+        assert_eq!(recorded.path_prefix.as_deref(), Some("/data/notes"));
+        view.lasting_scope = Some(neha::record::ApprovalScope::Root {});
+        let root_recorded =
+            crate::approval::recorded_derived_rule(&view, neha::folder::PathStyle::Posix).unwrap();
+        assert_eq!(root_recorded.tool, neha_loop::tools::WRITE_FILE);
+        assert_eq!(root_recorded.path_prefix.as_deref(), Some("."));
     }
 }
 

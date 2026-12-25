@@ -294,7 +294,7 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
 }
 
 // The tools whose Always allow covers a directory.
-const FILE_TOOLS = new Set(["read_file", "write_file", "list_files"]);
+const FILE_TOOLS = new Set(["read_file", "write_file", "edit_file", "list_files"]);
 
 // The first words that run arbitrary code, wrap another command, change shell
 // state, or destroy data never become a lasting local scope. The Space uses

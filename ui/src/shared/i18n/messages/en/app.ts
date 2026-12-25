@@ -4115,6 +4115,7 @@ const app = {
   "tool.summary.typeSecretInto": 'type secret "{entry}" into {target}',
   "tool.wait": "Wait on screen",
   "tool.writeFile": "Write file",
+  "tool.editFile": "Edit file",
   "usage.title": "Usage",
   "vault.action.edit": "Edit",
   "vault.action.replace": "Replace value",

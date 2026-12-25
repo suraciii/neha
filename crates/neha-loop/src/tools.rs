@@ -12,7 +12,8 @@
 //! when a credential is new.
 
 use neha::computer::{
-    Action, DEFAULT_TIMEOUT, MAX_COMMAND_BYTES, MAX_WAIT, MAX_WRITE_BYTES, ScreenCommand,
+    Action, DEFAULT_TIMEOUT, MAX_COMMAND_BYTES, MAX_READ_LIMIT, MAX_WAIT, MAX_WRITE_BYTES,
+    ScreenCommand,
 };
 use neha::record::{ActionCardInput, QuestionField, QuestionInput, ViewCardInput};
 use serde::Deserialize;
@@ -74,14 +75,14 @@ pub use web::{
 pub use neha::tool::{
     APP_ACT, APP_OBSERVE, APP_TYPE_SECRET, APP_WINDOWS, ASK_USER, BROWSER_ACT, BROWSER_NAMES,
     BROWSER_NAVIGATE, BROWSER_SNAPSHOT, CANVAS_READ, DELETE_CREDENTIAL, DOCUMENT_CONVERT,
-    DOCUMENT_NAMES, DOCUMENT_RECALCULATE, DOCUMENT_RENDER, FORGET, GROUP_READ, GROUP_SEARCH,
-    LIBRARY_SEARCH, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES, LOAD_TOOLS, PLAN, PROCESS_LIST,
-    PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, READ_FILE, READ_HISTORY, REMEMBER,
-    REQUEST_CONTROL, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
-    SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST, SUBAGENT_NAMES, SUBAGENT_SEND, SUBAGENT_SPAWN,
-    SUBAGENT_STOP, TASK_LIST, WEB_FETCH, WEB_SEARCH, WRITE_FILE, clears_observation, is_browser,
-    is_document, is_document_convert, is_document_recalculate, is_document_render, is_screen,
-    is_subagent, observes_screen, observes_screen_result,
+    DOCUMENT_NAMES, DOCUMENT_RECALCULATE, DOCUMENT_RENDER, EDIT_FILE, FORGET, GROUP_READ,
+    GROUP_SEARCH, LIBRARY_SEARCH, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES, LOAD_TOOLS, PLAN,
+    PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, READ_FILE,
+    READ_HISTORY, REMEMBER, REQUEST_CONTROL, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT, SCREEN_ACT,
+    SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST, SUBAGENT_NAMES,
+    SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST, WEB_FETCH, WEB_SEARCH, WRITE_FILE,
+    clears_observation, is_browser, is_document, is_document_convert, is_document_recalculate,
+    is_document_render, is_screen, is_subagent, observes_screen, observes_screen_result,
 };
 
 pub use automation::{
@@ -195,10 +196,11 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// `load_tools`. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 95] = [
+pub const NAMES: [&str; 96] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
+    EDIT_FILE,
     LIST_FILES,
     SKILL,
     RUN_SKILL_SCRIPT,
@@ -440,8 +442,10 @@ pub fn is_automation(name: &str) -> bool {
 /// action, even though a Run loads its schema on demand.
 #[must_use]
 pub fn is_computer(name: &str) -> bool {
-    matches!(name, SHELL | READ_FILE | WRITE_FILE | LIST_FILES)
-        || is_screen(name)
+    matches!(
+        name,
+        SHELL | READ_FILE | WRITE_FILE | EDIT_FILE | LIST_FILES
+    ) || is_screen(name)
         || is_process(name)
         || is_document(name)
 }
@@ -464,15 +468,21 @@ pub fn is_process_lifecycle(name: &str) -> bool {
     )
 }
 
-/// Returns the tool whose approval rules cover one process tool.
+/// Returns the tool whose approval rules cover one Computer tool.
 ///
-/// A managed start is a shell command under the same fence, so the User's
-/// `shell` rules and consent cover it: the approval layer reads and writes its
-/// rules as `shell`, and the card's own tool name stays `process_start` so the
-/// record shows what the Bot asked for.
+/// A managed start (`process_start`) is a shell command under the same fence,
+/// so the User's `shell` rules and consent cover it. Likewise, `edit_file`
+/// mutates a file under the same fence as `write_file`, so the User's
+/// `write_file` rules (including existing `Ask write_file --path-prefix`
+/// rules) cover both tools; each card's own tool name stays `process_start` or
+/// `edit_file` so the record shows what the Bot asked for.
 #[must_use]
 pub fn approval_tool(name: &str) -> &str {
-    if name == PROCESS_START { SHELL } else { name }
+    match name {
+        PROCESS_START => SHELL,
+        EDIT_FILE => WRITE_FILE,
+        _ => name,
+    }
 }
 
 /// Which shell syntax a Run's `shell` and `process_start` tool schemas describe.
@@ -554,11 +564,25 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: READ_FILE.to_owned(),
-            description: "Read a text or image file in the Bot's Computer workspace.".to_owned(),
+            description: "Read a text or image file in the Bot's Computer workspace. Text files \
+                          return line-numbered content; use offset and limit to read a line range \
+                          or continue a large file."
+                .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "The path inside the workspace."}
+                    "path": {"type": "string", "description": "The path inside the workspace."},
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based first line to return for text files. Defaults to 1."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_READ_LIMIT,
+                        "description": format!("Maximum number of lines to return for text files (1 to {MAX_READ_LIMIT}). Defaults to {MAX_READ_LIMIT}.")
+                    }
                 },
                 "required": ["path"],
                 "additionalProperties": false
@@ -566,7 +590,10 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: WRITE_FILE.to_owned(),
-            description: "Write or append to a file in the Bot's Computer workspace.".to_owned(),
+            description: "Write a new file, overwrite an entire file, or append to a file in the \
+                          Bot's Computer workspace. For targeted changes to an existing text file, \
+                          prefer edit_file."
+                .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -575,6 +602,37 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
                     "append": {"type": "boolean", "description": "When true, append content to the file instead of overwriting it. Defaults to false."}
                 },
                 "required": ["path", "content"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: EDIT_FILE.to_owned(),
+            description: "Edit an existing UTF-8 text file in place by replacing exact literal \
+                          text. Prefer this over write_file for targeted changes to existing \
+                          files; read the file first to copy exact lines."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "The path inside the workspace. Provide `path` before `old_string` and `new_string`."
+                    },
+                    "old_string": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Non-empty exact literal text to replace."
+                    },
+                    "new_string": {
+                        "type": "string",
+                        "description": "Exact literal replacement text. Use an empty string to delete the match; must differ from old_string."
+                    },
+                    "replace_all": {
+                        "type": "boolean",
+                        "description": "Replace all occurrences of old_string. Defaults to false; when false, old_string must appear exactly once."
+                    }
+                },
+                "required": ["path", "old_string", "new_string"],
                 "additionalProperties": false
             }),
         },
@@ -792,9 +850,32 @@ pub fn multi_computer_specs() -> Vec<ToolSpec> {
 pub fn offers_computer_parameter(name: &str) -> bool {
     matches!(
         name,
-        SHELL | READ_FILE | WRITE_FILE | LIST_FILES | RUN_SKILL_SCRIPT
+        SHELL | READ_FILE | WRITE_FILE | EDIT_FILE | LIST_FILES | RUN_SKILL_SCRIPT
     ) || is_process(name)
         || is_document(name)
+}
+
+/// Removes `edit_file` and the `read_file` line-window arguments when none of
+/// the Run's reachable Computers advertises `file_edit_window`.
+pub fn strip_file_edit_window_tools(tools: &mut Vec<ToolSpec>) {
+    tools.retain(|tool| tool.name != EDIT_FILE);
+    for tool in tools {
+        if tool.name == READ_FILE {
+            tool.description =
+                "Read a text or image file in the Bot's Computer workspace.".to_owned();
+            if let Some(properties) = tool
+                .parameters
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                properties.remove("offset");
+                properties.remove("limit");
+            }
+        } else if tool.name == WRITE_FILE {
+            tool.description =
+                "Write or append to a file in the Bot's Computer workspace.".to_owned();
+        }
+    }
 }
 
 /// Adds the optional `computer` argument to one Computer tool.
@@ -1660,11 +1741,32 @@ pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
             })
         }
         READ_FILE => {
-            let arguments: PathArguments =
+            let arguments: ReadArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             check_path(&arguments.path)?;
+            let offset = match arguments.offset {
+                None => None,
+                Some(value) if value < 1 => {
+                    return Err("offset must be at least 1".to_owned());
+                }
+                Some(value) => {
+                    Some(u32::try_from(value).map_err(|_| "offset is out of range".to_owned())?)
+                }
+            };
+            let limit = match arguments.limit {
+                None => None,
+                Some(value) if value < 1 => {
+                    return Err("limit must be at least 1".to_owned());
+                }
+                Some(value) if value > i64::from(MAX_READ_LIMIT) => {
+                    return Err(format!("limit must be at most {MAX_READ_LIMIT}"));
+                }
+                Some(value) => Some(value as u32),
+            };
             Ok(Action::ReadFile {
                 path: arguments.path,
+                offset,
+                limit,
             })
         }
         WRITE_FILE => {
@@ -1687,6 +1789,29 @@ pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
                     content: arguments.content,
                 })
             }
+        }
+        EDIT_FILE => {
+            let arguments: EditArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            check_path(&arguments.path)?;
+            if arguments.old_string.is_empty() {
+                return Err("old_string must not be empty".to_owned());
+            }
+            if arguments.old_string == arguments.new_string {
+                return Err("old_string and new_string must differ".to_owned());
+            }
+            if arguments.old_string.len() > MAX_WRITE_BYTES {
+                return Err(format!("old_string is larger than {MAX_WRITE_BYTES} bytes"));
+            }
+            if arguments.new_string.len() > MAX_WRITE_BYTES {
+                return Err(format!("new_string is larger than {MAX_WRITE_BYTES} bytes"));
+            }
+            Ok(Action::EditFile {
+                path: arguments.path,
+                old_string: arguments.old_string,
+                new_string: arguments.new_string,
+                replace_all: arguments.replace_all,
+            })
         }
         LIST_FILES => {
             let arguments: PathArguments =
@@ -1763,11 +1888,31 @@ struct PathArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ReadArguments {
+    path: String,
+    #[serde(default)]
+    offset: Option<i64>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WriteArguments {
     path: String,
     content: String,
     #[serde(default)]
     append: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditArguments {
+    path: String,
+    old_string: String,
+    new_string: String,
+    #[serde(default)]
+    replace_all: bool,
 }
 
 #[derive(Deserialize)]

@@ -416,13 +416,33 @@ async fn a_read_only_computer_refuses_running_and_writing_but_still_reads() {
     ));
     assert!(!server.root().join("blocked.txt").exists());
 
+    let edit = runtime
+        .execute(Action::EditFile {
+            path: "notes.txt".to_owned(),
+            old_string: "hello".to_owned(),
+            new_string: "no".to_owned(),
+            replace_all: false,
+        })
+        .await;
+    assert_eq!(edit.status, ActionStatus::Failed);
+    assert!(
+        edit.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("read-only")
+    );
     let read = runtime
         .execute(Action::ReadFile {
             path: "notes.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "hello");
+    assert_eq!(
+        read.output.text,
+        "1: hello\n\n(End of file - total 1 lines)"
+    );
     let list = runtime
         .execute(Action::ListFiles {
             path: ".".to_owned(),
@@ -891,6 +911,8 @@ async fn an_image_file_read_uses_the_injected_encoder_and_keeps_its_picture() {
     let result = runtime
         .execute(Action::ReadFile {
             path: "shot.png".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
 
@@ -981,10 +1003,40 @@ async fn file_actions_round_trip_through_sftp() {
     let read = runtime
         .execute(Action::ReadFile {
             path: "nested/dir.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded);
-    assert_eq!(read.output.text, "hello sftp");
+    assert_eq!(
+        read.output.text,
+        "1: hello sftp\n\n(End of file - total 1 lines)"
+    );
+
+    // EditFile updates the file in place over SFTP and supports replace_all.
+    let edited = runtime
+        .execute(Action::EditFile {
+            path: "nested/dir.txt".to_owned(),
+            old_string: "sftp".to_owned(),
+            new_string: "ssh\nline two\nline three".to_owned(),
+            replace_all: false,
+        })
+        .await;
+    assert_eq!(edited.status, ActionStatus::Succeeded, "{edited:?}");
+    assert_eq!(edited.output.text, "Updated nested/dir.txt");
+
+    let window = runtime
+        .execute(Action::ReadFile {
+            path: "nested/dir.txt".to_owned(),
+            offset: Some(2),
+            limit: Some(1),
+        })
+        .await;
+    assert_eq!(window.status, ActionStatus::Succeeded, "{window:?}");
+    assert_eq!(
+        window.output.text,
+        "2: line two\n\n(Showing lines 2-2 of 3. Use offset=3 to continue.)"
+    );
 
     let list = runtime
         .execute(Action::ListFiles {
@@ -1084,8 +1136,8 @@ async fn a_script_reads_its_bytes_from_stdin_and_gets_quoted_arguments() {
 }
 
 #[tokio::test]
-async fn a_large_file_keeps_its_head_and_tail() {
-    use std::io::{Seek as _, SeekFrom, Write as _};
+async fn a_large_file_streams_a_bounded_window_and_refuses_binary() {
+    use std::io::Write as _;
 
     let fixture = Fixture::new(true).await;
     let server = MockSshServer::start().await;
@@ -1093,30 +1145,32 @@ async fn a_large_file_keeps_its_head_and_tail() {
     let runtime = fixture.runtime(target);
     let length = (neha::computer::MAX_READ_BYTES + 4096) as u64;
 
-    // A large text file keeps its bounded head and tail.
+    // A large multi-line text file streams a bounded window capped by the output byte limit.
     let mut text_file = std::fs::File::create(server.root().join("large.txt")).unwrap();
-    text_file.set_len(length).unwrap();
-    text_file
-        .write_all(&vec![b'a'; neha::computer::HEAD_BYTES])
-        .unwrap();
-    text_file
-        .seek(SeekFrom::Start(length - neha::computer::TAIL_BYTES as u64))
-        .unwrap();
-    text_file
-        .write_all(&vec![b'z'; neha::computer::TAIL_BYTES])
-        .unwrap();
+    let line = format!("{}\n", "a".repeat(200));
+    for _ in 0..500 {
+        text_file.write_all(line.as_bytes()).unwrap();
+    }
     drop(text_file);
 
     let result = runtime
         .execute(Action::ReadFile {
             path: "large.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
 
     assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
     assert!(result.output.truncated);
-    let omitted = length - neha::computer::HEAD_BYTES as u64 - neha::computer::TAIL_BYTES as u64;
-    assert_eq!(result.output.omitted_bytes, omitted);
+    assert!(
+        result
+            .output
+            .text
+            .contains("(Output capped. Showing lines 1-"),
+        "{}",
+        result.output.text
+    );
 
     // A sparse/binary file with leading NUL bytes is refused instead of dumping binary text.
     let bin_file = std::fs::File::create(server.root().join("large.bin")).unwrap();
@@ -1126,6 +1180,8 @@ async fn a_large_file_keeps_its_head_and_tail() {
     let refused = runtime
         .execute(Action::ReadFile {
             path: "large.bin".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
@@ -2088,7 +2144,7 @@ fn settings_and_credentials_are_checked_without_echoing_them() {
 
 #[test]
 fn only_running_or_writing_tools_are_refused_on_a_read_only_computer() {
-    for tool in ["shell", "write_file", "run_skill_script"] {
+    for tool in ["shell", "write_file", "edit_file", "run_skill_script"] {
         let refusal = read_only_refusal(tool).expect(tool);
         assert!(refusal.contains("read-only"), "{refusal}");
     }
@@ -2240,10 +2296,18 @@ async fn a_runtime_whose_computer_changed_refuses_every_action_without_dialing()
         },
         Action::ReadFile {
             path: "notes.txt".to_owned(),
+            offset: None,
+            limit: None,
         },
         Action::WriteFile {
             path: "notes.txt".to_owned(),
             content: "no".to_owned(),
+        },
+        Action::EditFile {
+            path: "notes.txt".to_owned(),
+            old_string: "a".to_owned(),
+            new_string: "b".to_owned(),
+            replace_all: false,
         },
         Action::ListFiles {
             path: ".".to_owned(),
@@ -2381,6 +2445,8 @@ async fn an_action_never_repeats_the_hosts_sftp_error_text() {
     let read = runtime
         .execute(Action::ReadFile {
             path: "missing.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
     assert_eq!(read.status, ActionStatus::Failed);
@@ -2416,8 +2482,10 @@ async fn an_action_never_repeats_the_hosts_sftp_error_text() {
 
 #[tokio::test]
 async fn a_file_that_grows_past_the_read_limit_is_refused() {
+    use std::io::Write as _;
+
     let server = MockSshServer::start_with(MockHooks {
-        // The host reports a tiny file, then keeps sending past the limit.
+        // The host reports a tiny image, then keeps sending past the limit.
         sftp_reported_size: Some(8),
         ..MockHooks::default()
     })
@@ -2425,13 +2493,16 @@ async fn a_file_that_grows_past_the_read_limit_is_refused() {
     let fixture = Fixture::new(true).await;
     let target = fixture.target(&server, false, "").await;
     let runtime = fixture.runtime(target);
-    let file = std::fs::File::create(server.root().join("grows.bin")).unwrap();
+    let mut file = std::fs::File::create(server.root().join("grows.png")).unwrap();
+    file.write_all(b"\x89PNG\r\n\x1a\n").unwrap();
     file.set_len(neha::computer::MAX_READ_BYTES as u64 + 1)
         .unwrap();
 
     let result = runtime
         .execute(Action::ReadFile {
-            path: "grows.bin".to_owned(),
+            path: "grows.png".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
 
@@ -2737,6 +2808,8 @@ async fn a_stalled_sftp_channel_fails_within_the_setup_deadline() {
         Duration::from_secs(5),
         runtime.execute(Action::ReadFile {
             path: "note.txt".to_owned(),
+            offset: None,
+            limit: None,
         }),
     )
     .await
@@ -2800,6 +2873,8 @@ async fn a_read_that_loses_its_connection_is_unknown() {
     let result = runtime
         .execute(Action::ReadFile {
             path: "data.txt".to_owned(),
+            offset: None,
+            limit: None,
         })
         .await;
 
@@ -2894,6 +2969,8 @@ async fn an_sftp_action_that_drags_past_its_time_limit_is_timed_out() {
         Duration::from_secs(5),
         runtime.execute(Action::ReadFile {
             path: "stall.txt".to_owned(),
+            offset: None,
+            limit: None,
         }),
     )
     .await
@@ -2934,6 +3011,8 @@ async fn an_sftp_action_that_drags_past_its_time_limit_is_timed_out() {
         )
         .execute(Action::ReadFile {
             path: "stall.txt".to_owned(),
+            offset: None,
+            limit: None,
         }),
     )
     .await
@@ -3135,6 +3214,8 @@ async fn an_inner_sftp_timeout_on_a_read_evicts_the_connection_and_reconnects() 
         Duration::from_secs(4),
         runtime.execute(Action::ReadFile {
             path: "note.txt".to_owned(),
+            offset: None,
+            limit: None,
         }),
     )
     .await
@@ -3164,12 +3245,17 @@ async fn an_inner_sftp_timeout_on_a_read_evicts_the_connection_and_reconnects() 
         Duration::from_secs(5),
         fixture.runtime(target).execute(Action::ReadFile {
             path: "note.txt".to_owned(),
+            offset: None,
+            limit: None,
         }),
     )
     .await
     .expect("the next read reconnects");
     assert_eq!(next.status, ActionStatus::Succeeded, "{next:?}");
-    assert_eq!(next.output.text, "hello");
+    assert_eq!(
+        next.output.text,
+        "1: hello\n\n(End of file - total 1 lines)"
+    );
     assert_eq!(server.connections(), 2);
 }
 

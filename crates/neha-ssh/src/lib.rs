@@ -421,12 +421,13 @@ pub fn secret_from_input(auth: &SshAuthInput) -> Result<SshSecret, String> {
 
 /// The one authority on what a read-only SSH Computer refuses.
 ///
-/// `shell`, `write_file`, and `run_skill_script` run or write on the host, so
-/// the approval gate and the runtime both ask this function.
+/// `shell`, `write_file`, `edit_file`, and `run_skill_script` run or write on
+/// the host, so the approval gate and the runtime both ask this function.
 pub fn read_only_refusal(tool: &str) -> Option<&'static str> {
     match tool {
         "shell" => Some("this SSH Computer is read-only, so shell is refused"),
         "write_file" => Some("this SSH Computer is read-only, so write_file is refused"),
+        "edit_file" => Some("this SSH Computer is read-only, so edit_file is refused"),
         "run_skill_script" => {
             Some("this SSH Computer is read-only, so run_skill_script is refused")
         }

@@ -302,6 +302,7 @@ export function liveActionSummary(
   switch (tool) {
     case "read_file":
     case "write_file":
+    case "edit_file":
     case "list_files":
       return filePathSummary(argumentString(argumentsValue, "path"));
     case "transfer_file":

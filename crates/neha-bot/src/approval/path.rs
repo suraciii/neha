@@ -303,8 +303,8 @@ pub fn grant_folder_for(
         None
     };
     let (folder, scope) = match call.tool.as_str() {
-        // Only `write_file` writes the machine and asks for a folder.
-        neha_loop::tools::WRITE_FILE => {
+        // Only `write_file` and `edit_file` write the machine and ask for a folder.
+        neha_loop::tools::WRITE_FILE | neha_loop::tools::EDIT_FILE => {
             let path = call.arguments.get("path").and_then(Value::as_str)?;
             let target = if style.is_absolute(path) {
                 action_path_for(path, style)?

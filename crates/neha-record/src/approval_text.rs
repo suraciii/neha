@@ -164,7 +164,10 @@ pub fn approval_summary(
             .get("command")
             .and_then(Value::as_str)
             .map(|command| command.trim().to_owned()),
-        neha::tool::READ_FILE | neha::tool::WRITE_FILE | neha::tool::LIST_FILES => {
+        neha::tool::READ_FILE
+        | neha::tool::WRITE_FILE
+        | neha::tool::EDIT_FILE
+        | neha::tool::LIST_FILES => {
             arguments.get("path").and_then(Value::as_str).map(|path| {
                 // Show the path the daemon will actually read or write.
                 resolve_action_path_for(path, cwd, style)

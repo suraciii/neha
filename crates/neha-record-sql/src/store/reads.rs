@@ -135,7 +135,7 @@ const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, comm
                       FROM events";
 
 /// File-path tools whose `arguments_json.path` is extracted for Run summaries.
-const FILE_PATH_ACTION_TOOLS: &str = "'read_file', 'write_file', 'list_files'";
+const FILE_PATH_ACTION_TOOLS: &str = "'read_file', 'write_file', 'edit_file', 'list_files'";
 
 /// Broad built-in tools whose `arguments_json.summary` may carry intent.
 const WIDE_SUMMARY_TOOLS: &str = "'shell', 'screen_act', 'run_skill_script'";

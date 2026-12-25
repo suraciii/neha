@@ -16,8 +16,14 @@ use ts_rs::TS;
 
 use crate::usage::Usage;
 
+mod text_file;
+
 pub use crate::record::ShellOutput;
 pub use crate::vault::SecretString as SecretText;
+pub use text_file::{
+    DEFAULT_READ_LIMIT, MAX_READ_LIMIT, MAX_READ_LINE_CHARS, MAX_READ_OUTPUT_BYTES,
+    MAX_READ_SCAN_BYTES, TextEditResult, TextReadWindow, apply_text_edit,
+};
 
 /// The time a shell command may run before its process group is killed.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -182,6 +188,12 @@ pub enum Action {
     ReadFile {
         /// The path, relative to the workspace or absolute inside it.
         path: String,
+        /// Optional 1-based first line to return for text files.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+        /// Optional maximum number of lines to return for text files.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     /// Writes a file in the workspace.
     WriteFile {
@@ -196,6 +208,18 @@ pub enum Action {
         path: String,
         /// The content to append.
         content: String,
+    },
+    /// Edits an existing UTF-8 text file in place by replacing exact literal text.
+    EditFile {
+        /// The path, relative to the workspace or absolute inside it.
+        path: String,
+        /// Non-empty literal text to replace.
+        old_string: String,
+        /// Literal replacement text; empty deletes the match.
+        new_string: String,
+        /// Replace all matches instead of requiring one unique match.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace_all: bool,
     },
     /// Lists a directory in the workspace.
     ListFiles {
@@ -1679,13 +1703,16 @@ pub const DOCUMENT_ENGINE_CAPABILITY: &str = "document_engine";
 /// Capability name for reading coding-agent conversations
 /// (`ProcessReadView::Conversation` / `ProcessReply::conversation`).
 pub const CODING_CONVERSATION_CAPABILITY: &str = "coding_conversation";
+/// Capability name for `read_file` line windowing (`offset`/`limit`) and
+/// `WireAction::EditFile`.
+pub const FILE_EDIT_WINDOW_CAPABILITY: &str = "file_edit_window";
 
 /// Every optional channel capability this build recognizes and its legacy
 /// channel-version floor, when one existed before capability advertisement.
 ///
 /// Future additive capabilities leave their legacy floor as `None` so they are
 /// gated solely by explicit advertisement without bumping [`CHANNEL_VERSION`].
-const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 6] = [
+const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 7] = [
     (COMPUTER_MCP_CAPABILITY, Some(COMPUTER_MCP_CHANNEL_VERSION)),
     (
         WORKSPACE_MANAGEMENT_CAPABILITY,
@@ -1704,6 +1731,7 @@ const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 6] = [
         CODING_CONVERSATION_CAPABILITY,
         Some(CODING_CONVERSATION_CHANNEL_VERSION),
     ),
+    (FILE_EDIT_WINDOW_CAPABILITY, None),
 ];
 
 /// Human-facing refusal when a Space asks a Local Computer to install an older
@@ -3756,6 +3784,7 @@ mod tests {
         assert!(!v28.supports(super::REMOTE_UPDATE_CAPABILITY));
         assert!(!v28.supports(super::DOCUMENT_ENGINE_CAPABILITY));
         assert!(!v28.supports(super::CODING_CONVERSATION_CAPABILITY));
+        assert!(!v28.supports(super::FILE_EDIT_WINDOW_CAPABILITY));
         assert_eq!(
             v28.missing_features(),
             vec![
@@ -3764,19 +3793,30 @@ mod tests {
             ]
         );
 
+        let v31_legacy = super::ChannelCapabilities::from_negotiated(super::CHANNEL_VERSION, &[]);
+        assert!(
+            !v31_legacy.supports(super::FILE_EDIT_WINDOW_CAPABILITY),
+            "file_edit_window requires explicit capability advertisement"
+        );
+        assert!(v31_legacy.has_missing_known());
+
         let with_future = super::ChannelCapabilities::from_negotiated(
             super::CHANNEL_VERSION,
             &[
                 super::CODING_CONVERSATION_CAPABILITY.to_owned(),
+                super::FILE_EDIT_WINDOW_CAPABILITY.to_owned(),
                 "future_experimental_capability".to_owned(),
             ],
         );
         assert!(with_future.supports(super::CODING_CONVERSATION_CAPABILITY));
+        assert!(with_future.supports(super::FILE_EDIT_WINDOW_CAPABILITY));
         assert!(!with_future.supports("future_experimental_capability"));
         assert!(with_future.missing_features().is_empty());
+        assert!(!with_future.has_missing_known());
 
         let advertised = super::ChannelCapabilities::advertised();
         assert!(advertised.contains(&super::CODING_CONVERSATION_CAPABILITY.to_owned()));
+        assert!(advertised.contains(&super::FILE_EDIT_WINDOW_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::DOCUMENT_ENGINE_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::REMOTE_UPDATE_CAPABILITY.to_owned()));
     }

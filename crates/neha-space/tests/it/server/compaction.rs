@@ -23,13 +23,13 @@ async fn a_long_chat_compacts_before_the_run() {
     .await;
     // The pressure threshold includes the current tool schemas; adjust the
     // window when the advertised schemas grow so the third run is still the
-    // first to cross it (12,500 tokens with a 100-token output prunes at
-    // 10,000), while the prompt plus its tool schemas still leave room for
+    // first to cross it (13,000 tokens with a 100-token output prunes at
+    // 10,400), while the prompt plus its tool schemas still leave room for
     // the flush turn's declared output.
     command(
         &mut socket,
         Id::new(),
-        provider_add_limits(base, 12_500, 100),
+        provider_add_limits(base, 13_000, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;

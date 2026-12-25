@@ -330,6 +330,7 @@ fn normalize_rule(
             tool.as_str(),
             neha_loop::tools::READ_FILE
                 | neha_loop::tools::WRITE_FILE
+                | neha_loop::tools::EDIT_FILE
                 | neha_loop::tools::LIST_FILES
         )
     {

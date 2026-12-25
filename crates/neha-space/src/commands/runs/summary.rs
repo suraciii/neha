@@ -139,7 +139,7 @@ fn intent_text(text: Option<&str>) -> Option<String> {
 fn builtin_summary(state: &State, action: &ActionView) -> Option<String> {
     let arguments = &action.arguments;
     match action.tool.as_str() {
-        tools::READ_FILE | tools::WRITE_FILE | tools::LIST_FILES => {
+        tools::READ_FILE | tools::WRITE_FILE | tools::EDIT_FILE | tools::LIST_FILES => {
             file_path_summary(argument_str(arguments, "path"))
         }
         tools::TRANSFER_FILE => transfer_summary(
@@ -186,7 +186,7 @@ fn builtin_summary(state: &State, action: &ActionView) -> Option<String> {
 /// Applies the deterministic built-in rules to one projected action.
 fn snapshot_builtin_summary(action: &RunActionTool) -> Option<String> {
     match action.tool.as_str() {
-        tools::READ_FILE | tools::WRITE_FILE | tools::LIST_FILES => {
+        tools::READ_FILE | tools::WRITE_FILE | tools::EDIT_FILE | tools::LIST_FILES => {
             file_path_summary(action.path.as_deref())
         }
         tools::TRANSFER_FILE => {

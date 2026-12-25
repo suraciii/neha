@@ -10,16 +10,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use neha::computer::{
-    Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, FileContent, HEAD_BYTES,
-    MAX_READ_BYTES, MAX_WRITE_BYTES, Picture, PictureEncoder, TAIL_BYTES, ToolOutput, render_file,
-    truncate,
+    Action, ActionResult, ActionStatus, BINARY_SNIFF_BYTES, ByteError, ComputerRuntime,
+    FileContent, MAX_READ_BYTES, MAX_WRITE_BYTES, Picture, PictureEncoder, TextReadWindow,
+    ToolOutput, apply_text_edit, looks_binary, picture_format, render_file, truncate,
 };
 use neha::folder::{PathStyle, action_path_for};
 use russh::client::Msg;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::{Config as SftpConfig, RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, StatusCode};
-use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+use tokio::io::AsyncReadExt as _;
 
 use super::pool::{
     CHANGED_AFTER_START, SshLease, SshPool, connection_failure_text, sftp_error_text,
@@ -328,7 +328,7 @@ impl SshRuntime {
         }
     }
 
-    async fn read_file(&self, path: &str) -> ActionResult {
+    async fn read_file(&self, path: &str, offset: Option<u32>, limit: Option<u32>) -> ActionResult {
         let deadline = tokio::time::Instant::now() + self.timeout;
         let acquired = tokio::time::timeout_at(deadline, self.lease()).await;
         let lease = match acquired {
@@ -337,7 +337,9 @@ impl SshRuntime {
             Err(_) => return action_timed_out(self.timeout),
         };
         let path = self.path(path);
-        let result = tokio::time::timeout_at(deadline, self.read_file_on(&lease, &path)).await;
+        let result =
+            tokio::time::timeout_at(deadline, self.read_file_on(&lease, &path, offset, limit))
+                .await;
         match result {
             Ok(result) => result,
             Err(_) => {
@@ -348,7 +350,13 @@ impl SshRuntime {
     }
 
     /// Reads one file on the action's leased connection.
-    async fn read_file_on(&self, lease: &SshLease, path: &str) -> ActionResult {
+    async fn read_file_on(
+        &self,
+        lease: &SshLease,
+        path: &str,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> ActionResult {
         let session = match self.sftp(lease).await {
             Ok(session) => session,
             Err(error) => return ActionResult::failed(error.message().to_owned()),
@@ -371,79 +379,251 @@ impl SshRuntime {
                 return sftp_read_failure("read", path, &error);
             }
         };
-        let (bytes, tail) = if length <= MAX_READ_BYTES as u64 {
-            let mut bytes = Vec::new();
-            // A file that grows after its metadata was read must not be read
-            // without a bound.
-            let read = (&mut file)
-                .take(MAX_READ_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-                .await;
-            if let Err(error) = read {
-                if !evict_on_sftp_io_failure(lease, &error)
-                    && let Err(close_error) = file.close().await
-                {
-                    evict_on_sftp_io_failure(lease, &close_error);
+
+        let mut sniff = Vec::with_capacity(BINARY_SNIFF_BYTES.min(length as usize));
+        let mut reached_eof = false;
+        while sniff.len() < BINARY_SNIFF_BYTES {
+            let mut buf = [0_u8; 4096];
+            let need = (BINARY_SNIFF_BYTES - sniff.len()).min(buf.len());
+            match file.read(&mut buf[..need]).await {
+                Ok(0) => {
+                    reached_eof = true;
+                    break;
                 }
-                return sftp_io_failure("read", path, &error);
+                Ok(n) => sniff.extend_from_slice(&buf[..n]),
+                Err(error) => {
+                    if !evict_on_sftp_io_failure(lease, &error)
+                        && let Err(close_error) = file.close().await
+                    {
+                        evict_on_sftp_io_failure(lease, &close_error);
+                    }
+                    return sftp_io_failure("read", path, &error);
+                }
             }
-            if bytes.len() > MAX_READ_BYTES {
+        }
+
+        if picture_format(&sniff).is_some() {
+            if offset.is_some() || limit.is_some() {
                 if let Err(close_error) = file.close().await {
                     evict_on_sftp_io_failure(lease, &close_error);
                 }
                 return ActionResult::failed(format!(
-                    "the file is larger than the {MAX_READ_BYTES}-byte read limit: {path}"
+                    "cannot use offset or limit when reading image {path}"
                 ));
             }
-            (bytes, None)
-        } else {
-            let head_len = HEAD_BYTES.min(length as usize);
-            let mut head = vec![0_u8; head_len];
-            let tail_len = TAIL_BYTES.min(length as usize - head_len);
-            let mut tail = vec![0_u8; tail_len];
-            let read = async {
-                file.read_exact(&mut head).await?;
-                file.seek(std::io::SeekFrom::Start(length - tail_len as u64))
-                    .await?;
-                file.read_exact(&mut tail).await?;
-                Ok::<(), std::io::Error>(())
-            }
-            .await;
-            if let Err(error) = read {
-                if !evict_on_sftp_io_failure(lease, &error)
-                    && let Err(close_error) = file.close().await
-                {
+            if length > MAX_READ_BYTES as u64 {
+                if let Err(close_error) = file.close().await {
                     evict_on_sftp_io_failure(lease, &close_error);
                 }
-                return sftp_io_failure("read", path, &error);
+                return ActionResult::failed(format!(
+                    "the image is larger than the {MAX_READ_BYTES}-byte read limit: {path}"
+                ));
             }
-            (head, Some(tail))
-        };
+            if !reached_eof {
+                let remaining = (MAX_READ_BYTES - sniff.len()) as u64 + 1;
+                if let Err(error) = (&mut file).take(remaining).read_to_end(&mut sniff).await {
+                    if !evict_on_sftp_io_failure(lease, &error)
+                        && let Err(close_error) = file.close().await
+                    {
+                        evict_on_sftp_io_failure(lease, &close_error);
+                    }
+                    return sftp_io_failure("read", path, &error);
+                }
+                if sniff.len() > MAX_READ_BYTES {
+                    if let Err(close_error) = file.close().await {
+                        evict_on_sftp_io_failure(lease, &close_error);
+                    }
+                    return ActionResult::failed(format!(
+                        "the image is larger than the {MAX_READ_BYTES}-byte read limit: {path}"
+                    ));
+                }
+            }
+            if let Err(error) = file.close().await {
+                evict_on_sftp_io_failure(lease, &error);
+            }
+            // Decoding an image and encoding its bounded JPEG are CPU-bound; keep
+            // them off the Tokio worker for the action's duration.
+            let encoder = self.encoder;
+            let shown = path.to_owned();
+            let rendered = tokio::task::spawn_blocking(move || {
+                render_file(&sniff, None, length, &shown, encoder)
+            })
+            .await;
+            let rendered = match rendered {
+                Ok(rendered) => rendered,
+                Err(error) => {
+                    return ActionResult::failed(format!(
+                        "the file could not be rendered: {error}"
+                    ));
+                }
+            };
+            return match rendered {
+                Ok(FileContent::Picture { picture, text }) => {
+                    self.keep_picture(picture);
+                    ActionResult::succeeded(ToolOutput::full(text))
+                }
+                Ok(FileContent::Text(output)) => ActionResult::succeeded(output),
+                Err(error) => ActionResult::failed(error),
+            };
+        }
+
+        if looks_binary(&sniff) {
+            if let Err(close_error) = file.close().await {
+                evict_on_sftp_io_failure(lease, &close_error);
+            }
+            return ActionResult::failed(format!(
+                "cannot read {path} as text: binary file ({length} bytes); use a script or tool to inspect it"
+            ));
+        }
+
+        let mut window = TextReadWindow::new(offset, limit);
+        window.push_bytes(&sniff);
+        if !reached_eof && !window.should_stop() {
+            let mut buf = vec![0_u8; 64 * 1024];
+            loop {
+                if window.should_stop() {
+                    break;
+                }
+                match file.read(&mut buf).await {
+                    Ok(0) => break,
+                    Ok(n) => window.push_bytes(&buf[..n]),
+                    Err(error) => {
+                        if !evict_on_sftp_io_failure(lease, &error)
+                            && let Err(close_error) = file.close().await
+                        {
+                            evict_on_sftp_io_failure(lease, &close_error);
+                        }
+                        return sftp_io_failure("read", path, &error);
+                    }
+                }
+            }
+        }
         if let Err(error) = file.close().await {
             evict_on_sftp_io_failure(lease, &error);
         }
-        // Decoding an image and encoding its bounded JPEG are CPU-bound; keep
-        // them off the Tokio worker for the action's duration.
-        let encoder = self.encoder;
-        let shown = path.to_owned();
-        let rendered = tokio::task::spawn_blocking(move || {
-            render_file(&bytes, tail.as_deref(), length, &shown, encoder)
-        })
-        .await;
-        let rendered = match rendered {
-            Ok(rendered) => rendered,
-            Err(error) => {
-                return ActionResult::failed(format!("the file could not be rendered: {error}"));
-            }
-        };
-        match rendered {
-            Ok(FileContent::Picture { picture, text }) => {
-                self.keep_picture(picture);
-                ActionResult::succeeded(ToolOutput::full(text))
-            }
-            Ok(FileContent::Text(output)) => ActionResult::succeeded(output),
+        match window.finish(path) {
+            Ok(output) => ActionResult::succeeded(output),
             Err(error) => ActionResult::failed(error),
         }
+    }
+
+    async fn edit_file(
+        &self,
+        path: &str,
+        old_string: &str,
+        new_string: &str,
+        replace_all: bool,
+    ) -> ActionResult {
+        if self.is_stale() {
+            return ActionResult::failed(CHANGED_AFTER_START);
+        }
+        if self.target.config.read_only {
+            return ActionResult::failed(
+                read_only_refusal("edit_file").unwrap_or("this SSH Computer is read-only"),
+            );
+        }
+        if old_string.is_empty() {
+            return ActionResult::failed("old_string must not be empty");
+        }
+        if old_string == new_string {
+            return ActionResult::failed("old_string and new_string must differ");
+        }
+        if old_string.len() > MAX_WRITE_BYTES {
+            return ActionResult::failed(format!(
+                "old_string is larger than {MAX_WRITE_BYTES} bytes"
+            ));
+        }
+        if new_string.len() > MAX_WRITE_BYTES {
+            return ActionResult::failed(format!(
+                "new_string is larger than {MAX_WRITE_BYTES} bytes"
+            ));
+        }
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        let acquired = tokio::time::timeout_at(deadline, self.lease()).await;
+        let lease = match acquired {
+            Ok(Ok(lease)) => lease,
+            Ok(Err(error)) => return ActionResult::failed(error.message().to_owned()),
+            Err(_) => return action_timed_out(self.timeout),
+        };
+        let path = self.path(path);
+        let read_result =
+            tokio::time::timeout_at(deadline, self.read_editable_bytes_on(&lease, &path)).await;
+        let bytes = match read_result {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(result)) => return result,
+            Err(_) => {
+                lease.disconnect();
+                return action_timed_out(self.timeout);
+            }
+        };
+        let edited = match apply_text_edit(&bytes, &path, old_string, new_string, replace_all) {
+            Ok(edited) => edited,
+            Err(error) => return ActionResult::failed(error),
+        };
+        let write_result = tokio::time::timeout_at(
+            deadline,
+            self.write_path(&lease, &path, edited.updated.as_bytes(), false),
+        )
+        .await;
+        match write_result {
+            Ok(Ok(())) => ActionResult::succeeded(ToolOutput::full(edited.confirmation(&path))),
+            Ok(Err(ByteError::Lost(message))) => unknown(message),
+            Ok(Err(ByteError::TimedOut(message))) => timed_out(message),
+            Ok(Err(error)) => ActionResult::failed(error.to_string()),
+            Err(_) => {
+                lease.disconnect();
+                unknown(write_timed_out_text(self.timeout))
+            }
+        }
+    }
+
+    async fn read_editable_bytes_on(
+        &self,
+        lease: &SshLease,
+        path: &str,
+    ) -> Result<Vec<u8>, ActionResult> {
+        let session = self
+            .sftp(lease)
+            .await
+            .map_err(|error| ActionResult::failed(error.message().to_owned()))?;
+        let metadata = session.metadata(path).await.map_err(|error| {
+            evict_on_sftp_failure(lease, &error);
+            sftp_read_failure("read", path, &error)
+        })?;
+        if !metadata.is_regular() {
+            return Err(ActionResult::failed(format!("{path} is not a file")));
+        }
+        if metadata.len() > MAX_READ_BYTES as u64 {
+            return Err(ActionResult::failed(format!(
+                "the file is larger than {MAX_READ_BYTES} bytes"
+            )));
+        }
+        let mut file = session.open(path).await.map_err(|error| {
+            evict_on_sftp_failure(lease, &error);
+            sftp_read_failure("read", path, &error)
+        })?;
+        let mut bytes = Vec::new();
+        if let Err(error) = (&mut file)
+            .take(MAX_READ_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await
+        {
+            if !evict_on_sftp_io_failure(lease, &error)
+                && let Err(close_error) = file.close().await
+            {
+                evict_on_sftp_io_failure(lease, &close_error);
+            }
+            return Err(sftp_io_failure("read", path, &error));
+        }
+        if let Err(error) = file.close().await {
+            evict_on_sftp_io_failure(lease, &error);
+        }
+        if bytes.len() > MAX_READ_BYTES {
+            return Err(ActionResult::failed(format!(
+                "the file is larger than {MAX_READ_BYTES} bytes"
+            )));
+        }
+        Ok(bytes)
     }
 
     async fn write_file(&self, path: &str, content: &str, append: bool) -> ActionResult {
@@ -723,12 +903,25 @@ impl ComputerRuntime for SshRuntime {
         async move {
             match action {
                 Action::Shell { command } => self.shell(&command).await,
-                Action::ReadFile { path } => self.read_file(&path).await,
+                Action::ReadFile {
+                    path,
+                    offset,
+                    limit,
+                } => self.read_file(&path, offset, limit).await,
                 Action::WriteFile { path, content } => {
                     self.write_file(&path, &content, false).await
                 }
                 Action::AppendFile { path, content } => {
                     self.write_file(&path, &content, true).await
+                }
+                Action::EditFile {
+                    path,
+                    old_string,
+                    new_string,
+                    replace_all,
+                } => {
+                    self.edit_file(&path, &old_string, &new_string, replace_all)
+                        .await
                 }
                 Action::ListFiles { path } => self.list_files(&path).await,
                 Action::RunScript {
