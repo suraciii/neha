@@ -808,3 +808,459 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
             .unwrap();
     assert_eq!(bare_ref.title, "Task");
 }
+
+#[tokio::test]
+async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery() {
+    let space = TestSpace::open().await;
+    let (owner, _primary, _primary_chat, _primary_run, _members) =
+        primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
+
+    let specialist_computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    space
+        .record(
+            Id::new(),
+            "seed-specialist-bot-task-ctx",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": specialist_computer,
+                        "owner": owner,
+                        "name": "pluto",
+                        "kind": "hosted",
+                        "workspace": "/tmp/specialist",
+                        "sharing": "exclusive",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Neha Dev",
+                        "computer": specialist_computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({
+                        "chat": chat,
+                        "owner": owner,
+                        "bot": bot,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let run_id = seed_run(&space, owner, bot, chat).await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run_id)
+        .unwrap()
+        .origin_attended = true;
+    let log = run_log_for(&space, (owner, bot, chat, run_id));
+
+    // Scenario 1: a 1:1 Chat Run never gets a Task context anchor.
+    let (chat_snapshot, guard) = neha_bot::run::load_history_snapshot(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        run_id,
+    )
+    .await
+    .unwrap();
+    drop(guard);
+    assert_eq!(
+        neha_bot::run::load_task_context(space.plane.store.as_ref(), &chat_snapshot).await,
+        None
+    );
+
+    let project_group = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::CreateGroup(
+            neha_loop::tools::SelfCreateGroupArguments {
+                name: "Neha Dev".to_owned(),
+                description: Some("Core app design and delivery".to_owned()),
+                canvas: Some("# Goals\nUnify Group and Board.".to_owned()),
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let group_id: Id = project_group["group"].as_str().unwrap().parse().unwrap();
+
+    // Scenario 4: deferred backlog idea (`draft`, `start_run=false`) queues no Run.
+    let parked = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::CreateTask(
+            neha_loop::tools::SelfCreateTaskArguments {
+                group: group_id,
+                title: Some("Remember to audit dark mode contrast".to_owned()),
+                text: "Check contrast ratios later.".to_owned(),
+                state: Some(neha::record::TaskState::Draft),
+                start_run: false,
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let parked_id: Id = parked["task"].as_str().unwrap().parse().unwrap();
+    let parked_task = space
+        .plane
+        .store
+        .reader()
+        .task_by_id(parked_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(parked_task.state, neha::record::TaskState::Draft);
+    assert_eq!(parked_task.active_run, None);
+    let runs_after_park = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .filter(|r| r.chat == group_id)
+        .count();
+    assert_eq!(runs_after_park, 0);
+
+    // Scenario 3 & 5: multi-turn design (`draft`, `start_run=true`) queues an alignment
+    // Run without claiming and injects the `[Task context]` Draft anchor.
+    let active_draft = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::CreateTask(
+            neha_loop::tools::SelfCreateTaskArguments {
+                group: group_id,
+                title: Some("Mobile run details redesign".to_owned()),
+                text: "Analyze the attached mobile run details screenshot and propose options."
+                    .to_owned(),
+                state: Some(neha::record::TaskState::Draft),
+                start_run: true,
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let draft_task_id: Id = active_draft["task"].as_str().unwrap().parse().unwrap();
+    let draft_task = space
+        .plane
+        .store
+        .reader()
+        .task_by_id(draft_task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(draft_task.state, neha::record::TaskState::Draft);
+    assert_eq!(draft_task.active_run, None);
+
+    let draft_run_id = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .find(|r| r.chat == group_id && r.thread_id == Some(draft_task.thread))
+        .map(|r| r.id)
+        .expect("start_run=true queued an alignment Run on the Draft Thread");
+    let (draft_snapshot, guard) = neha_bot::run::load_history_snapshot(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        draft_run_id,
+    )
+    .await
+    .unwrap();
+    drop(guard);
+    let draft_ctx = neha_bot::run::load_task_context(space.plane.store.as_ref(), &draft_snapshot)
+        .await
+        .expect("Draft alignment Run gets Task context");
+    assert!(draft_ctx.contains("\"Mobile run details redesign\""));
+    assert!(draft_ctx.contains("`draft` (alignment & shaping)"));
+    assert!(draft_ctx.contains(&format!(
+        "task_set_state(task=\"{draft_task_id}\", state=\"ready\")"
+    )));
+
+    // Recovery/resume keeps the `[Task context]` anchor intact on a recovered Run.
+    let recovery_run_id = Id::new();
+    let recovery_cmd = Id::new();
+    space
+        .record(
+            Id::new(),
+            "seed-draft-recovery-run",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": recovery_run_id,
+                        "bot": bot,
+                        "chat": group_id,
+                        "command": recovery_cmd,
+                        "message": draft_task.root_message,
+                        "origin": "user",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": recovery_run_id,
+                        "bot": bot,
+                        "chat": group_id,
+                        "command": recovery_cmd,
+                        "message": draft_task.root_message,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let draft_run_view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .get(&recovery_run_id)
+        .cloned()
+        .unwrap();
+    let recovered = neha_bot::run::prepare_recovery_snapshot_with_memory_cutoff(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &draft_run_view,
+        &neha_bot::run::McpCatalog::default(),
+        &std::collections::HashMap::new(),
+        None,
+    )
+    .await
+    .expect("recovery snapshot succeeds for Draft alignment Run");
+    let recovered_history = match recovered {
+        neha_bot::run::RecoveryPlan::Continue(plan) => plan.history,
+        _ => panic!("expected Continue recovery plan"),
+    };
+    assert!(
+        recovered_history
+            .last()
+            .and_then(|msg| msg.content.as_deref())
+            .is_some_and(|text| text.contains("`draft` (alignment & shaping)")),
+        "recovered Draft Run history retains `[Task context]`"
+    );
+
+    // Subagent Runs inside the same Draft Thread receive no Task context.
+    let mut sub_snapshot = draft_snapshot.clone();
+    sub_snapshot.runs.get_mut(&draft_run_id).unwrap().subagent = Some(Id::new());
+    assert_eq!(
+        neha_bot::run::load_task_context(space.plane.store.as_ref(), &sub_snapshot).await,
+        None
+    );
+
+    // Scenario 6 & 7: moving the idle Draft Task to Ready claims it immediately
+    // and switches the anchor from Draft to Claimed.
+    let owner_account = crate::identity::Account {
+        id: owner,
+        display_name: "Ada".to_owned(),
+        is_admin: true,
+        role: neha::role::Role::Owner,
+    };
+    let context = space.context();
+    let _ = crate::commands::board::task_set_state(
+        crate::commands::CommandEnvelope {
+            context: &context,
+            account: &owner_account,
+            command_id: Id::new(),
+            fingerprint: String::new(),
+        },
+        parked_id,
+        neha::record::TaskState::Ready,
+        None,
+    )
+    .await
+    .unwrap();
+    let claimed_task = space
+        .plane
+        .store
+        .reader()
+        .task_by_id(parked_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed_task.state, neha::record::TaskState::Claimed);
+    let claimed_run_id = claimed_task
+        .active_run
+        .expect("Ready Group Task with an idle assignee is claimed onto a Run");
+    let (claimed_snapshot, guard) = neha_bot::run::load_history_snapshot(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        claimed_run_id,
+    )
+    .await
+    .unwrap();
+    drop(guard);
+    let claimed_ctx =
+        neha_bot::run::load_task_context(space.plane.store.as_ref(), &claimed_snapshot)
+            .await
+            .expect("Claimed delivery Run gets Task context");
+    assert!(claimed_ctx.contains("\"Remember to audit dark mode contrast\""));
+    assert!(claimed_ctx.contains("`claimed` (delegated delivery)"));
+    assert!(claimed_ctx.contains(&format!(
+        "task_set_state(task=\"{parked_id}\", state=\"draft\")"
+    )));
+}
+
+#[tokio::test]
+async fn primary_bot_cold_start_creates_group_with_canvas_draft_task_and_chat_card() {
+    let space = TestSpace::open().await;
+    let (owner, primary, primary_chat, primary_run, _members) =
+        primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&primary_run)
+        .unwrap()
+        .origin_attended = true;
+    let log = run_log_for(&space, (owner, primary, primary_chat, primary_run));
+
+    // Primary Bot sets up a private project Group with an initial Canvas.
+    let created_group = crate::commands::management::tool(
+        &space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SpaceManagementCall::CreateGroup(
+            neha_loop::tools::CreateGroupArguments {
+                name: "Phoenix".to_owned(),
+                description: Some("Phoenix app roadmap and delivery".to_owned()),
+                users: Vec::new(),
+                bots: vec![primary],
+                public: false,
+                canvas: Some("# Phoenix\n- Repo: github.com/acme/phoenix\n".to_owned()),
+            },
+        ),
+    )
+    .await
+    .expect("Primary Bot creates project Group with Canvas");
+    assert_eq!(created_group["canvas_saved"], json!(true));
+    let group_id: Id = created_group["group"].as_str().unwrap().parse().unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        let canvas = state
+            .groups
+            .get(&group_id)
+            .and_then(|group| group.canvas.as_ref())
+            .expect("Group Canvas was saved");
+        assert!(canvas.content.contains("github.com/acme/phoenix"));
+    }
+
+    // Primary Bot routes a Draft alignment Task into that Group from Chat,
+    // posting a clickable `task_ref` Card back into the Chat and queuing an
+    // alignment Run with `[Task context]`.
+    let routed = crate::commands::management::tool(
+        &space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SpaceManagementCall::RouteToBoard(
+            neha_loop::tools::RouteToBoardArguments {
+                board: group_id,
+                canvas: None,
+                task: Some(neha_loop::tools::BoardTaskArguments {
+                    title: Some("Design billing export feature".to_owned()),
+                    text: "Align on CSV export schema and permissions for Phoenix.".to_owned(),
+                    state: Some(neha::record::TaskState::Draft),
+                    start_run: true,
+                    assignee: Some(primary),
+                    tags: vec!["billing".to_owned()],
+                    needs: Vec::new(),
+                }),
+            },
+        ),
+    )
+    .await
+    .expect("Primary Bot routes Draft Task into project Group");
+    assert_eq!(routed["state"], json!("draft"));
+    let task_id: Id = routed["task"].as_str().unwrap().parse().unwrap();
+    let card_msg_id: Id = routed["card_message"]
+        .as_str()
+        .expect("Primary Bot route from Chat posts a clickable Task Card")
+        .parse()
+        .unwrap();
+    let card_msg = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(card_msg_id)
+        .await
+        .unwrap()
+        .expect("Task Card Message exists in Primary Bot Chat");
+    assert_eq!(card_msg.chat, primary_chat);
+    let card = card_msg.card.expect("Task Card payload");
+    assert_eq!(card.kind, neha::record::TASK_CARD_KIND);
+    let card_ref =
+        neha::record::TaskCardReference::from_json_value(card.input.as_ref().unwrap()).unwrap();
+    assert_eq!(card_ref.task, task_id);
+    assert_eq!(card_ref.group, group_id);
+    assert_eq!(card_ref.title, "Design billing export feature");
+    assert_eq!(card_ref.state, neha::record::TaskState::Draft);
+
+    // The queued alignment Run in the Group Thread sees the Draft `[Task context]`.
+    let task_view = space
+        .plane
+        .store
+        .reader()
+        .task_by_id(task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let draft_run_id = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .find(|r| r.chat == group_id && r.thread_id == Some(task_view.thread))
+        .map(|r| r.id)
+        .expect("start_run=true queued alignment Run in Group Thread");
+    let (snapshot, guard) = neha_bot::run::load_history_snapshot(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        draft_run_id,
+    )
+    .await
+    .unwrap();
+    drop(guard);
+    let ctx = neha_bot::run::load_task_context(space.plane.store.as_ref(), &snapshot)
+        .await
+        .expect("Primary Bot Group Draft Run gets Task context");
+    assert!(ctx.contains("\"Design billing export feature\""));
+    assert!(ctx.contains(&format!(
+        "task_set_state(task=\"{task_id}\", state=\"ready\")"
+    )));
+}

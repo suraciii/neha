@@ -2,7 +2,7 @@
 
 [English](boards.md) | [简体中文](zh-CN/boards.md)
 
-A Board is a standalone place for Tasks, Threads, one shared Canvas, and a Library of Pages and Files. You can start with just your own Bots and invite people later. A Board has its own Grants. Reading a Group does not give anyone access to a Board.
+A Board is the task-tracking view over a Group's Threads (surfacing on demand once a Group holds Tasks), or a standalone place for Tasks, Threads, one shared Canvas, and a Library of Pages and Files. You can start with just your own Bots and invite people later. A standalone Board has its own Grants: reading a Group does not give anyone access to a separate Board.
 
 ![Four-lane Q2 Plan Board highlighting a Waiting on you decision Task](assets/product-board.webp)
 
@@ -54,13 +54,15 @@ At creation, `--user Ada` grants Ada `post` and `--public` gives all Space Users
 ## Create or promote a Task
 
 ```sh
-neha task create --board "$BOARD" --tag ops "Prepare the release notes"
+neha task create --board "$BOARD" --title "Release notes" --tag ops "Prepare the release notes"
+neha task create --group "$GROUP_ID" --title "Mobile run details" --draft --start-run --assignee Scout "Review the screenshot and propose options"
+neha task set-state "$TASK" ready
 neha task list --board "$BOARD"
 neha task show "$TASK"
 neha task promote "$GROUP_ROOT" --board "$BOARD"
 ```
 
-A new Task starts a Thread. Give it `--needs` for each prerequisite. It waits until all prerequisites are complete. An assigned Task runs only on its assignee. An unassigned Task is claimed by an eligible claimant whose lane on that Task's Thread is idle and whose active Runs are below its concurrency limit, preferring the claimant with the fewest active Runs so work spreads across claimants.
+A new Task starts a Thread (or attaches in place to an existing Group Thread) and accepts an optional short `--title` (up to 120 characters, no bare `@mention`). Use `--draft` to shape and align a Task inside the Backlog lane without claiming or auto-completing it—add `--start-run` to start an immediate alignment reply, or omit it to park an idea. Once alignment is complete, move the Task to `ready` (`neha task set-state "$TASK" ready` or **Ready · Start** in the Thread bar) so its assignee or an eligible claimant claims it for autonomous delivery. Give a Task `--needs` for each prerequisite; it waits until all prerequisites complete. An assigned Task runs only on its assignee. An unassigned Task on a Board is claimed by an eligible claimant whose lane on that Task's Thread is idle and whose active Runs are below its concurrency limit, preferring the claimant with the fewest active Runs so work spreads across claimants.
 
 Promotion copies the text of a Group Root Message into a new Board Thread and keeps a reference to the source. The Group is unchanged. In the browser, a Task form with no writable Board to pick can create the first one: saving the new Board returns to the Task form with that Board selected, so the text you typed and the Group you started from stay in place. The new Thread and its replies follow the Board's Grants.
 

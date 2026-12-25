@@ -850,15 +850,26 @@ pub(crate) async fn prepare_resume(
         .vault_requests_for_run(run.id)
         .await
         .map_err(store_error)?;
-    let (snapshot, state) = load_history_snapshot(store, state, run.id).await?;
-    let run = state
-        .runs
-        .get(&run.id)
-        .cloned()
-        .ok_or_else(|| ApiError::internal("the Run is gone"))?;
-    let input = recovery_input_from_snapshot(snapshot, &state, &run, mcp, &prerequisite_evidence);
+    let (mut input, run) = {
+        let (snapshot, state_guard) = load_history_snapshot(store, state, run.id).await?;
+        let run = state_guard
+            .runs
+            .get(&run.id)
+            .cloned()
+            .ok_or_else(|| ApiError::internal("the Run is gone"))?;
+        let input =
+            recovery_input_from_snapshot(snapshot, &state_guard, &run, mcp, &prerequisite_evidence);
+        (input, run)
+    };
+    if run.subagent.is_none() {
+        let task_context = Box::pin(neha_bot::run::load_task_context(store, &input.snapshot)).await;
+        neha_bot::run::append_task_context(&mut input.history, task_context.as_deref());
+    }
+    let state_guard = state
+        .read()
+        .map_err(|_| ApiError::internal("state lock poisoned"))?;
     Ok(neha_bot::run::plan_resume_with(
-        &state,
+        &state_guard,
         &run,
         &run_approvals,
         &run_vault_requests,

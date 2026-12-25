@@ -2047,6 +2047,10 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
             cutoff,
         );
     }
+    if run.subagent.is_none() {
+        let task_context = Box::pin(super::prompt::load_task_context(store, &snapshot)).await;
+        super::prompt::append_task_context(&mut history, task_context.as_deref());
+    }
     let state_guard = state.read().map_err(|_| "state lock poisoned".to_owned())?;
     let input = RecoveryInput {
         history,

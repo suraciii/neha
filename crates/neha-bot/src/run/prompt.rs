@@ -810,8 +810,13 @@ fn vault_prompt(screens: super::ScreenOffer, ssh_home: bool) -> String {
 /// The management guidance added only when this Run may manage the Space.
 ///
 /// The Primary Bot loads the Space tools through `load_tools` on demand; the
-/// guide remains the one authority for the routing rules and approval boundary.
-const SPACE_MANAGEMENT_PROMPT: &str = "\n\nSpace management: call `load_tools` to load the `neha` group's `space_*` tools for the acting User's Bots, Computers, Groups, and Boards before using them. Read the `neha:doc` reference `primary-bot` first; it holds the routing rules and the approval boundary.";
+/// guide remains the one authority for organic-growth rules and the approval
+/// boundary.
+const SPACE_MANAGEMENT_PROMPT: &str = "\n\nSpace management: call `load_tools` to load the `neha` group's `space_*` tools for the acting User's Bots, Computers, Groups, and Tasks before using them. Read the `neha:doc` reference `primary-bot` before organizing a project, creating a Group or Bot, routing Tasks, or answering capability or progress questions; it holds the organic-growth workflow and the approval boundary.";
+
+/// The one-line pointer offered only to a non-Primary Bot in its owner's 1:1
+/// attended Chat, where the on-demand `containers` tool group is open.
+const TRACKED_WORK_PROMPT: &str = "\n\nTracked work: when a request grows into a multi-turn design, a deferred backlog item, or delegated delivery, load the `containers` tools and read the `neha:doc` reference `collaboration` to create a Task with a clickable Task Card instead of crowding this 1:1 Chat.";
 
 /// The one-line pointer to the on-demand Automation tools.
 ///
@@ -1753,7 +1758,8 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
             &skills
                 .replace(SPACE_MANAGEMENT_PROMPT, "")
                 .replace(SOLO_LOCAL_SPACE_PROMPT, "")
-                .replace(AUTOMATION_PROMPT, ""),
+                .replace(AUTOMATION_PROMPT, "")
+                .replace(TRACKED_WORK_PROMPT, ""),
         );
         prompt.push_str(&tool_language_prompt(locale));
         if let Some(computers) = multi_computer_prompt(state, run, bot, links) {
@@ -3315,6 +3321,101 @@ pub fn append_interrupted_handoff(history: &mut [LoopMessage], handoff: Option<&
     content.push_str(handoff);
 }
 
+const TASK_CONTEXT_PREFIX: &str = "[Task context]";
+
+/// Formats the authoritative Task posture anchor for a Run inside a `draft` or
+/// `claimed` Task Thread.
+///
+/// Returns `None` for other Task states (such as `ready`, `waiting`,
+/// `completed`, `canceled`, or `failed`), where no posture anchor applies.
+#[must_use]
+pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String> {
+    let title_part = task
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(|title| format!("\"{}\" ", prompt_line(title)))
+        .unwrap_or_default();
+    match task.state {
+        TaskState::Draft => Some(format!(
+            "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is in `draft` (alignment & shaping). \
+             Reply directly to refine the plan and deliverables; keep it in `draft` until the \
+             User confirms alignment and delegates delivery, then call \
+             `task_set_state(task=\"{id}\", state=\"ready\")`.",
+            id = task.task
+        )),
+        TaskState::Claimed => Some(format!(
+            "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is `claimed` (delegated delivery). \
+             Protect the User's attention: execute autonomously, surface only genuine blockers, \
+             approvals, or questions, and deliver the verified outcome concisely. If major \
+             re-alignment is needed, call `task_set_state(task=\"{id}\", state=\"draft\")`.",
+            id = task.task
+        )),
+        _ => None,
+    }
+}
+
+/// Loads the authoritative `[Task context]` anchor for one main Run in a
+/// threaded container (Group or Board), returning `None` for 1:1 Chats,
+/// Subagents, untracked Threads, and Tasks outside `draft` / `claimed`.
+pub async fn load_task_context(
+    store: &dyn neha_record::store::RecordBackend,
+    snapshot: &HistorySnapshot,
+) -> Option<String> {
+    if !snapshot.group {
+        return None;
+    }
+    let run = snapshot.run(snapshot.run)?;
+    if run.subagent.is_some() {
+        return None;
+    }
+    let reader = store.reader();
+    let task = match reader.task_for_active_run(snapshot.run).await {
+        Ok(Some(task)) => Some(task),
+        Ok(None) => {
+            let thread = run.thread_id.or_else(|| {
+                snapshot
+                    .message(run.message)
+                    .and_then(|message| message.thread_id)
+            })?;
+            reader.task_for_thread(snapshot.chat, thread).await.ok()?
+        }
+        Err(_) => None,
+    }?;
+    format_task_context(&task)
+}
+
+/// Attaches the `[Task context]` anchor onto the trailing User turn when one
+/// ends `history`, or pushes a trailing User turn so the system prompt prefix
+/// and earlier history stay byte-identical for KV prefix caching.
+pub fn append_task_context(history: &mut Vec<LoopMessage>, note: Option<&str>) {
+    let Some(note) = note else {
+        return;
+    };
+    if history.last().is_some_and(|entry| {
+        entry.role == LoopRole::User
+            && entry
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains(note))
+    }) {
+        return;
+    }
+    if let Some(last) = history
+        .last_mut()
+        .filter(|entry| entry.role == LoopRole::User)
+    {
+        let content = last.content.get_or_insert_default();
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str(note);
+    } else {
+        history.push(LoopMessage::user(note.to_owned()));
+    }
+}
+
 const BACKGROUND_SESSIONS_PREFIX: &str =
     "[Background processes & coding sessions in this conversation]";
 const MAX_BACKGROUND_SESSIONS_EXITED: usize = 4;
@@ -3729,16 +3830,23 @@ pub fn guide_scene(
         screen_tools,
         hosted_browser,
         owner_chat: run.is_some_and(|run| {
-            run.origin == neha::record::RunOrigin::User
+            run.bot == bot
+                && run.acting == acting
+                && chat == Some(run.chat)
+                && run.origin == neha::record::RunOrigin::User
                 && run.origin_attended
                 && !run.quiet
                 && run.subagent.is_none()
-        }) && chat.is_some_and(|chat| {
-            state
-                .chats
-                .get(&chat)
-                .is_some_and(|chat| chat.owner == acting && chat.bot == bot)
-        }),
+        }) && state
+            .bots
+            .get(&bot)
+            .is_some_and(|view| view.owner == acting)
+            && chat.is_some_and(|chat| {
+                state
+                    .chats
+                    .get(&chat)
+                    .is_some_and(|chat| chat.owner == acting && chat.bot == bot)
+            }),
     }
 }
 
@@ -3784,10 +3892,12 @@ fn reference_visible(
     match (guide.name, reference.name) {
         // Every non-Subagent may read which Computer to pick and how to pair.
         ("neha:doc", "computers") => !scene.subagent,
-        // An SSH host has no `neha` CLI, so only a Group or management Run
-        // there still needs the collaboration and handoff rules.
+        // An SSH host has no `neha` CLI, so only a Group, management Run, or
+        // owner 1:1 Chat (where `containers` tools are open) needs the
+        // collaboration and Task-promotion rules.
         ("neha:doc", "collaboration") => {
-            !scene.ssh || (!scene.subagent && (scene.threaded || scene.manages_space))
+            !scene.ssh
+                || (!scene.subagent && (scene.threaded || scene.manages_space || scene.owner_chat))
         }
         // Only the acting User's Primary Bot is offered the Space tools.
         ("neha:doc", "primary-bot") => !scene.subagent && scene.manages_space,
@@ -3998,18 +4108,13 @@ pub fn run_tools_and_skills_with_budget(
         }
     );
     let hosted_browser = screens.has_hosted_surface();
-    let guides = state
+    let (guides, tracked_work_pointer) = state
         .read()
         .map(|state| {
-            guides_for(guide_scene(
-                &state,
-                bot,
-                acting,
-                run,
-                chat,
-                screen_tools,
-                hosted_browser,
-            ))
+            let scene = guide_scene(&state, bot, acting, run, chat, screen_tools, hosted_browser);
+            let tracked_work =
+                scene.owner_chat && !scene.threaded && !scene.manages_space && !scene.subagent;
+            (guides_for(scene), tracked_work)
         })
         .unwrap_or_default();
     let (shell_target, ssh_only) = state
@@ -4093,6 +4198,9 @@ pub fn run_tools_and_skills_with_budget(
     }
     if !subagent {
         text.push_str(AUTOMATION_PROMPT);
+    }
+    if tracked_work_pointer {
+        text.push_str(TRACKED_WORK_PROMPT);
     }
     if manages_space {
         text.push_str(SPACE_MANAGEMENT_PROMPT);
@@ -5747,8 +5855,17 @@ mod tests {
             "scripts",
             "bot",
             "space",
-            // Built-in `containers` group name used by the collaboration guide.
+            // Built-in `containers` group name and Task lifecycle states/fields
+            // used by the `collaboration` and `primary-bot` guides.
             "containers",
+            "canvas",
+            "task",
+            "assignee",
+            "draft",
+            "ready",
+            "claimed",
+            "state",
+            "start_run",
         ];
         let mut texts = Vec::new();
         for guide in neha::guides::GUIDES {
@@ -11016,5 +11133,389 @@ mod tests {
         assert!(delivery.contains(&output[7_905..]));
         assert!(!delivery.contains('\u{FFFD}'));
         assert!(delivery.contains("call subagent_list with subagent"));
+    }
+
+    #[test]
+    fn tracked_work_pointer_matches_self_containers_owner_chat_gate() {
+        let mut chat_fixture = fixture(false, false);
+        let other_computer = Id::new();
+        apply(
+            &mut chat_fixture.state,
+            EventKind::ComputerCreated,
+            Author::User(chat_fixture.owner),
+            None,
+            json!({
+                "computer": other_computer,
+                "owner": chat_fixture.owner,
+                "kind": "hosted",
+                "workspace": "/tmp/other-workspace",
+                "sharing": "exclusive",
+            }),
+            8,
+        );
+        let other_bot = Id::new();
+        apply(
+            &mut chat_fixture.state,
+            EventKind::BotCreated,
+            Author::User(chat_fixture.owner),
+            None,
+            json!({
+                "bot": other_bot,
+                "owner": chat_fixture.owner,
+                "name": "Primary",
+                "computer": other_computer,
+                "chat": Id::new(),
+            }),
+            9,
+        );
+        chat_fixture
+            .state
+            .primary_bots
+            .insert(chat_fixture.owner, other_bot);
+        chat_fixture
+            .state
+            .runs
+            .get_mut(&chat_fixture.run)
+            .unwrap()
+            .origin_attended = true;
+        let shared = neha_record::state::SharedState::from_state(chat_fixture.state.hot().clone());
+        let (_, owner_chat_skills) = run_tools_and_skills(
+            &shared,
+            chat_fixture.bot,
+            chat_fixture.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(chat_fixture.run),
+            Some(chat_fixture.chat),
+            None,
+        );
+        assert!(
+            owner_chat_skills.contains(TRACKED_WORK_PROMPT),
+            "non-Primary Bot in owner 1:1 attended Chat gets tracked-work pointer: {owner_chat_skills}"
+        );
+        assert!(!owner_chat_skills.contains(SPACE_MANAGEMENT_PROMPT));
+
+        // Primary Bot gets SPACE_MANAGEMENT_PROMPT, not TRACKED_WORK_PROMPT.
+        chat_fixture
+            .state
+            .primary_bots
+            .insert(chat_fixture.owner, chat_fixture.bot);
+        let primary_state =
+            neha_record::state::SharedState::from_state(chat_fixture.state.hot().clone());
+        let (_, primary_skills) = run_tools_and_skills(
+            &primary_state,
+            chat_fixture.bot,
+            chat_fixture.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(chat_fixture.run),
+            Some(chat_fixture.chat),
+            None,
+        );
+        assert!(!primary_skills.contains(TRACKED_WORK_PROMPT));
+        assert!(primary_skills.contains(SPACE_MANAGEMENT_PROMPT));
+
+        // Shared non-Primary Bot (`bot.owner != acting`, even in acting's own 1:1 Chat)
+        // never receives TRACKED_WORK_PROMPT because `containers` is owner-only.
+        chat_fixture
+            .state
+            .primary_bots
+            .insert(chat_fixture.owner, other_bot);
+        let member = Id::new();
+        let member_chat = Id::new();
+        let member_run = Id::new();
+        apply(
+            &mut chat_fixture.state,
+            EventKind::UserJoined,
+            Author::User(member),
+            None,
+            json!({"display_name": "Grace", "is_admin": false}),
+            10,
+        );
+        apply(
+            &mut chat_fixture.state,
+            EventKind::BotAccessChanged,
+            Author::User(chat_fixture.owner),
+            None,
+            json!({
+                "bot": chat_fixture.bot,
+                "access": { "kind": "everyone" },
+            }),
+            11,
+        );
+        apply(
+            &mut chat_fixture.state,
+            EventKind::ChatCreated,
+            Author::User(member),
+            None,
+            json!({
+                "chat": member_chat,
+                "owner": member,
+                "bot": chat_fixture.bot,
+            }),
+            12,
+        );
+        let member_msg = Id::new();
+        apply(
+            &mut chat_fixture.state,
+            EventKind::MessageAdded,
+            Author::User(member),
+            None,
+            json!({
+                "message": member_msg,
+                "chat": member_chat,
+                "text": "track this",
+            }),
+            13,
+        );
+        apply(
+            &mut chat_fixture.state,
+            EventKind::RunQueued,
+            Author::User(member),
+            Some(member),
+            json!({
+                "run": member_run,
+                "bot": chat_fixture.bot,
+                "chat": member_chat,
+                "command": Id::new(),
+                "message": member_msg,
+                "origin": "user",
+            }),
+            14,
+        );
+        chat_fixture
+            .state
+            .runs
+            .get_mut(&member_run)
+            .unwrap()
+            .origin_attended = true;
+        let shared_bot_state =
+            neha_record::state::SharedState::from_state(chat_fixture.state.hot().clone());
+        let (_, member_skills) = run_tools_and_skills(
+            &shared_bot_state,
+            chat_fixture.bot,
+            member,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(member_run),
+            Some(member_chat),
+            None,
+        );
+        assert!(
+            !member_skills.contains(TRACKED_WORK_PROMPT),
+            "shared non-Primary Bot must not promise owner-only containers: {member_skills}"
+        );
+
+        // Quiet Run in owner's 1:1 Chat never receives TRACKED_WORK_PROMPT.
+        chat_fixture
+            .state
+            .runs
+            .get_mut(&chat_fixture.run)
+            .unwrap()
+            .quiet = true;
+        let quiet_state =
+            neha_record::state::SharedState::from_state(chat_fixture.state.hot().clone());
+        let (_, quiet_skills) = run_tools_and_skills(
+            &quiet_state,
+            chat_fixture.bot,
+            chat_fixture.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(chat_fixture.run),
+            Some(chat_fixture.chat),
+            None,
+        );
+        assert!(!quiet_skills.contains(TRACKED_WORK_PROMPT));
+        chat_fixture
+            .state
+            .runs
+            .get_mut(&chat_fixture.run)
+            .unwrap()
+            .quiet = false;
+
+        // Unattended Run never receives TRACKED_WORK_PROMPT.
+        chat_fixture
+            .state
+            .runs
+            .get_mut(&chat_fixture.run)
+            .unwrap()
+            .origin_attended = false;
+        let unattended_state =
+            neha_record::state::SharedState::from_state(chat_fixture.state.hot().clone());
+        let (_, unattended_skills) = run_tools_and_skills(
+            &unattended_state,
+            chat_fixture.bot,
+            chat_fixture.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(chat_fixture.run),
+            Some(chat_fixture.chat),
+            None,
+        );
+        assert!(!unattended_skills.contains(TRACKED_WORK_PROMPT));
+
+        // Subagent prompt strips TRACKED_WORK_PROMPT even if passed a main-Run skills string.
+        let mut sub_fixture = fixture(false, false);
+        sub_fixture
+            .state
+            .runs
+            .get_mut(&sub_fixture.run)
+            .unwrap()
+            .subagent = Some(Id::new());
+        let sub_state =
+            neha_record::state::SharedState::from_state(sub_fixture.state.hot().clone());
+        let sub_prompt = prompt_for(
+            &sub_state,
+            "Scout",
+            sub_fixture.bot,
+            sub_fixture.chat,
+            sub_fixture.run,
+            sub_fixture.owner,
+            &owner_chat_skills,
+        );
+        assert!(!sub_prompt.contains(TRACKED_WORK_PROMPT));
+
+        // Group Runs never receive TRACKED_WORK_PROMPT.
+        let mut group_fixture = fixture(true, false);
+        group_fixture
+            .state
+            .primary_bots
+            .insert(group_fixture.owner, other_bot);
+        group_fixture
+            .state
+            .runs
+            .get_mut(&group_fixture.run)
+            .unwrap()
+            .origin_attended = true;
+        let group_state =
+            neha_record::state::SharedState::from_state(group_fixture.state.hot().clone());
+        let (_, group_skills) = run_tools_and_skills(
+            &group_state,
+            group_fixture.bot,
+            group_fixture.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(group_fixture.run),
+            Some(group_fixture.chat),
+            None,
+        );
+        assert!(!group_skills.contains(TRACKED_WORK_PROMPT));
+
+        // SSH owner 1:1 Chat keeps the collaboration guide visible so the pointer never dangles.
+        let ssh_owner_refs: Vec<&str> = visible_references(
+            GuideScene {
+                threaded: false,
+                manages_space: false,
+                subagent: false,
+                ssh: true,
+                screen_tools: false,
+                hosted_browser: false,
+                owner_chat: true,
+            },
+            &neha::guides::DOC,
+        )
+        .into_iter()
+        .map(|reference| reference.name)
+        .collect();
+        assert!(ssh_owner_refs.contains(&"collaboration"));
+    }
+
+    #[test]
+    fn task_context_formats_draft_and_claimed_and_appends_without_mutating_prefix() {
+        let task_id = Id::new();
+        let make_task = |state: TaskState, title: Option<&str>| neha_record::state::TaskView {
+            task: task_id,
+            group: Id::new(),
+            root_message: Id::new(),
+            thread: Id::new(),
+            title: title.map(str::to_owned),
+            owner: Id::new(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state,
+            active_run: None,
+            claimed_by: None,
+            origin_message: None,
+            external_taint: None,
+            created: Timestamp::now(),
+            changed_seq: Seq::ZERO,
+        };
+
+        let draft = format_task_context(&make_task(TaskState::Draft, Some("Mobile\ndetails")))
+            .expect("draft task gets context");
+        assert!(draft.starts_with(TASK_CONTEXT_PREFIX));
+        assert!(draft.contains(&format!("\"Mobile\\ndetails\" ({task_id})")));
+        assert!(draft.contains("`draft` (alignment & shaping)"));
+        assert!(draft.contains(&format!(
+            "task_set_state(task=\"{task_id}\", state=\"ready\")"
+        )));
+
+        let claimed_untitled =
+            format_task_context(&make_task(TaskState::Claimed, None)).expect("claimed task");
+        assert!(claimed_untitled.contains(&format!("Task ({task_id}) is `claimed`")));
+        assert!(claimed_untitled.contains(&format!(
+            "task_set_state(task=\"{task_id}\", state=\"draft\")"
+        )));
+
+        for inactive in [
+            TaskState::Ready,
+            TaskState::Waiting,
+            TaskState::Blocked,
+            TaskState::Completed,
+            TaskState::Canceled,
+            TaskState::Failed,
+        ] {
+            assert_eq!(
+                format_task_context(&make_task(inactive, Some("Other"))),
+                None,
+                "state {inactive:?} should not emit a Task context anchor"
+            );
+        }
+
+        // User text mentioning `[Task context]` must not suppress appending the real anchor,
+        // and appending the exact anchor twice stays idempotent.
+        let mut history = vec![
+            LoopMessage::user("Earlier question".to_owned()),
+            LoopMessage::assistant("Earlier answer".to_owned()),
+            LoopMessage::user("Explain how [Task context] works in Neha".to_owned()),
+        ];
+        append_task_context(&mut history, Some(&draft));
+        append_task_context(&mut history, Some(&draft));
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[0].content.as_deref(), Some("Earlier question"));
+        assert_eq!(
+            history[2]
+                .content
+                .as_deref()
+                .unwrap()
+                .matches(&draft)
+                .count(),
+            1
+        );
+
+        // When history ends with an Assistant turn, append pushes a trailing User turn
+        // instead of mutating an older mid-prefix User message.
+        let mut assistant_tail = vec![
+            LoopMessage::user("Original prompt".to_owned()),
+            LoopMessage::assistant("Working...".to_owned()),
+        ];
+        append_task_context(&mut assistant_tail, Some(&claimed_untitled));
+        append_task_context(&mut assistant_tail, Some(&claimed_untitled));
+        assert_eq!(assistant_tail.len(), 3);
+        assert_eq!(
+            assistant_tail[0].content.as_deref(),
+            Some("Original prompt")
+        );
+        assert_eq!(
+            assistant_tail[2].content.as_deref(),
+            Some(claimed_untitled.as_str())
+        );
     }
 }

@@ -2,7 +2,7 @@
 
 [English](../boards.md) | [简体中文](boards.md)
 
-看板是一个独立的工作空间，用来集中管理任务、话题、一张共享画布以及存放页面与文件的资料库。你可以先只放进自己的 Bot 开始工作，之后再邀请其他人加入。每个看板都有独立的访问授权——拥有某个群组的阅读权限并不会自动获得任何看板的访问权。
+看板既可以作为群组话题之上的按需任务视图（群组中出现任务后自动浮现），也可以作为独立工作空间使用，用来集中管理任务、话题、一张共享画布以及存放页面与文件的资料库。你可以先只放进自己的 Bot 开始工作，之后再邀请其他人加入。每个独立看板都有独立的访问授权——拥有某个群组的阅读权限并不会自动获得任何独立看板的访问权。
 
 ![四列 Q2 计划看板，高亮展示一条等待你决策的任务](../assets/zh-CN/product-board.webp)
 
@@ -54,13 +54,15 @@ neha board revoke "$BOARD" --everyone
 ## 创建或提升任务
 
 ```sh
-neha task create --board "$BOARD" --tag ops "Prepare the release notes"
+neha task create --board "$BOARD" --title "Release notes" --tag ops "Prepare the release notes"
+neha task create --group "$GROUP_ID" --title "Mobile run details" --draft --start-run --assignee Scout "Review the screenshot and propose options"
+neha task set-state "$TASK" ready
 neha task list --board "$BOARD"
 neha task show "$TASK"
 neha task promote "$GROUP_ROOT" --board "$BOARD"
 ```
 
-新建任务会自动开启一个话题。通过 `--needs` 为任务指定每项前置依赖，任务会一直等待直到所有前置任务完成。已指派任务只在对应指派对象上运行；未指派任务会由符合条件的候选 Bot 自动领取——要求该 Bot 在本看板的执行槽空闲且当前活跃运行数低于其并发上限，并优先分配给当前活跃运行最少的候选者以均衡负载。
+新建任务会自动开启一个话题（或原地挂载到已有的群组话题上），并支持可选的简短 `--title`（最多 120 个字符，不能为纯 `@提及`）。使用 `--draft` 可以在待开始泳道中先进行方案对齐与讨论，不会被自动领取或自动结项——加上 `--start-run` 可立即触发首轮对齐回复，省略则先静置记录想法。确认对齐后，将任务切换为 `ready`（执行 `neha task set-state "$TASK" ready` 或点击话题顶栏的**就绪 · 开始推进**），即可由指派 Bot 或候选领取者领取并自主交付。通过 `--needs` 为任务指定每项前置依赖，任务会一直等待直到所有前置任务完成。已指派任务只在对应指派对象上运行；看板上的未指派任务会由符合条件的候选 Bot 自动领取——要求该 Bot 在本看板的执行槽空闲且当前活跃运行数低于其并发上限，并优先分配给当前活跃运行最少的候选者以均衡负载。
 
 提升操作会把一条群组根消息的正文复制到新的看板话题中，并保留对原消息的引用，原群组内容保持不变。在浏览器中，如果任务表单里还没有任何可写入的看板，你可以直接创建第一个看板：保存新看板后会自动回到任务表单并选中该看板，你输入的内容与来源群组都会保留。新话题及其回复遵循目标看板的权限设置。
 
