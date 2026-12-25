@@ -4130,7 +4130,8 @@ describe("a standalone Board", () => {
     expect(document.querySelector(".task-dialog__error-state")).toBeNull();
 
     // The Board list answers again without this Board (revoked or deleted):
-    // the old snapshot must not revive it.
+    // the old snapshot must not revive it, not even for the frame while the
+    // Space's own answer is still on its way.
     space.refuse.board_list = undefined;
     space.boards = [];
     record("neha.board.grant_revoked", {

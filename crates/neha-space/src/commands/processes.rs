@@ -208,8 +208,9 @@ pub(crate) async fn process_session_inspect(
 /// Computer while that Computer still holds the session; a running row reads
 /// its Computer live. Every path re-scrubs the text, withholds it when the
 /// scrubber cannot be verified, and stitches earlier turns that share the same
-/// safe session id inside the caller's own Computer, acting User, and
-/// Conversation permission domain.
+/// safe session id inside the caller's own Computer, acting User, Conversation,
+/// Bot, and Thread permission domain, and only when each earlier turn ended
+/// before the next one started.
 async fn inspect_conversation(
     context: &CommandContext<'_>,
     account: Id,
@@ -313,40 +314,31 @@ async fn inspect_conversation(
         .or_else(|| row.agent_session_id.clone())
         .filter(|session_id| is_safe_session_id(session_id));
     let mut truncated = target.truncated;
-    let mut ordered: Vec<(i64, String, ProcessSessionConversationTurn)> = Vec::new();
-    ordered.push((
+    let mut ordered: Vec<(i64, String, ProcessSessionConversationTurn)> = vec![(
         row.created_at,
         row.session_id.clone(),
         conversation_turn(row, target.clone()),
-    ));
+    )];
     if let Some(session_id) = effective_agent_session_id.as_deref() {
-        // Two extra rows past the history budget distinguish "exactly the
-        // newest twenty earlier turns" from "more exist", whether or not the
-        // target row itself is inside the returned window: the target turn is
-        // dropped from the window, and the remaining overflow row proves an
-        // older turn was omitted.
         let rows = context
             .store
             .background_processes_for_conversation(
                 row.computer_id,
                 row.acting_user_id,
                 row.chat_id,
+                row.bot_id,
+                row.thread_id,
                 kind.as_str().to_owned(),
                 session_id.to_owned(),
                 MAX_HISTORY_TURNS + 2,
             )
             .await
             .map_err(|error| ApiError::internal(error.to_string()))?;
-        let mut history: Vec<BackgroundProcessRow> = rows
-            .into_iter()
-            .filter(|candidate| candidate.session_id != row.session_id)
-            .filter(|candidate| row_agent_kind(candidate) == Some(kind))
-            .filter(|candidate| candidate.conversation_snapshot.is_some())
-            .collect();
-        if history.len() > MAX_HISTORY_TURNS {
-            truncated = true;
-            history.drain(..history.len() - MAX_HISTORY_TURNS);
-        }
+        // Two extra rows past the history budget let the chain walk see past
+        // the turns it keeps, so a chain that reaches the window's old edge
+        // can still tell that an earlier turn was omitted.
+        let (history, overflow) = stitched_history(row, kind, rows, MAX_HISTORY_TURNS + 2);
+        truncated |= overflow;
         if !history.is_empty() {
             let history_scrubber = if used_snapshot {
                 scrubber.clone()
@@ -423,6 +415,101 @@ async fn inspect_conversation(
         queued: Vec::new(),
         events: Vec::new(),
     })
+}
+
+/// Returns the other turns of the target's sequential chain, in start order.
+///
+/// The store already narrowed the rows to one Computer, acting User,
+/// Conversation, Bot, Thread, coding agent, and business session id. The
+/// filters here repeat that domain defensively. Rows are ordered by start time
+/// and session id, and a row continues the previous one only when the previous
+/// row exited with a recorded exit time no later than this row's start:
+/// overlapping or unordered rows with the same business session id stay in
+/// separate chains instead of being spliced together. Only the contiguous run
+/// containing the target is kept; a run that reaches the fetched window's old
+/// edge may have more turns beyond it, so it reports truncation even before the
+/// history budget cuts it.
+fn stitched_history(
+    target: &BackgroundProcessRow,
+    kind: CodingAgentKind,
+    fetched: Vec<BackgroundProcessRow>,
+    window_limit: usize,
+) -> (Vec<BackgroundProcessRow>, bool) {
+    let fetch_full = fetched.len() >= window_limit;
+    let mut candidates: Vec<BackgroundProcessRow> = fetched
+        .into_iter()
+        .filter(|candidate| candidate.computer_id == target.computer_id)
+        .filter(|candidate| candidate.acting_user_id == target.acting_user_id)
+        .filter(|candidate| candidate.chat_id == target.chat_id)
+        .filter(|candidate| candidate.bot_id == target.bot_id)
+        .filter(|candidate| candidate.thread_id == target.thread_id)
+        .filter(|candidate| candidate.session_id != target.session_id)
+        .filter(|candidate| row_agent_kind(candidate) == Some(kind))
+        .filter(|candidate| candidate.conversation_snapshot.is_some())
+        .collect();
+    candidates.sort_by(|left, right| {
+        (left.created_at, &left.session_id).cmp(&(right.created_at, &right.session_id))
+    });
+
+    struct Stitch<'a> {
+        created_at: i64,
+        session_id: &'a str,
+        row: &'a BackgroundProcessRow,
+        is_target: bool,
+    }
+    let mut entries: Vec<Stitch<'_>> = candidates
+        .iter()
+        .map(|row| Stitch {
+            created_at: row.created_at,
+            session_id: row.session_id.as_str(),
+            row,
+            is_target: false,
+        })
+        .collect();
+    entries.push(Stitch {
+        created_at: target.created_at,
+        session_id: target.session_id.as_str(),
+        row: target,
+        is_target: true,
+    });
+    entries.sort_by(|left, right| {
+        (left.created_at, left.session_id).cmp(&(right.created_at, right.session_id))
+    });
+    let target_index = entries
+        .iter()
+        .position(|entry| entry.is_target)
+        .expect("the target row is in the stitched sequence");
+    let mut start = target_index;
+    while start > 0 && chain_continues(entries[start - 1].row, entries[start].created_at) {
+        start -= 1;
+    }
+    let mut end = target_index + 1;
+    while end < entries.len() && chain_continues(entries[end - 1].row, entries[end].created_at) {
+        end += 1;
+    }
+    let mut truncated = fetch_full && start == 0;
+    let mut chain: Vec<BackgroundProcessRow> = entries[start..end]
+        .iter()
+        .filter(|entry| !entry.is_target)
+        .map(|entry| entry.row.clone())
+        .collect();
+    if chain.len() > MAX_HISTORY_TURNS {
+        truncated = true;
+        chain.drain(..chain.len() - MAX_HISTORY_TURNS);
+    }
+    (chain, truncated)
+}
+
+/// Whether one recorded turn can precede the next in a sequential chain.
+///
+/// The earlier turn must have really exited and must carry the exit instant
+/// the Space first observed, and that instant must not be later than the next
+/// turn's start.
+fn chain_continues(previous: &BackgroundProcessRow, next_created_at: i64) -> bool {
+    previous.status == BackgroundProcessStatus::Exited
+        && previous
+            .exited_at
+            .is_some_and(|exited_at| exited_at <= next_created_at)
 }
 
 /// Returns the coding agent one background row drives, when any.
@@ -705,6 +792,11 @@ fn full_item(
         watch_armed: Some(row.watch_id.is_some()),
         agent_tool,
         agent_session_id,
+        origin_message: Some(row.origin_message_id),
+        ended_at: row
+            .exited_at
+            .filter(|_| row.status == BackgroundProcessStatus::Exited)
+            .and_then(millis_timestamp),
     }
 }
 
@@ -733,6 +825,8 @@ fn resource_item(
         watch_armed: None,
         agent_tool: None,
         agent_session_id: None,
+        origin_message: None,
+        ended_at: None,
     }
 }
 

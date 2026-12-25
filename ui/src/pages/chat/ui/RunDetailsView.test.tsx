@@ -1911,7 +1911,7 @@ describe("RunDetailsView conversation entry", () => {
         ".run-details__action-head .coding-conv-entry",
       ),
     );
-    expect(entry.textContent).toBe("View conversation");
+    expect(entry.textContent).toBe("Coding chat");
 
     fireEvent.click(entry);
     const dialog = await waitFor(() => element<HTMLElement>(document.body, ".coding-conv"));
@@ -1985,7 +1985,7 @@ describe("RunDetailsView conversation entry", () => {
         ".run-details__action-head .coding-conv-entry",
       ),
     );
-    expect(entry.textContent).toBe("View conversation");
+    expect(entry.textContent).toBe("Coding chat");
   });
 
   it("reads no session from an output that is not a whole JSON object", async () => {

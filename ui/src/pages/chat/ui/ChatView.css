@@ -4589,3 +4589,69 @@
     }
   }
 }
+
+@layer pages {
+  /* The coding-conversation entry beside a Message and the quiet note after
+     returning to the source Message. The entry wraps beside the Group root's
+     reply button on narrow screens instead of pushing either button off. */
+  .msg-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1) var(--sp-2);
+    margin-top: var(--sp-1);
+  }
+
+  .coding-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: var(--h-ctl-lg);
+    max-width: 100%;
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.4;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (hover: hover) {
+    .coding-entry:hover {
+      background: var(--ink-hover-soft);
+      color: var(--ink);
+    }
+  }
+
+  .coding-entry:focus-visible {
+    box-shadow: var(--focus-ring);
+    color: var(--ink);
+  }
+
+  .coding-entry .icon:last-child {
+    color: var(--ink-4);
+  }
+
+  .chat__coding-note {
+    position: fixed;
+    bottom: calc(var(--sp-8) + env(safe-area-inset-bottom, 0px));
+    left: 50%;
+    z-index: var(--z-overlay);
+    transform: translateX(-50%);
+    padding: var(--sp-2) var(--sp-4);
+    border-radius: var(--r-pill);
+    background: var(--ink);
+    color: var(--raised);
+    font-size: var(--text-sm);
+    box-shadow: var(--elev-popover);
+    pointer-events: none;
+  }
+
+  /* The running-coding summary sits under the header, outside the stream, so
+     scrolling messages never cover it and it never occupies the composer. */
+  .chat__coding-bar {
+    flex: none;
+    padding: 0 var(--sp-4) var(--sp-1);
+  }
+}

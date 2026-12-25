@@ -1,8 +1,8 @@
 // One Coding Agent conversation, read as a calm transcript: the Bot's
-// instructions on the right, the agent's replies on the left, and one
-// transient status line while the agent still works. The view is strictly
-// read-only: every action either copies the resume command, stops the process,
-// or closes the surface.
+// instructions on the right, the agent's replies on the left, and at most one
+// neutral status line at the end. The view is strictly read-only; copying the
+// safe resume handle and stopping this exact process live behind the header's
+// info popover. Exiting a tool is not a user task: every ending reads the same.
 
 import {
   createEffect,
@@ -11,6 +11,7 @@ import {
   createUniqueId,
   For,
   onCleanup,
+  onSettled,
   Show,
   untrack,
 } from "solid-js";
@@ -20,17 +21,13 @@ import {
   type CodingAgentKind,
   codingAgentKind,
   codingAgentLabel,
-  commandHeadline,
-  type ProcessSessionConversation,
   type ProcessSessionConversationTurn,
   type ProcessSessionItem,
   type ProcessSessionSnapshot,
-  processTitle,
-  shortCwd,
-  shortSession,
   watchProcessChanges,
 } from "@/shared/lib/computers";
 import {
+  dateTimeLabel,
   dayLabel,
   durationLabel,
   effectiveTimeZone,
@@ -38,21 +35,20 @@ import {
   zonedDayNumber,
 } from "@/shared/lib/format";
 import { useReducedMotion } from "@/shared/lib/interaction";
-import Badge from "@/shared/ui/Badge";
+import { createHistoryDialog } from "@/shared/lib/navigation";
 import Button from "@/shared/ui/Button";
 import CopyButton from "@/shared/ui/CopyButton";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import Markdown from "@/shared/ui/Markdown";
-import RunStatusMark, { type RunMarkStatus } from "@/shared/ui/RunStatusMark";
+import Popover from "@/shared/ui/Popover";
+import RunStatusMark from "@/shared/ui/RunStatusMark";
 import { LoadingState } from "@/shared/ui/Spinner";
-import Tooltip from "@/shared/ui/Tooltip";
 import "./CodingConversationView.css";
 
-// The view polls gently while the process runs, and a wake from the Space
-// reads immediately. Everything stops the moment the process ends or the
-// surface closes.
+// The view polls gently only while the process runs; a wake from the Space
+// re-reads at any time while the surface is open, including after the end.
 const CONVERSATION_POLL_MS = 2_500;
 const FOLLOW_THRESHOLD_PX = 48;
 const TURN_SEPARATOR_MS = 5 * 60_000;
@@ -60,7 +56,6 @@ const PROMPT_LINE_LIMIT = 12;
 const PROMPT_CHAR_LIMIT = 600;
 const JUMP_SETTLE_MS = 600;
 
-type ConversationStatus = ProcessSessionConversation["status"];
 type ConversationFailure = "hidden" | "offline" | "expired";
 
 export interface CodingConversationViewProps {
@@ -82,6 +77,24 @@ export interface CodingConversationViewProps {
   onChanged?: () => void;
   /** Where focus returns when the dialog closes (a header pill, when it opened this view). */
   restoreFocus?: HTMLElement | null | (() => HTMLElement | undefined);
+  /** The work name the directory or entry resolved; falls back to the snapshot label. */
+  title?: string;
+  /** The Bot shown in the subline and the info popover; omitted when unknown. */
+  botName?: string;
+  /** The Computer display name in the info popover; omitted when unknown. */
+  computerName?: string;
+  /** Shows the footer's Switch control; the host opens the switching directory. */
+  onSwitchConversation?: () => void;
+  /** Shows the footer's return control back to the source message or chat. */
+  onReturnToOrigin?: () => void;
+  /** The return control's words; defaults to the message wording. */
+  returnLabel?: string;
+  /** The reading position key; defaults to `${computer}\0${sessionId}`. */
+  positionKey?: string;
+  /** True on phones, where the reader owns one history step for system Back. */
+  mobile?: boolean;
+  /** The host asks this layer to step back over its own history entry. */
+  closing?: boolean;
 }
 
 // The one entry control shared by a background process row and a Run's
@@ -96,7 +109,7 @@ export function ViewConversationButton(props: {
     <Button
       variant="link"
       size="sm"
-      icon="message"
+      icon="coding"
       class={["coding-conv-entry", props.class ?? ""].filter(Boolean).join(" ")}
       ref={props.ref}
       onClick={props.onClick}
@@ -107,9 +120,8 @@ export function ViewConversationButton(props: {
 }
 
 // The parser names a failure in the Computer's English sentence so the record
-// keeps one authority for it. The sentences a reader sees are fixed, so the
-// view answers those in the reader's language and only falls back to the raw
-// text for a reason it does not know.
+// keeps one authority for it. The info popover answers the fixed sentences in
+// the reader's language; a reason it does not know is never shown raw.
 const TERMINATED_BY = /^The process was terminated by (.+)$/;
 const DENIED_NAMED = /^The agent was denied permission for: (.+)$/;
 const EXIT_CODE = /^The process exited with code (-?\d+)$/;
@@ -120,7 +132,7 @@ const ENDED_WITH_STATUS = /^The agent ended with status "(.*)"$/;
 // its stream reported when it did not complete.
 const ENDED_WITH_REASON = /^The run ended with reason "(.*)"$/;
 
-function failureText(error: string): string {
+function knownFailureText(error: string): string | null {
   if (error === "The run ended without a completion event") {
     return t("chat.processes.conversation.failure.completion");
   }
@@ -149,8 +161,6 @@ function failureText(error: string): string {
   }
   const exitCode = EXIT_CODE.exec(error);
   if (exitCode !== null) {
-    // A failure line is a sentence, like every other mapping here, so it names
-    // the exit code in a sentence too rather than in the row's own label.
     return t("chat.processes.conversation.failure.exitCode", {
       code: Number.parseInt(exitCode[1] ?? "0", 10),
     });
@@ -177,48 +187,20 @@ function failureText(error: string): string {
       reason: endedWithReason[1] ?? "",
     });
   }
-  return error;
+  return null;
 }
 
 function failureFor(error: unknown): ConversationFailure {
   const code = error instanceof ProtocolError ? error.code : "";
   if (code === "redaction_unavailable" || code === "forbidden") return "hidden";
-  if (code === "not_found") return "expired";
+  if (code === "not_found" || code === "expired") return "expired";
   return "offline";
 }
 
-function markStatus(status: ConversationStatus): RunMarkStatus {
-  switch (status) {
-    case "running":
-      return "running";
-    case "completed":
-      return "succeeded";
-    case "failed":
-      return "failed";
-    case "stopped":
-      return "cancelled";
-  }
-}
-
-function statusText(status: ConversationStatus): string {
-  switch (status) {
-    case "running":
-      return t("chat.processes.conversation.status.running");
-    case "completed":
-      return t("chat.processes.conversation.status.completed");
-    case "failed":
-      return t("chat.processes.conversation.status.failed");
-    case "stopped":
-      return t("chat.processes.conversation.status.stopped");
-  }
-}
-
 function liveStatusText(
-  status: ConversationStatus,
   live: ProcessSessionConversationTurn["live_status"],
   hasReplies: boolean,
-): string | null {
-  if (status !== "running") return null;
+): string {
   switch (live) {
     case "waiting":
       return t("chat.processes.conversation.live.waiting");
@@ -242,6 +224,12 @@ function liveStatusText(
 function stampTime(value: string | undefined): string {
   if (value === undefined || value.trim() === "") return "";
   return timeOfDay(value);
+}
+
+function parseTime(value: string | undefined): number | null {
+  if (value === undefined || value.trim() === "") return null;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : at;
 }
 
 // The quiet timestamp between two turns: only when they are more than five
@@ -271,30 +259,6 @@ function QuietState(props: { text: string; class?: string }) {
     <div class={["coding-conv__notice", props.class ?? ""].filter(Boolean).join(" ")} role="status">
       <p class="coding-conv__quiet">{props.text}</p>
     </div>
-  );
-}
-
-// A meta fact whose full value is longer than the row can show. The shared
-// tooltip carries the whole path or session id beside the shortened form, so
-// neither the pointer nor the keyboard meets a native title.
-function MetaFact(props: { text: string; full?: string; class?: string }) {
-  const full = () => {
-    const value = props.full?.trim() ?? "";
-    return value === "" || value === props.text ? undefined : value;
-  };
-  const body = (
-    <span class={["coding-conv__meta-part", props.class ?? ""].filter(Boolean).join(" ")}>
-      <span class="coding-conv__meta-text">{props.text}</span>
-    </span>
-  );
-  return (
-    <Show when={full()} fallback={body}>
-      {(value) => (
-        <Tooltip content={value()} class="coding-conv__meta-tip">
-          {body}
-        </Tooltip>
-      )}
-    </Show>
   );
 }
 
@@ -332,16 +296,6 @@ function ConversationTurn(props: {
   const replyStamp = () => {
     const time = replyTime();
     return time === "" ? props.toolLabel : `${props.toolLabel} · ${time}`;
-  };
-  const live = () =>
-    liveStatusText(props.turn.status, props.turn.live_status, replies().length > 0);
-  const failure = () => {
-    const error = props.turn.error?.trim() ?? "";
-    if (error !== "") return failureText(error);
-    if (props.turn.status !== "failed") return null;
-    const code = props.turn.exit_code;
-    if (code === undefined || code === 0) return null;
-    return t("chat.processes.conversation.failure.exitCode", { code });
   };
 
   return (
@@ -385,95 +339,97 @@ function ConversationTurn(props: {
           </div>
         )}
       </For>
-      <Show when={live()}>
-        {(text) => (
-          <div class="coding-conv__live">
-            <RunStatusMark status="running" />
-            <span class="coding-conv__live-text">{text()}</span>
-          </div>
-        )}
-      </Show>
-      <Show when={failure()}>
-        {(text) => (
-          <p class="coding-conv__turn-error" role="alert">
-            {text()}
-          </p>
-        )}
-      </Show>
     </div>
   );
 }
 
+interface ReadTarget {
+  commands: Commands;
+  computer: string;
+  sessionId: string;
+}
+
+interface ReadingPosition {
+  turnId: string | null;
+  offset: number;
+}
+
+type CopyTarget = { kind: "session" | "resume"; value: string };
+
 export default function CodingConversationView(props: CodingConversationViewProps) {
   const titleId = createUniqueId();
+  const infoId = createUniqueId();
   const [snapshot, setSnapshot] = createSignal<ProcessSessionSnapshot | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [failure, setFailure] = createSignal<ConversationFailure | null>(null);
   const [refreshFailed, setRefreshFailed] = createSignal(false);
   const [refreshing, setRefreshing] = createSignal(false);
-  const [now, setNow] = createSignal(Date.now());
   const [confirmingStop, setConfirmingStop] = createSignal(false);
   const [stoppingStop, setStoppingStop] = createSignal(false);
   const [stopFailed, setStopFailed] = createSignal(false);
   const [following, setFollowing] = createSignal(false);
   const [showJump, setShowJump] = createSignal(false);
+  const [infoOpen, setInfoOpen] = createSignal(false);
+  const [infoAnchor, setInfoAnchor] = createSignal<HTMLButtonElement>();
   const reducedMotion = useReducedMotion();
 
   let mounted = true;
   let generation = 0;
   let positioned = false;
   let stream: HTMLDivElement | undefined;
+  let infoPanel: HTMLDivElement | undefined;
   let cancelStop: HTMLButtonElement | undefined;
   let confirmStopButton: HTMLButtonElement | undefined;
-  let stopTrigger: HTMLButtonElement | undefined;
+  let infoTrigger: HTMLButtonElement | undefined;
   let backButton: HTMLButtonElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
   let restoreStopFocus = false;
   let suppressScroll = false;
   let scrollTimer: number | undefined;
+  let backToParent = false;
+  // The footer's return control leaves the whole reading stack for the source
+  // Message. It unwinds the reader's history step first, so a phone keeps no
+  // dead Back step, and the host is told from the dialog's own close.
+  let returnToOrigin = false;
+  const positions = new Map<string, ReadingPosition>();
 
   const conversation = createMemo(() => snapshot()?.conversation);
   const turns = createMemo(() => conversation()?.turns ?? []);
   const running = () => snapshot()?.status === "running" || conversation()?.status === "running";
-  const hasAnyReply = () => turns().some((turn) => (turn.replies?.length ?? 0) > 0);
-  // A session that ended without any reply is a plain text or otherwise
-  // unstructured run: the reader gets the quiet explanation, not empty turns.
-  const unstructured = () => {
-    if (snapshot() === null) return false;
-    if (conversation() === undefined) return !running();
-    // A failed turn without a reply still says why it failed, even when the
-    // record carries only a non-zero exit code: only a session with neither a
-    // reply nor a failure is a plain unstructured run.
-    const failed = turns().some(
-      (turn) =>
-        (turn.error?.trim() ?? "") !== "" ||
-        (turn.status === "failed" && turn.exit_code !== undefined && turn.exit_code !== 0),
-    );
-    return !running() && !hasAnyReply() && !failed;
-  };
+  const permissionLost = () => failure() === "hidden" || failure() === "expired";
 
-  const statusKind = createMemo<ConversationStatus | null>(() => {
-    const current = conversation();
-    if (current !== undefined) return current.status;
-    const currentSnapshot = snapshot();
-    if (currentSnapshot === null) return null;
-    return currentSnapshot.status === "running" ? "running" : null;
-  });
+  const currentReadingKey = () => props.positionKey ?? `${props.computer}\0${props.sessionId}`;
+  const keyOf = (target: ReadTarget & { positionKey?: string }) =>
+    target.positionKey ?? `${target.computer}\0${target.sessionId}`;
 
   const title = () => {
-    const current = snapshot();
-    if (current !== null) {
-      const label = current.label?.trim() ?? "";
-      if (label !== "") return label;
-      const command = current.command?.trim() ?? "";
-      if (command !== "") return commandHeadline(command);
-    }
+    if (permissionLost()) return t("chat.coding.entry");
+    const fromProps = props.title?.trim() ?? "";
+    if (fromProps !== "") return fromProps;
+    const fromSnapshot = snapshot()?.label?.trim() ?? "";
+    if (fromSnapshot !== "") return fromSnapshot;
     const seed = props.seed;
-    if (seed?.can_inspect) return processTitle(seed);
-    return shortSession(props.sessionId);
+    if (seed?.can_inspect) {
+      const label = seed.label?.trim() ?? "";
+      if (label !== "") return label;
+    }
+    return t("chat.coding.entry");
+  };
+
+  const viewerBotName = () => {
+    if (permissionLost()) return null;
+    const name = props.botName?.trim() ?? "";
+    return name === "" ? null : name;
+  };
+
+  const computerName = () => {
+    if (permissionLost()) return null;
+    const name = props.computerName?.trim() ?? "";
+    return name === "" ? null : name;
   };
 
   const toolKind = (): CodingAgentKind | null => {
+    if (permissionLost()) return null;
     const fromConversation = conversation()?.tool;
     if (fromConversation !== undefined) return fromConversation;
     const seed = props.seed;
@@ -483,28 +439,130 @@ export default function CodingConversationView(props: CodingConversationViewProp
     const kind = toolKind();
     return kind === null ? null : codingAgentLabel(kind);
   };
-
-  // The Space scrubs the conversation's own `cwd`, while the envelope one is
-  // the recorded command summary's directory: prefer the scrubbed copy.
-  const cwd = () => {
-    const fromConversation = conversation()?.cwd?.trim() ?? "";
-    if (fromConversation !== "") return fromConversation;
-    const fromSnapshot = snapshot()?.cwd?.trim() ?? "";
-    return fromSnapshot === "" ? null : fromSnapshot;
+  const subtitle = () => {
+    const tool = toolLabel();
+    if (tool === null) return null;
+    const bot = viewerBotName();
+    return bot === null
+      ? t("chat.coding.reader.subtitleNoBot", { tool })
+      : t("chat.coding.reader.subtitle", { bot, tool });
   };
 
-  const agentSessionId = () => {
-    const id = conversation()?.agent_session_id?.trim() ?? "";
-    return id === "" ? null : id;
+  const displayLabel = () => {
+    if (permissionLost()) return "";
+    const fromSnapshot = snapshot()?.label?.trim() ?? "";
+    if (fromSnapshot !== "") return fromSnapshot;
+    const seed = props.seed;
+    return seed?.can_inspect ? (seed.label?.trim() ?? "") : "";
   };
 
-  const resumeCmd = () => {
-    const value = conversation()?.resume_cmd?.trim() ?? "";
-    return value === "" ? null : value;
+  const targetTurn = () => {
+    const list = turns();
+    const exact = list.find((turn) => turn.process_session_id === props.sessionId);
+    return exact ?? list[list.length - 1];
   };
 
-  const copyLabel = () =>
-    t(conversation()?.tool === "dsh" ? "chat.processes.copySession" : "chat.processes.copyResume");
+  const startedValue = () => {
+    const turn = targetTurn();
+    if (turn?.started_at === undefined || parseTime(turn.started_at) === null) return null;
+    return turn.started_at;
+  };
+
+  // Only a verified end of this turn is a fact worth showing: a missing or
+  // backwards end time is omitted rather than guessed from a viewing clock.
+  const endedValue = () => {
+    const turn = targetTurn();
+    if (turn === undefined || turn.status === "running") return null;
+    const end = parseTime(turn.ended_at);
+    if (end === null) return null;
+    const start = parseTime(turn.started_at);
+    if (start !== null && end < start) return null;
+    return turn.ended_at ?? null;
+  };
+
+  const endedDuration = () => {
+    if (running()) return null;
+    const turn = targetTurn();
+    if (turn === undefined) return null;
+    const start = parseTime(turn.started_at);
+    const end = parseTime(turn.ended_at);
+    if (start === null || end === null || end < start) return null;
+    return durationLabel(end - start);
+  };
+
+  const endedText = () => {
+    const duration = endedDuration();
+    return duration === null
+      ? t("chat.coding.ended")
+      : t("chat.coding.endedWithDuration", { duration });
+  };
+
+  const startedLabel = () => {
+    const value = startedValue();
+    if (value === null) return null;
+    const text = dateTimeLabel(value);
+    return text === "" ? null : text;
+  };
+
+  const endedLabel = () => {
+    const value = endedValue();
+    if (value === null) return null;
+    const text = dateTimeLabel(value);
+    return text === "" ? null : text;
+  };
+
+  // The end reason is only verifiable when the record names one the reader
+  // can map to fixed copy; an unknown raw sentence is never shown.
+  const endReason = () => {
+    if (running()) return null;
+    const turn = targetTurn();
+    if (turn === undefined) return null;
+    if (turn.status === "stopped") return t("chat.coding.reason.stopped");
+    const error = turn.error?.trim() ?? "";
+    if (error !== "") {
+      const mapped = knownFailureText(error);
+      if (mapped !== null) return mapped;
+    }
+    if (turn.status === "failed") {
+      const code = turn.exit_code;
+      if (code !== undefined && code !== 0) {
+        return t("chat.processes.conversation.failure.exitCode", { code });
+      }
+    }
+    return null;
+  };
+
+  const copyTarget = (): CopyTarget | null => {
+    const current = conversation();
+    if (current === undefined) return null;
+    const resume = current.resume_cmd?.trim() ?? "";
+    const session = current.agent_session_id?.trim() ?? "";
+    if (current.tool === "dsh") {
+      const value = session !== "" ? session : resume;
+      return value === "" ? null : { kind: "session", value };
+    }
+    return resume === "" ? null : { kind: "resume", value: resume };
+  };
+
+  const hasAnyReply = () => turns().some((turn) => (turn.replies ?? []).length > 0);
+  const hasAnyText = () =>
+    turns().some(
+      (turn) =>
+        (turn.prompt?.trim() ?? "") !== "" ||
+        (turn.replies ?? []).some((reply) => reply.trim() !== ""),
+    );
+  const unstructured = () => snapshot() !== null && !running() && !hasAnyText();
+
+  const activeLiveText = () => {
+    if (!running()) return null;
+    const active = [...turns()].reverse().find((turn) => turn.status === "running");
+    return liveStatusText(active?.live_status, (active?.replies ?? []).length > 0 || hasAnyReply());
+  };
+
+  const terminalAnnouncement = () => {
+    if (running()) return t("chat.coding.running");
+    return snapshot() !== null ? t("chat.coding.ended") : "";
+  };
 
   const canStop = () => {
     const current = snapshot();
@@ -512,33 +570,12 @@ export default function CodingConversationView(props: CodingConversationViewProp
     return current.can_stop && current.status === "running";
   };
 
-  const runningStart = () => {
-    if (!running()) return undefined;
-    const activeTurn = [...turns()].reverse().find((turn) => turn.status === "running");
-    return activeTurn?.started_at ?? snapshot()?.started_at;
-  };
-
-  const runningDuration = () => {
-    if (!running()) return null;
-    const started = runningStart();
-    if (started === undefined) return null;
-    const at = Date.parse(started);
-    if (Number.isNaN(at)) return null;
-    return durationLabel(Math.max(0, now() - at));
-  };
-
-  const terminalAnnouncement = () => {
-    const status = statusKind();
-    if (status === null || status === "running") return "";
-    return statusText(status);
-  };
-
-  const displayLabel = () => {
-    const fromSnapshot = snapshot()?.label?.trim() ?? "";
-    if (fromSnapshot !== "") return fromSnapshot;
-    const seed = props.seed;
-    if (seed?.can_inspect) return seed.label?.trim() ?? "";
-    return "";
+  const canOpenInfo = () => snapshot() !== null && !permissionLost();
+  const hasFooter = () =>
+    props.onSwitchConversation !== undefined || props.onReturnToOrigin !== undefined;
+  const returnText = () => {
+    const label = props.returnLabel?.trim() ?? "";
+    return label === "" ? t("chat.coding.backToMessage") : label;
   };
 
   const failureText = () => {
@@ -548,36 +585,271 @@ export default function CodingConversationView(props: CodingConversationViewProp
     return t("chat.processes.conversation.offline");
   };
 
-  watchProcessLifecycle({
-    commands: () => props.commands,
-    computer: () => props.computer,
-    running,
-    read: () => void read(false),
-  });
+  function focusInfoTrigger() {
+    queueMicrotask(() => {
+      if (infoTrigger?.isConnected && !infoTrigger.disabled) {
+        infoTrigger.focus({ preventScroll: true });
+      }
+    });
+  }
 
-  const contentKey = createMemo(() => {
-    const current = conversation();
-    if (current === undefined) return "";
-    return [
-      current.status,
-      current.truncated === true ? "1" : "0",
-      ...current.turns.map((turn) =>
-        [
-          turn.process_session_id,
-          turn.status,
-          turn.started_at ?? "",
-          turn.ended_at ?? "",
-          turn.prompt ?? "",
-          turn.error ?? "",
-          turn.live_status ?? "",
-          (turn.replies ?? []).join("\u0001"),
-        ].join("\u0002"),
-      ),
-    ].join("\u0003");
-  });
+  function ownsStopFocus(): boolean {
+    const active = document.activeElement;
+    return (
+      active === null ||
+      active === document.body ||
+      active === cancelStop ||
+      active === confirmStopButton ||
+      active === infoTrigger
+    );
+  }
 
-  // The first read hands the target it was opened for, so the effect that
-  // opens the surface never reads props outside its own tracking scope.
+  function armStop() {
+    if (stoppingStop()) return;
+    setStopFailed(false);
+    setConfirmingStop(true);
+  }
+
+  function disarmStop(restore = true) {
+    if (!confirmingStop()) return;
+    restoreStopFocus = restore && ownsStopFocus();
+    setConfirmingStop(false);
+    setStopFailed(false);
+  }
+
+  function stopFromInfo() {
+    if (stoppingStop()) return;
+    setInfoOpen(false);
+    const alreadyArmed = confirmingStop();
+    armStop();
+    if (alreadyArmed) {
+      queueMicrotask(() => {
+        if (cancelStop?.isConnected && !cancelStop.disabled) cancelStop.focus();
+      });
+    }
+  }
+
+  function closeInfo(restoreFocus: boolean) {
+    if (!infoOpen()) return;
+    setInfoOpen(false);
+    if (restoreFocus) focusInfoTrigger();
+  }
+
+  async function stopProcess() {
+    if (stoppingStop()) return;
+    const current = snapshot();
+    // The confirmation names one process: submit only when the snapshot still
+    // is that live, stoppable process for the target this reader shows.
+    if (
+      current === null ||
+      current.status !== "running" ||
+      !current.can_stop ||
+      current.computer !== props.computer ||
+      current.session_id !== props.sessionId
+    ) {
+      disarmStop(false);
+      return;
+    }
+    const targetComputer = current.computer;
+    const targetSession = current.session_id;
+    const sameTarget = () =>
+      mounted && props.computer === targetComputer && props.sessionId === targetSession;
+    setStoppingStop(true);
+    setStopFailed(false);
+    try {
+      await props.commands.command("process_session_stop", {
+        computer: targetComputer,
+        session_id: targetSession,
+      });
+      if (!sameTarget()) return;
+      const latest = snapshot();
+      if (
+        latest === null ||
+        latest.computer !== targetComputer ||
+        latest.session_id !== targetSession
+      ) {
+        return;
+      }
+      disarmStop();
+      props.onChanged?.();
+      void read(false);
+    } catch {
+      if (sameTarget()) setStopFailed(true);
+    } finally {
+      if (sameTarget()) setStoppingStop(false);
+    }
+  }
+
+  function handleSwitch() {
+    closeInfo(false);
+    disarmStop();
+    setStopFailed(false);
+    props.onSwitchConversation?.();
+  }
+
+  function handleHeaderBack() {
+    if (confirmingStop()) {
+      if (!stoppingStop()) disarmStop(false);
+      return;
+    }
+    // On a phone the reader owns a history step: step over it the same way
+    // the system Back and Escape do, so the stack keeps no stale marker.
+    if (props.mobile === true && dialog.open()) {
+      backToParent = true;
+      dialog.close();
+      return;
+    }
+    props.onBack?.();
+  }
+
+  const dialog = createHistoryDialog({
+    isMobile: () => props.mobile === true,
+    key: "CodingConversation",
+    onBack: () => {
+      if (infoOpen()) {
+        setInfoOpen(false);
+        return true;
+      }
+      if (confirmingStop()) {
+        if (!stoppingStop()) disarmStop();
+        return true;
+      }
+      if (props.hasParent && props.onBack !== undefined) {
+        backToParent = true;
+      }
+      return false;
+    },
+    onClose: () => {
+      const toOrigin = returnToOrigin;
+      const toParent = backToParent;
+      returnToOrigin = false;
+      backToParent = false;
+      if (toOrigin && props.onReturnToOrigin !== undefined) props.onReturnToOrigin();
+      else if (toParent && props.hasParent && props.onBack !== undefined) props.onBack();
+      else props.onClose();
+    },
+  });
+  onSettled(() => dialog.show());
+  createEffect(
+    () => props.closing === true,
+    (closing) => {
+      if (!closing) return;
+      // A layer that never recorded a step has nothing to step back over; its
+      // host is told directly so the unwind cannot stall.
+      if (untrack(() => dialog.open())) untrack(() => dialog.close());
+      else props.onClose();
+    },
+  );
+
+  // Escape unwinds in LIFO order inside this dialog: the info popover owns its
+  // own layer above this one; a stop confirmation gives up first; otherwise
+  // the reader steps back to its parent or closes the whole surface.
+  function handleEscape(): boolean {
+    if (confirmingStop()) {
+      if (!stoppingStop()) disarmStop();
+      return false;
+    }
+    if (props.hasParent && props.onBack !== undefined) backToParent = true;
+    dialog.close();
+    return false;
+  }
+
+  function distanceToBottom(): number {
+    if (stream === undefined) return 0;
+    return stream.scrollHeight - stream.scrollTop - stream.clientHeight;
+  }
+
+  function syncFollowing() {
+    const atBottom = distanceToBottom() <= FOLLOW_THRESHOLD_PX;
+    setFollowing(atBottom);
+    setShowJump(!atBottom);
+  }
+
+  function stickToBottom(smooth: boolean) {
+    setFollowing(true);
+    setShowJump(false);
+    if (stream === undefined) return;
+    if (smooth && !reducedMotion()) {
+      suppressScroll = true;
+      if (typeof stream.scrollTo === "function") {
+        stream.scrollTo({ top: stream.scrollHeight, behavior: "smooth" });
+      } else {
+        stream.scrollTop = stream.scrollHeight;
+      }
+      if (scrollTimer !== undefined) window.clearTimeout(scrollTimer);
+      scrollTimer = window.setTimeout(() => {
+        suppressScroll = false;
+        scrollTimer = undefined;
+      }, JUMP_SETTLE_MS);
+      return;
+    }
+    stream.scrollTop = stream.scrollHeight;
+  }
+
+  function handleScroll() {
+    if (suppressScroll) return;
+    syncFollowing();
+  }
+
+  function turnViewport(turn: HTMLElement): { top: number; bottom: number } | null {
+    if (stream === undefined) return null;
+    const streamRect = stream.getBoundingClientRect();
+    const rect = turn.getBoundingClientRect();
+    if (rect.height > 0 || rect.top !== 0 || rect.bottom !== 0) {
+      return { top: rect.top - streamRect.top, bottom: rect.bottom - streamRect.top };
+    }
+    if (turn.offsetHeight > 0 || turn.offsetTop !== 0) {
+      const top = turn.offsetTop - stream.offsetTop - stream.scrollTop;
+      return { top, bottom: top + turn.offsetHeight };
+    }
+    return null;
+  }
+
+  // The reading position is the visible turn and its offset from the top of
+  // the viewport. A layout-free test environment (no turn geometry at all)
+  // remembers the scroll offset instead, so the behavior is still driven.
+  function capturePosition(): ReadingPosition | null {
+    if (stream === undefined) return null;
+    const list = Array.from(stream.querySelectorAll<HTMLElement>("[data-turn]"));
+    const measured = list.map((turn) => ({ turn, box: turnViewport(turn) }));
+    const anyMeasured = measured.some((entry) => entry.box !== null);
+    if (!anyMeasured) return { turnId: null, offset: stream.scrollTop };
+    let chosenId: string | null = null;
+    let chosenOffset = 0;
+    let found = false;
+    for (const entry of measured) {
+      if (entry.box === null || entry.box.bottom <= 0) continue;
+      chosenId = entry.turn.dataset.turn ?? null;
+      chosenOffset = entry.box.top;
+      found = true;
+      break;
+    }
+    if (!found) {
+      const last = measured[measured.length - 1];
+      chosenId = last?.turn.dataset.turn ?? null;
+      chosenOffset = last?.box?.top ?? stream.scrollTop;
+    }
+    return { turnId: chosenId, offset: chosenOffset };
+  }
+
+  function restorePosition(saved: ReadingPosition): boolean {
+    if (stream === undefined) return false;
+    if (saved.turnId === null) {
+      stream.scrollTop = Math.max(0, saved.offset);
+      syncFollowing();
+      return true;
+    }
+    const target = Array.from(stream.querySelectorAll<HTMLElement>("[data-turn]")).find(
+      (element) => element.dataset.turn === saved.turnId,
+    );
+    if (target === undefined) return false;
+    const box = turnViewport(target);
+    if (box === null) return false;
+    stream.scrollTop = Math.max(0, stream.scrollTop + box.top - saved.offset);
+    syncFollowing();
+    return true;
+  }
+
   async function read(
     initial: boolean,
     target?: { commands: Commands; computer: string; sessionId: string },
@@ -605,8 +877,25 @@ export default function CodingConversationView(props: CodingConversationViewProp
       setRefreshFailed(false);
     } catch (error) {
       if (!mounted || gen !== generation) return;
-      if (snapshot() === null) setFailure(failureFor(error));
-      else setRefreshFailed(true);
+      const kind = failureFor(error);
+      if (kind === "offline") {
+        if (snapshot() !== null) {
+          setRefreshFailed(true);
+        } else if (failure() === null || failure() === "offline") {
+          setFailure("offline");
+        }
+      } else {
+        // A refused or expired record leaves nothing behind: the snapshot, the
+        // seed title, the copy handle, the stop action, and the info surface
+        // go at once, even when the conversation had already ended.
+        setSnapshot(null);
+        setFailure(kind);
+        setRefreshFailed(false);
+        setConfirmingStop(false);
+        setStopFailed(false);
+        setInfoOpen(false);
+        positioned = false;
+      }
     } finally {
       if (mounted && gen === generation) {
         setLoading(false);
@@ -615,71 +904,81 @@ export default function CodingConversationView(props: CodingConversationViewProp
     }
   }
 
-  // A watcher whose lifetime follows the process status: it is attached only
-  // while the surface is open and the process still runs.
-  function watchProcessLifecycle(scope: {
-    commands: () => Commands;
-    computer: () => string;
-    running: () => boolean;
-    read: () => void;
-  }) {
-    createEffect(
-      () => [scope.running(), scope.commands(), scope.computer()] as const,
-      ([active, commands, computer]) => {
-        if (!active) return;
-        let stopped = false;
-        let timer: ReturnType<typeof setInterval> | undefined;
-        const startTimer = () => {
-          if (stopped || timer !== undefined) return;
-          // One read at a time: a beat that fires while the Space is still
-          // answering would start a second read and discard the answer the
-          // first one is about to deliver. The next beat reads again instead.
-          timer = setInterval(() => {
-            if (document.visibilityState === "hidden") return;
-            if (refreshing() || loading()) return;
-            scope.read();
-          }, CONVERSATION_POLL_MS);
-        };
-        const stopTimer = () => {
-          if (timer === undefined) return;
-          clearInterval(timer);
-          timer = undefined;
-        };
-        const onVisibility = () => {
-          if (stopped) return;
-          if (document.visibilityState === "hidden") {
-            stopTimer();
-            return;
-          }
-          startTimer();
-          scope.read();
-        };
-        if (document.visibilityState !== "hidden") startTimer();
-        document.addEventListener("visibilitychange", onVisibility);
-        const stopWatching = watchProcessChanges(commands, (changed) => {
-          if (stopped) return;
-          if (changed !== "" && changed !== computer) return;
-          scope.read();
-        });
-        return () => {
-          stopped = true;
+  // Every wake from the Space (including the transport's empty-id reconnect
+  // wake) re-validates while the surface is open. The poll timer below is the
+  // only timer, and it exists only while a process still runs.
+  createEffect(
+    () => [props.commands, props.computer] as const,
+    ([commands, computer]) => {
+      let stopped = false;
+      const stopWatching = watchProcessChanges(commands, (changed) => {
+        if (stopped) return;
+        if (changed !== "" && changed !== computer) return;
+        void read(false);
+      });
+      return () => {
+        stopped = true;
+        stopWatching();
+      };
+    },
+  );
+
+  createEffect(
+    () => running(),
+    (active) => {
+      if (!active) return;
+      let stopped = false;
+      let timer: ReturnType<typeof setInterval> | undefined;
+      const startTimer = () => {
+        if (stopped || timer !== undefined) return;
+        // One read at a time: a beat that fires while the Space is still
+        // answering would start a second read and discard the answer the
+        // first one is about to deliver. The next beat reads again instead.
+        timer = setInterval(() => {
+          if (document.visibilityState === "hidden") return;
+          if (refreshing() || loading()) return;
+          void read(false);
+        }, CONVERSATION_POLL_MS);
+      };
+      const stopTimer = () => {
+        if (timer === undefined) return;
+        clearInterval(timer);
+        timer = undefined;
+      };
+      const onVisibility = () => {
+        if (stopped) return;
+        if (document.visibilityState === "hidden") {
           stopTimer();
-          document.removeEventListener("visibilitychange", onVisibility);
-          stopWatching();
-        };
-      },
-    );
-  }
+          return;
+        }
+        startTimer();
+        void read(false);
+      };
+      if (document.visibilityState !== "hidden") startTimer();
+      document.addEventListener("visibilitychange", onVisibility);
+      return () => {
+        stopped = true;
+        stopTimer();
+        document.removeEventListener("visibilitychange", onVisibility);
+      };
+    },
+  );
 
   createEffect(
     () => ({
       commands: props.commands,
       computer: props.computer,
       sessionId: props.sessionId,
+      positionKey: props.positionKey,
     }),
-    ({ commands, computer, sessionId }) => {
+    (current, previous) => {
+      if (previous !== undefined && untrack(snapshot) !== null) {
+        const captured = capturePosition();
+        if (captured !== null) positions.set(keyOf(previous), captured);
+      }
       generation += 1;
       positioned = false;
+      restoreStopFocus = false;
       setSnapshot(null);
       setFailure(null);
       setRefreshFailed(false);
@@ -688,17 +987,8 @@ export default function CodingConversationView(props: CodingConversationViewProp
       setConfirmingStop(false);
       setStoppingStop(false);
       setStopFailed(false);
-      void read(true, { commands, computer, sessionId });
-    },
-  );
-
-  createEffect(
-    () => running(),
-    (active) => {
-      if (!active) return;
-      setNow(Date.now());
-      const timer = setInterval(() => setNow(Date.now()), 1_000);
-      return () => clearInterval(timer);
+      setInfoOpen(false);
+      void read(true, current);
     },
   );
 
@@ -715,35 +1005,76 @@ export default function CodingConversationView(props: CodingConversationViewProp
         restoreStopFocus = false;
         if (restore) {
           queueMicrotask(() => {
-            if (stopTrigger?.isConnected && !stopTrigger.disabled) stopTrigger.focus();
+            if (infoTrigger?.isConnected && !infoTrigger.disabled) {
+              infoTrigger.focus({ preventScroll: true });
+            }
           });
         }
       }
     },
   );
 
-  // A process that ends on its own takes an armed Stop with it: the header's
-  // control is gone, so the confirmation under it must not stay behind. A stop
-  // already in flight keeps its confirmation until it answers, then disarms.
+  // A process that ends on its own, loses permission, or clears the snapshot
+  // takes an armed confirmation with it; only the confirmation's own Cancel
+  // and Escape put focus back on the info trigger.
   createEffect(
-    () => [canStop(), stoppingStop()] as const,
-    ([allowed, stopping]) => {
-      if (!allowed && !stopping) {
+    () => [canStop(), confirmingStop(), stopFailed()] as const,
+    ([allowed, armed, failed]) => {
+      if (allowed) return;
+      if (armed) {
+        restoreStopFocus = false;
         setConfirmingStop(false);
-        setStopFailed(false);
       }
+      if (failed) setStopFailed(false);
     },
   );
 
-  // The first content that arrives decides where the reader starts: the turn
-  // they asked for, the bottom of a running process, or the top of a history.
+  createEffect(
+    () => infoOpen(),
+    (open) => {
+      if (!open) return;
+      queueMicrotask(() => {
+        if (!mounted || !infoOpen()) return;
+        infoPanel?.focus({ preventScroll: true });
+      });
+    },
+  );
+
+  const contentKey = createMemo(() => {
+    const current = conversation();
+    if (current === undefined) return "";
+    return [
+      current.status,
+      current.truncated === true ? "1" : "0",
+      ...current.turns.map((turn) =>
+        [
+          turn.process_session_id,
+          turn.status,
+          turn.started_at ?? "",
+          turn.ended_at ?? "",
+          turn.prompt ?? "",
+          turn.error ?? "",
+          turn.live_status ?? "",
+          (turn.replies ?? []).join("\u0001"),
+        ].join("\u0002"),
+      ),
+    ].join("\u0003");
+  });
+
+  // The first content that arrives decides where the reader starts: a
+  // remembered position for this key, the turn they asked for, the bottom of
+  // a running process, or the top of a history.
   createEffect(
     () => snapshot(),
     (current) => {
       if (current === null || positioned) return;
       positioned = true;
+      const key = untrack(currentReadingKey);
       queueMicrotask(() => {
         if (!mounted || stream === undefined) return;
+        if (untrack(snapshot) === null || untrack(currentReadingKey) !== key) return;
+        const saved = positions.get(key);
+        if (saved !== undefined && restorePosition(saved)) return;
         const focus = untrack(() => props.focusProcessSessionId?.trim() ?? "");
         if (focus !== "") {
           const target = [...stream.querySelectorAll<HTMLElement>("[data-turn]")].find(
@@ -755,15 +1086,14 @@ export default function CodingConversationView(props: CodingConversationViewProp
             } else {
               stream.scrollTop = Math.max(0, target.offsetTop - stream.offsetTop - 48);
             }
-            const atBottom = distanceToBottom() <= FOLLOW_THRESHOLD_PX;
-            setFollowing(atBottom);
-            setShowJump(!atBottom);
+            syncFollowing();
             return;
           }
         }
         if (untrack(running)) {
           stickToBottom(false);
         } else {
+          stream.scrollTop = 0;
           setFollowing(false);
           setShowJump(false);
         }
@@ -781,98 +1111,6 @@ export default function CodingConversationView(props: CodingConversationViewProp
     },
   );
 
-  function distanceToBottom(): number {
-    if (stream === undefined) return 0;
-    return stream.scrollHeight - stream.scrollTop - stream.clientHeight;
-  }
-
-  function stickToBottom(smooth: boolean) {
-    setFollowing(true);
-    setShowJump(false);
-    if (stream === undefined) return;
-    if (smooth && !reducedMotion()) {
-      suppressScroll = true;
-      if (typeof stream.scrollTo === "function") {
-        stream.scrollTo({ top: stream.scrollHeight, behavior: "smooth" });
-      } else {
-        stream.scrollTop = stream.scrollHeight;
-      }
-      if (scrollTimer !== undefined) window.clearTimeout(scrollTimer);
-      scrollTimer = window.setTimeout(() => {
-        suppressScroll = false;
-        scrollTimer = undefined;
-      }, JUMP_SETTLE_MS);
-      return;
-    }
-    stream.scrollTop = stream.scrollHeight;
-  }
-
-  function handleScroll() {
-    if (suppressScroll) return;
-    const atBottom = distanceToBottom() <= FOLLOW_THRESHOLD_PX;
-    setFollowing(atBottom);
-    setShowJump(!atBottom);
-  }
-
-  function ownsStopFocus(): boolean {
-    const active = document.activeElement;
-    return (
-      active === null ||
-      active === document.body ||
-      active === cancelStop ||
-      active === confirmStopButton ||
-      active === stopTrigger
-    );
-  }
-
-  function armStop() {
-    if (stoppingStop()) return;
-    setStopFailed(false);
-    setConfirmingStop(true);
-  }
-
-  function disarmStop(restore = true) {
-    if (!confirmingStop()) return;
-    restoreStopFocus = restore && ownsStopFocus();
-    setConfirmingStop(false);
-    setStopFailed(false);
-  }
-
-  async function stopProcess() {
-    if (stoppingStop()) return;
-    setStoppingStop(true);
-    setStopFailed(false);
-    try {
-      await props.commands.command("process_session_stop", {
-        computer: props.computer,
-        session_id: snapshot()?.session_id ?? props.sessionId,
-      });
-      if (!mounted) return;
-      disarmStop();
-      props.onChanged?.();
-      void read(false);
-    } catch {
-      if (mounted) setStopFailed(true);
-    } finally {
-      if (mounted) setStoppingStop(false);
-    }
-  }
-
-  // Escape unwinds in LIFO order inside this dialog: an armed Stop gives up
-  // its confirmation first, a child view steps back to its parent second, and
-  // only then does the dialog itself close.
-  function handleEscape(): boolean {
-    if (confirmingStop()) {
-      if (!stoppingStop()) disarmStop();
-      return false;
-    }
-    if (props.hasParent && props.onBack !== undefined) {
-      props.onBack();
-      return false;
-    }
-    return true;
-  }
-
   onCleanup(() => {
     mounted = false;
     generation += 1;
@@ -883,266 +1121,351 @@ export default function CodingConversationView(props: CodingConversationViewProp
   });
 
   return (
-    <DialogShell
-      class="coding-conv"
-      layerClass="coding-conv-layer"
-      rawBody
-      size="lg"
-      expandable
-      inertSiblings
-      labelledBy={titleId}
-      closeLabel={t("common.close")}
-      data-coding-conversation={props.sessionId}
-      closeRef={(element) => {
-        closeButton = element;
-      }}
-      initialFocus={() => (props.hasParent && props.onBack ? backButton : closeButton)}
-      restoreFocus={props.restoreFocus}
-      onEscape={handleEscape}
-      onClose={props.onClose}
-      headerStart={
-        <Show when={props.hasParent && props.onBack}>
-          <IconButton
-            class="coding-conv__back"
-            icon="arrow-left"
-            label={t("common.back")}
-            ref={(element) => {
-              backButton = element;
-            }}
-            onClick={() => props.onBack?.()}
-          />
-        </Show>
-      }
-      headerContent={() => (
-        <div class="coding-conv__titles">
-          <div class="coding-conv__title-row">
+    <>
+      <DialogShell
+        class="coding-conv"
+        layerClass="coding-conv-layer"
+        rawBody
+        size="lg"
+        expandable
+        inertSiblings
+        labelledBy={titleId}
+        closeLabel={t("common.close")}
+        data-coding-conversation={props.sessionId}
+        closeRef={(element) => {
+          closeButton = element;
+        }}
+        initialFocus={() => (props.hasParent && props.onBack ? backButton : closeButton)}
+        restoreFocus={props.restoreFocus}
+        onEscape={handleEscape}
+        onClose={() => dialog.close()}
+        headerStart={
+          <Show when={props.hasParent && props.onBack}>
+            <IconButton
+              class="coding-conv__back"
+              icon="arrow-left"
+              label={t("common.back")}
+              ref={(element) => {
+                backButton = element;
+              }}
+              onClick={handleHeaderBack}
+            />
+          </Show>
+        }
+        headerContent={() => (
+          <div class="coding-conv__titles">
             <h2 class="coding-conv__title" id={titleId}>
               {title()}
             </h2>
-            <Show when={toolLabel()}>
-              {(tool) => (
-                <Badge tone="subtle" class="coding-conv__tool">
-                  {tool()}
-                </Badge>
-              )}
-            </Show>
+            <Show when={subtitle()}>{(line) => <p class="coding-conv__subtitle">{line()}</p>}</Show>
           </div>
-          <Show when={statusKind()}>
-            {(status) => (
-              <div class="coding-conv__meta">
-                <span class="coding-conv__meta-part">
-                  <RunStatusMark status={markStatus(status())} class="coding-conv__mark" />
-                  <span class="coding-conv__status-word">
-                    {statusText(status())}
-                    <Show when={runningDuration()}>{(duration) => <span> {duration()}</span>}</Show>
-                  </span>
-                </span>
-                <Show when={cwd()}>
-                  {(path) => (
-                    <>
-                      <span class="coding-conv__sep" aria-hidden="true">
-                        ·
-                      </span>
-                      <MetaFact
-                        text={shortCwd(path())}
-                        full={path()}
-                        class="coding-conv__fact mono"
-                      />
-                    </>
-                  )}
-                </Show>
-                <Show when={agentSessionId()}>
-                  {(id) => (
-                    <>
-                      <span class="coding-conv__sep" aria-hidden="true">
-                        ·
-                      </span>
-                      <MetaFact
-                        text={shortSession(id())}
-                        full={id()}
-                        class="coding-conv__fact mono"
-                      />
-                    </>
-                  )}
-                </Show>
-              </div>
-            )}
-          </Show>
-        </div>
-      )}
-      headerActions={
-        <div class="coding-conv__head-actions">
-          <Show when={resumeCmd()}>
-            {(value) => (
-              <CopyButton
-                class="coding-conv__copy"
-                size="sm"
-                value={value()}
-                label={copyLabel()}
-                copiedLabel={t("chat.processes.copied")}
-                failedLabel={t("chat.message.copyFailed")}
-              />
-            )}
-          </Show>
-          <Show when={canStop()}>
+        )}
+        headerActions={
+          <Show when={canOpenInfo()}>
             <IconButton
-              class="coding-conv__stop"
-              variant="soft"
-              shape="circle"
-              icon="stop"
-              label={t("chat.processes.stopAria", { name: title() })}
-              loading={stoppingStop()}
-              disabled={stoppingStop()}
+              class="coding-conv__more"
+              icon="more"
+              label={t("chat.coding.reader.actions")}
+              ariaHasPopup="dialog"
+              ariaExpanded={infoOpen()}
+              ariaControls={infoOpen() ? infoId : undefined}
               ref={(element) => {
-                stopTrigger = element;
+                infoTrigger = element;
+                setInfoAnchor(element);
               }}
-              onClick={armStop}
+              onClick={() => setInfoOpen((open) => !open)}
             />
           </Show>
-        </div>
-      }
-      customFooter={
-        <footer class="coding-conv__foot">
-          <p class="coding-conv__foot-text">{t("chat.processes.conversation.foot")}</p>
-        </footer>
-      }
-    >
-      <div class="coding-conv__stop-tray" data-open={confirmingStop() ? "true" : undefined}>
-        <div class="coding-conv__stop-tray-inner">
-          <Show when={confirmingStop()}>
-            <div class="coding-conv__stop-confirm">
-              <p class="coding-conv__stop-question">
-                {t("chat.processes.conversation.stopConfirm")}
-              </p>
-              <div class="coding-conv__stop-actions">
+        }
+        customFooter={
+          <Show when={hasFooter()}>
+            <footer class="coding-conv__foot">
+              <Show when={props.onSwitchConversation !== undefined}>
                 <Button
-                  ref={(element) => {
-                    cancelStop = element;
-                  }}
-                  variant="quiet"
-                  disabled={stoppingStop()}
-                  onClick={() => disarmStop()}
+                  variant="ghost"
+                  icon="swap"
+                  class="coding-conv__switch"
+                  onClick={handleSwitch}
                 >
-                  {t("common.cancel")}
+                  {t("chat.coding.switch")}
                 </Button>
+              </Show>
+              <Show when={props.onReturnToOrigin !== undefined}>
                 <Button
-                  ref={(element) => {
-                    confirmStopButton = element;
+                  variant="ghost"
+                  icon="source"
+                  class="coding-conv__return"
+                  onClick={() => {
+                    if (!dialog.open()) {
+                      props.onReturnToOrigin?.();
+                      return;
+                    }
+                    returnToOrigin = true;
+                    dialog.close();
                   }}
-                  variant="primary"
-                  loading={stoppingStop()}
-                  disabled={stoppingStop()}
-                  onClick={() => void stopProcess()}
                 >
-                  {t("chat.processes.confirmStop")}
+                  {returnText()}
                 </Button>
-              </div>
-            </div>
+              </Show>
+            </footer>
           </Show>
-          <Show when={stopFailed()}>
-            <p class="coding-conv__stop-error" role="alert">
-              {t("chat.processes.stopFailed")}
-            </p>
-          </Show>
-        </div>
-      </div>
-
-      <div class="coding-conv__view">
-        <div
-          class="coding-conv__stream"
-          ref={(element) => {
-            stream = element;
-          }}
-          onScroll={handleScroll}
-          aria-busy={loading() ? "true" : undefined}
-        >
-          <div class="coding-conv__column">
-            <span class="sr-only" role="status">
-              {terminalAnnouncement()}
-            </span>
-
-            <Show when={loading() && snapshot() === null}>
-              <div class="coding-conv__notice">
-                <LoadingState label={t("common.loading")} />
-              </div>
-            </Show>
-
-            <Show when={!loading() && snapshot() === null && failure() !== null}>
-              <Show when={failure() === "offline"}>
-                <div class="coding-conv__notice">
-                  <p class="coding-conv__error" role="alert">
-                    {t("chat.processes.conversation.offline")}
-                  </p>
+        }
+      >
+        <div class="coding-conv__stop-tray" data-open={confirmingStop() ? "true" : undefined}>
+          <div class="coding-conv__stop-tray-inner">
+            <Show when={confirmingStop()}>
+              <div class="coding-conv__stop-confirm">
+                <p class="coding-conv__stop-question">
+                  {t("chat.coding.stopConfirm", { name: title() })}
+                </p>
+                <div class="coding-conv__stop-actions">
                   <Button
-                    variant="ghost"
-                    class="coding-conv__retry"
-                    disabled={loading()}
-                    onClick={() => void read(true)}
+                    ref={(element) => {
+                      cancelStop = element;
+                    }}
+                    variant="quiet"
+                    disabled={stoppingStop()}
+                    onClick={() => disarmStop()}
                   >
-                    {t("chat.processes.conversation.retry")}
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    ref={(element) => {
+                      confirmStopButton = element;
+                    }}
+                    variant="primary"
+                    loading={stoppingStop()}
+                    disabled={stoppingStop()}
+                    onClick={() => void stopProcess()}
+                  >
+                    {t("chat.processes.confirmStop")}
                   </Button>
                 </div>
-              </Show>
-              <Show when={failure() !== null && failure() !== "offline"}>
-                <QuietState text={failureText()} />
-              </Show>
+              </div>
             </Show>
+            <Show when={stopFailed()}>
+              <p class="coding-conv__stop-error" role="alert">
+                {t("chat.processes.stopFailed")}
+              </p>
+            </Show>
+          </div>
+        </div>
 
-            <Show when={snapshot() !== null}>
-              <Show
-                when={!unstructured()}
-                fallback={<QuietState text={t("chat.processes.conversation.empty")} />}
-              >
-                <Show when={conversation()?.truncated === true}>
-                  <p class="coding-conv__trimmed">{t("chat.processes.conversation.truncated")}</p>
+        <div class="coding-conv__view">
+          <div
+            class="coding-conv__stream"
+            ref={(element) => {
+              stream = element;
+            }}
+            onScroll={handleScroll}
+            aria-busy={loading() ? "true" : undefined}
+          >
+            <div class="coding-conv__column">
+              <span class="sr-only" role="status">
+                {terminalAnnouncement()}
+              </span>
+
+              <Show when={loading() && snapshot() === null}>
+                <div class="coding-conv__notice">
+                  <LoadingState label={t("common.loading")} />
+                </div>
+              </Show>
+
+              <Show when={!loading() && snapshot() === null && failure() !== null}>
+                <Show when={failure() === "offline"}>
+                  <div class="coding-conv__notice">
+                    <p class="coding-conv__error" role="status">
+                      {failureText()}
+                    </p>
+                    <Button
+                      variant="ghost"
+                      class="coding-conv__retry"
+                      disabled={loading()}
+                      onClick={() => void read(true)}
+                    >
+                      {t("chat.processes.conversation.retry")}
+                    </Button>
+                  </div>
                 </Show>
-                <For each={turns()}>
-                  {(turn, index) => (
-                    <>
-                      <Show when={turnSeparator(turns()[index() - 1], turn)}>
-                        {(label) => <p class="coding-conv__time-sep">{label()}</p>}
-                      </Show>
-                      <ConversationTurn
-                        turn={turn}
-                        toolLabel={toolLabel() ?? ""}
-                        label={displayLabel()}
-                        first={index() === 0}
-                      />
-                    </>
-                  )}
-                </For>
-                <Show when={running() && turns().length === 0}>
-                  <div class="coding-conv__live">
+                <Show when={failure() !== null && failure() !== "offline"}>
+                  <QuietState text={failureText()} />
+                </Show>
+              </Show>
+
+              <Show when={snapshot() !== null}>
+                <Show
+                  when={!unstructured()}
+                  fallback={<QuietState text={t("chat.coding.noText")} />}
+                >
+                  <Show when={conversation()?.truncated === true}>
+                    <p class="coding-conv__trimmed">{t("chat.processes.conversation.truncated")}</p>
+                  </Show>
+                  <For each={turns()}>
+                    {(turn, index) => (
+                      <>
+                        <Show when={turnSeparator(turns()[index() - 1], turn)}>
+                          {(label) => <p class="coding-conv__time-sep">{label()}</p>}
+                        </Show>
+                        <ConversationTurn
+                          turn={turn}
+                          toolLabel={toolLabel() ?? ""}
+                          label={displayLabel()}
+                          first={index() === 0}
+                        />
+                      </>
+                    )}
+                  </For>
+                </Show>
+                <Show when={running()}>
+                  <div class="coding-conv__live" role="status">
                     <RunStatusMark status="running" />
-                    <span class="coding-conv__live-text">
-                      {t("chat.processes.conversation.live.waiting")}
-                    </span>
+                    <span class="coding-conv__live-text">{activeLiveText()}</span>
+                  </div>
+                </Show>
+                <Show when={!running()}>
+                  <p class="coding-conv__ended">{endedText()}</p>
+                </Show>
+                <Show when={refreshFailed()}>
+                  <div class="coding-conv__refresh-error" role="status">
+                    <span>{t("chat.processes.conversation.refreshFailed")}</span>
+                    <Button
+                      variant="ghost"
+                      class="coding-conv__retry"
+                      disabled={refreshing()}
+                      onClick={() => void read(false)}
+                    >
+                      {t("chat.processes.conversation.retry")}
+                    </Button>
                   </div>
                 </Show>
               </Show>
-              <Show when={refreshFailed()}>
-                <div class="coding-conv__refresh-error" role="alert">
-                  <span>{t("chat.processes.conversation.refreshFailed")}</span>
-                  <Button
-                    variant="ghost"
-                    class="coding-conv__retry"
-                    disabled={refreshing()}
-                    onClick={() => void read(false)}
-                  >
-                    {t("chat.processes.conversation.retry")}
-                  </Button>
-                </div>
-              </Show>
-            </Show>
+            </div>
           </div>
+          <Show when={showJump()}>
+            <button type="button" class="coding-conv__jump" onClick={() => stickToBottom(true)}>
+              <Icon name="arrow-down" size="sm" />
+              {t("chat.processes.conversation.jumpLatest")}
+            </button>
+          </Show>
         </div>
-        <Show when={showJump()}>
-          <button type="button" class="coding-conv__jump" onClick={() => stickToBottom(true)}>
-            <Icon name="arrow-down" size="sm" />
-            {t("chat.processes.conversation.jumpLatest")}
-          </button>
+      </DialogShell>
+
+      <Popover
+        anchor={infoAnchor()}
+        open={infoOpen()}
+        onClose={(reason) => {
+          setInfoOpen(false);
+          if (reason === "escape") focusInfoTrigger();
+        }}
+        align="end"
+        minWidth={260}
+        maxWidth={340}
+        role="dialog"
+        label={t("chat.coding.info")}
+        id={infoId}
+        class="coding-conv__info"
+        panelRef={(element) => {
+          element.tabIndex = -1;
+          infoPanel = element;
+        }}
+      >
+        <h2 class="coding-conv__info-title">{t("chat.coding.info")}</h2>
+        <dl class="coding-conv__info-list">
+          <div class="coding-conv__info-row">
+            <dt class="coding-conv__info-label">{t("chat.coding.info.work")}</dt>
+            <dd class="coding-conv__info-value">{title()}</dd>
+          </div>
+          <Show when={viewerBotName()}>
+            {(name) => (
+              <div class="coding-conv__info-row">
+                <dt class="coding-conv__info-label">{t("chat.coding.info.bot")}</dt>
+                <dd class="coding-conv__info-value">{name()}</dd>
+              </div>
+            )}
+          </Show>
+          <Show when={toolLabel()}>
+            {(tool) => (
+              <div class="coding-conv__info-row">
+                <dt class="coding-conv__info-label">{t("chat.coding.info.tool")}</dt>
+                <dd class="coding-conv__info-value">{tool()}</dd>
+              </div>
+            )}
+          </Show>
+          <Show when={computerName()}>
+            {(name) => (
+              <div class="coding-conv__info-row">
+                <dt class="coding-conv__info-label">{t("chat.coding.info.computer")}</dt>
+                <dd class="coding-conv__info-value">{name()}</dd>
+              </div>
+            )}
+          </Show>
+          <Show when={startedLabel()}>
+            {(started) => (
+              <div class="coding-conv__info-row">
+                <dt class="coding-conv__info-label">{t("chat.coding.info.started")}</dt>
+                <dd class="coding-conv__info-value">{started()}</dd>
+              </div>
+            )}
+          </Show>
+          <div class="coding-conv__info-row">
+            <dt class="coding-conv__info-label">{t("chat.coding.info.status")}</dt>
+            <dd class="coding-conv__info-value">
+              {running() ? t("chat.coding.running") : t("chat.coding.ended")}
+            </dd>
+          </div>
+          <Show when={endedLabel()}>
+            {(ended) => (
+              <div class="coding-conv__info-row">
+                <dt class="coding-conv__info-label">{t("chat.coding.info.ended")}</dt>
+                <dd class="coding-conv__info-value">{ended()}</dd>
+              </div>
+            )}
+          </Show>
+          <Show when={endReason()}>
+            {(reason) => (
+              <div class="coding-conv__info-row">
+                <dt class="coding-conv__info-label">{t("chat.coding.info.reason")}</dt>
+                <dd class="coding-conv__info-value">{reason()}</dd>
+              </div>
+            )}
+          </Show>
+        </dl>
+        <Show when={copyTarget()}>
+          {(copy) => (
+            <div class="coding-conv__info-copy">
+              <span class="coding-conv__info-label">
+                {copy().kind === "session"
+                  ? t("chat.coding.info.session")
+                  : t("chat.processes.copyResume")}
+              </span>
+              <code class="coding-conv__info-code">{copy().value}</code>
+              <CopyButton
+                class="coding-conv__copy"
+                size="sm"
+                value={copy().value}
+                label={t(
+                  copy().kind === "session"
+                    ? "chat.processes.copySession"
+                    : "chat.processes.copyResume",
+                )}
+                copiedLabel={t("chat.processes.copied")}
+                failedLabel={t("chat.message.copyFailed")}
+              />
+            </div>
+          )}
         </Show>
-      </div>
-    </DialogShell>
+        <Show when={canStop()}>
+          <Button
+            class="coding-conv__info-stop"
+            variant="ghost-danger"
+            icon="stop"
+            disabled={stoppingStop()}
+            onClick={stopFromInfo}
+          >
+            {t("chat.coding.stopItem")}
+          </Button>
+        </Show>
+      </Popover>
+    </>
   );
 }

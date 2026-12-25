@@ -1757,11 +1757,14 @@ impl RecordBackend for ProjectedStore {
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
         self.inner.record.background_processes_all()
     }
+    #[allow(clippy::too_many_arguments)]
     fn background_processes_for_conversation(
         &self,
         computer: Id,
         acting_user_id: Id,
         chat_id: Id,
+        bot_id: Id,
+        thread_id: Option<Id>,
         agent_tool: String,
         agent_session_id: String,
         limit: usize,
@@ -1770,6 +1773,8 @@ impl RecordBackend for ProjectedStore {
             computer,
             acting_user_id,
             chat_id,
+            bot_id,
+            thread_id,
             agent_tool,
             agent_session_id,
             limit,

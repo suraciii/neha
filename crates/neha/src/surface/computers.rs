@@ -315,6 +315,15 @@ pub struct ProcessSessionItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub agent_session_id: Option<String>,
+    /// The Message whose Run started the process, when the caller may inspect it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub origin_message: Option<Id>,
+    /// When the process was first observed to have exited, when the caller may
+    /// inspect it and it has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended_at: Option<Timestamp>,
 }
 
 /// The list answer.

@@ -11,7 +11,7 @@ import {
   onCleanup,
   reconcile,
 } from "solid-js";
-import type { CommandResultMap, Commands } from "@/shared/api";
+import { type CommandResultMap, type Commands, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { durationLabel } from "@/shared/lib/format";
 
@@ -662,6 +662,16 @@ export interface ProcessList {
   running: Accessor<ProcessSessionItem[]>;
   /** Reads the list again, after a stop or when its popover opens. */
   refresh: () => void;
+  /** Whether the current filter has had at least one successful read. */
+  loaded: Accessor<boolean>;
+  /** Whether a first read or re-read is in flight. */
+  loading: Accessor<boolean>;
+  /**
+   * Why the last read could not be trusted: a transport failure keeps the
+   * last list on screen, while an explicit refusal or expired record clears
+   * it. An older Space without the capability reports neither.
+   */
+  failure: Accessor<"offline" | "denied" | null>;
 }
 
 function filterKey(filter: ProcessListFilter): string {
@@ -679,6 +689,25 @@ function listArguments(filter: ProcessListFilter) {
 // that starts or ends in the same batch — must cost one read, not one per
 // wake, so the first wake waits out this short window and the rest join it.
 const PROCESS_CHANGE_SETTLE_MS = 100;
+
+// One process is identified by its Computer and its session id together: two
+// Computers may report the same session id, and neither may overwrite the
+// other in a shared list.
+function processRowKey(item: ProcessSessionItem): string {
+  return `${item.computer}\0${item.session_id}`;
+}
+
+// An explicit refusal, missing record, or unavailable redaction rule means
+// the rows cannot be shown; a dropped connection or an unknown failure is a
+// temporary reading state that may keep the last same-scope answer.
+function isDeniedFailure(error: unknown): boolean {
+  return (
+    error instanceof ProtocolError &&
+    (error.code === "forbidden" ||
+      error.code === "not_found" ||
+      error.code === "redaction_unavailable")
+  );
+}
 
 // Whether the Space is new enough to answer the process commands. A Space that
 // predates them rejects the frame, so a surface asks before its first read. A
@@ -698,13 +727,17 @@ export function createProcessList(
   commands: Commands,
   filter: () => ProcessListFilter | null,
 ): ProcessList {
-  // The store holds one reactive proxy per session id. A refresh reconciles by
-  // `session_id`, so a row that survives swaps its fields in place instead of
-  // handing <For> a new object to unmount. Reading the store back into an
-  // array is what tells the list the set changed while the proxies stay put.
+  // The store holds one reactive proxy per (Computer, session id). A refresh
+  // reconciles by that pair, so a row that survives swaps its fields in place
+  // instead of handing <For> a new object to unmount. Reading the store back
+  // into an array is what tells the list the set changed while the proxies
+  // stay put.
   const [sessions, setSessions] = createStore<ProcessSessionItem[]>([]);
   const items = () => sessions.map((item) => item);
   const [revision, setRevision] = createSignal(0);
+  const [loaded, setLoaded] = createSignal(false);
+  const [loading, setLoading] = createSignal(false);
+  const [failure, setFailure] = createSignal<"offline" | "denied" | null>(null);
   let generation = 0;
   let listed: string | null = null;
   let pending: number | undefined;
@@ -734,19 +767,48 @@ export function createProcessList(
       const answer = ++generation;
       if (key !== listed) {
         listed = key;
-        setSessions(reconcile([], "session_id"));
+        setSessions(reconcile([], processRowKey));
+        setLoaded(false);
+        setFailure(null);
       }
-      if (current === null) return;
-      if (!offersProcesses(commands)) return;
+      if (current === null) {
+        setLoading(false);
+        return;
+      }
+      if (!offersProcesses(commands)) {
+        // An older Space has no process list to show; keep the surface quiet
+        // rather than reporting a failure it cannot act on.
+        setLoading(false);
+        setSessions(reconcile([], processRowKey));
+        setLoaded(false);
+        setFailure(null);
+        return;
+      }
+      setLoading(true);
       void commands
         .command("process_session_list", listArguments(current))
         .then((snapshot) => {
-          if (answer === generation) setSessions(reconcile(sessionsOf(snapshot), "session_id"));
+          if (answer !== generation) return;
+          setSessions(reconcile(sessionsOf(snapshot), processRowKey));
+          setLoaded(true);
+          setFailure(null);
+          setLoading(false);
         })
-        .catch(() => {
-          // A failed read is not an empty Space. Keep the last list on screen;
-          // a first failure leaves the controls hidden, but a transient one
-          // never erases a running process or its Stop control.
+        .catch((error: unknown) => {
+          if (answer !== generation) return;
+          setLoading(false);
+          if (isDeniedFailure(error)) {
+            // Permission or the record is gone: immediately drop every row so
+            // no stale title, Stop control, or conversation stays reachable.
+            // `loaded` still records that this scope once answered readably.
+            setSessions(reconcile([], processRowKey));
+            setFailure("denied");
+            return;
+          }
+          // A failed read is not an empty Space. Keep the last same-scope list
+          // on screen; a first failure leaves it empty and unloaded, but a
+          // transient one never erases a running process or its Stop control.
+          setFailure("offline");
         });
     },
   );
@@ -777,5 +839,8 @@ export function createProcessList(
     items,
     running: () => runningProcesses(items()),
     refresh,
+    loaded,
+    loading,
+    failure,
   };
 }

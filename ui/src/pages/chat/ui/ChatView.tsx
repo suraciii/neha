@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 import { runFailure } from "@/pages/chat/model/runs";
 import type {
+  BotPicture,
   ComputerCapability,
   Message,
   ProviderScope,
@@ -22,7 +23,12 @@ import type { VoiceSessionWaitKind } from "@/shared/audio";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { createFoldController, viewCardSummary } from "@/shared/lib/chat";
-import { hostedWorkerState } from "@/shared/lib/computers";
+import {
+  type CodingEntry,
+  type CodingScope,
+  createProcessList,
+  hostedWorkerState,
+} from "@/shared/lib/computers";
 import {
   failureLooksLikeOfflineComputer,
   failureLooksLikeQueueExhausted,
@@ -44,6 +50,7 @@ import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import { CodingSummaryBar } from "@/widgets/background-processes";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet, { type TaskFormResult } from "@/widgets/task-form-sheet";
 import { isRequestClosed } from "../model/credentials";
@@ -59,7 +66,9 @@ import type { ModelPickerHandle } from "./BotModelPicker";
 import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
 import ChatScreen from "./chat/ChatScreen";
+import CodingOverlays from "./chat/CodingOverlays";
 import Composer from "./chat/Composer";
+import { codingDirectoryOptions, codingMessageAction, createCodingState } from "./chat/coding";
 import DigestCard from "./chat/DigestCard";
 import { createChatIdentity } from "./chat/identity";
 import MessageTimeline from "./chat/MessageTimeline";
@@ -1438,6 +1447,126 @@ export default function ChatView(props: ChatViewProps) {
     closeOverlay(closeGroupActionLayer);
   }
 
+  // One process list and one coding-conversation layer per Chat surface: the
+  // header summary and menu, message entries, directory, and reader all read
+  // these rows instead of subscribing again.
+  const processList = createProcessList(props.commands, () => ({
+    chat: props.conversationId,
+  }));
+  const codingOptions = createMemo(() =>
+    codingDirectoryOptions({
+      chat: props.conversationId,
+      group: props.group != null,
+      bot: props.bot,
+      bots: props.bots,
+      computers: props.computers,
+      messages: props.messages,
+      summaries: summaries(),
+    }),
+  );
+  const hostCodingScope = (): CodingScope => ({ chat: props.conversationId });
+  const codingOriginLoaded = (origin: string) =>
+    props.messages.some(
+      (message) =>
+        message.id === origin &&
+        (!props.group || !message.thread_id || message.thread_id === message.id),
+    );
+  function focusChatControl(): HTMLElement | undefined {
+    const root = chatSection;
+    if (!root) return undefined;
+    return (
+      root.querySelector<HTMLElement>(
+        ".chat__name, .chat__name--group, .chat__group-more, .chat__more, .chat__back",
+      ) ?? undefined
+    );
+  }
+  function findChatMessage(messageId: string): HTMLElement | null {
+    const stream = chatSection?.querySelector<HTMLElement>(".chat__stream");
+    if (!stream) return null;
+    for (const article of stream.querySelectorAll<HTMLElement>("article[data-message]")) {
+      if (article.dataset.message === messageId && article.isConnected) return article;
+    }
+    return null;
+  }
+  const [codingNote, setCodingNote] = createSignal<string | null>(null);
+  let codingNoteTimer: number | undefined;
+  onCleanup(() => {
+    if (codingNoteTimer !== undefined) window.clearTimeout(codingNoteTimer);
+  });
+  function showCodingNote(text: string) {
+    setCodingNote(text);
+    if (codingNoteTimer !== undefined) window.clearTimeout(codingNoteTimer);
+    codingNoteTimer = window.setTimeout(() => {
+      codingNoteTimer = undefined;
+      setCodingNote(null);
+    }, 2_600);
+  }
+  function returnToChatMessage(origin: string) {
+    queueMicrotask(() => {
+      const target = findChatMessage(origin);
+      if (!target) {
+        focusChatControl()?.focus({ preventScroll: true });
+        return;
+      }
+      if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "center" });
+      else {
+        const stream = target.closest<HTMLElement>(".chat__stream");
+        if (stream) stream.scrollTop = Math.max(0, target.offsetTop - stream.clientHeight / 2);
+      }
+      target.focus({ preventScroll: true });
+      showCodingNote(t("chat.coding.located"));
+    });
+  }
+  function returnToChatContainer(entry: CodingEntry) {
+    queueMicrotask(() => {
+      if (props.group && entry.thread && threadId() !== entry.thread) openThread(entry.thread);
+      else focusChatControl()?.focus({ preventScroll: true });
+    });
+  }
+  const coding = createCodingState({
+    items: () => processList.items(),
+    options: codingOptions,
+    hostScope: hostCodingScope,
+    fallbackLabel: (entry) => {
+      if (!props.group) return t("chat.coding.backToChat");
+      return threadId() !== null || (entry?.thread ?? null) !== null
+        ? t("chat.coding.backToThread")
+        : t("chat.coding.backToGroup");
+    },
+    hasMessage: codingOriginLoaded,
+    onReturnMessage: returnToChatMessage,
+    onReturnContainer: returnToChatContainer,
+  });
+  const codingAvailable = () => coding.hostDirectory().entries.length > 0;
+  const botPicture = (botId: string): BotPicture | null =>
+    props.bots?.find((bot) => bot.id === botId)?.picture ?? null;
+  const codingActionForMessage = (message: Message) => {
+    const directory = coding.hostDirectory();
+    if (props.group && threadId() === null) {
+      const threadEntries = directory.byThread.get(message.id) ?? [];
+      if (threadEntries.length > 0) {
+        const scope: CodingScope = { chat: props.conversationId, thread: message.id };
+        const title = codingOptions().topicTitle?.(message.id) ?? t("chat.coding.groupFallback");
+        return codingMessageAction(threadEntries, title, () =>
+          coding.openEntries(threadEntries, scope),
+        );
+      }
+    }
+    const hits = directory.byOrigin.get(message.id) ?? [];
+    if (hits.length === 0) return null;
+    const scope: CodingScope = { chat: props.conversationId, originMessage: message.id };
+    const title =
+      codingOptions().messagePreview?.(message.id) ??
+      (hits.length === 1
+        ? (hits[0]?.entry.title ?? t("chat.coding.entry"))
+        : t("chat.coding.entry"));
+    return codingMessageAction(
+      hits.map((hit) => hit.entry),
+      title,
+      () => coding.openMessageHits(hits, scope),
+    );
+  };
+
   const streamContent = () => (
     <>
       <Show when={!unavailable()}>
@@ -1487,6 +1616,7 @@ export default function ChatView(props: ChatViewProps) {
             void loadThreads(props.group.id);
           }
         }}
+        codingAction={codingActionForMessage}
       />
       <Show when={props.digest}>
         {(digest) => (
@@ -1840,6 +1970,9 @@ export default function ChatView(props: ChatViewProps) {
         <ChatHeader
           {...props}
           status={status}
+          processList={processList}
+          codingAvailable={codingAvailable()}
+          onOpenCoding={() => coding.openHostDirectory()}
           groupNotifications={groupNotifications}
           groupView={groupView()}
           onGroupView={chooseGroupView}
@@ -1853,6 +1986,15 @@ export default function ChatView(props: ChatViewProps) {
           onOpenMembers={openMembers}
           onGroupAction={openGroupAction}
         />
+        <Show when={coding.hostDirectory().active.length > 0}>
+          <div class="chat__coding-bar">
+            <CodingSummaryBar
+              entries={coding.hostDirectory().active}
+              onOpen={() => coding.openHostDirectory()}
+              onOpenEntry={(entry) => coding.openHostEntry(entry)}
+            />
+          </div>
+        </Show>
 
         <Show
           when={
@@ -2089,6 +2231,25 @@ export default function ChatView(props: ChatViewProps) {
         onCloseMembers={closeMembers}
         onCloseGroupAction={closeGroupAction}
       />
+      <CodingOverlays
+        state={coding}
+        commands={props.commands}
+        group={props.group != null}
+        mobile={props.mobile === true}
+        botPicture={botPicture}
+        loading={processList.loading}
+        failure={processList.failure}
+        onRetry={processList.refresh}
+        onChanged={processList.refresh}
+        fallbackFocus={focusChatControl}
+      />
+      <Show when={codingNote()}>
+        {(text) => (
+          <div class="chat__coding-note" role="status">
+            {text()}
+          </div>
+        )}
+      </Show>
 
       <Show when={props.group && taskForm()}>
         {(form) => {

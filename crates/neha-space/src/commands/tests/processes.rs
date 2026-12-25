@@ -37,6 +37,7 @@ struct Fixture {
     admin: Id,
     computer: Id,
     bot_owner: Id,
+    bot_member: Id,
     chat_owner: Id,
     chat_member: Id,
 }
@@ -151,6 +152,7 @@ impl Fixture {
             admin,
             computer,
             bot_owner,
+            bot_member,
             chat_owner,
             chat_member,
         }
@@ -2162,8 +2164,8 @@ async fn inspect_conversation_with_answer(
     result
 }
 
-/// Inserts one Coding Agent row in the fixture's owner Chat.
-async fn coding_row(
+/// Builds one Coding Agent row in the fixture's owner Chat.
+fn coding_value(
     fixture: &Fixture,
     session: &str,
     status: BackgroundProcessStatus,
@@ -2183,6 +2185,11 @@ async fn coding_row(
     process.status = status;
     process.exited_at = (status == BackgroundProcessStatus::Exited).then_some(1_700_000_000_000);
     process.cwd = "/home/ada/Neha/project".to_owned();
+    process
+}
+
+/// Inserts one Background Process row and returns it.
+async fn insert_row(fixture: &Fixture, process: BackgroundProcessRow) -> BackgroundProcessRow {
     fixture
         .space
         .plane
@@ -2191,6 +2198,20 @@ async fn coding_row(
         .await
         .unwrap();
     process
+}
+
+/// Inserts one Coding Agent row in the fixture's owner Chat.
+async fn coding_row(
+    fixture: &Fixture,
+    session: &str,
+    status: BackgroundProcessStatus,
+    agent_session_id: Option<&str>,
+) -> BackgroundProcessRow {
+    insert_row(
+        fixture,
+        coding_value(fixture, session, status, agent_session_id),
+    )
+    .await
 }
 
 /// A stored snapshot for one turn with the given replies.
@@ -2203,6 +2224,41 @@ fn snapshot_for(replies: &[&str], status: neha::coding_conversation::CodingTurnS
         ..neha::coding_conversation::CodingConversationTurn::default()
     };
     serde_json::to_string(&turn).unwrap()
+}
+
+/// Builds one ended Coding Agent turn at an explicit start time with a trusted
+/// exit instant when given, and a completed snapshot.
+fn ended_value(
+    fixture: &Fixture,
+    session: &str,
+    at: i64,
+    exited_at: Option<i64>,
+) -> BackgroundProcessRow {
+    let mut turn = coding_value(
+        fixture,
+        session,
+        BackgroundProcessStatus::Exited,
+        Some("session-7"),
+    );
+    turn.created_at = at;
+    turn.updated_at = at;
+    turn.exited_at = exited_at;
+    turn.conversation_snapshot = Some(snapshot_for(
+        &[session],
+        neha::coding_conversation::CodingTurnStatus::Completed,
+    ));
+    turn
+}
+
+/// Inserts one ended Coding Agent turn at an explicit start time with a
+/// trusted exit instant when given, and a completed snapshot.
+async fn ended_turn(
+    fixture: &Fixture,
+    session: &str,
+    at: i64,
+    exited_at: Option<i64>,
+) -> BackgroundProcessRow {
+    insert_row(fixture, ended_value(fixture, session, at, exited_at)).await
 }
 
 /// The list exposes the recognized agent and its session id on an inspectable
@@ -2295,6 +2351,127 @@ async fn a_list_row_exposes_the_agent_and_session_only_when_inspectable() {
         assert_eq!(
             item.agent_session_id, None,
             "a resource line names no session"
+        );
+    }
+}
+
+/// The list exposes the origin Message and a trusted end time only on an
+/// inspectable row; running rows and rows without a recorded exit carry no end
+/// time, and a resource line carries neither field at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_row_exposes_the_origin_and_end_only_when_inspectable() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let origin = Id::new();
+    let mut ended = row(
+        fixture.computer,
+        fixture.bot_owner,
+        fixture.chat_owner,
+        fixture.owner,
+        "o-ended",
+        "coding ended",
+    );
+    ended.origin_message_id = origin;
+    ended.status = BackgroundProcessStatus::Exited;
+    ended.exited_at = Some(1_700_000_000_500);
+    insert_row(&fixture, ended).await;
+    let running = row(
+        fixture.computer,
+        fixture.bot_owner,
+        fixture.chat_owner,
+        fixture.owner,
+        "o-running",
+        "coding running",
+    );
+    let running_origin = running.origin_message_id;
+    insert_row(&fixture, running).await;
+    let mut unrecorded = row(
+        fixture.computer,
+        fixture.bot_owner,
+        fixture.chat_owner,
+        fixture.owner,
+        "o-unrecorded",
+        "coding unrecorded",
+    );
+    let unrecorded_origin = unrecorded.origin_message_id;
+    unrecorded.status = BackgroundProcessStatus::Exited;
+    unrecorded.exited_at = None;
+    insert_row(&fixture, unrecorded).await;
+
+    let author = fixture.account(fixture.owner, false);
+    let listed = execute(
+        &context,
+        &author,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionList(ProcessSessionList {
+            computer: Some(fixture.computer),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    let listed: ProcessSessionListResult = serde_json::from_value(listed.result).unwrap();
+    let ended_item = listed
+        .sessions
+        .iter()
+        .find(|item| item.session_id == "o-ended")
+        .expect("the ended row is listed");
+    assert_eq!(ended_item.origin_message, Some(origin));
+    assert_eq!(
+        ended_item.ended_at.map(|value| value.as_microseconds()),
+        Some(1_700_000_000_500_000),
+        "the trusted exit time reaches the wire in microseconds"
+    );
+    let running_item = listed
+        .sessions
+        .iter()
+        .find(|item| item.session_id == "o-running")
+        .expect("the running row is listed");
+    assert_eq!(running_item.origin_message, Some(running_origin));
+    assert_eq!(running_item.ended_at, None, "a running row has no end time");
+    let unrecorded_item = listed
+        .sessions
+        .iter()
+        .find(|item| item.session_id == "o-unrecorded")
+        .expect("the row without an exit time is listed");
+    assert_eq!(unrecorded_item.origin_message, Some(unrecorded_origin));
+    assert_eq!(
+        unrecorded_item.ended_at, None,
+        "an exit without a recorded instant has no end time"
+    );
+
+    // The Computer's owner sees resource lines: the two facts are absent from
+    // the wire, not present as empty values.
+    let computer_owner = fixture.account(fixture.member, true);
+    let listed = execute(
+        &context,
+        &computer_owner,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionList(ProcessSessionList {
+            computer: Some(fixture.computer),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    let sessions = listed.result["sessions"]
+        .as_array()
+        .expect("the list carries its sessions");
+    for session_id in ["o-ended", "o-running", "o-unrecorded"] {
+        let item = sessions
+            .iter()
+            .find(|item| item["session_id"] == session_id)
+            .expect("the owner sees the resource line");
+        assert_eq!(item["can_inspect"], json!(false));
+        assert!(
+            item.get("origin_message").is_none(),
+            "a resource line omits the origin Message: {item}"
+        );
+        assert!(
+            item.get("ended_at").is_none(),
+            "a resource line omits the end time: {item}"
         );
     }
 }
@@ -2586,87 +2763,46 @@ async fn a_running_conversation_is_scrubbed_and_kept_with_its_live_word() {
     assert_eq!(stored.conversation_snapshot, None);
 }
 
-/// Two turns of one business session stitch in start order inside the caller's
-/// own permission domain; the same session id on another User's row, another
-/// Conversation, or another Computer never joins.
+/// Two sequential turns of one business session stitch in start order inside
+/// the caller's own permission domain; the same session id under another User,
+/// Conversation, Computer, Bot, tool, or Thread never joins, and a `None`
+/// Thread never picks up a Threaded turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn same_session_turns_stitch_only_inside_one_permission_domain() {
     let fixture = Fixture::open().await;
     let context = fixture.space.context();
     let author = fixture.account(fixture.owner, false);
-    for (session, chat, acting, replies, at) in [
-        ("t-1", fixture.chat_owner, fixture.owner, "first", 1_000_i64),
-        ("t-2", fixture.chat_owner, fixture.owner, "second", 2_000),
-    ] {
-        let mut turn = coding_row(
-            &fixture,
-            session,
-            BackgroundProcessStatus::Exited,
-            Some("session-7"),
-        )
-        .await;
-        if chat != fixture.chat_owner || acting != fixture.owner {
-            turn.chat_id = chat;
-            turn.acting_user_id = acting;
-        }
-        turn.created_at = at;
-        turn.updated_at = at;
-        turn.conversation_snapshot = Some(snapshot_for(
-            &[replies],
-            neha::coding_conversation::CodingTurnStatus::Completed,
-        ));
-        fixture
-            .space
-            .plane
-            .store
-            .insert_background_process(turn)
-            .await
-            .unwrap();
+    for (session, at) in [("t-1", 1_000_i64), ("t-2", 2_000)] {
+        ended_turn(&fixture, session, at, Some(at + 500)).await;
     }
     // Another acting User in the same Conversation.
-    let mut other_user = coding_row(
-        &fixture,
-        "t-3",
-        BackgroundProcessStatus::Exited,
-        Some("session-7"),
-    )
-    .await;
+    let mut other_user = ended_turn(&fixture, "t-3", 3_000, Some(3_500)).await;
     other_user.acting_user_id = fixture.member;
-    other_user.created_at = 3_000;
-    other_user.updated_at = 3_000;
-    other_user.conversation_snapshot = Some(snapshot_for(
-        &["not mine"],
-        neha::coding_conversation::CodingTurnStatus::Completed,
-    ));
-    fixture
-        .space
-        .plane
-        .store
-        .insert_background_process(other_user)
-        .await
-        .unwrap();
+    insert_row(&fixture, other_user).await;
     // Another Conversation for the same acting User.
-    let mut other_chat = coding_row(
-        &fixture,
-        "t-4",
-        BackgroundProcessStatus::Exited,
-        Some("session-7"),
-    )
-    .await;
+    let mut other_chat = ended_turn(&fixture, "t-4", 4_000, Some(4_500)).await;
     other_chat.chat_id = fixture.chat_member;
-    other_chat.created_at = 4_000;
-    other_chat.updated_at = 4_000;
-    other_chat.conversation_snapshot = Some(snapshot_for(
-        &["not mine either"],
-        neha::coding_conversation::CodingTurnStatus::Completed,
-    ));
-    fixture
-        .space
-        .plane
-        .store
-        .insert_background_process(other_chat)
-        .await
-        .unwrap();
+    insert_row(&fixture, other_chat).await;
+    // The same session id on another Computer.
+    let mut other_computer = ended_value(&fixture, "t-5", 5_000, Some(5_500));
+    other_computer.computer_id = Id::new();
+    insert_row(&fixture, other_computer).await;
+    // Another Bot in the same Conversation.
+    let mut other_bot = ended_turn(&fixture, "t-6", 6_000, Some(6_500)).await;
+    other_bot.bot_id = fixture.bot_member;
+    insert_row(&fixture, other_bot).await;
+    // Another tool that happens to hand out the same session id.
+    let mut other_tool = ended_turn(&fixture, "t-7", 7_000, Some(7_500)).await;
+    other_tool.command_summary = "codex exec 'fix the build'".to_owned();
+    other_tool.agent_tool = Some("codex".to_owned());
+    insert_row(&fixture, other_tool).await;
+    // A real Thread.
+    let other_thread = Id::new();
+    let mut threaded = ended_turn(&fixture, "t-8", 8_000, Some(8_500)).await;
+    threaded.thread_id = Some(other_thread);
+    threaded.owner_key =
+        neha_bot::process_events::owner_key(fixture.chat_owner, Some(other_thread), fixture.owner);
+    insert_row(&fixture, threaded).await;
 
     let snapshot: ProcessSessionSnapshot = serde_json::from_value(
         execute(
@@ -2696,8 +2832,49 @@ async fn same_session_turns_stitch_only_inside_one_permission_domain() {
         vec!["t-1", "t-2"],
         "only this acting User's turns in this Conversation join, in start order"
     );
-    assert_eq!(conversation.turns[0].replies, vec!["first".to_owned()]);
-    assert_eq!(conversation.turns[1].replies, vec!["second".to_owned()]);
+    assert_eq!(conversation.turns[0].replies, vec!["t-1".to_owned()]);
+    assert_eq!(conversation.turns[1].replies, vec!["t-2".to_owned()]);
+    assert!(!conversation.truncated);
+
+    // A Threaded target sees only its own Thread: a later Threadless turn
+    // that would otherwise continue the chain never joins.
+    let thread = Id::new();
+    for (session, at) in [("th-1", 9_000_i64), ("th-2", 10_000)] {
+        let mut turn = ended_turn(&fixture, session, at, Some(at + 500)).await;
+        turn.thread_id = Some(thread);
+        turn.owner_key =
+            neha_bot::process_events::owner_key(fixture.chat_owner, Some(thread), fixture.owner);
+        insert_row(&fixture, turn).await;
+    }
+    ended_turn(&fixture, "th-none", 11_000, Some(11_500)).await;
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+        execute(
+            &context,
+            &author,
+            &session(),
+            Id::new(),
+            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                computer: fixture.computer,
+                session_id: "th-2".to_owned(),
+                view: ProcessSessionView::Conversation,
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    let conversation = snapshot.conversation.expect("the stitched answer");
+    let ids: Vec<&str> = conversation
+        .turns
+        .iter()
+        .map(|turn| turn.process_session_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["th-1", "th-2"],
+        "a Threaded target never picks up a Threadless turn"
+    );
     assert!(!conversation.truncated);
 }
 
@@ -2849,6 +3026,7 @@ async fn a_conversation_header_names_its_newest_turn_state() {
     .await;
     first.created_at = 1_000;
     first.updated_at = 1_000;
+    first.exited_at = Some(1_500);
     first.conversation_snapshot = Some(snapshot_for(
         &["first pass"],
         neha::coding_conversation::CodingTurnStatus::Completed,
@@ -2869,6 +3047,7 @@ async fn a_conversation_header_names_its_newest_turn_state() {
     .await;
     second.created_at = 2_000;
     second.updated_at = 2_000;
+    second.exited_at = Some(2_500);
     let failed = neha::coding_conversation::CodingConversationTurn {
         agent_session_id: Some("session-7".to_owned()),
         prompt: Some("fix the build".to_owned()),
@@ -2934,6 +3113,7 @@ async fn more_than_twenty_turns_keep_the_newest_and_set_truncated() {
         .await;
         turn.created_at = 1_000 + index;
         turn.updated_at = 1_000 + index;
+        turn.exited_at = Some(1_000 + index);
         turn.conversation_snapshot = Some(snapshot_for(
             &[format!("turn {index}").as_str()],
             neha::coding_conversation::CodingTurnStatus::Completed,
@@ -2979,6 +3159,146 @@ async fn more_than_twenty_turns_keep_the_newest_and_set_truncated() {
         conversation.turns.last().unwrap().process_session_id,
         "h-22"
     );
+}
+
+/// Same-id turns that overlap in time or lack a trusted exit instant belong to
+/// different attempts: only a sequential, non-overlapping chain stitches.
+#[tokio::test(flavor = "multi_thread")]
+async fn overlapping_or_unended_turns_are_not_stitched() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    // ov-1 starts before ov-2 and exits after ov-2 already started.
+    ended_turn(&fixture, "ov-1", 1_000, Some(2_500)).await;
+    ended_turn(&fixture, "ov-2", 2_000, Some(3_000)).await;
+    // The missing-exit rows use another tool so the overlap rows cannot enter
+    // their window.
+    for (session, at, exited) in [("mx-1", 4_000_i64, None), ("mx-2", 5_000, Some(5_500))] {
+        let mut turn = ended_turn(&fixture, session, at, exited).await;
+        turn.command_summary = "codex exec 'fix the build'".to_owned();
+        turn.agent_tool = Some("codex".to_owned());
+        insert_row(&fixture, turn).await;
+    }
+    let inspect = |session: &str| {
+        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            computer: fixture.computer,
+            session_id: session.to_owned(),
+            view: ProcessSessionView::Conversation,
+        })
+    };
+    for (target, expected) in [
+        ("ov-1", vec!["ov-1"]),
+        ("ov-2", vec!["ov-2"]),
+        ("mx-1", vec!["mx-1"]),
+        ("mx-2", vec!["mx-2"]),
+    ] {
+        let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+            execute(&context, &author, &session(), Id::new(), inspect(target))
+                .await
+                .unwrap()
+                .result,
+        )
+        .unwrap();
+        let conversation = snapshot.conversation.expect("the answer");
+        let ids: Vec<&str> = conversation
+            .turns
+            .iter()
+            .map(|turn| turn.process_session_id.as_str())
+            .collect();
+        assert_eq!(
+            ids, expected,
+            "{target} keeps only its own sequential chain"
+        );
+        assert!(
+            !conversation.truncated,
+            "{target} has no chain turns to omit"
+        );
+    }
+}
+
+/// Concurrent same-id attempts neither stitch into the target's chain nor
+/// consume its history window or set its truncation; the header names the
+/// newest turn of the target's own chain, and unrelated-topic rows never
+/// crowd the narrowed window.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_turns_do_not_stitch_or_crowd_out_the_real_chain() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    ended_turn(&fixture, "c-1", 9_000, Some(9_500)).await;
+    let mut target = ended_turn(&fixture, "c-2", 10_000, Some(10_500)).await;
+    target.conversation_snapshot = Some(snapshot_for(
+        &["c-2"],
+        neha::coding_conversation::CodingTurnStatus::Failed,
+    ));
+    insert_row(&fixture, target).await;
+    // A newer attempt that overlaps the target: it neither joins the chain nor
+    // supplies the header status.
+    let mut late = ended_turn(&fixture, "c-late", 10_100, Some(20_000)).await;
+    late.conversation_snapshot = Some(snapshot_for(
+        &["c-late"],
+        neha::coding_conversation::CodingTurnStatus::Completed,
+    ));
+    insert_row(&fixture, late).await;
+    // Twenty-two earlier concurrent attempts fill the newest-first window.
+    for index in 0..22_i64 {
+        ended_turn(
+            &fixture,
+            &format!("c-par-{index}"),
+            5_000 + index,
+            Some(20_000),
+        )
+        .await;
+    }
+    // More unrelated-topic records than the window, newer than the target's
+    // chain: only the Thread narrowing keeps them out of it.
+    let topic = Id::new();
+    for index in 0..25_i64 {
+        let at = 30_000 + index;
+        let mut turn = ended_turn(&fixture, &format!("c-topic-{index}"), at, Some(at + 500)).await;
+        turn.thread_id = Some(topic);
+        turn.owner_key =
+            neha_bot::process_events::owner_key(fixture.chat_owner, Some(topic), fixture.owner);
+        insert_row(&fixture, turn).await;
+    }
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+        execute(
+            &context,
+            &author,
+            &session(),
+            Id::new(),
+            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                computer: fixture.computer,
+                session_id: "c-2".to_owned(),
+                view: ProcessSessionView::Conversation,
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    let conversation = snapshot.conversation.expect("the stitched answer");
+    let ids: Vec<&str> = conversation
+        .turns
+        .iter()
+        .map(|turn| turn.process_session_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["c-1", "c-2"],
+        "concurrent rows neither join the chain nor crowd it out of the window"
+    );
+    assert!(
+        !conversation.truncated,
+        "concurrent and unrelated rows are not omitted chain turns"
+    );
+    assert_eq!(
+        conversation.status,
+        neha::coding_conversation::CodingTurnStatus::Failed,
+        "the header names the newest turn in the target's own chain"
+    );
+    assert_eq!(conversation.agent_session_id.as_deref(), Some("session-7"));
 }
 
 /// A stored snapshot is scrubbed again with the current keys, so a Vault value
