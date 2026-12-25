@@ -16,6 +16,16 @@ const COLUMNS: &str = "computer_id, session_id, bot_id, chat_id, thread_id, \
     consecutive_auto_wakes, status, exit_code, created_at, updated_at, \
     exited_at, expires_at, agent_tool, agent_session_id, conversation_snapshot";
 
+/// Same column layout as [`COLUMNS`] without fetching potentially large
+/// `conversation_snapshot` JSON blobs on cascade/cleanup paths that never
+/// inspect conversation history.
+const COLUMNS_WITHOUT_SNAPSHOT: &str = "computer_id, session_id, bot_id, chat_id, thread_id, \
+    origin_message_id, acting_user_id, owner_key, label, command_summary, cwd, \
+    pty, notify_on_exit, watch_id, watch_idle_secs, watch_max_secs, \
+    consecutive_auto_wakes, status, exit_code, created_at, updated_at, \
+    exited_at, expires_at, agent_tool, agent_session_id, \
+    CAST(NULL AS TEXT) AS conversation_snapshot";
+
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
 }
@@ -252,6 +262,42 @@ pub async fn background_processes_for_computer(
         .push("computer_id = ")
         .bind(computer)
         .push(" ORDER BY created_at, session_id");
+    let rows = exec.fetch_all(q).await?;
+    rows.iter().map(background_process_from_row).collect()
+}
+
+/// Returns every background process in one Conversation, omitting
+/// `conversation_snapshot` payloads.
+pub async fn background_processes_for_chat(
+    exec: &mut DbExec<'_>,
+    chat: Id,
+) -> Result<Vec<BackgroundProcessRow>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(COLUMNS_WITHOUT_SNAPSHOT)
+        .push(" FROM background_processes WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(chat)
+        .push(" ORDER BY created_at, session_id");
+    let rows = exec.fetch_all(q).await?;
+    rows.iter().map(background_process_from_row).collect()
+}
+
+/// Returns every background process one acting User started, omitting
+/// `conversation_snapshot` payloads.
+pub async fn background_processes_for_acting_user(
+    exec: &mut DbExec<'_>,
+    acting_user: Id,
+) -> Result<Vec<BackgroundProcessRow>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(COLUMNS_WITHOUT_SNAPSHOT)
+        .push(" FROM background_processes WHERE ")
+        .where_space()
+        .push("acting_user_id = ")
+        .bind(acting_user)
+        .push(" ORDER BY computer_id, created_at, session_id");
     let rows = exec.fetch_all(q).await?;
     rows.iter().map(background_process_from_row).collect()
 }

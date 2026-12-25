@@ -240,7 +240,7 @@ An Operator imports the archive with
 The archive preserves Messages, Files, Pages, Boards, Memory, and installed
 Plugins. It does not carry Provider keys, Vault values, MCP or SSH credentials,
 Sessions, or password hashes; sign-in credentials and secrets are entered again
-on the target deployment. Imported Standing Work starts paused, historical
+on the target deployment. Imported Automations start paused, historical
 members stay read-only authors, and Computers are rebound to the target
 deployment's default Computer.
 

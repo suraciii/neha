@@ -25,7 +25,7 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use tokio_util::io::ReaderStream;
 
 use super::error::HostApiError;
-use crate::client_downloads::HostedAsset;
+use crate::client_downloads::{HostedAsset, HostedTarget};
 
 /// One year, for an asset whose name never changes.
 const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
@@ -90,31 +90,31 @@ async fn serve(
         return no_such_file();
     }
     let downloads = hosting.client_downloads();
-    // The exact filename wins, so a version the Operator kept reachable stays
-    // downloadable. Only then does a platform slug resolve.
-    if let Some(asset) = downloads.hosted_asset(target) {
-        return asset_response(asset, hosting, headers, head_only)
+    // Resolve exact filenames and platform slugs against one snapshot,
+    // preferring exact filenames so retained versions stay downloadable.
+    match downloads.resolve_hosted_target_async(target).await {
+        Some(HostedTarget::Asset(asset)) => asset_response(asset, hosting, headers, head_only)
             .await
-            .unwrap_or_else(no_such_file);
-    }
-    if let Some(asset) = downloads.hosted_short_route(target) {
-        let location = format!("/downloads/{}", asset.filename);
-        return match HeaderValue::from_str(&location) {
-            Ok(location) => {
-                let mut response = StatusCode::FOUND.into_response();
-                let response_headers = response.headers_mut();
-                response_headers.insert(axum::http::header::LOCATION, location);
-                response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                response_headers.insert(
-                    axum::http::header::X_CONTENT_TYPE_OPTIONS,
-                    HeaderValue::from_static("nosniff"),
-                );
-                response
+            .unwrap_or_else(no_such_file),
+        Some(HostedTarget::ShortRoute(asset)) => {
+            let location = format!("/downloads/{}", asset.filename);
+            match HeaderValue::from_str(&location) {
+                Ok(location) => {
+                    let mut response = StatusCode::FOUND.into_response();
+                    let response_headers = response.headers_mut();
+                    response_headers.insert(axum::http::header::LOCATION, location);
+                    response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                    response_headers.insert(
+                        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                        HeaderValue::from_static("nosniff"),
+                    );
+                    response
+                }
+                Err(_) => no_such_file(),
             }
-            Err(_) => no_such_file(),
-        };
+        }
+        None => no_such_file(),
     }
-    no_such_file()
 }
 
 /// The `404` every unmatched name answers, so a probe learns nothing about the
@@ -131,12 +131,18 @@ fn no_such_file() -> Response {
 /// `FILE_FLAG_OPEN_REPARSE_POINT` on Windows, whose default open follows a
 /// reparse point. A platform with neither refuses the asset rather than risk
 /// serving a file from outside the directory.
-async fn open_asset(path: &std::path::Path) -> Option<tokio::fs::File> {
-    open_asset_nofollow(path).await
+async fn open_asset(path: &std::path::Path) -> Option<(tokio::fs::File, std::fs::Metadata)> {
+    let path = path.to_path_buf();
+    let (file, metadata) = tokio::task::spawn_blocking(move || open_asset_nofollow_blocking(&path))
+        .await
+        .ok()??;
+    Some((tokio::fs::File::from_std(file), metadata))
 }
 
 #[cfg(unix)]
-async fn open_asset_nofollow(path: &std::path::Path) -> Option<tokio::fs::File> {
+fn open_asset_nofollow_blocking(
+    path: &std::path::Path,
+) -> Option<(std::fs::File, std::fs::Metadata)> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     let mut options = std::fs::OpenOptions::new();
@@ -144,14 +150,17 @@ async fn open_asset_nofollow(path: &std::path::Path) -> Option<tokio::fs::File> 
     let file = options.open(path).ok()?;
     // The handle names the file this call opened, so a name swapped afterwards
     // cannot redirect the bytes.
-    if !file.metadata().ok()?.is_file() {
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() {
         return None;
     }
-    Some(tokio::fs::File::from_std(file))
+    Some((file, metadata))
 }
 
 #[cfg(windows)]
-async fn open_asset_nofollow(path: &std::path::Path) -> Option<tokio::fs::File> {
+fn open_asset_nofollow_blocking(
+    path: &std::path::Path,
+) -> Option<(std::fs::File, std::fs::Metadata)> {
     use std::os::windows::fs::OpenOptionsExt as _;
 
     // `FILE_FLAG_OPEN_REPARSE_POINT` opens the reparse point itself, so a
@@ -166,7 +175,7 @@ async fn open_asset_nofollow(path: &std::path::Path) -> Option<tokio::fs::File> 
     if !metadata.is_file() || is_reparse_point(&metadata) {
         return None;
     }
-    Some(tokio::fs::File::from_std(file))
+    Some((file, metadata))
 }
 
 #[cfg(windows)]
@@ -180,7 +189,9 @@ fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
 }
 
 #[cfg(not(any(unix, windows)))]
-async fn open_asset_nofollow(_path: &std::path::Path) -> Option<tokio::fs::File> {
+fn open_asset_nofollow_blocking(
+    _path: &std::path::Path,
+) -> Option<(std::fs::File, std::fs::Metadata)> {
     // No way to refuse a swap on this platform, so the asset is not served.
     None
 }
@@ -204,13 +215,9 @@ async fn asset_response(
         response.headers_mut().remove(CONTENT_LENGTH);
         return Some(response);
     }
-    let mut file = open_asset(&asset.path).await?;
-    // A descriptor's own metadata describes the file it was opened on, so a
-    // name swapped between the scan and this open cannot redirect the bytes.
-    let metadata = file.metadata().await.ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
+    // `open_asset` validates `metadata.is_file()` on the opened descriptor, so
+    // a name swapped between the scan and this open cannot redirect the bytes.
+    let (mut file, metadata) = open_asset(&asset.path).await?;
     let total = metadata.len();
     let range = resolve_range(request_headers, total);
     if range == ResolvedRange::Unsatisfiable {
@@ -498,7 +505,8 @@ mod tests {
         // open itself.
         let regular = directory.path().join("regular");
         std::fs::write(&regular, b"installer").expect("a regular file");
-        let mut file = open_asset(&regular).await.expect("a regular file opens");
+        let (mut file, metadata) = open_asset(&regular).await.expect("a regular file opens");
+        assert_eq!(metadata.len(), 9);
         let mut body = String::new();
         tokio::io::AsyncReadExt::read_to_string(&mut file, &mut body)
             .await

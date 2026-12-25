@@ -31,11 +31,14 @@ ZERO_SHA = "0" * 40
 
 ROOT_DOCS = {
     "AGENTS.md",
+    "CHANGELOG.md",
+    "CODE_OF_CONDUCT.md",
     "CODING_STANDARDS.md",
     "CONTEXT.md",
     "CONTRIBUTING.md",
     "LICENSE",
     "README.md",
+    "README.zh-CN.md",
     "SECURITY.md",
     "llms.txt",
 }
@@ -230,6 +233,8 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         if path.startswith("crates/"):
             domains["rust"] = True
             domains["platform"] = True
+            if path.startswith("crates/neha-p2p-ffi/"):
+                domains["android"] = True
             if path.startswith(PLATFORM_RUNTIME_CRATE_PREFIXES):
                 domains["platform_runtime"] = True
             if path in CHAOS_CRATE_FILES or path.startswith(CHAOS_CRATE_PREFIXES):
@@ -283,6 +288,16 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["chaos"] = True
             continue
 
+        if path in {
+            "eng/chaos-baseline.lock",
+            "eng/chaos_baseline.py",
+            "eng/test_chaos_baseline.py",
+        }:
+            domains["docs"] = True
+            domains["rust"] = True
+            domains["chaos"] = True
+            continue
+
         if path == "eng/test_headless_watch.py":
             domains["platform"] = True
             domains["platform_runtime"] = True
@@ -295,7 +310,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["platform_runtime"] = True
             continue
 
-        if path.startswith("eng/dsh-cua/"):
+        if path.startswith("eng/dsh-cua/") or path.startswith("eng/office-engine/"):
             domains["desktop"] = True
             continue
 

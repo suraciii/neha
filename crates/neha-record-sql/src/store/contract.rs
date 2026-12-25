@@ -10202,7 +10202,8 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
     let chat = Id::new();
     let thread_chat = Id::new();
     let thread = Id::new();
-    let owned = background_row(computer, bot, chat, "owner-a");
+    let mut owned = background_row(computer, bot, chat, "owner-a");
+    owned.conversation_snapshot = Some("{\"turns\":[]}".to_owned());
     first
         .store
         .insert_background_process(owned.clone())
@@ -10243,6 +10244,22 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
             .unwrap()
             .is_empty()
     );
+    assert!(
+        second
+            .store
+            .background_processes_for_chat(chat)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        second
+            .store
+            .background_processes_for_acting_user(owned.acting_user_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     // Every column survives the round trip through the portable shape.
     assert_eq!(
@@ -10276,6 +10293,28 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
             .unwrap(),
         vec![owned.clone()]
     );
+    // Bounded cascade queries filter in SQL and omit conversation_snapshot.
+    let for_chat = first
+        .store
+        .background_processes_for_chat(chat)
+        .await
+        .unwrap();
+    assert_eq!(for_chat.len(), 2);
+    assert!(for_chat.iter().all(|row| row.chat_id == chat));
+    assert!(
+        for_chat
+            .iter()
+            .all(|row| row.conversation_snapshot.is_none()),
+        "background_processes_for_chat must omit conversation_snapshot payloads"
+    );
+    let for_acting = first
+        .store
+        .background_processes_for_acting_user(owned.acting_user_id)
+        .await
+        .unwrap();
+    assert_eq!(for_acting.len(), 1);
+    assert_eq!(for_acting[0].session_id, owned.session_id);
+    assert_eq!(for_acting[0].conversation_snapshot, None);
     assert_eq!(
         first.store.background_processes_all().await.unwrap().len(),
         3

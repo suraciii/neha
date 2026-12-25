@@ -853,7 +853,7 @@ Space's historical Messages, Pages, Boards, Memories, and Plugin metadata
 readable under the new id. Historical members other than the source Owner are
 kept only as read-only authors of past Messages and Boards; they receive no
 login, no Membership, and no identity on the target deployment. Every imported
-Standing Work starts paused. Source Computers and their grants are not kept:
+Automation starts paused. Source Computers and their grants are not kept:
 on a Hosted target the Owner gets the default Hosted Computer and imported Bots
 are rebound to it; on a Local target Bots are rebound to the Local default
 Computer. Provider keys, Vault values, MCP credentials, and SSH credentials
