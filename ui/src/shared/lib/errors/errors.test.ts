@@ -118,6 +118,9 @@ describe("invitation refusals", () => {
     expect(messageFor(new HostError("conflict", 409, "already_member"))).toBe(
       "This Account is already a Member of this Space.",
     );
+    expect(
+      messageFor(new HostError("the email code is not valid", 400, "invalid_email_code")),
+    ).toBe("The verification code is not correct or has expired.");
     expect(messageFor(new HostError("the invitation list is not available", 400, "refused"))).toBe(
       "the invitation list is not available",
     );

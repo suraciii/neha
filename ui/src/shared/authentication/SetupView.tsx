@@ -37,7 +37,6 @@ export default function SetupView(props: SetupViewProps) {
     event.preventDefault();
     const token = tokenDraft().trim();
     if (pending() || token === "") return;
-    clearFragment();
     setPending(true);
     setError(null);
     try {
@@ -52,6 +51,7 @@ export default function SetupView(props: SetupViewProps) {
         setError(alreadyInitialized());
         return;
       }
+      clearFragment();
       const account = result;
       setPassword("");
       setDisplayName("");

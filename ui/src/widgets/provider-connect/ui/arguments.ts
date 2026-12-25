@@ -22,6 +22,8 @@ export {
 
 export interface ProviderConnectFormProps {
   vendors: CatalogVendor[];
+  /** True while the built-in catalog is still loading; avoids flashing the custom endpoint form. */
+  vendorsLoading?: boolean;
   busy: boolean;
   onConnect: (input: ProviderConnectInput) => Promise<boolean>;
   onProvider: (input: CustomProviderInput) => Promise<boolean>;

@@ -75,97 +75,122 @@ export default function AccountBillingView(props: AccountBillingViewProps) {
         </Show>
 
         <Show when={credit()}>
-          {(balance) => (
-            <div class="host__card host__billing-balance">
-              <div class="host__kpis">
-                <div class="host__kpi">
-                  <span class="host__kpi-label">{t("console.billing.balance.remaining")}</span>
-                  <strong class="host__kpi-value">
-                    {formatMicroUsd(balance().remaining_micro_usd)}
-                  </strong>
-                </div>
-                <div class="host__kpi">
-                  <span class="host__kpi-label">{t("console.billing.balance.spent")}</span>
-                  <strong class="host__kpi-value">
-                    {formatMicroUsd(balance().spent_micro_usd)}
-                  </strong>
-                  <Show when={showCompute()}>
-                    <span class="host__kpi-sub">
-                      {t("console.billing.balance.split", {
-                        models: formatMicroUsd(balance().model_spent_micro_usd ?? 0),
-                        computers: formatMicroUsd(balance().compute_spent_micro_usd ?? 0),
-                      })}
-                    </span>
-                  </Show>
-                </div>
-                <div class="host__kpi">
-                  <span class="host__kpi-label">{t("console.billing.balance.granted")}</span>
-                  <strong class="host__kpi-value">
-                    {formatMicroUsd(balance().granted_micro_usd)}
-                  </strong>
-                </div>
-              </div>
-
-              <Meter
-                label={t("console.billing.balance.title")}
-                value={balance().spent_micro_usd}
-                max={balance().granted_micro_usd}
-                zeroMax="full"
-                tone={balance().exhausted ? "danger" : balance().low_credit ? "warning" : "accent"}
-                valueText={t("console.billing.balance.detail", {
-                  spent: formatMicroUsd(balance().spent_micro_usd),
-                  granted: formatMicroUsd(balance().granted_micro_usd),
-                })}
-              />
-
-              <Show when={overview()?.compute_supported}>
-                <p class="host__muted">
-                  {overview()?.compute_paused
-                    ? t("console.billing.compute.paused")
-                    : (overview()?.compute_rate_micro_usd_per_hour ?? 0) > 0
-                      ? t("console.billing.compute.rate", {
-                          rate: formatHourlyRate(overview()?.compute_rate_micro_usd_per_hour ?? 0),
-                        })
-                      : t("console.billing.compute.free")}
-                </p>
-              </Show>
-
-              <Show when={balance().global_paused}>
-                <Banner tone="warning">{t("console.billing.balance.paused")}</Banner>
-              </Show>
-              <Show when={!balance().global_paused && balance().suspended}>
-                <Banner tone="error">{t("console.billing.balance.suspended")}</Banner>
-              </Show>
-              <Show when={balance().exhausted && !balance().global_paused && !balance().suspended}>
-                <Banner tone="error">{t("console.billing.balance.exhausted")}</Banner>
-              </Show>
-              <Show
-                when={
-                  balance().low_credit &&
-                  !balance().exhausted &&
-                  !balance().global_paused &&
-                  !balance().suspended
-                }
-              >
-                <Banner tone="warning">{t("console.billing.balance.low")}</Banner>
-              </Show>
-
-              <Show when={balance().billing_support_url}>
-                {(url) => (
-                  <div>
-                    <CreditSupportLink
-                      href={url()}
-                      label={t(
-                        balance().suspended || balance().global_paused
-                          ? "console.billing.support.contactOperator"
-                          : "console.billing.support.requestMore",
-                      )}
-                    />
+          {(balance) => {
+            const unfundedZero = () =>
+              balance().granted_micro_usd === 0 && balance().spent_micro_usd === 0;
+            return (
+              <div class="host__card host__billing-balance">
+                <div class="host__kpis">
+                  <div class="host__kpi">
+                    <span class="host__kpi-label">{t("console.billing.balance.remaining")}</span>
+                    <strong class="host__kpi-value">
+                      {formatMicroUsd(balance().remaining_micro_usd)}
+                    </strong>
                   </div>
-                )}
-              </Show>
-            </div>
-          )}
+                  <div class="host__kpi">
+                    <span class="host__kpi-label">{t("console.billing.balance.spent")}</span>
+                    <strong class="host__kpi-value">
+                      {formatMicroUsd(balance().spent_micro_usd)}
+                    </strong>
+                    <Show when={showCompute()}>
+                      <span class="host__kpi-sub">
+                        {t("console.billing.balance.split", {
+                          models: formatMicroUsd(balance().model_spent_micro_usd ?? 0),
+                          computers: formatMicroUsd(balance().compute_spent_micro_usd ?? 0),
+                        })}
+                      </span>
+                    </Show>
+                  </div>
+                  <div class="host__kpi">
+                    <span class="host__kpi-label">{t("console.billing.balance.granted")}</span>
+                    <strong class="host__kpi-value">
+                      {formatMicroUsd(balance().granted_micro_usd)}
+                    </strong>
+                  </div>
+                </div>
+
+                <Meter
+                  label={t("console.billing.balance.title")}
+                  value={balance().spent_micro_usd}
+                  max={balance().granted_micro_usd}
+                  zeroMax={unfundedZero() ? "empty" : "full"}
+                  tone={
+                    unfundedZero()
+                      ? "accent"
+                      : balance().exhausted
+                        ? "danger"
+                        : balance().low_credit
+                          ? "warning"
+                          : "accent"
+                  }
+                  valueText={t("console.billing.balance.detail", {
+                    spent: formatMicroUsd(balance().spent_micro_usd),
+                    granted: formatMicroUsd(balance().granted_micro_usd),
+                  })}
+                />
+
+                <Show when={overview()?.compute_supported}>
+                  <p class="host__muted">
+                    {overview()?.compute_paused
+                      ? t("console.billing.compute.paused")
+                      : (overview()?.compute_rate_micro_usd_per_hour ?? 0) > 0
+                        ? t("console.billing.compute.rate", {
+                            rate: formatHourlyRate(
+                              overview()?.compute_rate_micro_usd_per_hour ?? 0,
+                            ),
+                          })
+                        : t("console.billing.compute.free")}
+                  </p>
+                </Show>
+
+                <Show when={balance().global_paused}>
+                  <Banner tone="warning">{t("console.billing.balance.paused")}</Banner>
+                </Show>
+                <Show when={!balance().global_paused && balance().suspended}>
+                  <Banner tone="error">{t("console.billing.balance.suspended")}</Banner>
+                </Show>
+                <Show when={unfundedZero() && !balance().global_paused && !balance().suspended}>
+                  <Banner tone="info">{t("console.billing.balance.notActive")}</Banner>
+                </Show>
+                <Show
+                  when={
+                    !unfundedZero() &&
+                    balance().exhausted &&
+                    !balance().global_paused &&
+                    !balance().suspended
+                  }
+                >
+                  <Banner tone="error">{t("console.billing.balance.exhausted")}</Banner>
+                </Show>
+                <Show
+                  when={
+                    !unfundedZero() &&
+                    balance().low_credit &&
+                    !balance().exhausted &&
+                    !balance().global_paused &&
+                    !balance().suspended
+                  }
+                >
+                  <Banner tone="warning">{t("console.billing.balance.low")}</Banner>
+                </Show>
+
+                <Show when={balance().billing_support_url}>
+                  {(url) => (
+                    <div>
+                      <CreditSupportLink
+                        href={url()}
+                        label={t(
+                          balance().suspended || balance().global_paused
+                            ? "console.billing.support.contactOperator"
+                            : "console.billing.support.requestMore",
+                        )}
+                      />
+                    </div>
+                  )}
+                </Show>
+              </div>
+            );
+          }}
         </Show>
       </section>
 

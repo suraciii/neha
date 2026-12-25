@@ -107,6 +107,7 @@ export default function ConsoleApp() {
   const [spaces, setSpaces] = createSignal<Space[]>([]);
   const [suggestedAddress, setSuggestedAddress] = createSignal<string | null>(null);
   const [spacesLoaded, setSpacesLoaded] = createSignal(false);
+  const [hasSeenSpaces, setHasSeenSpaces] = createSignal(false);
   // The Space this Console visit was opened from, remembered per Account in
   // this tab. It only ever names a Space the Space list confirms is active.
   const [returnAddress, setReturnAddress] = createSignal("");
@@ -141,6 +142,9 @@ export default function ConsoleApp() {
     origin: window.location.origin,
     protocol: window.location.protocol,
     hostname: window.location.hostname,
+    get href() {
+      return window.location.href;
+    },
   };
   const appDownloads = createMemo(() => appDownloadStateFrom(config()));
   const appGuide = createMemo<AppGuide | null>(() => {
@@ -379,6 +383,7 @@ export default function ConsoleApp() {
   };
 
   function openSection(next: ConsoleSection): void {
+    canonicalizedBareEntry = false;
     navigate(next === "admin" ? consoleHref("admin", adminTabFor()) : consoleHref(next));
   }
 
@@ -462,6 +467,8 @@ export default function ConsoleApp() {
     spaceDeleted,
     requestLeaveSpace,
     spaceLeft,
+    openingSpaceId,
+    navigating,
     open,
     openSettings,
   } = createSpaceActions({
@@ -523,6 +530,7 @@ export default function ConsoleApp() {
   let configGeneration = 0;
   let configEpoch = 0;
   let spacesGeneration = 0;
+  let canonicalizedBareEntry = false;
 
   // A session transition (sign-in, sign-out, switch, initialization) makes
   // every config read already in flight stale.
@@ -532,6 +540,7 @@ export default function ConsoleApp() {
   }
 
   function beginConfigSession(accountId: string | null = activeAccountId): number {
+    if (accountId !== activeAccountId) setHasSeenSpaces(false);
     activeAccountId = accountId;
     invalidateConfigRefresh();
     setSpacesLoaded(false);
@@ -635,6 +644,7 @@ export default function ConsoleApp() {
     reloadInvitationsInbox = undefined;
     spacesGeneration += 1;
     setSpacesLoaded(false);
+    setHasSeenSpaces(false);
     resetCreate();
     resetEmailVerification();
     setSpaces([]);
@@ -774,7 +784,13 @@ export default function ConsoleApp() {
       syncRoute();
       const entry = consoleEntryTarget(value);
       if (entry !== null) {
-        replaceConsoleHistory(entry);
+        if (value.account === null) {
+          canonicalizedBareEntry = true;
+        }
+        // Preserve `#TOKEN` when an uninitialized deployment canonicalizes `/`
+        // so `/#TOKEN` keeps its setup token intact for SetupView.
+        const preserveHash = !value.initialized ? window.location.hash : "";
+        replaceConsoleHistory(`${entry}${preserveHash}`);
         syncRoute();
       }
       if (value.account && loginReturnTo() !== "") {
@@ -846,6 +862,7 @@ export default function ConsoleApp() {
       // one.
       if (!current()) return;
       setSpaces(value.spaces);
+      if (value.spaces.length > 0) setHasSeenSpaces(true);
       setSuggestedAddress(value.suggested_address ?? null);
       setSpacesLoaded(true);
     } catch (reason) {
@@ -862,6 +879,7 @@ export default function ConsoleApp() {
     accountId: string | null = activeAccountId,
     epoch: number = configEpoch,
     generation: number = spacesGeneration,
+    nextSuggestedAddress: string | null = null,
   ) {
     if (
       accountId === null ||
@@ -877,6 +895,8 @@ export default function ConsoleApp() {
       // older listing so it cannot overwrite the ready state afterwards.
       spacesGeneration += 1;
       setSpaces(availableSpaces);
+      if (availableSpaces.length > 0) setHasSeenSpaces(true);
+      setSuggestedAddress(nextSuggestedAddress);
       setSpacesLoaded(true);
       return;
     }
@@ -915,10 +935,12 @@ export default function ConsoleApp() {
     setError(null);
     try {
       let availableSpaces: Space[] | undefined;
+      let nextSuggestedAddress: string | null = null;
       let target: Space | undefined;
       try {
         const answer = await call<SpacesResponse>("GET", "/api/host/spaces");
         availableSpaces = answer.spaces;
+        nextSuggestedAddress = answer.suggested_address ?? null;
         target = availableSpaces.find((space) => space.id === spaceId);
       } catch (reason) {
         setError(errorText(reason));
@@ -929,7 +951,7 @@ export default function ConsoleApp() {
       if (!target) {
         setError(t("console.login.return_unavailable"));
         clearSpaceReturn();
-        await loadAccountData(availableSpaces, accountId, epoch, generation);
+        await loadAccountData(availableSpaces, accountId, epoch, generation, nextSuggestedAddress);
         return;
       }
       try {
@@ -941,7 +963,7 @@ export default function ConsoleApp() {
       } catch (reason) {
         setError(errorText(reason));
         clearSpaceReturn();
-        await loadAccountData(availableSpaces, accountId, epoch, generation);
+        await loadAccountData(availableSpaces, accountId, epoch, generation, nextSuggestedAddress);
       }
     } finally {
       setReturning(false);
@@ -983,11 +1005,13 @@ export default function ConsoleApp() {
     // the Console's history state back if they did.
     seedConsoleHistory();
     resetEmailVerification();
+    setError(null);
     const next = await latestConfig(value);
     if (epoch !== configEpoch) return;
     syncReturnSpace(activeAccountId);
     let routeSettled = false;
     if (loginReturnTo() !== "") {
+      canonicalizedBareEntry = false;
       replaceConsoleHistory(loginReturnTo());
       syncRoute();
       syncReturnSpace(activeAccountId);
@@ -995,6 +1019,7 @@ export default function ConsoleApp() {
       if (device()) return;
     }
     if (returnSpaceId() !== "") {
+      canonicalizedBareEntry = false;
       // LoginView.restoreReturn() already dropped `failed=1` from the address:
       // this sign-in is new, so retry the Space handoff instead of showing the
       // previous attempt's failure for a session that just succeeded.
@@ -1007,19 +1032,28 @@ export default function ConsoleApp() {
       return;
     }
     if (next === null) return;
-    const entry = consoleEntryTarget(next);
-    if (entry !== null) {
+    const entry = canonicalizedBareEntry
+      ? consoleHref(defaultSection(next))
+      : consoleEntryTarget(next);
+    canonicalizedBareEntry = false;
+    if (entry !== null && window.location.pathname !== entry) {
       replaceConsoleHistory(entry);
       routeSettled = false;
     }
     if (!routeSettled) syncRoute();
     settleBarePath(next);
-    await loadAccountData();
+    try {
+      await loadAccountData();
+    } catch (reason) {
+      if (epoch === configEpoch) setError(errorText(reason));
+    }
   }
 
   async function afterSetup(value: HostAccount) {
     const epoch = beginConfigSession(value.id);
     resetEmailVerification();
+    canonicalizedBareEntry = false;
+    setError(null);
     const next = await latestConfig(value, true);
     if (epoch !== configEpoch || next === null) return;
     syncReturnSpace(activeAccountId);
@@ -1027,7 +1061,11 @@ export default function ConsoleApp() {
     if (entry !== null) replaceConsoleHistory(entry);
     syncRoute();
     settleBarePath(next);
-    await loadAccountData();
+    try {
+      await loadAccountData();
+    } catch (reason) {
+      if (epoch === configEpoch) setError(errorText(reason));
+    }
   }
 
   function logout() {
@@ -1091,7 +1129,9 @@ export default function ConsoleApp() {
       const code = deviceCodeFromLocation();
       const target = `/device${code === null ? "" : `?code=${encodeURIComponent(code)}`}`;
       setLoginReturnTo(target);
-      replaceConsoleHistory(`/login?return_to=${encodeURIComponent(target)}`);
+      replaceConsoleHistory(
+        `/login?return_to=${encodeURIComponent(target)}${window.location.hash}`,
+      );
     },
   );
 
@@ -1176,6 +1216,12 @@ export default function ConsoleApp() {
     },
     get busy() {
       return busy();
+    },
+    get openingSpaceId() {
+      return openingSpaceId();
+    },
+    get navigating() {
+      return navigating();
     },
     get canCreate() {
       return capabilities()?.spaces.can_create ?? false;
@@ -1281,14 +1327,15 @@ export default function ConsoleApp() {
         !device() &&
         (!config()?.initialized || !account())));
 
-  const firstSpaceFocus = () =>
+  const firstSpaceCandidate = () =>
     !singleOrigin() &&
     section() === "spaces" &&
-    spacesLoaded() &&
-    spaces().length === 0 &&
+    !hasSeenSpaces() &&
     capabilities()?.spaces.can_create === true &&
     (account()?.space_quota ?? 0) > 0 &&
     !isOperator();
+
+  const firstSpaceFocus = () => firstSpaceCandidate() && spacesLoaded() && spaces().length === 0;
 
   const chrome = () =>
     account() !== null &&
@@ -1297,7 +1344,8 @@ export default function ConsoleApp() {
     !spaceJoining() &&
     !resetting() &&
     !device() &&
-    !firstSpaceFocus();
+    !firstSpaceFocus() &&
+    !(firstSpaceCandidate() && !spacesLoaded() && error() === null);
 
   return (
     <div class="host console">
@@ -1465,6 +1513,7 @@ export default function ConsoleApp() {
                     config={known()}
                     accountInvitationToken={inviteToken()}
                     clearFragmentOnSubmit
+                    onInviteRegister={() => switchInviteMode(false)}
                     onAuthed={async (value) => {
                       await resumeAfterLogin(value);
                       seedConsoleHistory();
@@ -1509,6 +1558,12 @@ export default function ConsoleApp() {
                     config={known()}
                     token={spaceInviteToken()}
                     register={registering()}
+                    onSignedOut={() => {
+                      void clearPwaShellCache();
+                      beginConfigSession(null);
+                      clearConfigAccount();
+                      clearConsoleData();
+                    }}
                   />
                 </Show>
 
@@ -1522,6 +1577,7 @@ export default function ConsoleApp() {
                     fallback={
                       <LoginView
                         config={known()}
+                        deviceCode={deviceCodeFromLocation()}
                         returnTo={
                           loginReturnTo() ||
                           `/device${

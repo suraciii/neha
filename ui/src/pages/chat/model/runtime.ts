@@ -371,6 +371,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // The catalog belongs to first run, not to the shell's record: a slow or
   // failed directory read must not delay the workspace on a later reconnect.
   const [vendors, setVendors] = createSignal<CatalogVendor[]>([]);
+  const [vendorsLoaded, setVendorsLoaded] = createSignal(false);
   // A Provider write owns this while the command and the workspace read that
   // follows it are in flight. The shell's busy flag belongs to reads and is
   // cleared by whichever read finishes; the form must not depend on it alone.
@@ -1381,6 +1382,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       setVendors(await commands.command("catalog_list"));
     } catch {
       setVendors([]);
+    } finally {
+      setVendorsLoaded(true);
     }
   }
 
@@ -1743,6 +1746,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     reset();
     vendorsRead = false;
     setVendors([]);
+    setVendorsLoaded(false);
   }
 
   function invalidateBotReads(): void {
@@ -2007,6 +2011,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     clearControlRequestIntent,
     updateBotAccess: botPage.updateBotAccess,
     vendors,
+    vendorsLoaded,
     waitingBots,
     waitingOf,
     waitingRunOf,

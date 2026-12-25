@@ -83,6 +83,10 @@ export interface ChatViewProps {
   providers?: Provider[];
   // The catalog vendors, so a Provider groups under the name Readers know.
   vendors?: CatalogVendor[];
+  // True while the built-in catalog is still loading.
+  vendorsLoading?: boolean;
+  // Direct Console Billing URL on Hosted multi-Space deployments.
+  billingUrl?: string | null;
   // The Space's Groups, so a Bot in one is not offered a Personal Model.
   groups?: Group[];
   // The Boards the reader can see, so a Page shared through a Board names it.

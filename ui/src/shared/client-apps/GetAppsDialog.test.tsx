@@ -503,7 +503,6 @@ describe("desktop and installed-PWA browser guidance", () => {
     expect(screen.getByText("Installing as an app needs an HTTPS connection.")).toBeTruthy();
     expect(screen.queryByText(/After installing, pair/)).toBeNull();
   });
-
   it("renders desktop-friendly iOS and Android cards when initialPlatform is chosen from a computer", () => {
     const first = renderDialog({
       env: macEnv(),
@@ -529,6 +528,28 @@ describe("desktop and installed-PWA browser guidance", () => {
     expect(screen.getByRole("link", { name: "Download the Android app" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Scan to download the Android app" })).toBeTruthy();
     expect(screen.queryByText("In the browser menu, choose Add to Home Screen.")).toBeNull();
+  });
+
+  it("preserves the full invitation URL including its fragment when copying from an in-app browser", () => {
+    const inviteHref = "https://neha.example/space-invite#space-secret";
+    renderDialog({
+      env: clientEnvironmentFrom({
+        userAgent: `${ANDROID_UA} MicroMessenger/8.0.50`,
+        navigatorPlatform: "Linux armv8l",
+        maxTouchPoints: 5,
+        standalone: false,
+        desktopShell: false,
+      }),
+      location: {
+        origin: "https://neha.example",
+        protocol: "https:",
+        hostname: "neha.example",
+        href: inviteHref,
+      },
+      downloads: { downloads: null, disabled: false },
+    });
+
+    expect(screen.getByText(inviteHref)).toBeTruthy();
   });
 });
 

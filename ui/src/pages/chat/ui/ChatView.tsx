@@ -1098,9 +1098,16 @@ export default function ChatView(props: ChatViewProps) {
     return resolved ? (resolved.scope ?? "space") : null;
   });
 
+  const deploymentCreditBlocked = createMemo(() => {
+    const credit = quotaStatus()?.deployment_credit;
+    if (!credit) return false;
+    return credit.exhausted || credit.suspended || credit.global_paused;
+  });
+
   const quotaBanner = createMemo<{
     key: string;
     text: string;
+    billingUrl?: string;
     supportUrl?: string;
     supportLabel?: string;
   } | null>(() => {
@@ -1109,6 +1116,7 @@ export default function ChatView(props: ChatViewProps) {
     const scope = activeModelScope();
     const billed = billedComputer();
     const owned = ownsBilledComputer();
+    const billingUrl = props.billingUrl ?? undefined;
     // A paused Hosted Computer stops whatever Model the Bot runs, and the
     // Deployment's Compute switch reaches free Workers too, so the pause shows
     // without waiting for a rate.
@@ -1143,6 +1151,7 @@ export default function ChatView(props: ChatViewProps) {
               ? "chat.quotaBanner.creditSuspendedAdmin"
               : "chat.quotaBanner.creditSuspendedMember",
           ) + personal,
+        billingUrl,
         supportUrl,
         supportLabel: supportUrl ? t("credit.contactOperator") : undefined,
       };
@@ -1159,6 +1168,7 @@ export default function ChatView(props: ChatViewProps) {
         text:
           t(admin ? "chat.quotaBanner.creditPausedAdmin" : "chat.quotaBanner.creditPausedMember") +
           personal,
+        billingUrl,
         supportUrl,
         supportLabel: supportUrl ? t("credit.contactOperator") : undefined,
       };
@@ -1186,6 +1196,7 @@ export default function ChatView(props: ChatViewProps) {
       return {
         key: "credit-exhausted",
         text: parts.join(" "),
+        billingUrl,
         supportUrl: credit.billing_support_url ?? undefined,
       };
     }
@@ -1232,6 +1243,7 @@ export default function ChatView(props: ChatViewProps) {
           remaining: formatMicroUsd(credit.remaining_micro_usd),
           granted: formatMicroUsd(credit.granted_micro_usd),
         }),
+        billingUrl,
         supportUrl: credit.billing_support_url ?? undefined,
       };
     }
@@ -1376,6 +1388,7 @@ export default function ChatView(props: ChatViewProps) {
       props.models,
       props.providers ?? [],
       personalModelsAllowed(),
+      deploymentCreditBlocked(),
     );
   });
   const modelsLoaded = createMemo(() => props.models !== undefined);
@@ -1394,10 +1407,12 @@ export default function ChatView(props: ChatViewProps) {
     const providers = props.providers ?? [];
     if (!bot || !models || bot.owner !== props.account.id || !props.onBotModel) return false;
     const allowPersonal = privateOwnBot() && personalModelsAllowed();
+    const creditBlocked = deploymentCreditBlocked();
     return models.some(
       (model) =>
         model.tools &&
         modelUsable(model, providers) &&
+        !(creditBlocked && (model.scope ?? "space") === "deployment") &&
         (model.scope !== "personal" || allowPersonal),
     );
   });
@@ -1998,6 +2013,8 @@ export default function ChatView(props: ChatViewProps) {
         emptyAvatarCue={vermilionMotion.emptyCue()}
         fold={foldController}
         playback={audioPlayback}
+        deploymentCreditBlocked={deploymentCreditBlocked()}
+        billingUrl={props.billingUrl ?? null}
         billingSupportUrl={quotaStatus()?.deployment_credit?.billing_support_url ?? null}
         modelReadiness={modelReadiness()}
         modelsLoaded={modelsLoaded()}
@@ -2549,6 +2566,13 @@ export default function ChatView(props: ChatViewProps) {
               class="banner--inchat chat__quota-banner"
               action={
                 <>
+                  <Show when={banner().billingUrl}>
+                    {(url) => (
+                      <Button variant="link" size="sm" href={url()}>
+                        {t("chat.quotaBanner.openBilling")}
+                      </Button>
+                    )}
+                  </Show>
                   <Show when={banner().supportUrl}>
                     {(url) => <CreditSupportLink href={url()} label={banner().supportLabel} />}
                   </Show>

@@ -24,6 +24,10 @@ export interface SpacesHomeState {
   ownedSpaceCount: number;
   /** From ConsoleApp's busy signal. */
   busy: boolean;
+  /** Space currently being handed off to, if any. */
+  openingSpaceId?: string | null;
+  /** True while a cross-origin Space handoff navigation is in flight. */
+  navigating?: boolean;
   /** Whether the Deployment offers creating a Space at all. */
   canCreate: boolean;
   /** Whether one origin serves both the Control Plane and its one Space. */
@@ -159,11 +163,15 @@ export default function SpacesHome(props: SpacesHomeProps) {
   const createNote = () =>
     props.state.canCreate
       ? quota() === 0
-        ? t("console.spaces.quotaZero")
-        : t("console.spaces.quotaFull", {
-            used: props.state.ownedSpaceCount,
-            total: quota(),
-          })
+        ? showInvitationsAction()
+          ? null
+          : t("console.spaces.quotaZero")
+        : props.state.spaces.length === 0
+          ? t("console.spaces.quotaFull", {
+              used: props.state.ownedSpaceCount,
+              total: quota(),
+            })
+          : null
       : null;
 
   // A long display name must not prefill a Space name past the server's
@@ -245,6 +253,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
 
   async function submitCreate(event: SubmitEvent) {
     if (await props.actions.create(event)) {
+      if (props.state.navigating) return;
       setCreating(false);
       setNameEdited(false);
       setEditingAddress(false);
@@ -578,8 +587,13 @@ export default function SpacesHome(props: SpacesHomeProps) {
                 </Field>
               </Show>
             </Show>
-            <Button variant="primary" type="submit" disabled={props.state.busy}>
-              {props.state.busy
+            <Button
+              variant="primary"
+              type="submit"
+              loading={props.state.busy || props.state.navigating === true}
+              disabled={props.state.busy || props.state.navigating === true}
+            >
+              {props.state.busy || props.state.navigating === true
                 ? t("console.working")
                 : firstSpace()
                   ? t("console.create.start")
@@ -630,7 +644,16 @@ export default function SpacesHome(props: SpacesHomeProps) {
             {(space) => (
               <li class="host__space">
                 <div class="host__space-main">
-                  <strong>{space.name}</strong>
+                  <Show when={space.status === "active"} fallback={<strong>{space.name}</strong>}>
+                    <button
+                      type="button"
+                      class="host__space-open-title"
+                      disabled={props.state.busy || props.state.navigating === true}
+                      onClick={() => props.actions.open(space)}
+                    >
+                      <strong>{space.name}</strong>
+                    </button>
+                  </Show>
                   <span class="host__address">
                     {props.state.singleOrigin
                       ? hostOf(props.origin, space.address)
@@ -654,7 +677,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
                       onClick={(event) =>
                         props.actions.requestLeaveSpace(space, event.currentTarget)
                       }
-                      disabled={props.state.busy}
+                      disabled={props.state.busy || props.state.navigating === true}
                       ariaLabel={t("console.space_leave.aria", { name: space.name })}
                     >
                       {t("console.space_leave.action")}
@@ -663,22 +686,33 @@ export default function SpacesHome(props: SpacesHomeProps) {
                   <Button
                     variant="quiet"
                     onClick={() => props.actions.openSettings(space)}
-                    disabled={props.state.busy || space.status !== "active"}
+                    disabled={
+                      props.state.busy ||
+                      props.state.navigating === true ||
+                      space.status !== "active"
+                    }
                   >
                     {t("console.spaces.settings")}
                   </Button>
                   <Button
                     variant="primary"
+                    loading={props.state.openingSpaceId === space.id}
                     onClick={() => props.actions.open(space)}
-                    disabled={props.state.busy || space.status !== "active"}
+                    disabled={
+                      props.state.busy ||
+                      props.state.navigating === true ||
+                      space.status !== "active"
+                    }
                   >
-                    {t("console.spaces.open")}
+                    {props.state.openingSpaceId === space.id
+                      ? t("console.working")
+                      : t("console.spaces.open")}
                   </Button>
                   <Show when={spaceMenuItems(space).length > 0}>
                     <ActionMenu
                       label={t("notify.rowMenu", { name: space.name })}
                       actionSize="md"
-                      disabled={props.state.busy}
+                      disabled={props.state.busy || props.state.navigating === true}
                       onTrigger={(element) => menuTriggers.set(space.id, element)}
                       items={spaceMenuItems(space)}
                     />

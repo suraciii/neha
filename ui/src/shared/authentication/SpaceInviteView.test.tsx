@@ -365,8 +365,11 @@ describe("Space invitation", () => {
         fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
       );
       expect(
-        view.getByRole<HTMLButtonElement>("button", { name: "Resend verification code" }).disabled,
+        view.getByRole<HTMLButtonElement>("button", { name: "Send verification code" }).disabled,
       ).toBe(false);
+      expect(view.getByRole<HTMLButtonElement>("button", { name: "Create Account" }).disabled).toBe(
+        true,
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -578,27 +581,36 @@ describe("Space invitation external sign-in", () => {
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(answer(lookup))
       .mockResolvedValueOnce(answer({ code: "handoff-code-1234", expires_in: 600 }));
-    const view = render(() => (
-      <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
-    ));
+    const originalUa = navigator.userAgent;
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Safari/605.1.15",
+    });
+    try {
+      const view = render(() => (
+        <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
+      ));
 
-    const desktop = await view.findByRole("button", { name: "Open in Neha Desktop" });
-    expect(desktop.className).toContain("btn--primary");
-    flush(() => fireEvent.click(desktop));
+      const desktop = await view.findByRole("button", { name: "Open in Neha Desktop" });
+      expect(desktop.className).toContain("btn--primary");
+      flush(() => fireEvent.click(desktop));
 
-    await waitFor(() =>
-      expect(assign).toHaveBeenCalledWith(
-        "neha://join?code=handoff-code-1234&origin=http%3A%2F%2Flocalhost%3A3000",
-      ),
-    );
-    expect(window.localStorage.getItem("neha.invitation.preferred")).toBe("desktop");
-    expect(window.location.hash).toBe("#space-secret");
-    const notice = view.getByText(/Handed off to Neha Desktop/);
-    const browserButton = view.getByRole("button", { name: "Join in browser" });
-    expect(
-      notice.compareDocumentPosition(browserButton) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
-    expect(assign).not.toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff");
+      await waitFor(() =>
+        expect(assign).toHaveBeenCalledWith(
+          "neha://join?code=handoff-code-1234&origin=http%3A%2F%2Flocalhost%3A3000",
+        ),
+      );
+      expect(window.localStorage.getItem("neha.invitation.preferred")).toBe("desktop");
+      expect(window.location.hash).toBe("#space-secret");
+      const notice = view.getByText(/Handed off to Neha Desktop/);
+      const browserButton = view.getByRole("button", { name: "Join in browser" });
+      expect(
+        notice.compareDocumentPosition(browserButton) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+      expect(assign).not.toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff");
+    } finally {
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value: originalUa });
+    }
   });
 
   it("offers the Get the app dialog beside the desktop hint, and nothing once downloads are off", async () => {
@@ -824,6 +836,46 @@ describe("Space invitation external sign-in", () => {
       if (previous) Object.defineProperty(window, "matchMedia", previous);
       else Reflect.deleteProperty(window, "matchMedia");
     }
+  });
+
+  it("defaults to Join in browser on Linux and lets a signed-in user switch accounts without losing the token", async () => {
+    window.localStorage.clear();
+    history.replaceState(null, "", "/space-invite#space-secret");
+    const signedIn = {
+      id: "a1",
+      email: "ada@example.test",
+      username: null,
+      email_verified: true,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    };
+    const onSignedOut = vi.fn();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(answer({ signed_out: true }));
+
+    const view = render(() => (
+      <SpaceInviteView
+        config={{ ...config, account: signedIn }}
+        token="space-secret"
+        onSignedOut={onSignedOut}
+      />
+    ));
+
+    const browser = await view.findByRole("button", { name: "Join in browser" });
+    expect(browser.className).toContain("btn--primary");
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Use another account" })));
+    await waitFor(() => expect(onSignedOut).toHaveBeenCalledOnce());
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      "/api/host/logout",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(window.location.hash).toBe("#space-secret");
   });
 
   it("links Brand and failure recovery to /console on subdomain deployments and / on single-origin", async () => {

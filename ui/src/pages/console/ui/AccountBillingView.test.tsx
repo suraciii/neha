@@ -142,4 +142,26 @@ describe("AccountBillingView", () => {
     );
     expect(support?.textContent).toBe("Contact Operator");
   });
+
+  it("shows a neutral info notice instead of used-up danger when granted and spent are both zero", () => {
+    const { container } = render(() => (
+      <AccountBillingView
+        overview={overviewOf({
+          credit: creditOf({
+            granted_micro_usd: 0,
+            spent_micro_usd: 0,
+            remaining_micro_usd: 0,
+            exhausted: true,
+          }),
+        })}
+        loading={false}
+        period="month"
+        domain="neha.example"
+        onPeriod={() => {}}
+      />
+    ));
+
+    expect(container.textContent).toContain("No Deployment credit is active on this Account yet.");
+    expect(container.textContent).not.toContain("Your Account Deployment credit is used up.");
+  });
 });

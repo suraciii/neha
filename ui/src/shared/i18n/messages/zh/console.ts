@@ -333,6 +333,7 @@ const console: Record<ConsoleKey, string> = {
   "console.invitations.title": "邀请",
   "console.billing.balance.detail": "已使用 {spent} / 已发放 {granted}",
   "console.billing.balance.exhausted": "你的账号部署额度已用完。",
+  "console.billing.balance.notActive": "当前账号暂无可用部署额度。",
   "console.billing.balance.granted": "已发放",
   "console.billing.balance.low": "余额偏低。",
   "console.billing.balance.paused": "部署管理员已暂停所有部署模型。",

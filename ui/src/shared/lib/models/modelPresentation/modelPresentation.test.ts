@@ -354,4 +354,23 @@ describe("Bot model readiness", () => {
     expect(botPersonalModelDisabled({ model: "m2" }, [personal, spaceModel], false)).toBe(false);
     expect(botPersonalModelDisabled({ model: null }, [spaceModel], false)).toBe(false);
   });
+
+  it("returns needs_setup instead of model_unavailable when only unfunded Deployment models exist", () => {
+    const deploymentProvider = {
+      ...provider("dep", "https://dep.example/v1"),
+      scope: "deployment" as const,
+    };
+    const deploymentModel = model({
+      id: "dm1",
+      provider: "dep",
+      is_default: false,
+      scope: "deployment",
+    });
+    expect(
+      botModelReadiness({ model: null }, [deploymentModel], [deploymentProvider], true, true),
+    ).toBe("needs_setup");
+    expect(
+      botModelReadiness({ model: "dm1" }, [deploymentModel], [deploymentProvider], true, true),
+    ).toBe("model_unavailable");
+  });
 });

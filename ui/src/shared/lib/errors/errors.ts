@@ -157,13 +157,14 @@ export function messageFor(reason: unknown): string {
     if (reason.code === "not_found") return t("error.record");
     if (reason.code === "rate_limited") return t("error.rate");
     if (reason.code === "quota") return t("error.quota");
+    if (reason.code === "invalid_email_code") return t("auth.verification.invalid");
     if (reason.code === "invalid_argument") return t("error.invalid");
     if (reason.code === "password_login_disabled") return t("error.passwordLoginDisabled");
     return t("error.generic");
   }
   // Carrier errors such as the Console's HostError keep their own code and
-  // status. A known refusal maps to shared copy; any other server sentence is
-  // already written for the reader and stays as it is.
+  // status. Known HTTP error codes map to localized copy first so Chinese
+  // Console views (such as /invite) never fall back to raw English sentences.
   if (reason instanceof Error) {
     const code = failureCode(reason);
     if (code !== null) {
@@ -171,6 +172,11 @@ export function messageFor(reason: unknown): string {
       if (field !== null) return field;
       const refusal = refusalMessage(code);
       if (refusal !== null) return refusal;
+      if (code === "unauthorized") return t("error.session");
+      if (code === "rate_limited") return t("error.rate");
+      if (code === "quota") return t("error.quota");
+      if (code === "invalid_email_code") return t("auth.verification.invalid");
+      if (code === "password_login_disabled") return t("error.passwordLoginDisabled");
       if ("status" in reason && typeof (reason as { status?: unknown }).status === "number") {
         const message = reason.message.trim();
         if (message !== "") return message;

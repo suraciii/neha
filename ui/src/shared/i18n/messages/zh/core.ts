@@ -118,6 +118,7 @@ const core: Record<CoreKey, string> = {
   "auth.spaceInvite.role": "角色",
   "auth.spaceInvite.role.member": "成员",
   "auth.spaceInvite.signedIn": "已登录为 {account}",
+  "auth.spaceInvite.switchAccount": "切换账号",
   "auth.spaceInvite.space": "Space",
   "auth.spaceInvite.title": "加入这个 Space",
   "auth.spaceInvite.used": "这个邀请已被使用，请索取新链接。",

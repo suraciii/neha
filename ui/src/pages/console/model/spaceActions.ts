@@ -1,6 +1,6 @@
 //! Creating, opening, and removing Spaces, and the dialogs that do it.
 
-import { type Accessor, createSignal, type Setter } from "solid-js";
+import { type Accessor, createSignal, getOwner, onCleanup, type Setter } from "solid-js";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import { call, HostError } from "./hostApi";
@@ -59,6 +59,44 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   const [spaceCustomHostError, setSpaceCustomHostError] = createSignal<string | null>(null);
   const [deletingSpace, setDeletingSpace] = createSignal<Space | null>(null);
   const [leavingSpace, setLeavingSpace] = createSignal<Space | null>(null);
+  const [openingSpaceId, setOpeningSpaceId] = createSignal<string | null>(null);
+  const [navigating, setNavigating] = createSignal(false);
+  let navigationTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function stopNavigationTimer() {
+    if (navigationTimer !== null) {
+      clearTimeout(navigationTimer);
+      navigationTimer = null;
+    }
+  }
+
+  function clearNavigationHold() {
+    stopNavigationTimer();
+    setNavigating(false);
+    setOpeningSpaceId(null);
+  }
+
+  function holdNavigation(spaceId: string | null) {
+    clearNavigationHold();
+    setNavigating(true);
+    setOpeningSpaceId(spaceId);
+    // Cross-origin Space handoffs can take several seconds on cold starts;
+    // keep buttons locked until the browser leaves this document, with a
+    // safety release if navigation is cancelled.
+    navigationTimer = setTimeout(clearNavigationHold, 12_000);
+    if (typeof window !== "undefined") {
+      window.addEventListener("pagehide", clearNavigationHold, { once: true });
+    }
+  }
+
+  if (getOwner() !== null) {
+    onCleanup(() => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("pagehide", clearNavigationHold);
+      }
+      stopNavigationTimer();
+    });
+  }
 
   function setSpaceAddress(value: string) {
     setSpaceAddressValue(normalizeSpaceAddress(value));
@@ -72,6 +110,7 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   }
 
   function resetCreate() {
+    clearNavigationHold();
     setSpaceName("");
     setSpaceAddressValue("");
     setSpaceAddressEdited(false);
@@ -88,6 +127,7 @@ export function createSpaceActions(deps: SpaceActionDeps) {
       `/api/host/spaces/${encodeURIComponent(spaceId)}/enter`,
       destination === undefined ? undefined : { destination },
     );
+    holdNavigation(destination === undefined ? spaceId : null);
     browserLocation.assign(value.url);
   }
 
@@ -151,18 +191,17 @@ export function createSpaceActions(deps: SpaceActionDeps) {
           throw reason;
         }
       }
-      // The Space now exists. Clear the draft before entering so no failure can
-      // leave the user on a form that would create a second Space.
-      setSpaceName("");
-      setSpaceAddressValue("");
-      setSpaceAddressEdited(false);
-      setSpaceCustomHostValue("");
       try {
         await enterSpace(spaceId);
       } catch {
         enterFailed = true;
-        // A cold Space can refuse the first enter. Refresh the directory so the
-        // created Space is available to Open again; never repeat the create.
+        // A cold Space can refuse the first enter. Clear the draft and refresh
+        // the directory so the created Space is available to Open again; never
+        // repeat the create.
+        setSpaceName("");
+        setSpaceAddressValue("");
+        setSpaceAddressEdited(false);
+        setSpaceCustomHostValue("");
         await deps.loadSpaces().catch(() => undefined);
         return false;
       }
@@ -172,7 +211,7 @@ export function createSpaceActions(deps: SpaceActionDeps) {
       deps.setError(t("console.create.enter_failed"));
       queueMicrotask(() => deps.refs.spacesHeading?.focus());
     }
-    return ok === true;
+    return ok === true || enterFailed;
   }
 
   function requestDeleteSpace(space: Space, trigger: HTMLButtonElement) {
@@ -182,10 +221,16 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   }
 
   function spaceDeleted(space: Space) {
-    deps.setSpaces((current) => current.filter((entry) => entry.id !== space.id));
+    let remaining = 0;
+    deps.setSpaces((current) => {
+      const next = current.filter((entry) => entry.id !== space.id);
+      remaining = next.length;
+      return next;
+    });
     deps.setAdminSpaces((current) => current.filter((entry) => entry.id !== space.id));
     setDeletingSpace(null);
     deps.setNotice(t("console.space_delete.deleted", { name: space.name }));
+    if (remaining === 0) void deps.loadSpaces().catch(() => undefined);
     queueMicrotask(() => deps.refs.spacesHeading?.focus());
   }
 
@@ -196,7 +241,12 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   }
 
   function spaceLeft(space: Space, cleanupPending = false) {
-    deps.setSpaces((current) => current.filter((entry) => entry.id !== space.id));
+    let remaining = 0;
+    deps.setSpaces((current) => {
+      const next = current.filter((entry) => entry.id !== space.id);
+      remaining = next.length;
+      return next;
+    });
     deps.setAdminSpaces((current) => current.filter((entry) => entry.id !== space.id));
     setLeavingSpace(null);
     deps.setNotice(
@@ -204,11 +254,18 @@ export function createSpaceActions(deps: SpaceActionDeps) {
         ? t("console.space_leave.pending")
         : t("console.space_leave.left", { name: space.name }),
     );
+    if (remaining === 0) void deps.loadSpaces().catch(() => undefined);
     queueMicrotask(() => deps.refs.spacesHeading?.focus());
   }
 
   function open(space: Space) {
-    void deps.withBusy(() => enterSpace(space.id));
+    if (deps.busy() || navigating()) return;
+    setOpeningSpaceId(space.id);
+    void deps
+      .withBusy(() => enterSpace(space.id))
+      .then(() => {
+        if (!navigating()) setOpeningSpaceId(null);
+      });
   }
 
   // Opens one Space's Settings straight from Your Spaces. The Space decides how
@@ -216,6 +273,7 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   // on a SingleOrigin deployment — so the URL is the answer's, not one built
   // here. The request names the destination so the answer lands on the dialog.
   function openSettings(space: Space) {
+    if (deps.busy() || navigating()) return;
     void deps.withBusy(() => enterSpace(space.id, "settings"));
   }
 
@@ -233,6 +291,8 @@ export function createSpaceActions(deps: SpaceActionDeps) {
     setDeletingSpace,
     leavingSpace,
     setLeavingSpace,
+    openingSpaceId,
+    navigating,
     create,
     requestDeleteSpace,
     spaceDeleted,

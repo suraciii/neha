@@ -5,6 +5,7 @@ import { t } from "@/shared/i18n";
 import type { BotModelReadiness } from "@/shared/lib/models";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import ProviderConnectForm, {
   type CustomProviderInput,
@@ -26,6 +27,10 @@ export interface ChatModelOnboardingProps {
   /** Whether the Chat already holds recorded Messages above this prompt. */
   hasMessages: boolean;
   vendors: CatalogVendor[];
+  vendorsLoading?: boolean;
+  deploymentCreditBlocked?: boolean;
+  billingUrl?: string | null;
+  billingSupportUrl?: string | null;
   providerBusy: boolean;
   providerError: string | null;
   readFailed?: boolean;
@@ -248,10 +253,37 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
             </Banner>
           </Show>
 
+          <Show when={props.readFailed !== true && props.deploymentCreditBlocked === true}>
+            <Banner
+              tone="info"
+              class="chat-welcome__banner"
+              action={
+                <>
+                  <Show when={props.billingUrl}>
+                    {(url) => (
+                      <Button variant="link" size="sm" href={url()}>
+                        {t("chat.quotaBanner.openBilling")}
+                      </Button>
+                    )}
+                  </Show>
+                  <Show when={props.billingSupportUrl}>
+                    {(url) => <CreditSupportLink href={url()} />}
+                  </Show>
+                </>
+              }
+            >
+              {t(
+                props.account.is_admin
+                  ? "chat.onboarding.creditNeededAdmin"
+                  : "chat.onboarding.creditNeededMember",
+              )}
+            </Banner>
+          </Show>
           <Show when={canConnectSpace()}>
             <div class="chat-onboarding__flow" hidden={props.readFailed}>
               <ProviderConnectForm
                 vendors={props.vendors}
+                vendorsLoading={props.vendorsLoading}
                 busy={props.providerBusy || props.readFailed === true}
                 failure={props.providerError}
                 onConnect={(input) => props.onConnectVendor?.(input) ?? Promise.resolve(false)}
@@ -290,6 +322,7 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
                 <p class="chat-onboarding__personal-hint">{t("chat.onboarding.personalHint")}</p>
                 <ProviderConnectForm
                   vendors={props.vendors}
+                  vendorsLoading={props.vendorsLoading}
                   busy={props.providerBusy || props.readFailed === true}
                   failure={props.providerError}
                   onConnect={(input) =>

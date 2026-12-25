@@ -905,3 +905,85 @@ async fn zero_quota_account_with_pending_invitation_defaults_console_to_invitati
     assert_eq!(after["console"]["default_section"], json!("spaces"));
     mail_task.abort();
 }
+
+#[tokio::test]
+async fn open_registration_with_existing_account_otp_reports_email_taken_without_enumeration() {
+    let (mailer, calls, mail_task) = start_mail_capture().await;
+    let fixture = Fixture::builder().mailer(mailer).start().await;
+    let root_cookie = fixture.set_up().await;
+
+    assert_eq!(
+        fixture
+            .patch(
+                "/api/host/admin/admission",
+                DOMAIN,
+                Some(&root_cookie),
+                json!({ "registration_mode": "open", "default_space_quota": 1 }),
+            )
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let (_existing, _existing_cookie) = fixture.account_cookie("existing@example.com", 1).await;
+
+    // Request an email OTP code for the already-registered address.
+    assert_eq!(
+        fixture
+            .post(
+                "/api/host/login/code/request",
+                DOMAIN,
+                None,
+                json!({ "email": "existing@example.com" }),
+            )
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let sent = wait_for_recorded(1, || calls.lock().unwrap().clone()).await;
+    let real_code = email_code_text(sent[0]["text"].as_str().unwrap());
+    let wrong_code = different_email_code(&real_code);
+
+    // Wrong code still returns invalid_email_code (preserves anti-enumeration).
+    let wrong = fixture
+        .post(
+            "/api/host/register",
+            DOMAIN,
+            None,
+            json!({
+                "email": "existing@example.com",
+                "display_name": "Existing",
+                "password": "correct horse battery",
+                "code": wrong_code,
+            }),
+        )
+        .await;
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        wrong.json::<Value>().await.unwrap()["code"],
+        json!("invalid_email_code")
+    );
+
+    // Proving inbox ownership with the real OTP tells the user the email is
+    // already registered instead of looping on invalid_email_code.
+    let real = fixture
+        .post(
+            "/api/host/register",
+            DOMAIN,
+            None,
+            json!({
+                "email": "existing@example.com",
+                "display_name": "Existing",
+                "password": "correct horse battery",
+                "code": real_code,
+            }),
+        )
+        .await;
+    assert_eq!(real.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        real.json::<Value>().await.unwrap()["code"],
+        json!("forbidden")
+    );
+
+    mail_task.abort();
+}

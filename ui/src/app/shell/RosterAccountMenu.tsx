@@ -144,6 +144,9 @@ export default function RosterAccountMenu(props: {
             <>
               <MenuItem icon="shield" label={t("roster.accountSecurity")} href={links.account} />
               <MenuItem icon="repeat" label={t("roster.yourSpaces")} href={links.spaces} />
+              <Show when={links.billing} keyed>
+                {(url) => <MenuItem icon="chart" label={t("roster.billing")} href={url} />}
+              </Show>
               <Show when={links.invitations} keyed>
                 {(url) => (
                   <MenuItem

@@ -424,12 +424,15 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
   async function openLandingTarget(landing: {
     kind: "board" | "group";
     id: string;
-  }): Promise<void> {
+  }): Promise<boolean> {
     if (landing.kind === "board") {
       await openBoardTarget(landing.id, { quiet: true });
-    } else {
-      await openGroupTarget(landing.id, { quiet: true });
+      return route.view() === "board";
     }
+    const group = chatState.groups.find((known) => known.id === landing.id);
+    if (!group) return false;
+    await openGroupTarget(landing.id, { quiet: true });
+    return true;
   }
   // The shell's route carries the unified Plugins page.
   const librarySection = (): "plugins" | null => (route.view() === "plugins" ? "plugins" : null);

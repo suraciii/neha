@@ -314,8 +314,8 @@ describe("LoginView email-code entry", () => {
     flush(() => fireEvent.submit(form));
 
     await waitFor(() => expect(verifyCode).toHaveBeenCalledWith("ada@example.test", "123456"));
-    expect(window.location.hash).toBe("");
     await waitFor(() => expect(acceptInvite).toHaveBeenCalledWith("space-secret"));
+    await waitFor(() => expect(window.location.hash).toBe(""));
     await waitFor(() =>
       expect(assign).toHaveBeenCalledWith("https://team.example.test/__auth?code=handoff"),
     );
@@ -384,7 +384,7 @@ describe("LoginView email-code entry", () => {
       );
       flush(() => fireEvent.click(view.getByRole("button", { name: "Use a passkey" })));
       await waitFor(() => expect(passkeyStart).toHaveBeenCalledWith("ada@example.test"));
-      expect(window.location.hash).toBe("");
+      await waitFor(() => expect(window.location.hash).toBe(""));
       await waitFor(() => expect(onAuthed).toHaveBeenCalledTimes(1));
     } finally {
       Object.defineProperty(navigator, "credentials", {

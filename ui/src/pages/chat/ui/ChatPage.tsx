@@ -64,7 +64,8 @@ export default function ChatPage(props: ChatPageProps) {
   const { commands } = page;
   const { chat, setChat, users, groups, inFlightMode, vaultEntries } = page.record;
   const { digest } = page;
-  const { boards, vendors } = page.catalog;
+  const { boards, vendors, vendorsLoaded } = page.catalog;
+  const billingUrl = () => page.billingUrl?.() ?? null;
   const {
     page: pageEvents,
     file: fileEvents,
@@ -803,6 +804,8 @@ export default function ChatPage(props: ChatPageProps) {
                 answerableQuestions={attentionUnsupported() ? undefined : chat.attention.questions}
                 onRetryQuestions={refreshQuestions}
                 vendors={vendors()}
+                vendorsLoading={!vendorsLoaded()}
+                billingUrl={billingUrl()}
                 groups={groups()}
                 boards={boards()}
                 commands={commands}

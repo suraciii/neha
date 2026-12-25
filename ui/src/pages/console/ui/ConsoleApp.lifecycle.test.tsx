@@ -1363,9 +1363,11 @@ describe("ConsoleApp account lifecycle", () => {
     );
     flush(() => fireEvent.submit(view.baseElement.querySelector("form") as HTMLFormElement));
 
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     await waitFor(() =>
-      expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("1"),
+      expect(view.getByRole("heading", { name: "Create your Space" })).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(view.getByText(/You have 1 pending Space invitation\./)).toBeTruthy(),
     );
     expect(
       fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config").length,
