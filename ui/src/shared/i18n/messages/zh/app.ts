@@ -1355,6 +1355,8 @@ const app: Record<AppKey, string> = {
   "chat.processes.conversation.live.waiting": "正在等待回应…",
   "chat.processes.conversation.live.working": "正在处理…",
   "chat.processes.conversation.offline": "当前无法连接到运行该进程的电脑。",
+  "chat.processes.conversation.unsupported":
+    "运行该进程的电脑版本较旧，更新该电脑上的 Neha 后即可查看新发起的编程对话。",
   "chat.processes.conversation.open": "编程对话",
   "chat.processes.conversation.refreshFailed": "暂时无法刷新最新进展。",
   "chat.processes.conversation.retry": "重试",

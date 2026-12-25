@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandResultMap, Commands } from "@/shared/api";
@@ -1829,6 +1829,43 @@ describe("CodingConversationView failures", () => {
       ),
     );
     expect(h.view.baseElement.querySelector(".coding-conv__retry")).toBeNull();
+  });
+
+  it("explains an outdated Computer without claiming it is unreachable and preserves header context", async () => {
+    const h = setup(
+      () => {
+        throw new ProtocolError(
+          "unsupported_version",
+          "this Computer cannot show this conversation; update its software",
+        );
+      },
+      {
+        title: "agy · Run details design",
+        botName: "Neha Dev",
+        seed: {
+          session_id: "session-1",
+          computer: "p1",
+          bot: "b1",
+          status: "running",
+          pty: true,
+          can_inspect: true,
+          can_stop: true,
+          agent_tool: "agy",
+          label: "agy · Run details design",
+        },
+      },
+    );
+    const body = within(h.view.baseElement);
+    await waitFor(() =>
+      expect(
+        body.getByText(
+          "The computer running this process needs a newer version of Neha before new coding conversations can be shown.",
+        ),
+      ).toBeTruthy(),
+    );
+    expect(body.getByRole("heading", { name: "agy · Run details design" })).toBeTruthy();
+    expect(body.getByText("Neha Dev with Antigravity · Read-only")).toBeTruthy();
+    expect(body.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("explains an expired record without offering a retry", async () => {

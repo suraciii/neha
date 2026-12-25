@@ -5232,6 +5232,18 @@ mod process_events {
             BackgroundProcessStatus::Exited,
         );
         old_exit.exited_at = Some(now_millis() - 8 * 86_400_000);
+        let mut old_snapshot_exit = row(
+            computer,
+            bot,
+            chat,
+            acting,
+            &owner,
+            "old-snapshot-exit",
+            BackgroundProcessStatus::Exited,
+        );
+        old_snapshot_exit.exited_at = Some(now_millis() - 8 * 86_400_000);
+        old_snapshot_exit.conversation_snapshot =
+            Some(r#"{"prompt":"design","replies":["done"],"status":"completed"}"#.to_owned());
         let mut one_hour_exit = row(
             computer,
             bot,
@@ -5252,13 +5264,28 @@ mod process_events {
             BackgroundProcessStatus::Exited,
         );
         new_exit.exited_at = Some(now_millis());
-        for row in [expired, live, old_exit, one_hour_exit, new_exit] {
+        for row in [
+            expired,
+            live,
+            old_exit,
+            old_snapshot_exit,
+            one_hour_exit,
+            new_exit,
+        ] {
             plane.store.insert_background_process(row).await.unwrap();
         }
         store_launch_secrets(
             plane.secrets.as_ref(),
             computer,
             "expired",
+            &LaunchSecrets::default(),
+        )
+        .await
+        .unwrap();
+        store_launch_secrets(
+            plane.secrets.as_ref(),
+            computer,
+            "old-snapshot-exit",
             &LaunchSecrets::default(),
         )
         .await
@@ -5306,6 +5333,27 @@ mod process_events {
                 .unwrap()
                 .is_none(),
             "an exited tombstone past the 7-day metadata retention is reaped"
+        );
+        assert!(
+            plane
+                .store
+                .background_process(computer, "old-snapshot-exit".to_owned())
+                .await
+                .unwrap()
+                .is_some(),
+            "an exited coding row with a stored conversation snapshot survives past 7 days"
+        );
+        assert!(
+            load_launch_secrets(plane.secrets.as_ref(), computer, "old-snapshot-exit")
+                .await
+                .is_none(),
+            "retained snapshot rows still scrub sealed launch secrets past 30 minutes"
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .is_launch_secrets_scrubbed(computer, "old-snapshot-exit"),
+            "scrubbed snapshot rows are marked so later sweeps skip redundant deletes"
         );
         assert!(
             plane

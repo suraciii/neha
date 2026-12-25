@@ -324,6 +324,15 @@ pub struct ProcessSessionItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ended_at: Option<Timestamp>,
+    /// Whether this coding process currently has a readable conversation
+    /// (running, carrying a stored snapshot, or within the Computer's post-exit
+    /// output retention window).
+    ///
+    /// Absent for non-coding processes, for resource-only rows shown to a
+    /// Computer owner, and on older Spaces that do not project it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub conversation_available: Option<bool>,
 }
 
 /// The list answer.

@@ -10270,6 +10270,38 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
             .unwrap(),
         Some(owned.clone())
     );
+    // Summaries project `has_conversation_snapshot` without transferring the
+    // snapshot JSON payload, and stay Space-scoped.
+    assert!(
+        second
+            .store
+            .background_processes_all_summaries()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let summaries = first
+        .store
+        .background_processes_all_summaries()
+        .await
+        .unwrap();
+    assert_eq!(summaries.len(), 3);
+    assert!(
+        summaries
+            .iter()
+            .all(|summary| summary.row.conversation_snapshot.is_none()),
+        "summary queries omit conversation_snapshot payloads"
+    );
+    let owned_summary = summaries
+        .iter()
+        .find(|summary| summary.row.session_id == "ps-session")
+        .expect("owned summary");
+    assert!(owned_summary.has_conversation_snapshot);
+    let threaded_summary = summaries
+        .iter()
+        .find(|summary| summary.row.session_id == "ps-threaded")
+        .expect("threaded summary");
+    assert!(!threaded_summary.has_conversation_snapshot);
     let for_owner = first
         .store
         .background_processes_for_owner(bot, "owner-a".to_owned())

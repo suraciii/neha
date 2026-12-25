@@ -17,8 +17,8 @@ import type { Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   type CodingAgentMeta,
-  codingAgentKind,
   createProcessList,
+  hasReadableConversation,
   listedProcesses,
   type ProcessSessionItem,
   processCwd,
@@ -349,9 +349,7 @@ export function ProcessActions(props: {
 }) {
   const running = () => props.item.can_stop && props.item.status === "running";
   const canOpen = () =>
-    props.onOpenConversation !== undefined &&
-    props.item.can_inspect &&
-    codingAgentKind(props.item) !== null;
+    props.onOpenConversation !== undefined && hasReadableConversation(props.item);
   let entry: HTMLButtonElement | undefined;
   return (
     <Show when={running() || canOpen()}>

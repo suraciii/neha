@@ -25,7 +25,7 @@ use crate::state::{ColdStore, FatalHandlers, SharedState, State, WakeupState, co
 use crate::config::WorkspaceArchivePolicy;
 use crate::ownership::OwnershipGuard;
 use crate::store::archive::WorkspaceArchiveRow;
-use crate::store::background::BackgroundProcessRow;
+use crate::store::background::{BackgroundProcessRow, BackgroundProcessSummary};
 
 use super::{
     AppendPlanner, AppendRequest, AppendResult, BotCostTotals, CommandRecord,
@@ -1782,6 +1782,11 @@ impl RecordBackend for ProjectedStore {
         &self,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
         self.inner.record.background_processes_all()
+    }
+    fn background_processes_all_summaries(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessSummary>, StoreError>> {
+        self.inner.record.background_processes_all_summaries()
     }
     #[allow(clippy::too_many_arguments)]
     fn background_processes_for_conversation(

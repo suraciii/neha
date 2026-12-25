@@ -338,8 +338,9 @@ pub async fn load_launch_secrets(
     }))
 }
 
-/// Removes one session's sealed launch rules.
-pub async fn delete_launch_secrets(secrets: &dyn BotSecrets, computer: Id, session: &str) {
+/// Removes one session's sealed launch rules. Returns `true` when the delete
+/// succeeded so callers know whether to retry on a later sweep.
+pub async fn delete_launch_secrets(secrets: &dyn BotSecrets, computer: Id, session: &str) -> bool {
     if let Err(error) = secrets
         .delete_named_secret(&launch_secret_name(computer, session))
         .await
@@ -351,7 +352,25 @@ pub async fn delete_launch_secrets(secrets: &dyn BotSecrets, computer: Id, sessi
             error = %error,
             "a background process's sealed launch rules could not be removed"
         );
+        return false;
     }
+    true
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+const CAPTURE_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(8)];
+#[cfg(any(test, feature = "test-support"))]
+const CAPTURE_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(10), Duration::from_millis(25)];
+
+/// Whether a conversation-capture read error is permanent and should not retry.
+fn is_permanent_capture_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("has no session ")
+        || lower.contains("unknown session")
+        || lower.contains("no such session")
+        || lower.contains("not found")
+        || lower.contains("does not run a recognized coding agent")
+        || lower.contains("not a recognized coding agent")
 }
 
 /// Returns the coding agent one background row drives, when any.
@@ -391,7 +410,9 @@ pub fn schedule_conversation_capture(
 ///
 /// The launch rules and the current + historical Vault values are resolved
 /// before anything is written: when either cannot be named, the answers stay
-/// withheld instead of storing a partial scrub.
+/// withheld instead of storing a partial scrub. Transient read errors (such as
+/// a brief channel reconnect) retry up to twice with short backoff; permanent
+/// errors and older Computers without the capability stop immediately.
 pub async fn capture_conversation(
     deps: &crate::run::RunDeps,
     computer: Id,
@@ -402,22 +423,35 @@ pub async fn capture_conversation(
     if plane.is_closed() || coding_agent_kind(&row).is_none() {
         return;
     }
-    let turn = match plane
-        .links
-        .process_conversation(computer, row.bot_id, &row.owner_key, &row.session_id)
-        .await
-    {
-        Ok(Some(turn)) => turn,
-        Ok(None) => return,
-        Err(error) => {
-            tracing::debug!(
-                target: "neha::process",
-                event = "process.conversation_unavailable",
-                computer = %computer,
-                error = %error,
-                "a coding agent's conversation could not be read for capture"
-            );
-            return;
+    let mut attempt = 0;
+    let turn = loop {
+        match plane
+            .links
+            .process_conversation(computer, row.bot_id, &row.owner_key, &row.session_id)
+            .await
+        {
+            Ok(Some(turn)) => break turn,
+            Ok(None) => return,
+            Err(error) => {
+                if plane.is_closed()
+                    || is_permanent_capture_error(&error)
+                    || attempt >= CAPTURE_RETRY_DELAYS.len()
+                {
+                    tracing::debug!(
+                        target: "neha::process",
+                        event = "process.conversation_unavailable",
+                        computer = %computer,
+                        error = %error,
+                        "a coding agent's conversation could not be read for capture"
+                    );
+                    return;
+                }
+                tokio::time::sleep(CAPTURE_RETRY_DELAYS[attempt]).await;
+                attempt += 1;
+                if plane.is_closed() {
+                    return;
+                }
+            }
         }
     };
     let launch = match plane
@@ -448,11 +482,6 @@ pub async fn capture_conversation(
     // The snapshot is already scrubbed, so its session id is the one to keep.
     let agent_session_id = crate::run::conversation::decode_snapshot(&snapshot)
         .and_then(|stored| stored.agent_session_id);
-    // The exit path already announced the end, but the snapshot and the first
-    // turn's session id arrive after it: a reader that took the exit notice
-    // would otherwise never learn the resume command, so the row is announced
-    // again once a session id is recorded.
-    let session_named = agent_session_id.is_some();
     if let Err(error) = plane
         .store
         .set_background_conversation(
@@ -470,7 +499,9 @@ pub async fn capture_conversation(
             error = %error,
             "a coding agent's conversation snapshot could not be recorded"
         );
-    } else if session_named {
+    } else {
+        // Notify readers whenever a snapshot lands so the session id and
+        // `conversation_available` status refresh without waiting for a poll.
         plane
             .links
             .notify_background_changed(computer, Some(row.acting_user_id));
@@ -1113,6 +1144,16 @@ pub async fn on_sync(deps: &crate::run::RunDeps, computer: Id, synced: Vec<Synce
                 )
                 .await;
             }
+        } else if row.status == BackgroundProcessStatus::Exited
+            && row.conversation_snapshot.is_none()
+            && coding_agent_kind(&row).is_some()
+            && !sessions.is_launch_secrets_scrubbed(computer, &sync.session)
+        {
+            // Backfill a coding conversation snapshot missed during an earlier
+            // transient disconnect or restart while the Computer still retains
+            // the exited session in its output window.
+            let user_stopped = sessions.peek_user_stopped(computer, &sync.session);
+            schedule_conversation_capture(EventScope::from_deps(deps), computer, row, user_stopped);
         }
     }
     // A session the Space counted as running but the Computer no longer
@@ -1433,6 +1474,7 @@ pub async fn stop_background(
                 .await;
             delete_launch_secrets(plane.secrets.as_ref(), computer, &row.session_id).await;
             sessions.forget_background(computer, &row.session_id);
+            sessions.clear_scrubbed_launch_secret(computer, &row.session_id);
             plane
                 .links
                 .notify_background_changed(computer, Some(row.acting_user_id));
@@ -1471,13 +1513,14 @@ fn stop_orphan(plane: &PlaneHolder, computer: Id, sync: &SyncedProcessSession) {
 pub async fn startup_reconcile(
     plane: &Arc<PlaneHolder>,
 ) -> Result<(), neha_record::store::StoreError> {
-    let rows = plane.store.background_processes_all().await?;
+    let summaries = plane.store.background_processes_all_summaries().await?;
     let local_hosted = plane.in_process_hosted;
     let sessions = plane.process_sessions();
     let now = now_millis();
     let output_retention =
         i64::try_from(neha::computer::EXITED_BACKGROUND_RETENTION.as_millis()).unwrap_or(i64::MAX);
-    for row in rows {
+    for summary in summaries {
+        let row = summary.row;
         if row.status == BackgroundProcessStatus::Exited {
             let inside_output_retention = row
                 .exited_at
@@ -1487,15 +1530,20 @@ pub async fn startup_reconcile(
                 // An exited tombstone inside the Computer's 30-minute output
                 // buffer window still answers reads and wakes, so its launch
                 // rules survive the restart. Beyond 30 minutes only SQL
-                // metadata (cwd/session id) stays copyable, and launch secrets
-                // are not kept in RAM or SQL.
+                // metadata (and any durable coding conversation snapshot)
+                // stays readable, and launch secrets are not kept in RAM or SQL.
                 let launch =
                     load_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id)
                         .await;
                 sessions.hydrate_background(&row, launch);
-            } else {
-                delete_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id)
-                    .await;
+            } else if delete_launch_secrets(
+                plane.secrets.as_ref(),
+                row.computer_id,
+                &row.session_id,
+            )
+            .await
+            {
+                sessions.mark_launch_secrets_scrubbed(row.computer_id, &row.session_id);
             }
             continue;
         }
@@ -1715,6 +1763,8 @@ impl<'a> Cleanup<'a> {
             delete_launch_secrets(self.secrets, row.computer_id, &row.session_id).await;
             self.sessions
                 .forget_background(row.computer_id, &row.session_id);
+            self.sessions
+                .clear_scrubbed_launch_secret(row.computer_id, &row.session_id);
             self.links
                 .notify_background_changed(row.computer_id, Some(row.acting_user_id));
         }
@@ -1797,13 +1847,14 @@ pub async fn sweep(plane: Arc<PlaneHolder>) {
         .process_sessions()
         .event_scope()
         .and_then(|scope| scope.upgrade());
-    let rows = match plane.store.background_processes_all().await {
-        Ok(rows) => rows,
+    let summaries = match plane.store.background_processes_all_summaries().await {
+        Ok(summaries) => summaries,
         Err(error) => {
             log_failure("sweep", error);
             return;
         }
     };
+    let sessions = plane.process_sessions();
     let now = now_millis();
     let output_retention =
         i64::try_from(neha::computer::EXITED_BACKGROUND_RETENTION.as_millis()).unwrap_or(i64::MAX);
@@ -1813,7 +1864,8 @@ pub async fn sweep(plane: Arc<PlaneHolder>) {
     let mut expired = Vec::new();
     let mut scrub_secrets = Vec::new();
     let mut reaped = Vec::new();
-    for row in rows {
+    for summary in summaries {
+        let row = summary.row;
         match row.status {
             BackgroundProcessStatus::Running => {
                 if row.expires_at.is_some_and(|deadline| deadline <= now) {
@@ -1822,9 +1874,17 @@ pub async fn sweep(plane: Arc<PlaneHolder>) {
             }
             BackgroundProcessStatus::Exited => {
                 let exited = row.exited_at.or(Some(row.updated_at));
-                if exited.is_some_and(|at| at.saturating_add(metadata_retention) <= now) {
+                // Exited rows that carry a scrubbed coding-conversation
+                // snapshot follow their Conversation's lifetime (reclaimed by
+                // Chat/Group/Board/Bot/Computer/User cascade deletes) instead
+                // of being reaped after 7 days.
+                if !summary.has_conversation_snapshot
+                    && exited.is_some_and(|at| at.saturating_add(metadata_retention) <= now)
+                {
                     reaped.push(row);
-                } else if exited.is_some_and(|at| at.saturating_add(output_retention) <= now) {
+                } else if exited.is_some_and(|at| at.saturating_add(output_retention) <= now)
+                    && !sessions.is_launch_secrets_scrubbed(row.computer_id, &row.session_id)
+                {
                     scrub_secrets.push(row);
                 }
             }
@@ -1840,10 +1900,14 @@ pub async fn sweep(plane: Arc<PlaneHolder>) {
         .await;
     }
     if !scrub_secrets.is_empty() {
-        let sessions = plane.process_sessions();
         for row in scrub_secrets {
-            delete_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id).await;
+            let deleted =
+                delete_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id)
+                    .await;
             sessions.forget_background(row.computer_id, &row.session_id);
+            if deleted {
+                sessions.mark_launch_secrets_scrubbed(row.computer_id, &row.session_id);
+            }
         }
     }
     if !reaped.is_empty() {
@@ -1931,6 +1995,9 @@ async fn stop_and_forget(
         plane
             .process_sessions()
             .forget_background(row.computer_id, &row.session_id);
+        plane
+            .process_sessions()
+            .clear_scrubbed_launch_secret(row.computer_id, &row.session_id);
         plane
             .links
             .notify_background_changed(row.computer_id, Some(row.acting_user_id));
