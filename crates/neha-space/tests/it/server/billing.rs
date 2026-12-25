@@ -885,6 +885,8 @@ async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
         },
     )
     .await;

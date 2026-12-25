@@ -238,10 +238,6 @@ async fn write_bot_tasks(
         let mut prepared = Vec::with_capacity(tasks.len());
         for (index, item) in tasks.iter().enumerate() {
             let (task_id, message_id) = assigned_ids[index];
-            validate_task_assignee_reason(&state, group, acting, item.assignee, TaskWriter::Bot)
-                .map_err(|reason| {
-                    plan_item_error(&mode, index, item.key.as_deref(), "assignee", reason)
-                })?;
 
             let mut resolved_needs = Vec::with_capacity(item.needs.len());
             let mut seen_needs = HashSet::with_capacity(item.needs.len());
@@ -302,6 +298,18 @@ async fn write_bot_tasks(
             } else {
                 TaskState::Waiting
             };
+
+            validate_task_assignee_reason(
+                &state,
+                group,
+                acting,
+                item.assignee,
+                initial,
+                TaskWriter::Bot,
+            )
+            .map_err(|reason| {
+                plan_item_error(&mode, index, item.key.as_deref(), "assignee", reason)
+            })?;
 
             let title = tasks::normalize_optional_title(item.title.clone()).map_err(|err| {
                 plan_item_error(&mode, index, item.key.as_deref(), "title", err.to_string())
@@ -632,29 +640,6 @@ pub(crate) async fn attach_from_bot(
         {
             return Err(ApiError::forbidden("the User cannot post in the Group"));
         }
-        let default_assignee = if assignee.is_none()
-            && state
-                .groups
-                .get(&group)
-                .is_some_and(|group| group.board_id.is_none())
-        {
-            Some(bot)
-        } else {
-            assignee
-        };
-        validate_task_assignee_reason(&state, group, acting, default_assignee, TaskWriter::Bot)
-            .map_err(ApiError::invalid_argument)?;
-        for need in &needs {
-            let need_view = projected_tasks
-                .iter()
-                .find(|task| task.task == *need && task.group == group)
-                .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
-            if need_view.state == TaskState::Canceled {
-                return Err(ApiError::invalid_argument(
-                    "a canceled Task cannot be a need",
-                ));
-            }
-        }
         let effective_state = if initial_state == TaskState::Draft {
             TaskState::Draft
         } else if needs.iter().all(|need| {
@@ -667,6 +652,36 @@ pub(crate) async fn attach_from_bot(
         } else {
             TaskState::Waiting
         };
+        let default_assignee = if assignee.is_none()
+            && state
+                .groups
+                .get(&group)
+                .is_some_and(|group| group.board_id.is_none())
+        {
+            Some(bot)
+        } else {
+            assignee
+        };
+        validate_task_assignee_reason(
+            &state,
+            group,
+            acting,
+            default_assignee,
+            effective_state,
+            TaskWriter::Bot,
+        )
+        .map_err(ApiError::invalid_argument)?;
+        for need in &needs {
+            let need_view = projected_tasks
+                .iter()
+                .find(|task| task.task == *need && task.group == group)
+                .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
+            if need_view.state == TaskState::Canceled {
+                return Err(ApiError::invalid_argument(
+                    "a canceled Task cannot be a need",
+                ));
+            }
+        }
         (default_assignee, effective_state)
     };
     let task_id = Id::new();
@@ -800,6 +815,17 @@ pub(crate) async fn set_state_from_bot(
             return Err(ApiError::invalid_argument(
                 "use task_release to return an active claimed Task to ready",
             ));
+        }
+        {
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+            tasks::validate_task_ready_claimable(
+                &state,
+                view.group,
+                acting,
+                view.assignee,
+                TaskWriter::Bot,
+            )
+            .map_err(ApiError::invalid_argument)?;
         }
         let need_views = store
             .reader()

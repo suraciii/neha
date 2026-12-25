@@ -701,6 +701,7 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
                 assignee: None,
                 tags: vec!["ux".to_owned()],
                 needs: Vec::new(),
+                file_ids: Vec::new(),
             },
         ),
     )
@@ -739,6 +740,7 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
+            file_ids: Vec::new(),
         })
     };
     let first = crate::commands::runs::self_containers::execute(
@@ -789,6 +791,7 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: Vec::new(),
             },
         ),
     )
@@ -921,6 +924,7 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: Vec::new(),
             },
         ),
     )
@@ -965,6 +969,7 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: Vec::new(),
             },
         ),
     )
@@ -1206,6 +1211,7 @@ async fn primary_bot_cold_start_creates_group_with_canvas_draft_task_and_chat_ca
                     assignee: Some(primary),
                     tags: vec!["billing".to_owned()],
                     needs: Vec::new(),
+                    file_ids: Vec::new(),
                 }),
             },
         ),
@@ -1271,4 +1277,540 @@ async fn primary_bot_cold_start_creates_group_with_canvas_draft_task_and_chat_ca
     assert!(ctx.contains(&format!(
         "task_set_state(task=\"{task_id}\", state=\"ready\")"
     )));
+}
+
+#[tokio::test]
+async fn hardening_forwards_files_fixes_self_root_enriches_cards_and_unifies_group_reads() {
+    let space = TestSpace::open().await;
+    let (owner, primary, primary_chat, primary_run, _members) =
+        primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&primary_run)
+        .unwrap()
+        .origin_attended = true;
+
+    let specialist_computer = Id::new();
+    let specialist = Id::new();
+    let specialist_chat = Id::new();
+    let chat_file = Id::new();
+    let other_file = Id::new();
+    let sha = "a".repeat(64);
+    let other_sha = "b".repeat(64);
+    space
+        .record(
+            Id::new(),
+            "seed-hardening-fixture",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": specialist_computer,
+                        "owner": owner,
+                        "name": "venus",
+                        "kind": "hosted",
+                        "workspace": "/tmp/venus",
+                        "sharing": "exclusive",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": specialist,
+                        "owner": owner,
+                        "name": "Neha Dev",
+                        "computer": specialist_computer,
+                        "chat": specialist_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({
+                        "chat": specialist_chat,
+                        "owner": owner,
+                        "bot": specialist,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": chat_file,
+                        "chat": specialist_chat,
+                        "name": "mobile.png",
+                        "media_type": "image/png",
+                        "size": 128,
+                        "sha256": sha,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": other_file,
+                        "chat": primary_chat,
+                        "name": "secret.png",
+                        "media_type": "image/png",
+                        "size": 64,
+                        "sha256": other_sha,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let specialist_run = seed_run(&space, owner, specialist, specialist_chat).await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&specialist_run)
+        .unwrap()
+        .origin_attended = true;
+    let specialist_log = run_log_for(&space, (owner, specialist, specialist_chat, specialist_run));
+    let primary_log = run_log_for(&space, (owner, primary, primary_chat, primary_run));
+
+    // Create both a Group (with Canvas) and a standalone Board so `list_my_groups` covers both.
+    let created_group = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &specialist_log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::CreateGroup(
+            neha_loop::tools::SelfCreateGroupArguments {
+                name: "Neha Dev".to_owned(),
+                description: Some("Core app".to_owned()),
+                canvas: Some("# Neha Dev\nCanvas body".to_owned()),
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let group_id: Id = created_group["group"].as_str().unwrap().parse().unwrap();
+
+    let created_board = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &specialist_log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::CreateBoard(
+            neha_loop::tools::SelfCreateBoardArguments {
+                name: "Standalone Ops".to_owned(),
+                description: Some("Ops".to_owned()),
+                canvas: None,
+                tags: Vec::new(),
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let board_id: Id = created_board["board"].as_str().unwrap().parse().unwrap();
+
+    let listed = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &specialist_log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::ListMyGroups,
+    )
+    .await
+    .unwrap();
+    let entries = listed["groups"].as_array().unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|g| g["group"] == json!(group_id) && g["kind"] == json!("group")),
+        "list_my_groups includes active Groups"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|g| g["group"] == json!(board_id) && g["kind"] == json!("board")),
+        "list_my_groups includes active standalone Boards"
+    );
+
+    // Bot `create_task` rejects Files from another Conversation (fail closed).
+    assert!(
+        crate::commands::runs::self_containers::execute(
+            &space.plane,
+            &specialist_log,
+            Id::new(),
+            neha_loop::tools::SelfContainerCall::CreateTask(
+                neha_loop::tools::SelfCreateTaskArguments {
+                    group: group_id,
+                    title: Some("Exfil attempt".to_owned()),
+                    text: "Should fail".to_owned(),
+                    state: Some(neha::record::TaskState::Draft),
+                    start_run: false,
+                    assignee: None,
+                    tags: Vec::new(),
+                    needs: Vec::new(),
+                    file_ids: vec![other_file],
+                },
+            ),
+        )
+        .await
+        .is_err()
+    );
+
+    // Bot `create_task` with `file_ids` clones the screenshot into the Group,
+    // attaches it to the Task root Message, skips the synthetic "Assigned to the Bot."
+    // reply, and maps the self-authored Group Thread root to a User turn for the LLM.
+    let created = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &specialist_log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::CreateTask(
+            neha_loop::tools::SelfCreateTaskArguments {
+                group: group_id,
+                title: Some("Mobile layout polish".to_owned()),
+                text: "Review the attached mobile screenshot.".to_owned(),
+                state: Some(neha::record::TaskState::Draft),
+                start_run: true,
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+                file_ids: vec![chat_file],
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let task_id: Id = created["task"].as_str().unwrap().parse().unwrap();
+    let thread_id: Id = created["thread"].as_str().unwrap().parse().unwrap();
+    let card_msg_id: Id = created["card_message"].as_str().unwrap().parse().unwrap();
+
+    let thread_msgs = space
+        .plane
+        .store
+        .reader()
+        .message_page(neha_record::store::read::MessagePageQuery {
+            chat: group_id,
+            thread: Some(thread_id),
+            roots_only: false,
+            after: None,
+            before: None,
+            message: None,
+            limit: 10,
+        })
+        .await
+        .unwrap()
+        .messages;
+    assert_eq!(
+        thread_msgs.len(),
+        1,
+        "self-assigned Draft Task must not append synthetic 'Assigned to the Bot.' reply"
+    );
+    let cloned_file_ids = thread_msgs[0].file_ids();
+    assert_eq!(cloned_file_ids.len(), 1);
+    let cloned_file = space
+        .plane
+        .store
+        .reader()
+        .file_by_id(cloned_file_ids[0])
+        .await
+        .unwrap()
+        .expect("cloned Group File exists");
+    assert_eq!(cloned_file.chat, group_id);
+    assert_eq!(cloned_file.sha256, sha);
+
+    let draft_run_id = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .find(|r| r.chat == group_id && r.thread_id == Some(thread_id))
+        .map(|r| r.id)
+        .expect("Draft alignment Run queued");
+    let history = {
+        let (draft_snapshot, guard) = neha_bot::run::load_history_snapshot(
+            space.plane.store.as_ref(),
+            &space.plane.state,
+            draft_run_id,
+        )
+        .await
+        .unwrap();
+        neha_bot::run::history_messages_from_snapshot(
+            &draft_snapshot,
+            &guard,
+            Some(thread_id),
+            &std::collections::HashMap::new(),
+        )
+    };
+    assert_eq!(
+        history.first().map(|m| m.role),
+        Some(neha_loop::Role::User),
+        "self-authored Group Thread root must map to User role for Anthropic compatibility"
+    );
+
+    // Move Task to Ready with a new title and verify `conversation_read` enriches
+    // the 1:1 Chat `task_ref` Card in place with live state + title.
+    let owner_account = crate::identity::Account {
+        id: owner,
+        display_name: "Ada".to_owned(),
+        is_admin: true,
+        role: neha::role::Role::Owner,
+    };
+    let context = space.context();
+    crate::commands::board::task_set_state(
+        crate::commands::CommandEnvelope {
+            context: &context,
+            account: &owner_account,
+            command_id: Id::new(),
+            fingerprint: String::new(),
+        },
+        task_id,
+        neha::record::TaskState::Ready,
+        Some("Mobile layout v2".to_owned()),
+    )
+    .await
+    .unwrap();
+    let page = crate::commands::conversation_read(
+        &context,
+        &owner_account,
+        specialist_chat,
+        None,
+        None,
+        None,
+        Some(20),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    let card_row = page.result["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == json!(card_msg_id))
+        .expect("task_ref Card returned in conversation_read");
+    assert_eq!(
+        card_row["card"]["input"]["title"],
+        json!("Mobile layout v2")
+    );
+    assert_eq!(card_row["card"]["input"]["state"], json!("claimed"));
+
+    // `chat_read` also enriches embedded `task_ref` Cards in place.
+    let chat_page = crate::commands::chat_read(
+        &context,
+        &owner_account,
+        specialist_chat,
+        None,
+        None,
+        Some(20),
+        None,
+    )
+    .await
+    .unwrap();
+    let chat_card_row = chat_page.result["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == json!(card_msg_id))
+        .expect("task_ref Card returned in chat_read");
+    assert_eq!(
+        chat_card_row["card"]["input"]["title"],
+        json!("Mobile layout v2")
+    );
+    assert_eq!(chat_card_row["card"]["input"]["state"], json!("claimed"));
+
+    // User creates an unassigned Draft Task in a plain Group forwarding a screenshot
+    // and posting a `task_ref` Card into `source_chat` atomically; idempotent replay
+    // returns the exact same `card_message`, and setting it to Ready without an
+    // assignee is refused instead of stranding the Task.
+    let user_task_cmd = Id::new();
+    let user_task_fp = "unassigned-draft-with-card".to_owned();
+    let unassigned = crate::commands::board::task_create(
+        crate::commands::CommandEnvelope {
+            context: &context,
+            account: &owner_account,
+            command_id: user_task_cmd,
+            fingerprint: user_task_fp.clone(),
+        },
+        group_id,
+        "Unassigned backlog idea".to_owned(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        crate::commands::TaskCreateOptions {
+            title: Some("Idea".to_owned()),
+            state: Some(neha::record::TaskState::Draft),
+            start_run: false,
+            file_ids: vec![chat_file],
+            source_chat: Some(specialist_chat),
+        },
+    )
+    .await
+    .expect("plain Group accepts unassigned Draft Task");
+    assert!(unassigned.result.get("card_message").is_some());
+    assert!(
+        unassigned.events.iter().any(|event| {
+            event.kind == EventKind::MessageAdded
+                && event.data["chat"] == json!(specialist_chat)
+                && event.data["card"]["kind"] == json!(neha::record::TASK_CARD_KIND)
+        }),
+        "source_chat task_ref Card must commit atomically inside outcome.events"
+    );
+    let replayed = crate::commands::board::task_create(
+        crate::commands::CommandEnvelope {
+            context: &context,
+            account: &owner_account,
+            command_id: user_task_cmd,
+            fingerprint: user_task_fp,
+        },
+        group_id,
+        "Unassigned backlog idea".to_owned(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        crate::commands::TaskCreateOptions {
+            title: Some("Idea".to_owned()),
+            state: Some(neha::record::TaskState::Draft),
+            start_run: false,
+            file_ids: vec![chat_file],
+            source_chat: Some(specialist_chat),
+        },
+    )
+    .await
+    .expect("idempotent replay succeeds");
+    assert_eq!(
+        replayed.result["card_message"],
+        unassigned.result["card_message"]
+    );
+    let unassigned_id: Id = unassigned.result["task"].as_str().unwrap().parse().unwrap();
+    assert!(
+        crate::commands::board::task_set_state(
+            crate::commands::CommandEnvelope {
+                context: &context,
+                account: &owner_account,
+                command_id: Id::new(),
+                fingerprint: String::new(),
+            },
+            unassigned_id,
+            neha::record::TaskState::Ready,
+            None,
+        )
+        .await
+        .is_err(),
+        "moving an unassigned plain-Group Draft to Ready must fail instead of stranding it"
+    );
+
+    // Primary Bot discovery & read parity on unified Groups:
+    // `space_list_groups` omits full Canvas bodies and includes `canvas_present` + `tasks`,
+    // `space_read_board` and `space_read_context` read Groups, and `space_update_group` archives/restores.
+    let groups_summary = crate::commands::management::tool(
+        &space.plane,
+        &primary_log,
+        Id::new(),
+        neha_loop::tools::SpaceManagementCall::ListGroups,
+    )
+    .await
+    .unwrap();
+    let group_row = groups_summary["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == json!(group_id))
+        .expect("Group listed");
+    assert_eq!(group_row["canvas_present"], json!(true));
+    assert!(group_row.get("canvas").is_none());
+    assert_eq!(group_row["tasks"]["total"], json!(2));
+
+    let read_group = crate::commands::management::tool(
+        &space.plane,
+        &primary_log,
+        Id::new(),
+        neha_loop::tools::SpaceManagementCall::ReadBoard(neha_loop::tools::ReadBoardArguments {
+            board: group_id,
+            include_canvas: Some(true),
+        }),
+    )
+    .await
+    .expect("space_read_board reads unified Group");
+    assert_eq!(read_group["board"]["kind"], json!("group"));
+    assert_eq!(read_group["tasks_total"], json!(2));
+    assert!(
+        read_group["canvas"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Canvas body")
+    );
+
+    let read_thread = crate::commands::management::tool(
+        &space.plane,
+        &primary_log,
+        Id::new(),
+        neha_loop::tools::SpaceManagementCall::ReadContext(
+            neha_loop::tools::ReadContextArguments {
+                board: group_id,
+                thread: Some(thread_id),
+                page: None,
+                tail: Some(10),
+                before_seq: None,
+            },
+        ),
+    )
+    .await
+    .expect("space_read_context reads Group Thread");
+    let read_msgs = read_thread["messages"].as_array().unwrap();
+    assert!(!read_msgs.is_empty());
+    assert_eq!(read_msgs[0]["message"], json!(thread_id));
+    assert_eq!(
+        read_msgs[0]["text"],
+        json!("Review the attached mobile screenshot.")
+    );
+    assert_eq!(read_msgs[0]["files"].as_array().unwrap().len(), 1);
+
+    let archived = crate::commands::management::tool(
+        &space.plane,
+        &primary_log,
+        Id::new(),
+        neha_loop::tools::SpaceManagementCall::UpdateGroup(
+            neha_loop::tools::UpdateGroupArguments {
+                group: group_id,
+                name: None,
+                description: None,
+                clear_description: false,
+                archived: Some(true),
+            },
+        ),
+    )
+    .await
+    .expect("space_update_group archives Group");
+    assert_eq!(archived["archived"], json!(true));
+    assert!(space.plane.state.read().unwrap().groups[&group_id].archived);
+
+    // Restoring and renaming an archived Group in a single `space_update_group` call succeeds.
+    let restored = crate::commands::management::tool(
+        &space.plane,
+        &primary_log,
+        Id::new(),
+        neha_loop::tools::SpaceManagementCall::UpdateGroup(
+            neha_loop::tools::UpdateGroupArguments {
+                group: group_id,
+                name: Some("Neha Dev v2".to_owned()),
+                description: None,
+                clear_description: false,
+                archived: Some(false),
+            },
+        ),
+    )
+    .await
+    .expect("space_update_group restores and renames archived Group in one call");
+    assert_eq!(restored["archived"], json!(false));
+    {
+        let state = space.plane.state.read().unwrap();
+        let group = &state.groups[&group_id];
+        assert!(!group.archived);
+        assert_eq!(group.name, "Neha Dev v2");
+    }
 }

@@ -64,18 +64,21 @@ fn assignable_bots_suffix(state: &State, container: Id, account: Id) -> String {
 
 /// The single authoritative check for who can work a Task in `container`.
 ///
-/// - A plain Group (not a Board, and not attached to a legacy Board) has no
-///   claimants, so every Task written or updated there must name an assignable
-///   Bot on both User and Bot paths.
+/// - A `Draft` Task may stay unassigned in both Groups and Boards while still
+///   being shaped, though any explicitly supplied assignee must be assignable.
+/// - A non-`Draft` Task in a plain Group (not a Board, and not attached to a
+///   legacy Board) has no claimants, so it must name an assignable Bot on both
+///   User and Bot paths.
 /// - A standalone Board allows Users to leave a Task unassigned (claimants may
-///   be added later), while a Bot may leave a Task unassigned only when the
-///   Board already has a live claimant that can post there.
+///   be added later), while a Bot may leave a non-`Draft` Task unassigned only
+///   when the Board already has a live claimant that can post there.
 /// - Legacy attached Boards keep their historical behavior.
 pub(super) fn validate_task_assignee_reason(
     state: &State,
     container: Id,
     account: Id,
     assignee: Option<Id>,
+    task_state: TaskState,
     writer: TaskWriter,
 ) -> Result<(), String> {
     let bot_suffix = || match writer {
@@ -88,6 +91,9 @@ pub(super) fn validate_task_assignee_reason(
     }
     match state.container_kind(container) {
         Some(neha_record::state::ContainerKind::Group) => {
+            if task_state == TaskState::Draft {
+                return Ok(());
+            }
             if state
                 .groups
                 .get(&container)
@@ -101,6 +107,9 @@ pub(super) fn validate_task_assignee_reason(
             Ok(())
         }
         Some(neha_record::state::ContainerKind::Board) => {
+            if task_state == TaskState::Draft {
+                return Ok(());
+            }
             if writer == TaskWriter::Bot {
                 let has_claimant = state.boards.get(&container).is_some_and(|board| {
                     board.claimants.iter().any(|bot| {
@@ -125,14 +134,70 @@ pub(super) fn validate_task_assignee_reason(
     }
 }
 
-fn validate_task_assignee(
+/// Verifies that a Task moving to `ready` has a live executable owner (either
+/// an assignable Bot assignee or, on a Board, at least one live claimant with
+/// `Post`) so `task_set_state(ready)` never strands a Task permanently.
+pub(super) fn validate_task_ready_claimable(
     state: &State,
     container: Id,
     account: Id,
     assignee: Option<Id>,
     writer: TaskWriter,
+) -> Result<(), String> {
+    let bot_suffix = || match writer {
+        TaskWriter::User => String::new(),
+        TaskWriter::Bot => assignable_bots_suffix(state, container, account),
+    };
+    if let Some(assignee) = assignee {
+        return check_group_assignee(state, container, account, assignee)
+            .map_err(|reason| format!("{reason}{}", bot_suffix()));
+    }
+    match state.container_kind(container) {
+        Some(neha_record::state::ContainerKind::Group) => {
+            if state
+                .groups
+                .get(&container)
+                .is_some_and(|group| group.board_id.is_none())
+            {
+                return Err(format!(
+                    "a Task in a Group requires an assignee before moving to ready{}",
+                    bot_suffix()
+                ));
+            }
+            Ok(())
+        }
+        Some(neha_record::state::ContainerKind::Board) => {
+            let has_claimant = state.boards.get(&container).is_some_and(|board| {
+                board.claimants.iter().any(|bot| {
+                    state.bots.contains_key(bot)
+                        && state
+                            .bot_container_role(container, *bot)
+                            .is_some_and(|role| role.includes(GroupRole::Post))
+                })
+            });
+            if !has_claimant {
+                return Err(format!(
+                    "a Board without claimants requires an assignee before moving to ready{}",
+                    bot_suffix()
+                ));
+            }
+            Ok(())
+        }
+        Some(neha_record::state::ContainerKind::Chat) | None => {
+            Err("a Task belongs to a Group or Board".to_owned())
+        }
+    }
+}
+
+fn validate_task_assignee(
+    state: &State,
+    container: Id,
+    account: Id,
+    assignee: Option<Id>,
+    task_state: TaskState,
+    writer: TaskWriter,
 ) -> Result<(), ApiError> {
-    validate_task_assignee_reason(state, container, account, assignee, writer)
+    validate_task_assignee_reason(state, container, account, assignee, task_state, writer)
         .map_err(ApiError::invalid_argument)
 }
 
@@ -201,6 +266,12 @@ pub(crate) struct TaskCreateOptions {
     /// When `state == Some(TaskState::Draft)`, queue an immediate alignment Run
     /// on the new Thread without claiming the Task.
     pub(crate) start_run: bool,
+    /// Optional File ids from a readable Conversation to clone/attach onto the
+    /// new Task's root Message.
+    pub(crate) file_ids: Vec<Id>,
+    /// Optional originating 1:1 Chat (User calls) to receive a clickable
+    /// `task_ref` Card pointing to the created Task.
+    pub(crate) source_chat: Option<Id>,
 }
 
 /// Refuses schema-73 writes (`TaskState::Draft`, `Task.title`, `GroupArchived`)
@@ -322,6 +393,8 @@ pub(crate) async fn task_create(
             assignee,
             tags,
             needs,
+            file_ids: options.file_ids,
+            source_chat: options.source_chat,
             source: None,
             bot_origin: None,
         },
@@ -353,6 +426,8 @@ pub(crate) async fn task_create_from_bot(
             assignee,
             tags,
             needs,
+            file_ids: options.file_ids,
+            source_chat: None,
             source: None,
             bot_origin: Some(origin),
         },
@@ -376,6 +451,10 @@ struct CreateTaskInput {
     assignee: Option<Id>,
     tags: Vec<String>,
     needs: Vec<Id>,
+    /// Optional File ids to clone/attach to the root Message.
+    file_ids: Vec<Id>,
+    /// Optional originating 1:1 Chat to post a clickable `task_ref` Card back into.
+    source_chat: Option<Id>,
     /// The Group and Message a promotion names, when one does.
     source: Option<(Id, Id)>,
     /// The Bot Run creating the Task, when a tool does.
@@ -395,6 +474,8 @@ async fn create_task(
         assignee,
         tags,
         needs,
+        file_ids,
+        source_chat,
         source,
         bot_origin,
     } = input;
@@ -411,6 +492,18 @@ async fn create_task(
             "start_run is only valid when state is \"draft\"",
         ));
     }
+    if file_ids.len() > neha::record::MAX_MESSAGE_FILES {
+        return Err(ApiError::invalid_argument(format!(
+            "a Task accepts at most {} file_ids",
+            neha::record::MAX_MESSAGE_FILES
+        )));
+    }
+    let mut deduped_file_ids = Vec::with_capacity(file_ids.len());
+    for file_id in file_ids {
+        if !deduped_file_ids.contains(&file_id) {
+            deduped_file_ids.push(file_id);
+        }
+    }
     if title.is_some() || initial_state == Some(TaskState::Draft) {
         require_unified_group_task_writable(context.store).await?;
     }
@@ -420,6 +513,9 @@ async fn create_task(
     let mut containers = vec![group];
     if let Some((source, _)) = source {
         containers.push(source);
+    }
+    if let Some(chat) = source_chat {
+        containers.push(chat);
     }
     let _group_lock = context.locks.groups().lock_many(&containers).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
@@ -431,6 +527,32 @@ async fn create_task(
         .tasks_by_ids(&needs)
         .await
         .map_err(store_error)?;
+    let source_files = if deduped_file_ids.is_empty() {
+        Vec::new()
+    } else {
+        let fetched = context
+            .store
+            .reader()
+            .files_by_ids(&deduped_file_ids, None)
+            .await
+            .map_err(store_error)?;
+        let by_id: std::collections::HashMap<Id, neha_record::state::FileView> =
+            fetched.into_iter().map(|file| (file.id, file)).collect();
+        let mut ordered = Vec::with_capacity(deduped_file_ids.len());
+        for file_id in &deduped_file_ids {
+            let file = by_id
+                .get(file_id)
+                .cloned()
+                .ok_or_else(|| ApiError::not_found("no such File"))?;
+            if let Some(origin) = bot_origin
+                && origin.source_chat != Some(file.chat)
+            {
+                return Err(ApiError::not_found("no such File"));
+            }
+            ordered.push(file);
+        }
+        ordered
+    };
     let (message, task, state) = {
         let state = context
             .state
@@ -444,11 +566,43 @@ async fn create_task(
                 .reads_board(group, account.id)
                 .ok_or_else(|| ApiError::not_found("no such Board"))?;
         }
+        if let Some(chat) = source_chat
+            && (state.container_kind(chat) != Some(neha_record::state::ContainerKind::Chat)
+                || !state.reads_conversation(chat, account.id))
+        {
+            return Err(ApiError::not_found("no such source Chat"));
+        }
+        for file in &source_files {
+            if !state.reads_container(file.chat, account.id) {
+                return Err(ApiError::not_found("no such File"));
+            }
+        }
         group_post(&state, group, account.id)?;
+        let task = Id::new();
+        let message = Id::new();
+        let effective_state = if initial_state == Some(TaskState::Draft) {
+            TaskState::Draft
+        } else if needs.iter().all(|need| {
+            need_views
+                .get(need)
+                .is_some_and(|task| task.state == TaskState::Completed)
+        }) {
+            TaskState::Ready
+        } else {
+            TaskState::Waiting
+        };
         // `create_task` serves direct User writes and `space_create_board` /
         // `space_route_to_board` (which set up a User's standalone Board before
-        // claimants are added). Plain Groups still require an assignee here.
-        validate_task_assignee(&state, group, account.id, assignee, TaskWriter::User)?;
+        // claimants are added). Plain Groups still require an assignee unless
+        // the Task starts as a `draft`.
+        validate_task_assignee(
+            &state,
+            group,
+            account.id,
+            assignee,
+            effective_state,
+            TaskWriter::User,
+        )?;
         for need in &needs {
             let need = need_views
                 .get(need)
@@ -460,25 +614,93 @@ async fn create_task(
                 ));
             }
         }
-        let task = Id::new();
-        let message = Id::new();
-        let state = if initial_state == Some(TaskState::Draft) {
-            TaskState::Draft
-        } else if needs.iter().all(|need| {
-            need_views
-                .get(need)
-                .is_some_and(|task| task.state == TaskState::Completed)
-        }) {
-            TaskState::Ready
-        } else {
-            TaskState::Waiting
-        };
-        (message, task, state)
+        (message, task, effective_state)
     };
-    let result = json!({"task": task, "message": message, "state": state, "user": account.id});
+    let mut attached_file_ids = Vec::with_capacity(source_files.len());
+    let mut cloned_file_events: Vec<neha::record::FileAdded> = Vec::new();
+    for file in &source_files {
+        if file.chat == group {
+            attached_file_ids.push(file.id);
+        } else if let Some(pending) = cloned_file_events.iter().find(|pending| {
+            pending.sha256 == file.sha256
+                && pending.name == file.name
+                && pending.media_type == file.media_type
+        }) {
+            attached_file_ids.push(pending.file);
+        } else if let Some(existing) = context
+            .store
+            .reader()
+            .file_by_sha256(
+                group,
+                file.sha256.clone(),
+                file.name.clone(),
+                file.media_type.clone(),
+            )
+            .await
+            .map_err(store_error)?
+        {
+            attached_file_ids.push(existing.id);
+        } else {
+            let new_file_id = Id::new();
+            cloned_file_events.push(neha::record::FileAdded {
+                file: new_file_id,
+                chat: group,
+                name: file.name.clone(),
+                media_type: file.media_type.clone(),
+                size: file.size,
+                sha256: file.sha256.clone(),
+            });
+            attached_file_ids.push(new_file_id);
+        }
+    }
+    let mut result = json!({"task": task, "message": message, "state": state, "user": account.id});
+    let card_for_source_chat = if bot_origin.is_none()
+        && let Some(source_chat) = source_chat
+    {
+        let card_message = Id::new();
+        let card_title = crate::commands::runs::self_containers::fallback_task_card_title(
+            title.as_deref(),
+            &text,
+        );
+        let card_input = serde_json::to_value(neha::record::TaskCardReference {
+            task,
+            group,
+            thread: message,
+            title: card_title,
+            state,
+        })
+        .map_err(json_error)?;
+        if let Some(object) = result.as_object_mut() {
+            object.insert("card_message".to_owned(), json!(card_message));
+        }
+        Some(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(account.id),
+            json!({
+                "message": card_message,
+                "chat": source_chat,
+                "text": "",
+                "mentions": [],
+                "all_bots": false,
+                "card": {
+                    "kind": neha::record::TASK_CARD_KIND,
+                    "input": card_input,
+                },
+            }),
+        ))
+    } else {
+        None
+    };
     let mut seed = json!({
         "message": message, "chat": group, "text": text, "mentions": [], "all_bots": false,
     });
+    let seed_has_multiple_files = attached_file_ids.len() > 1;
+    if let Some(&first_file) = attached_file_ids.first() {
+        seed["file"] = json!(first_file);
+        if seed_has_multiple_files {
+            seed["files"] = json!(attached_file_ids);
+        }
+    }
     if let Some((source_group, source_message)) = source {
         seed["card"] = json!({"kind": "promotion", "input": {"group": source_group, "message": source_message}});
     }
@@ -530,29 +752,44 @@ async fn create_task(
             draft
         }
     };
-    let mut drafts = vec![
-        draft(EventKind::MessageAdded, seed),
-        task_created_event_draft(
-            author,
-            acting,
-            TaskCreated {
-                task,
-                group,
-                root_message: message,
-                title,
-                owner: account.id,
-                assignee,
-                tags,
-                needs,
-                state,
-                source_group: source.map(|(group, _)| group),
-                source_message: source.map(|(_, message)| message),
-                origin_message,
-                external_taint,
-            },
-        )?,
-    ];
-    if let Some(assignee) = assignee {
+    let mut drafts = Vec::with_capacity(cloned_file_events.len() + 4);
+    for file_added in cloned_file_events {
+        drafts.push(draft(
+            EventKind::FileAdded,
+            serde_json::to_value(file_added).map_err(json_error)?,
+        ));
+    }
+    let mut seed_draft = draft(EventKind::MessageAdded, seed);
+    if seed_has_multiple_files {
+        seed_draft = seed_draft.at_version(5);
+    }
+    drafts.push(seed_draft);
+    drafts.push(task_created_event_draft(
+        author,
+        acting,
+        TaskCreated {
+            task,
+            group,
+            root_message: message,
+            title,
+            owner: account.id,
+            assignee,
+            tags,
+            needs,
+            state,
+            source_group: source.map(|(group, _)| group),
+            source_message: source.map(|(_, message)| message),
+            origin_message,
+            external_taint,
+        },
+    )?);
+    // Do not spam a Draft Thread (which is not released yet) or a self-assigned
+    // Bot-created Thread (where two consecutive Bot messages would clutter the
+    // Thread and risk leading/consecutive assistant turns).
+    if let Some(assignee) = assignee
+        && state != TaskState::Draft
+        && !bot_origin.is_some_and(|origin| origin.bot == assignee)
+    {
         drafts.push(draft(
             EventKind::MessageAdded,
             json!({
@@ -564,6 +801,9 @@ async fn create_task(
                 "reply_to": message,
             }),
         ));
+    }
+    if let Some(card_draft) = card_for_source_chat {
+        drafts.push(card_draft);
     }
     let appended = append(
         context.store,
@@ -664,6 +904,7 @@ pub(in crate::commands) async fn task_promote(
         ));
     }
     if let Some(board) = board {
+        let file_ids = projected_message.file_ids();
         return create_task(
             CommandEnvelope {
                 context,
@@ -680,6 +921,8 @@ pub(in crate::commands) async fn task_promote(
                 assignee,
                 tags,
                 needs,
+                file_ids,
+                source_chat: None,
                 source: Some((group, message)),
                 bot_origin: None,
             },
@@ -721,7 +964,6 @@ pub(in crate::commands) async fn task_promote(
         if !thread_exists {
             return Err(ApiError::not_found("no such Message"));
         }
-        validate_task_assignee(&state, group, account.id, assignee, TaskWriter::User)?;
         for need in &needs {
             let need = projected_tasks
                 .iter()
@@ -746,7 +988,7 @@ pub(in crate::commands) async fn task_promote(
             });
         }
         let task_id = Id::new();
-        let state = if initial_state == Some(TaskState::Draft) {
+        let effective_state = if initial_state == Some(TaskState::Draft) {
             TaskState::Draft
         } else if needs.iter().all(|need| {
             projected_tasks
@@ -758,6 +1000,14 @@ pub(in crate::commands) async fn task_promote(
         } else {
             TaskState::Waiting
         };
+        validate_task_assignee(
+            &state,
+            group,
+            account.id,
+            assignee,
+            effective_state,
+            TaskWriter::User,
+        )?;
         let data = TaskCreated {
             task: task_id,
             group,
@@ -767,14 +1017,14 @@ pub(in crate::commands) async fn task_promote(
             assignee,
             tags,
             needs,
-            state,
+            state: effective_state,
             source_group: None,
             source_message: None,
             origin_message: (projected_message.author == Author::User(account.id))
                 .then_some(message),
             external_taint: None,
         };
-        (task_id, state, data)
+        (task_id, effective_state, data)
     };
     let result = json!({"task": task_id, "message": message, "state": state});
     let mut drafts = vec![task_created_event_draft(
@@ -782,7 +1032,9 @@ pub(in crate::commands) async fn task_promote(
         None,
         data,
     )?];
-    if let Some(assignee) = assignee {
+    if let Some(assignee) = assignee
+        && state != TaskState::Draft
+    {
         drafts.push(EventDraft::new(
             EventKind::MessageAdded,
             Author::User(account.id),
@@ -874,6 +1126,7 @@ pub(in crate::commands) async fn task_update(
             group,
             account.id,
             if clear_assignee { None } else { assignee },
+            initial_view.state,
             TaskWriter::User,
         )?;
     }
@@ -923,6 +1176,7 @@ pub(in crate::commands) async fn task_update(
                 view.group,
                 account.id,
                 if clear_assignee { None } else { assignee },
+                view.state,
                 TaskWriter::User,
             )?;
         }
@@ -1007,7 +1261,9 @@ pub(in crate::commands) async fn task_update(
             .map_err(json_error)?,
         ));
     }
-    if let Some(assignee) = assignee {
+    if let Some(assignee) = assignee
+        && view.state != TaskState::Draft
+    {
         drafts.push(EventDraft::new(
             EventKind::MessageAdded,
             Author::User(account.id),
@@ -1461,6 +1717,20 @@ pub(in crate::commands) async fn task_set_state(
                     "only a draft, waiting, ready, completed, or failed Task can be set to ready",
                 ));
             }
+            {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                validate_task_ready_claimable(
+                    &state,
+                    view.group,
+                    account.id,
+                    view.assignee,
+                    TaskWriter::User,
+                )
+                .map_err(ApiError::invalid_argument)?;
+            }
             let need_views = context
                 .store
                 .reader()
@@ -1719,7 +1989,10 @@ mod tests {
     use neha_record::state::{BoardView, GroupMemberView, GroupView, State};
     use serde_json::json;
 
-    use super::{TaskWriter, assignable_bots, validate_task_assignee_reason};
+    use super::{
+        TaskState, TaskWriter, assignable_bots, validate_task_assignee_reason,
+        validate_task_ready_claimable,
+    };
 
     fn apply(
         state: &mut State,
@@ -1892,6 +2165,7 @@ mod tests {
                 plain_group,
                 owner,
                 Some(bot_post),
+                TaskState::Ready,
                 TaskWriter::User
             )
             .is_ok()
@@ -1901,6 +2175,7 @@ mod tests {
             plain_group,
             owner,
             Some(bot_read),
+            TaskState::Ready,
             TaskWriter::User,
         )
         .unwrap_err();
@@ -1910,6 +2185,7 @@ mod tests {
             plain_group,
             owner,
             Some(bot_read),
+            TaskState::Ready,
             TaskWriter::Bot,
         )
         .unwrap_err();
@@ -1920,17 +2196,91 @@ mod tests {
                 plain_group,
                 owner,
                 Some(bot_other),
+                TaskState::Ready,
                 TaskWriter::User
             )
             .is_err()
         );
         assert!(
-            validate_task_assignee_reason(&state, plain_group, owner, None, TaskWriter::User)
+            validate_task_assignee_reason(
+                &state,
+                plain_group,
+                owner,
+                None,
+                TaskState::Ready,
+                TaskWriter::User
+            )
+            .is_err()
+        );
+        assert!(
+            validate_task_assignee_reason(
+                &state,
+                plain_group,
+                owner,
+                None,
+                TaskState::Ready,
+                TaskWriter::Bot
+            )
+            .is_err()
+        );
+        // Draft Tasks in a plain Group may stay unassigned until released,
+        // while moving to Ready requires a live assignable Bot.
+        assert!(
+            validate_task_assignee_reason(
+                &state,
+                plain_group,
+                owner,
+                None,
+                TaskState::Draft,
+                TaskWriter::User
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_task_assignee_reason(
+                &state,
+                plain_group,
+                owner,
+                None,
+                TaskState::Draft,
+                TaskWriter::Bot
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_task_assignee_reason(
+                &state,
+                plain_group,
+                owner,
+                Some(bot_read),
+                TaskState::Draft,
+                TaskWriter::User
+            )
+            .is_err()
+        );
+        assert!(
+            validate_task_ready_claimable(&state, plain_group, owner, None, TaskWriter::User)
                 .is_err()
         );
         assert!(
-            validate_task_assignee_reason(&state, plain_group, owner, None, TaskWriter::Bot)
-                .is_err()
+            validate_task_ready_claimable(
+                &state,
+                plain_group,
+                owner,
+                Some(bot_read),
+                TaskWriter::User
+            )
+            .is_err()
+        );
+        assert!(
+            validate_task_ready_claimable(
+                &state,
+                plain_group,
+                owner,
+                Some(bot_post),
+                TaskWriter::User
+            )
+            .is_ok()
         );
 
         // 2. Legacy Group attached to a Board (board_id = Some): allows unassigned Tasks.
@@ -1957,12 +2307,26 @@ mod tests {
             },
         );
         assert!(
-            validate_task_assignee_reason(&state, legacy_group, owner, None, TaskWriter::User)
-                .is_ok()
+            validate_task_assignee_reason(
+                &state,
+                legacy_group,
+                owner,
+                None,
+                TaskState::Ready,
+                TaskWriter::User
+            )
+            .is_ok()
         );
         assert!(
-            validate_task_assignee_reason(&state, legacy_group, owner, None, TaskWriter::Bot)
-                .is_ok()
+            validate_task_assignee_reason(
+                &state,
+                legacy_group,
+                owner,
+                None,
+                TaskState::Ready,
+                TaskWriter::Bot
+            )
+            .is_ok()
         );
 
         // 3. Standalone Board: User may leave unassigned without claimants; Bot requires a live
@@ -1991,12 +2355,29 @@ mod tests {
             },
         );
         assert!(
-            validate_task_assignee_reason(&state, board_id, owner, None, TaskWriter::User).is_ok()
+            validate_task_assignee_reason(
+                &state,
+                board_id,
+                owner,
+                None,
+                TaskState::Ready,
+                TaskWriter::User
+            )
+            .is_ok()
         );
-        let no_claimant_err =
-            validate_task_assignee_reason(&state, board_id, owner, None, TaskWriter::Bot)
-                .unwrap_err();
+        let no_claimant_err = validate_task_assignee_reason(
+            &state,
+            board_id,
+            owner,
+            None,
+            TaskState::Ready,
+            TaskWriter::Bot,
+        )
+        .unwrap_err();
         assert!(no_claimant_err.contains(&format!("Worker ({bot_post})")));
+        assert!(
+            validate_task_ready_claimable(&state, board_id, owner, None, TaskWriter::User).is_err()
+        );
 
         state
             .boards
@@ -2005,16 +2386,42 @@ mod tests {
             .claimants
             .push(bot_post);
         assert!(
-            validate_task_assignee_reason(&state, board_id, owner, None, TaskWriter::Bot).is_ok()
+            validate_task_assignee_reason(
+                &state,
+                board_id,
+                owner,
+                None,
+                TaskState::Ready,
+                TaskWriter::Bot
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_task_ready_claimable(&state, board_id, owner, None, TaskWriter::User).is_ok()
         );
 
         // 4. Chat or missing container refuses unassigned Tasks.
         assert!(
-            validate_task_assignee_reason(&state, chat_id, owner, None, TaskWriter::User).is_err()
+            validate_task_assignee_reason(
+                &state,
+                chat_id,
+                owner,
+                None,
+                TaskState::Ready,
+                TaskWriter::User
+            )
+            .is_err()
         );
         assert!(
-            validate_task_assignee_reason(&state, Id::new(), owner, None, TaskWriter::User)
-                .is_err()
+            validate_task_assignee_reason(
+                &state,
+                Id::new(),
+                owner,
+                None,
+                TaskState::Ready,
+                TaskWriter::User
+            )
+            .is_err()
         );
     }
 }

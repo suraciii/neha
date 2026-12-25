@@ -494,6 +494,14 @@ pub enum CommandCall {
         /// Tasks that must complete first.
         #[serde(default)]
         needs: Vec<Id>,
+        /// Optional File ids from a readable Conversation to attach to the new Task's root Message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        file_ids: Option<Vec<Id>>,
+        /// Optional originating 1:1 Chat to post a clickable `task_ref` Card back into.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        source_chat: Option<Id>,
     },
     /// Promotes a root Message into a Task in place or on another Board.
     TaskPromote {

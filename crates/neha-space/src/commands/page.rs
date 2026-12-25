@@ -819,14 +819,42 @@ pub(crate) async fn board_library(
     files_cursor: Option<neha::seq::Seq>,
     limit: Option<usize>,
 ) -> Result<Outcome, ApiError> {
+    container_library(
+        context,
+        account,
+        board,
+        pages_cursor,
+        files_cursor,
+        limit,
+        false,
+    )
+    .await
+}
+
+/// Reads a Board or Group Library (when `allow_group` is true) with pin support.
+pub(crate) async fn container_library(
+    context: &CommandContext<'_>,
+    account: &Account,
+    board: Id,
+    pages_cursor: Option<LibraryPageCursor>,
+    files_cursor: Option<neha::seq::Seq>,
+    limit: Option<usize>,
+    allow_group: bool,
+) -> Result<Outcome, ApiError> {
     {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .reads_board(board, account.id)
-            .ok_or_else(|| ApiError::not_found("no such Board"))?;
+        let readable = state.reads_board(board, account.id).is_some()
+            || (allow_group && state.reads_group(board, account.id).is_some());
+        if !readable {
+            return Err(ApiError::not_found(if allow_group {
+                "no such Board or Group"
+            } else {
+                "no such Board"
+            }));
+        }
     }
     let limit = limit
         .unwrap_or(neha::surface::MAX_LIBRARY_ITEMS)
@@ -919,9 +947,15 @@ pub(crate) async fn board_library(
             .await
             .map_err(store_error)?;
     super::read(context.state, |state| {
-        state
-            .reads_board(board, account.id)
-            .ok_or_else(|| ApiError::not_found("no such Board"))?;
+        let readable = state.reads_board(board, account.id).is_some()
+            || (allow_group && state.reads_group(board, account.id).is_some());
+        if !readable {
+            return Err(ApiError::not_found(if allow_group {
+                "no such Board or Group"
+            } else {
+                "no such Board"
+            }));
+        }
         let mut pages = Vec::new();
         for page in pinned_pages {
             if state.can_read_page(&page.access, page.owner, page.chat, account.id) {

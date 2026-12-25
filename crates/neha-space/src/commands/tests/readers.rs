@@ -1788,6 +1788,8 @@ async fn create_task(
                     assignee: Some(base.bot),
                     tags,
                     needs,
+                    file_ids: None,
+                    source_chat: None,
                 },
             )
             .await["task"]

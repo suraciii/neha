@@ -759,6 +759,7 @@ fn the_credential_tools_are_their_own_kind() {
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
+                file_ids: Vec::new(),
             })
         ))
     );
@@ -775,6 +776,72 @@ fn the_credential_tools_are_their_own_kind() {
             "{tool} must reject invalid/cross-Space input: {bad}"
         );
     }
+
+    // `create_task` accepts bounded `file_ids` and rejects > MAX_MESSAGE_FILES.
+    let file_id = Id::new();
+    let with_files = parse(
+        CREATE_TASK,
+        &json!({
+            "group": target_group,
+            "text": "Review screenshot",
+            "file_ids": [file_id],
+        })
+        .to_string(),
+    )
+    .expect("create_task accepts file_ids");
+    assert!(matches!(
+        with_files,
+        Call::Space(SpaceCall::SelfContainer(
+            super::SelfContainerCall::CreateTask(ref args)
+        )) if args.file_ids == vec![file_id]
+    ));
+    let too_many_files: Vec<Id> = (0..=neha::record::MAX_MESSAGE_FILES)
+        .map(|_| Id::new())
+        .collect();
+    assert!(
+        parse(
+            CREATE_TASK,
+            &json!({"group": target_group, "text": "Too many", "file_ids": too_many_files})
+                .to_string(),
+        )
+        .is_err()
+    );
+
+    // `space_create_group` asks when naming a Bot not owned by the acting User,
+    // and `space_update_group` supports archive/restore.
+    let create_group_call = super::SpaceManagementCall::CreateGroup(super::CreateGroupArguments {
+        name: "Team".to_owned(),
+        description: None,
+        users: Vec::new(),
+        bots: vec![Id::new()],
+        public: false,
+        canvas: None,
+    });
+    let mut approval = super::SpaceManagementApproval {
+        attended: true,
+        all_named_bots_owned: false,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::space_management_risk(&create_group_call, approval),
+        super::SpaceManagementRisk::Ask
+    );
+    approval.all_named_bots_owned = true;
+    assert_eq!(
+        super::space_management_risk(&create_group_call, approval),
+        super::SpaceManagementRisk::Allow
+    );
+    let parsed_archive = parse(
+        super::SPACE_UPDATE_GROUP,
+        &json!({"group": target_group, "archived": true}).to_string(),
+    )
+    .expect("space_update_group parses archived");
+    assert!(matches!(
+        parsed_archive,
+        Call::Space(SpaceCall::SpaceManagement(
+            super::SpaceManagementCall::UpdateGroup(ref args)
+        )) if args.archived == Some(true)
+    ));
 }
 
 #[test]
