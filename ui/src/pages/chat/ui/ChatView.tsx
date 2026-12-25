@@ -521,8 +521,9 @@ export default function ChatView(props: ChatViewProps) {
     if (questions.length !== 1 || questions[0]?.acting !== props.account.id) return false;
     if (status.waiting().length > 0) return false;
     if (props.credentials.some((request) => !isRequestClosed(request))) return false;
-    if (status.takeover() !== null) return false;
-    if (status.waitingReason() === "takeover" || status.waitingReason() === "control") return false;
+    if (status.controlRequest() !== null) return false;
+    if (status.waitingReason() === "control_request" || status.waitingReason() === "control")
+      return false;
     return true;
   };
   const unavailable = () => props.chat?.bot_usable === false;

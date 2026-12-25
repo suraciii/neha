@@ -6,12 +6,12 @@ use super::{
     MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES, MAX_DESCRIPTION_CHARS, MAX_GROUP_CANVAS_BYTES,
     MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES, MAX_MESSAGE_FILES, MAX_PLAN_ENTRIES,
     MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
-    MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
+    MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES,
     MemoryAdded, MessageAdded, MessageSourceChannel, PAGE_CARD_KIND, PluginInstalled,
     PluginReported, QUESTION_CARD_KIND, QuestionAnswer, QuestionDecision, QuestionInput,
     RetiredField, RunAccess, RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting,
     ScreenGeometry, SkillAdded, SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall,
-    SpaceReviewModel, TakeoverAnswer, TaskState, VaultRequested, VaultSaved, VaultUpdated,
+    SpaceReviewModel, ControlAnswer, TaskState, VaultRequested, VaultSaved, VaultUpdated,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -2694,13 +2694,13 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
     let request_id = Id::new();
     let request = serde_json::json!({
         "run": run,
-        "reason": "takeover",
+        "reason": "control_request",
         "text": "Sign in to the bank, then tell me.",
         "request": request_id,
     });
     let data = RunWaiting {
         run,
-        reason: RunWaitReason::Takeover,
+        reason: RunWaitReason::ControlRequest,
         text: Some("Sign in to the bank, then tell me.".to_owned()),
         answer: None,
         request: Some(request_id),
@@ -2756,9 +2756,9 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
         EventKind::RunWaiting.decode(&answered).unwrap(),
         EventData::RunWaiting(RunWaiting {
             run,
-            reason: RunWaitReason::Takeover,
+            reason: RunWaitReason::ControlRequest,
             text: Some("Sign in, then tell me.".to_owned()),
-            answer: Some(TakeoverAnswer::NotNow),
+            answer: Some(ControlAnswer::NotNow),
             request: Some(request_id),
             skipped: Vec::new(),
             decision: None,
@@ -2776,9 +2776,9 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
         EventKind::RunWaiting.decode(&accepted).unwrap(),
         EventData::RunWaiting(RunWaiting {
             run,
-            reason: RunWaitReason::Takeover,
+            reason: RunWaitReason::ControlRequest,
             text: Some("Sign in, then tell me.".to_owned()),
-            answer: Some(TakeoverAnswer::TakeControl),
+            answer: Some(ControlAnswer::TakeControl),
             request: Some(request_id),
             skipped: Vec::new(),
             decision: None,
@@ -2808,7 +2808,7 @@ fn a_run_wait_round_trips_and_names_why_it_stood_aside() {
             .decode(&serde_json::json!({
                 "run": run,
                 "reason": "takeover",
-                "text": "x".repeat(MAX_TAKEOVER_TEXT_BYTES + 1),
+                "text": "x".repeat(MAX_CONTROL_REQUEST_TEXT_BYTES + 1),
             }))
             .is_err()
     );
@@ -2847,12 +2847,12 @@ fn a_resumed_run_round_trips_with_its_reason_and_sentence() {
     let run = Id::new();
     let value = serde_json::json!({
         "run": run,
-        "reason": "takeover_declined",
+        "reason": "control_request_declined",
         "instruction": "The User cannot take over now; continue without them.",
     });
     let data = RunResumed {
         run,
-        reason: RunResumeReason::TakeoverDeclined,
+        reason: RunResumeReason::ControlRequestDeclined,
         instruction: "The User cannot take over now; continue without them.".to_owned(),
     };
 
@@ -2873,7 +2873,7 @@ fn a_resumed_run_round_trips_with_its_reason_and_sentence() {
     );
     // The reason is one of the three a resume has, the sentence is
     // required, and it is bounded like every other string the record keeps.
-    for reason in ["control", "takeover_declined", "takeover_accepted"] {
+    for reason in ["control", "control_request_declined", "control_request_accepted"] {
         assert!(
             EventKind::RunResumed
                 .decode(&serde_json::json!({
@@ -2882,6 +2882,27 @@ fn a_resumed_run_round_trips_with_its_reason_and_sentence() {
                     "instruction": "look again",
                 }))
                 .is_ok()
+        );
+    }
+    // Historical records written before the rename still decode via serde aliases.
+    for (legacy, expected) in [
+        ("takeover_declined", RunResumeReason::ControlRequestDeclined),
+        ("takeover_accepted", RunResumeReason::ControlRequestAccepted),
+    ] {
+        let decoded = EventKind::RunResumed
+            .decode(&serde_json::json!({
+                "run": run,
+                "reason": legacy,
+                "instruction": "look again",
+            }))
+            .unwrap();
+        assert_eq!(
+            decoded,
+            EventData::RunResumed(RunResumed {
+                run,
+                reason: expected,
+                instruction: "look again".to_owned(),
+            })
         );
     }
     assert!(

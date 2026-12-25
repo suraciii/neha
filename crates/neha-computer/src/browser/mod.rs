@@ -1716,7 +1716,7 @@ fn symbol_properties(character: char) -> Option<(&'static str, &'static str, &'s
 /// Returns the unavailable-CDP error with fallback advice.
 fn unavailable(detail: &str) -> String {
     format!(
-        "browser tools are unavailable: Chromium's DevTools pipe did not answer ({}); try another available tool or strategy for the page, or ask the User to take over the Screen",
+        "browser tools are unavailable: Chromium's DevTools pipe did not answer ({}); try another available tool or strategy for the page, or ask the User to take control of the Screen",
         truncate(detail, 160)
     )
 }

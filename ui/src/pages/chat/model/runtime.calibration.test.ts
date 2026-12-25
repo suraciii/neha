@@ -407,7 +407,9 @@ describe("calibration", () => {
       if (name === "group_list") return [group];
       if (name === "attention_list") {
         return {
-          items: listed ? [groupQuestionItem(), groupCredentialItem(), groupTakeoverItem()] : [],
+          items: listed
+            ? [groupQuestionItem(), groupCredentialItem(), groupControlRequestItem()]
+            : [],
         } satisfies AttentionListResult;
       }
       throw new Error(`unexpected command ${name}`);
@@ -440,7 +442,7 @@ describe("calibration", () => {
       if (name === "attention_list") {
         return {
           items: groupsPresent
-            ? [groupQuestionItem(), groupCredentialItem(), groupTakeoverItem()]
+            ? [groupQuestionItem(), groupCredentialItem(), groupControlRequestItem()]
             : [],
         } satisfies AttentionListResult;
       }
@@ -479,7 +481,8 @@ describe("calibration", () => {
       if (name === "group_list") return [group];
       if (name === "attention_list") {
         calls += 1;
-        if (calls === 1) return { items: [groupTakeoverItem()] } satisfies AttentionListResult;
+        if (calls === 1)
+          return { items: [groupControlRequestItem()] } satisfies AttentionListResult;
         asked();
         return new Promise<AttentionListResult>((resolve) => {
           release = resolve;
@@ -502,7 +505,7 @@ describe("calibration", () => {
     handlers().onEvent?.(event("neha.run.resumed", { run: "r9" }, "4"));
     // The stale answer names the withdrawn wait; the feed replays the answer
     // over it, so the old snapshot cannot bring the Card back.
-    release({ items: [groupTakeoverItem()] });
+    release({ items: [groupControlRequestItem()] });
     await settle(() => expect(value.attentionEntries()).toHaveLength(0));
     expect(chatState.waits.r9).toBeUndefined();
   });
@@ -514,7 +517,7 @@ describe("calibration", () => {
       asked = resolve;
     });
     let release!: (value: AttentionListResult) => void;
-    const items = [groupQuestionItem(), groupCredentialItem(), groupTakeoverItem()];
+    const items = [groupQuestionItem(), groupCredentialItem(), groupControlRequestItem()];
     const command = vi.fn(async (name: string) => {
       const base = baseCommands(name);
       if (base !== undefined) return base;
@@ -679,7 +682,7 @@ describe("calibration", () => {
       bot_usable: true,
       active_run: "r9",
       status: "waiting",
-      waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" },
+      waiting: { reason: "control_request", text: "Sign in", answer: null, request: "t9" },
     };
     const command = vi.fn(async (name: string) => {
       const base = baseCommands(name);
@@ -703,7 +706,7 @@ describe("calibration", () => {
     await value.selectChat(chat);
     // The Bot's own read replaced the wait with the same takeover, unmarked:
     // the authoritative identity still counts it.
-    expect(chatState.waits.r9?.reason).toBe("takeover");
+    expect(chatState.waits.r9?.reason).toBe("control_request");
     expect(value.waitingBots()).toBe(1);
 
     handlers().onEvent?.(event("neha.run.resumed", { run: "r9" }, "9"));
@@ -1090,7 +1093,7 @@ describe("calibration", () => {
     });
     let release!: (value: AttentionListResult) => void;
     const takeoverAnswer: unknown = {
-      waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" },
+      waiting: { reason: "control_request", text: "Sign in", answer: null, request: "t9" },
     };
     const command = vi.fn(async (name: string) => {
       const base = baseCommands(name);
@@ -1124,7 +1127,7 @@ describe("calibration", () => {
           ],
         };
       }
-      if (name === "takeover_decide") return takeoverAnswer;
+      if (name === "control_decide") return takeoverAnswer;
       throw new Error(`unexpected command ${name}`);
     });
     const { value, chatState, setChatState, handlers } = runtimeWith(command);
@@ -1147,18 +1150,18 @@ describe("calibration", () => {
     expect(chatState.attention.requests["v-new"]).toBeUndefined();
 
     setChatState((draft) => {
-      draft.waits.r9 = { reason: "takeover", text: "Sign in", request: "t9", answer: null };
+      draft.waits.r9 = { reason: "control_request", text: "Sign in", request: "t9", answer: null };
     });
     flush();
-    await value.decideTakeover("r9", false);
+    await value.decideControlRequest("r9", false);
     // The sentinel exists only because the decision response wrote it during
     // the read: it was absent before, and the old answer below predates it.
     expect(chatState.attention.takeovers.r9).toBe("c1");
-    expect(chatState.waits.r9?.reason).toBe("takeover");
+    expect(chatState.waits.r9?.reason).toBe("control_request");
 
     release({ items: [] });
     await settle(() => expect(value.waitingBots()).toBe(1));
-    expect(chatState.waits.r9?.reason).toBe("takeover");
+    expect(chatState.waits.r9?.reason).toBe("control_request");
     expect(chatState.attention.takeovers.r9).toBe("c1");
     // The credential projection is not pruned by the older read; the next
     // authoritative attention answer decides whether it counts.
@@ -1170,7 +1173,7 @@ describe("calibration", () => {
     const waits: Array<() => void> = [];
     const releases: Array<(value: AttentionListResult) => void> = [];
     const answers = [
-      { waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" } },
+      { waiting: { reason: "control_request", text: "Sign in", answer: null, request: "t9" } },
       { waiting: null },
     ];
     const command = vi.fn(async (name: string) => {
@@ -1186,7 +1189,7 @@ describe("calibration", () => {
           waits.shift()?.();
         });
       }
-      if (name === "takeover_decide") return answers.shift();
+      if (name === "control_decide") return answers.shift();
       throw new Error(`unexpected command ${name}`);
     });
     const { value, chatState, setChatState, handlers } = runtimeWith(command);
@@ -1200,12 +1203,12 @@ describe("calibration", () => {
     await second;
 
     setChatState((draft) => {
-      draft.waits.r9 = { reason: "takeover", text: "Sign in", request: "t9", answer: null };
+      draft.waits.r9 = { reason: "control_request", text: "Sign in", request: "t9", answer: null };
     });
     flush();
-    await value.decideTakeover("r9", false);
+    await value.decideControlRequest("r9", false);
     expect(chatState.attention.takeovers.r9).toBe("c1");
-    await value.decideTakeover("r9", false);
+    await value.decideControlRequest("r9", false);
     expect(chatState.waits.r9).toBeUndefined();
     expect(chatState.attention.takeovers.r9).toBeUndefined();
 
@@ -1226,7 +1229,7 @@ describe("calibration", () => {
     const waits: Array<() => void> = [];
     const releases: Array<(value: AttentionListResult) => void> = [];
     const answers = [
-      { waiting: { reason: "takeover", text: "Sign in", answer: null, request: "t9" } },
+      { waiting: { reason: "control_request", text: "Sign in", answer: null, request: "t9" } },
       { waiting: null },
     ];
     const command = vi.fn(async (name: string) => {
@@ -1242,7 +1245,7 @@ describe("calibration", () => {
           waits.shift()?.();
         });
       }
-      if (name === "takeover_decide") return answers.shift();
+      if (name === "control_decide") return answers.shift();
       throw new Error(`unexpected command ${name}`);
     });
     const { value, chatState, setChatState, handlers } = runtimeWith(command);
@@ -1256,11 +1259,11 @@ describe("calibration", () => {
     handlers().onSnapshot?.([], "3", false);
     await second;
     setChatState((draft) => {
-      draft.waits.r9 = { reason: "takeover", text: "Sign in", request: "t9", answer: null };
+      draft.waits.r9 = { reason: "control_request", text: "Sign in", request: "t9", answer: null };
     });
     flush();
-    await value.decideTakeover("r9", false);
-    await value.decideTakeover("r9", false);
+    await value.decideControlRequest("r9", false);
+    await value.decideControlRequest("r9", false);
     releases[0]?.({ items: [chatQuestionItemFor("q2", "r2", "m2")] });
     await settle(() => expect(chatState.attention.questions.q2).toBe("c1"));
     expect(chatState.attention.takeovers.r9).toBeUndefined();
@@ -1275,7 +1278,7 @@ describe("calibration", () => {
         {
           ...chatTakeoverItem(),
           id: "t10",
-          wait: { reason: "takeover", text: "Sign in again", answer: null, request: "t10" },
+          wait: { reason: "control_request", text: "Sign in again", answer: null, request: "t10" },
         },
         chatQuestionItemFor("q1", "r1", "m1"),
       ],
@@ -1364,10 +1367,10 @@ describe("calibration", () => {
     // attention answer still names a takeover in it. The row must keep the
     // Group and the Bot the answer names.
     failGroups = true;
-    items = [groupTakeoverItem()];
+    items = [groupControlRequestItem()];
     handlers().onSnapshot?.([], "3", false);
     await settle(() => expect(value.waitingBots()).toBe(1));
-    const entry = value.attentionEntries().find((known) => known.kind === "takeover");
+    const entry = value.attentionEntries().find((known) => known.kind === "control_request");
     expect(entry?.bot).toBe("b2");
     expect(entry?.conversation?.id).toBe("g1");
   });
@@ -1570,7 +1573,7 @@ describe("calibration", () => {
     handlers().onEvent?.(
       event(
         "neha.run.waiting",
-        { run: "br2", reason: "takeover", request: "tk1", text: "Sign in" },
+        { run: "br2", reason: "control_request", request: "tk1", text: "Sign in" },
         "4",
       ),
     );
@@ -1741,7 +1744,7 @@ const computer = { id: "comp1" } as unknown as Computer;
 /// The acting User's takeover request in Chat c1.
 function chatTakeoverItem(): AttentionItem {
   return {
-    kind: "takeover",
+    kind: "control_request",
     conversation: "c1",
     conversation_kind: "chat",
     bot: "b1",
@@ -1750,7 +1753,7 @@ function chatTakeoverItem(): AttentionItem {
     created_at: "2026-01-01T00:00:04.000Z",
     waiting_on: "u1",
     summary: "Sign in",
-    wait: { reason: "takeover", text: "Sign in", answer: null, request: "t9" },
+    wait: { reason: "control_request", text: "Sign in", answer: null, request: "t9" },
   };
 }
 
@@ -1878,9 +1881,9 @@ function groupCredentialItem(): AttentionItem {
   };
 }
 
-function groupTakeoverItem(): AttentionItem {
+function groupControlRequestItem(): AttentionItem {
   return {
-    kind: "takeover",
+    kind: "control_request",
     conversation: "g1",
     conversation_kind: "group",
     bot: "b2",
@@ -1889,6 +1892,6 @@ function groupTakeoverItem(): AttentionItem {
     created_at: "2026-01-01T00:00:04.000Z",
     waiting_on: "u2",
     summary: "Sign in",
-    wait: { reason: "takeover", text: "Sign in", answer: null, request: "t9" },
+    wait: { reason: "control_request", text: "Sign in", answer: null, request: "t9" },
   };
 }

@@ -140,7 +140,7 @@ pub(crate) fn help_text(locale: ChannelLocale, kind: ChannelKind) -> &'static st
 0 #A<n>：拒绝该操作（不用 / 取消 也可以）
 <回答> #Q<编号>：回答指定提问；/skip #Q<编号> 跳过
 0 #V<编号> / #V<编号> 0：拒绝指定凭据请求
-0 #T<编号> / #T<编号> 0：暂不接管指定屏幕请求
+0 #T<编号> / #T<编号> 0：暂不控制指定屏幕请求
 1 #S<编号> / 0 #S<编号>：保存或取消指定的流程草稿
 全部允许：允许当前对话中所有待批操作
 直接回复编号或文字：回答提问
@@ -157,7 +157,7 @@ pub(crate) fn help_text(locale: ChannelLocale, kind: ChannelKind) -> &'static st
 0 #A<n>: Deny (deny works too)
 <answer> #Q<tag>: Answer a tagged question; /skip #Q<tag> to skip
 0 #V<tag> or #V<tag> 0: Decline a tagged credential request
-0 #T<tag> or #T<tag> 0: Decline a tagged takeover request
+0 #T<tag> or #T<tag> 0: Decline a tagged control request
 1 #S<tag> / 0 #S<tag>: Save or dismiss a tagged workflow draft
 allow all: Allow all pending approvals in this Chat
 Reply with a number or text: Answer a single question
@@ -169,11 +169,11 @@ Results are pushed here within 24 hours of your last message."
         }
         (ChannelLocale::Zh, ChannelKind::Telegram) => {
             "使用说明：
-审批、单选提问、接管与凭据请求可直接点击消息下方的按钮处理。
+审批、单选提问、控制与凭证请求可直接点击消息下方的按钮处理。
 也可以用文字回复：
 1 #A<n> / 2 #A<n> / 0 #A<n>：审批指定操作
 <回答> #Q<编号> 或 /skip #Q<编号>：回答或跳过指定提问
-0 #V<编号> / 0 #T<编号>：拒绝凭据或接管请求
+0 #V<编号> / 0 #T<编号>：拒绝凭证或控制请求
 1 #S<编号> / 0 #S<编号>：保存或取消指定的流程草稿
 全部允许：允许当前对话中所有待批操作
 /stop：停止正在运行的任务
@@ -182,11 +182,11 @@ Results are pushed here within 24 hours of your last message."
         }
         (ChannelLocale::En, ChannelKind::Telegram) => {
             "How to use this Bot:
-Tap the inline buttons under approval, question, takeover, or credential cards.
+Tap the inline buttons under approval, question, control, or credential cards.
 You can also reply with text:
 1 #A<n> / 2 #A<n> / 0 #A<n>: Decide a tagged approval
 <answer> #Q<tag> or /skip #Q<tag>: Answer or skip a tagged question
-0 #V<tag> / 0 #T<tag>: Decline a credential or takeover request
+0 #V<tag> / 0 #T<tag>: Decline a credential or control request
 1 #S<tag> / 0 #S<tag>: Save or dismiss a tagged workflow draft
 allow all: Allow all pending approvals in this Chat
 /stop: Stop the running task
@@ -199,10 +199,10 @@ Send photos, files, or voice notes: Saved to Chat (Vault secrets are entered onl
 pub(crate) fn ambiguous_reply(locale: ChannelLocale) -> &'static str {
     match locale {
         ChannelLocale::Zh => {
-            "当前有多条待处理请求，请带编号回复：审批用 1 #A<n> 允许、0 #A<n> 拒绝；提问用 回答内容 #Q<编号> 或 /skip #Q<编号>；凭据用 0 #V<编号>；接管用 0 #T<编号>。用 /status 查看全部待处理。"
+            "当前有多条待处理请求，请带编号回复：审批用 1 #A<n> 允许、0 #A<n> 拒绝；提问用 回答内容 #Q<编号> 或 /skip #Q<编号>；凭证用 0 #V<编号>；控制请求用 0 #T<编号>。用 /status 查看全部待处理。"
         }
         ChannelLocale::En => {
-            "Multiple requests are waiting. Include a tag: 1 #A<n> / 0 #A<n> for approvals, <answer> #Q<tag> or /skip #Q<tag> for questions, 0 #V<tag> for credentials, 0 #T<tag> for takeovers. Send /status to list all."
+            "Multiple requests are waiting. Include a tag: 1 #A<n> / 0 #A<n> for approvals, <answer> #Q<tag> or /skip #Q<tag> for questions, 0 #V<tag> for credentials, 0 #T<tag> for control requests. Send /status to list all."
         }
     }
 }
@@ -317,24 +317,24 @@ pub(crate) fn vault_tag_handled(locale: ChannelLocale, tag: &str) -> String {
     }
 }
 
-pub(crate) fn takeover_tag_missing(locale: ChannelLocale, tag: &str) -> String {
+pub(crate) fn control_request_tag_missing(locale: ChannelLocale, tag: &str) -> String {
     match locale {
-        ChannelLocale::Zh => format!("没有找到 {tag} 对应的待接管请求。"),
-        ChannelLocale::En => format!("No pending takeover request found for {tag}."),
+        ChannelLocale::Zh => format!("没有找到 {tag} 对应的待处理控制请求。"),
+        ChannelLocale::En => format!("No pending control request found for {tag}."),
     }
 }
 
-pub(crate) fn takeover_tag_handled(locale: ChannelLocale, tag: &str) -> String {
+pub(crate) fn control_request_tag_handled(locale: ChannelLocale, tag: &str) -> String {
     match locale {
-        ChannelLocale::Zh => format!("{tag} 对应的接管请求已处理或已失效。"),
-        ChannelLocale::En => format!("Takeover request {tag} was already handled or expired."),
+        ChannelLocale::Zh => format!("{tag} 对应的控制请求已处理或已失效。"),
+        ChannelLocale::En => format!("Control request {tag} was already handled or expired."),
     }
 }
 
-pub(crate) fn takeover_declined(locale: ChannelLocale) -> &'static str {
+pub(crate) fn control_request_declined(locale: ChannelLocale) -> &'static str {
     match locale {
-        ChannelLocale::Zh => "已回复不需要你接管屏幕，任务会继续。",
-        ChannelLocale::En => "Declined takeover; the task will continue.",
+        ChannelLocale::Zh => "已回复不需要你控制屏幕，任务会继续。",
+        ChannelLocale::En => "Declined control request; the task will continue.",
     }
 }
 
@@ -871,10 +871,10 @@ pub(crate) fn button_decline(locale: ChannelLocale) -> &'static str {
     }
 }
 
-pub(crate) fn button_open_takeover(locale: ChannelLocale) -> &'static str {
+pub(crate) fn button_open_control_request(locale: ChannelLocale) -> &'static str {
     match locale {
-        ChannelLocale::Zh => "打开接管",
-        ChannelLocale::En => "Open takeover",
+        ChannelLocale::Zh => "控制屏幕",
+        ChannelLocale::En => "Take control",
     }
 }
 
@@ -942,12 +942,12 @@ pub(crate) fn settled_vault_elsewhere(locale: ChannelLocale, saved: bool) -> &'s
     }
 }
 
-pub(crate) fn settled_takeover_elsewhere(locale: ChannelLocale, taken: bool) -> &'static str {
+pub(crate) fn settled_control_request_elsewhere(locale: ChannelLocale, taken: bool) -> &'static str {
     match (locale, taken) {
-        (ChannelLocale::Zh, true) => "已在 Neha 客户端接管屏幕。",
-        (ChannelLocale::Zh, false) => "接管请求已在 Neha 客户端暂不处理。",
-        (ChannelLocale::En, true) => "Screen takeover started in Neha.",
-        (ChannelLocale::En, false) => "Screen takeover declined in Neha.",
+        (ChannelLocale::Zh, true) => "已在 Neha 客户端控制屏幕。",
+        (ChannelLocale::Zh, false) => "控制请求已在 Neha 客户端暂不处理。",
+        (ChannelLocale::En, true) => "Screen control started in Neha.",
+        (ChannelLocale::En, false) => "Screen control request declined in Neha.",
     }
 }
 

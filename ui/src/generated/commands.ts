@@ -302,14 +302,14 @@ question?: QuestionView | null,
  */
 request?: VaultRequest | null,
 /**
- * The Run's wait, when `kind` is `takeover`.
+ * The Run's wait, when `kind` is `control_request`.
  */
 wait?: RunWaitView | null, };
 
 /**
  * One kind of request that waits for a User.
  */
-export type AttentionKind = "approval" | "question" | "credential" | "takeover";
+export type AttentionKind = "approval" | "question" | "credential" | "control_request";
 
 /**
  * The answer of `attention_list`.
@@ -1801,6 +1801,48 @@ missing_capabilities?: Array<ComputerFeature>,
  * How this Computer can update itself, when the Space knows.
  */
 update_capability?: ComputerUpdateCapability | null, };
+
+/**
+ * What one takeover answer became.
+ */
+export type ControlDecision = {
+/**
+ * The Run that stands aside.
+ */
+run: string,
+/**
+ * The User who answered.
+ */
+user: string,
+/**
+ * The request the answer names.
+ */
+request?: string,
+/**
+ * What the answer became.
+ */
+status: ControlDecisionStatus,
+/**
+ * The Run's status after the answer.
+ */
+run_status?: RunStatus,
+/**
+ * The wait the Run has after the answer; null when it continues.
+ */
+waiting?: RunWaitView | null | null,
+/**
+ * The Message the answer wrote.
+ */
+message?: string,
+/**
+ * The text the answer wrote.
+ */
+text?: string, };
+
+/**
+ * What a takeover answer became.
+ */
+export type ControlDecisionStatus = "taking_control" | "declined" | "stale_request" | "already_resolved";
 
 /**
  * The screen control a release ended.
@@ -4713,48 +4755,6 @@ status: RunStatus,
 runs?: Array<string>, };
 
 /**
- * What one takeover answer became.
- */
-export type TakeoverDecision = {
-/**
- * The Run that stands aside.
- */
-run: string,
-/**
- * The User who answered.
- */
-user: string,
-/**
- * The request the answer names.
- */
-request?: string,
-/**
- * What the answer became.
- */
-status: TakeoverDecisionStatus,
-/**
- * The Run's status after the answer.
- */
-run_status?: RunStatus,
-/**
- * The wait the Run has after the answer; null when it continues.
- */
-waiting?: RunWaitView | null | null,
-/**
- * The Message the answer wrote.
- */
-message?: string,
-/**
- * The text the answer wrote.
- */
-text?: string, };
-
-/**
- * What a takeover answer became.
- */
-export type TakeoverDecisionStatus = "taking_control" | "declined" | "stale_request" | "already_resolved";
-
-/**
  * The Task a create or promote made.
  */
 export type TaskCreateResult = {
@@ -5239,7 +5239,7 @@ export type CommandResultMap = {
   approval_decide: ApprovalDecisionResult;
   question_decide: QuestionDecideResult;
   question_list: Array<QuestionView>;
-  takeover_decide: TakeoverDecision;
+  control_decide: ControlDecision;
   control_release: ControlReleaseResult;
   rule_list: Array<Rule>;
   rule_add: RuleAddResult;

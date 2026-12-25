@@ -11,7 +11,7 @@ use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, AutomationOutcome, AutomationTrigger,
     BotAccess, CardData, Caution, ComputerSharing, GroupBotSubscription, GroupMemberRef, GroupRole,
     PlanEntry, QuestionDecision, QuestionInput, RuleEffect, RunWaitReason, ScreenGeometry,
-    TakeoverAnswer,
+    ControlAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -1375,7 +1375,7 @@ pub struct RunWaitView {
     pub text: Option<String>,
     /// What the User answered a takeover request, when they answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answer: Option<TakeoverAnswer>,
+    pub answer: Option<ControlAnswer>,
     /// For a takeover request: its identity, which an answer names.
     ///
     /// A request keeps one identity until it is answered or the Space

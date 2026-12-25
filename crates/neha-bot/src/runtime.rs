@@ -359,7 +359,7 @@ mod tests {
             command: None,
             data: serde_json::json!({
                 "run": run,
-                "reason": "takeover_declined",
+                "reason": "control_request_declined",
                 "instruction": "new sentence",
             }),
         };

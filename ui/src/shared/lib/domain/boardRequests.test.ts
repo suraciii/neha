@@ -83,9 +83,9 @@ function question(overrides: Record<string, unknown> = {}): AttentionEntry {
 
 function takeover(): AttentionEntry {
   return {
-    kind: "takeover",
+    kind: "control_request",
     run: "r2",
-    wait: { reason: "takeover", request: "takeover1" },
+    wait: { reason: "control_request", request: "takeover1" },
     conversation: null,
     conversationId: "board1",
     bot: "b1",

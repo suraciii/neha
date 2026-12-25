@@ -1495,7 +1495,7 @@ fn push_request(events: &[Event]) -> PushNotificationRequest {
             EventKind::RunWaiting => {
                 if let Ok(data) =
                     serde_json::from_value::<neha::record::RunWaiting>(event.data.clone())
-                    && data.reason == neha::record::RunWaitReason::Takeover
+                    && data.reason == neha::record::RunWaitReason::ControlRequest
                     && data.answer.is_none()
                 {
                     runs.insert(data.run);
@@ -1783,7 +1783,7 @@ fn task_notice(event: &Event, state: &State, projections: &PushNotifications) ->
 
 fn takeover(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
     let data: neha::record::RunWaiting = serde_json::from_value(event.data.clone()).ok()?;
-    if data.reason != neha::record::RunWaitReason::Takeover || data.answer.is_some() {
+    if data.reason != neha::record::RunWaitReason::ControlRequest || data.answer.is_some() {
         return None;
     }
     let (run, source) = run_route(projections, data.run)?;
@@ -1797,8 +1797,8 @@ fn takeover(event: &Event, state: &State, projections: &PushNotifications) -> Op
         run.acting,
         run.bot,
         run.chat,
-        "takeover",
-        &format!("takeover={}", data.request.unwrap_or(data.run)),
+        "control_request",
+        &format!("control_request={}", data.request.unwrap_or(data.run)),
         run,
         source,
         title,

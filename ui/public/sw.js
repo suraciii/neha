@@ -22,7 +22,7 @@ const COPY = {
     approval: "Needs your approval.",
     credential: "Waits for a credential.",
     question: "Has a question for you.",
-    takeover: "Waiting for you to take control.",
+    control_request: "Waiting for you to take control.",
     automation_stopped: "An Automation you created stopped.",
     computer_update: "A Computer needs an update.",
     title: {
@@ -36,7 +36,7 @@ const COPY = {
     approval: "等待你的审批。",
     credential: "等待你提供凭证。",
     question: "有一个问题要问你。",
-    takeover: "等待你控制屏幕。",
+    control_request: "等待你控制屏幕。",
     automation_stopped: "你创建的自动化已停止。",
     computer_update: "有一台电脑需要更新。",
     title: {

@@ -1114,7 +1114,7 @@ const core: Record<CoreKey, string> = {
   "companion.bar.openNeedsApproval": "有待你在 Neha 中审批的操作",
   "companion.bar.openNeedsCredential": "有待你在 Neha 中提供的凭证",
   "companion.bar.openNeedsQuestion": "有待你在 Neha 中回答的问题",
-  "companion.bar.openNeedsTakeover": "有待你在 Neha 中控制屏幕",
+  "companion.bar.openNeedsControl": "有待你在 Neha 中控制屏幕",
   "companion.bar.pickerAccessibility": "开启系统权限后可直接点选页面区域。",
   "companion.bar.pickerCaptureFailed": "未能截取该屏幕区域，请重试。",
   "companion.bar.pickerOpenSettings": "前往系统设置",

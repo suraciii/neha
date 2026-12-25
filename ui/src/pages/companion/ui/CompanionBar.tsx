@@ -21,7 +21,7 @@ const PENDING_LABEL_KEYS: Record<CompanionPendingKind, MessageKey> = {
   approval: "companion.bar.openNeedsApproval",
   question: "companion.bar.openNeedsQuestion",
   credential: "companion.bar.openNeedsCredential",
-  takeover: "companion.bar.openNeedsTakeover",
+  control_request: "companion.bar.openNeedsControl",
 };
 
 function readFileAsBase64(file: File): Promise<CompanionAttachment | null> {

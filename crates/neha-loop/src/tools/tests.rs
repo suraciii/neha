@@ -25,17 +25,17 @@ use super::{
     MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS, MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS,
     MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES, PROCESS_LIST, PROCESS_NAMES, PROCESS_READ,
     PROCESS_START, PROCESS_STOP, PROCESS_WRITE, PlanCall, PlanEntry, PlanState, READ_FILE,
-    READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
+    READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_CONTROL, RUN_SKILL_SCRIPT,
     ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
     SKILL_SAVE, ScreenBatch, SearchHistoryCall, SkillSaveCall, SkillSaveScript, SpaceCall,
     TASK_ATTACH, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE, TASK_SET_STATE,
     TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs, bot_template_specs,
     granted_output, is_automation, is_bot_template, is_builtin, is_computer, is_credential,
     is_load_tools, is_memory, is_plan, is_present_action, is_present_card, is_question, is_screen,
-    is_self_container, is_skill_save, is_space_management, is_takeover, is_web, list_output,
+    is_self_container, is_skill_save, is_space_management, is_control_request, is_web, list_output,
     load_tools_spec, multi_computer_specs, observes_screen, observes_screen_result, parse,
     parse_skill_save, plan_output, present_action_spec, request_output, screen_specs,
-    self_container_specs, skill_save_spec, space_management_specs, specs, takeover_spec, vault,
+    self_container_specs, skill_save_spec, space_management_specs, specs, control_request_spec, vault,
 };
 
 #[test]
@@ -316,9 +316,9 @@ fn load_tools_takes_exact_names_or_a_query() {
 }
 
 #[test]
-fn a_takeover_request_is_a_space_call_with_one_sentence() {
-    let spec = takeover_spec();
-    assert_eq!(spec.name, REQUEST_TAKEOVER);
+fn a_control_request_is_a_space_call_with_one_sentence() {
+    let spec = control_request_spec();
+    assert_eq!(spec.name, REQUEST_CONTROL);
     assert_eq!(spec.parameters["required"], serde_json::json!(["reason"]));
     assert_eq!(spec.parameters["additionalProperties"], false);
     assert!(
@@ -328,34 +328,34 @@ fn a_takeover_request_is_a_space_call_with_one_sentence() {
     );
     assert!(
         spec.parameters["properties"]["reason"]["maxLength"]
-            == serde_json::json!(neha::record::MAX_TAKEOVER_TEXT_BYTES)
+            == serde_json::json!(neha::record::MAX_CONTROL_REQUEST_TEXT_BYTES)
     );
 
     assert_eq!(
-        parse(REQUEST_TAKEOVER, r#"{"reason":"Sign in to the bank."}"#).unwrap(),
-        Call::Space(SpaceCall::Takeover {
+        parse(REQUEST_CONTROL, r#"{"reason":"Sign in to the bank."}"#).unwrap(),
+        Call::Space(SpaceCall::ControlRequest {
             reason: "Sign in to the bank.".to_owned(),
         })
     );
     // A request says what the User should do; blank and oversized text is
     // refused, and so is a field the schema does not declare.
-    assert!(parse(REQUEST_TAKEOVER, r#"{"reason":"  "}"#).is_err());
+    assert!(parse(REQUEST_CONTROL, r#"{"reason":"  "}"#).is_err());
     assert!(
         parse(
-            REQUEST_TAKEOVER,
+            REQUEST_CONTROL,
             &serde_json::json!({
-                "reason": "x".repeat(neha::record::MAX_TAKEOVER_TEXT_BYTES + 1),
+                "reason": "x".repeat(neha::record::MAX_CONTROL_REQUEST_TEXT_BYTES + 1),
             })
             .to_string()
         )
         .is_err()
     );
-    assert!(parse(REQUEST_TAKEOVER, r#"{"reason":"Sign in.","extra":1}"#).is_err());
-    assert!(parse(REQUEST_TAKEOVER, "{}").is_err());
+    assert!(parse(REQUEST_CONTROL, r#"{"reason":"Sign in.","extra":1}"#).is_err());
+    assert!(parse(REQUEST_CONTROL, "{}").is_err());
     // It is not a Computer action, so no rule and no approval names it.
-    assert!(!is_computer(REQUEST_TAKEOVER));
-    assert!(!is_builtin(REQUEST_TAKEOVER));
-    assert!(is_takeover(REQUEST_TAKEOVER));
+    assert!(!is_computer(REQUEST_CONTROL));
+    assert!(!is_builtin(REQUEST_CONTROL));
+    assert!(is_control_request(REQUEST_CONTROL));
 }
 
 #[test]
@@ -1434,7 +1434,7 @@ fn only_broad_tools_advertise_an_optional_summary() {
             .chain(space_management_specs())
             .chain(super::app_specs())
             .chain(std::iter::once(load_tools_spec()))
-            .chain(std::iter::once(takeover_spec()))
+            .chain(std::iter::once(control_request_spec()))
             .chain(std::iter::once(present_action_spec()))
         {
             let summary = spec.parameters["properties"].get("summary");
@@ -1912,6 +1912,7 @@ fn the_renamed_tools_have_no_old_aliases() {
         "standing_work_pause",
         "standing_work_remove",
         "standing_work_run",
+        "request_takeover",
         "list_vault",
         "forget_credential",
     ] {
@@ -3645,7 +3646,7 @@ fn the_target_computer_is_not_part_of_the_action() {
     // A tool that does not take a target keeps refusing the extra key.
     assert!(action(APP_NAMES[0], r#"{"computer":"cmp_1"}"#).is_err());
     assert!(action(SCREENSHOT, r#"{"computer":"cmp_1"}"#).is_err());
-    assert!(action(REQUEST_TAKEOVER, r#"{"computer":"cmp_1","reason":"x"}"#).is_err());
+    assert!(action(REQUEST_CONTROL, r#"{"computer":"cmp_1","reason":"x"}"#).is_err());
 }
 
 #[test]
@@ -3655,7 +3656,7 @@ fn built_in_tool_names_are_unique_snake_case_and_never_alias_mcp() {
         .iter()
         .copied()
         .chain(super::SUBAGENT_NAMES.iter().copied())
-        .chain(std::iter::once(REQUEST_TAKEOVER))
+        .chain(std::iter::once(REQUEST_CONTROL))
     {
         assert!(
             all_names.insert(name),
@@ -3706,7 +3707,7 @@ fn built_in_tool_names_are_unique_snake_case_and_never_alias_mcp() {
         .chain(super::automation_specs())
         .chain(super::document_specs())
         .chain(std::iter::once(super::load_tools_spec()))
-        .chain(std::iter::once(super::takeover_spec()))
+        .chain(std::iter::once(super::control_request_spec()))
         .chain(std::iter::once(super::present_action_spec()))
         .chain(std::iter::once(super::skill_save_spec()))
     {

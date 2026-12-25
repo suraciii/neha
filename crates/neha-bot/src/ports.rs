@@ -722,7 +722,7 @@ pub trait BotRunExecutor: Send + Sync {
         &'a self,
         deps: &'a crate::run::RunDeps,
         run: &'a RunView,
-        recovered_at_takeover: bool,
+        recovered_at_control_request: bool,
     ) -> BoxFuture<'a, Result<Finished, crate::error::BotError>>;
 }
 

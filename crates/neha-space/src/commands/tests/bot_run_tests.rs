@@ -6105,8 +6105,8 @@ mod journal {
             mcp: neha_bot::run::journal::McpCatalog::default(),
             identities: HashMap::new(),
             created_bots: Default::default(),
-            pending_takeover: None,
-            recorded_takeover_wait: false,
+            pending_control_request: None,
+            recorded_control_request_wait: false,
             meter: None,
             compactor: Compactor {
                 model_port: &model,

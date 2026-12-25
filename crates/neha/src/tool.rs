@@ -83,7 +83,7 @@ pub const SCREENSHOT: &str = "screenshot";
 /// The tool that runs an ordered batch of screen actions.
 pub const SCREEN_ACT: &str = "screen_act";
 /// The tool that asks the User to take control of the Bot's screen.
-pub const REQUEST_TAKEOVER: &str = "request_takeover";
+pub const REQUEST_CONTROL: &str = "request_control";
 /// The built-in tool that searches the public web.
 pub const WEB_SEARCH: &str = "web_search";
 /// The built-in tool that reads one public web page as clean Markdown.

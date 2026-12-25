@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{
-    Author, EventDraft, EventKind, RunOrigin, RunStatus, RunWaitReason, TakeoverAnswer, TaskState,
+    Author, EventDraft, EventKind, RunOrigin, RunStatus, RunWaitReason, ControlAnswer, TaskState,
     TaskStateChanged,
 };
 use serde_json::Value;
@@ -197,7 +197,7 @@ async fn collect_batch(
                 let answer = draft
                     .data
                     .get("answer")
-                    .and_then(|value| serde_json::from_value::<TakeoverAnswer>(value.clone()).ok());
+                    .and_then(|value| serde_json::from_value::<ControlAnswer>(value.clone()).ok());
                 match (reason, answer) {
                     // A passive Take control pause is not a request.
                     (Some(RunWaitReason::Control), None) => {
@@ -205,7 +205,7 @@ async fn collect_batch(
                     }
                     // An answered request resumes the Run; a declined takeover
                     // never waits and one accepted into control keeps waiting.
-                    (Some(RunWaitReason::Takeover), Some(TakeoverAnswer::NotNow)) => {
+                    (Some(RunWaitReason::ControlRequest), Some(ControlAnswer::NotNow)) => {
                         batch.requested.remove(&run);
                         batch.answered.insert(run);
                     }

@@ -1,4 +1,4 @@
-//! Which commands mark a Run as taken over in a Neha client.
+//! Which commands mark a Run as interacted with in a Neha client.
 
 use super::super::*;
 use super::test_support::*;
@@ -24,28 +24,28 @@ fn steered(run: Id, message: Id) -> Event {
 }
 
 #[test]
-fn a_voluntary_answer_or_send_is_a_takeover_and_a_vault_detour_is_not() {
+fn a_voluntary_answer_or_send_marks_ui_interaction_and_a_vault_detour_does_not() {
     let approval = Id::new();
     let question = Id::new();
     let request = Id::new();
     assert_eq!(
-        takeover_kind(&CommandCall::ApprovalDecide {
+        ui_interaction_kind(&CommandCall::ApprovalDecide {
             approval,
             allow: true,
             lasting: false,
             outgoing_draft: None,
         }),
-        TakeoverKind::Decision
+        UiInteractionKind::Decision
     );
     assert_eq!(
-        takeover_kind(&CommandCall::QuestionDecide {
+        ui_interaction_kind(&CommandCall::QuestionDecide {
             question,
             decision: neha::record::QuestionAnswer::Skipped,
         }),
-        TakeoverKind::Decision
+        UiInteractionKind::Decision
     );
     assert_eq!(
-        takeover_kind(&CommandCall::MessageSend(MessageSend {
+        ui_interaction_kind(&CommandCall::MessageSend(MessageSend {
             chat: Id::new(),
             text: "steer".to_owned(),
             file: None,
@@ -59,7 +59,7 @@ fn a_voluntary_answer_or_send_is_a_takeover_and_a_vault_detour_is_not() {
             app_context: Vec::new(),
             locale: None,
         })),
-        TakeoverKind::Send
+        UiInteractionKind::Send
     );
     // Filling a credential is a forced detour, not the User coming back to
     // the client on their own: the result still has to reach the phone.
@@ -76,8 +76,8 @@ fn a_voluntary_answer_or_send_is_a_takeover_and_a_vault_detour_is_not() {
         },
     ] {
         assert_eq!(
-            takeover_kind(&command),
-            TakeoverKind::Other,
+            ui_interaction_kind(&command),
+            UiInteractionKind::Other,
             "{command:?} leaves the takeover markers alone"
         );
     }
@@ -87,13 +87,13 @@ fn a_voluntary_answer_or_send_is_a_takeover_and_a_vault_detour_is_not() {
 fn a_decision_names_its_run_and_a_send_names_the_runs_it_steered() {
     let run = Id::new();
     let decided = outcome(json!({"approval": Id::new(), "run": run}), Vec::new());
-    assert_eq!(takeover_runs(TakeoverKind::Decision, &decided), vec![run]);
+    assert_eq!(ui_interaction_runs(UiInteractionKind::Decision, &decided), vec![run]);
     assert!(
-        takeover_runs(TakeoverKind::Decision, &outcome(json!({}), Vec::new())).is_empty(),
+        ui_interaction_runs(UiInteractionKind::Decision, &outcome(json!({}), Vec::new())).is_empty(),
         "a result that names no Run takes nothing over"
     );
     assert!(
-        takeover_runs(TakeoverKind::Other, &decided).is_empty(),
+        ui_interaction_runs(UiInteractionKind::Other, &decided).is_empty(),
         "a Vault answer never marks a Run, whatever its result names"
     );
 
@@ -113,13 +113,13 @@ fn a_decision_names_its_run_and_a_send_names_the_runs_it_steered() {
         ],
     );
     assert_eq!(
-        takeover_runs(TakeoverKind::Send, &sent),
+        ui_interaction_runs(UiInteractionKind::Send, &sent),
         vec![steered_run, run],
         "a send marks every Run it steered, and only those"
     );
     assert!(
-        takeover_runs(
-            TakeoverKind::Send,
+        ui_interaction_runs(
+            UiInteractionKind::Send,
             &outcome(json!({}), vec![steered(Id::new(), Id::new())]),
         )
         .len()

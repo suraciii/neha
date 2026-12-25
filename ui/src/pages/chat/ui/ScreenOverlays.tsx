@@ -72,7 +72,7 @@ export default function ScreenOverlays(props: {
   edgeScrollVisible: boolean;
   intent: ScreenIntent | null;
   intentRing: { x: number; y: number; token: number } | null;
-  takeoverNotice: boolean;
+  controlNotice: boolean;
   mobileTakeover: boolean;
   landscapeCollapsed: boolean;
   overlayPoint: (point: { x: number; y: number }) => string;
@@ -174,9 +174,9 @@ export default function ScreenOverlays(props: {
           </span>
         )}
       </Show>
-      <Show when={props.takeoverNotice}>
-        <div class="screen__takeover" role="status">
-          {props.mobileTakeover ? t("screen.takeoverNoticeMobile") : t("screen.takeoverNotice")}
+      <Show when={props.controlNotice}>
+        <div class="screen__control-notice" role="status">
+          {props.mobileTakeover ? t("screen.controlNoticeMobile") : t("screen.controlNotice")}
         </div>
       </Show>
       <Show when={props.landscapeCollapsed}>

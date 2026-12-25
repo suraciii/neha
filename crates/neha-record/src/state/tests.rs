@@ -2,7 +2,7 @@ use neha::id::Id;
 use neha::memory::MemoryKind;
 use neha::record::{
     ActionStatus, Author, BotAccess, ComputerSharing, Event, EventKind, GroupBotSubscription,
-    GroupRole, KIND_VERSION, McpScope, McpTransport, PageAccess, RunWaitReason, TakeoverAnswer,
+    GroupRole, KIND_VERSION, McpScope, McpTransport, PageAccess, RunWaitReason, ControlAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -11,7 +11,7 @@ use neha::vault::{VaultBots, VaultKind};
 use super::{
     AFTER_CONTROL_NOTE, AccessView, ChatStatus, ChatView, ColdSnapshot, ColdStore,
     FULL_ACCESS_CONSENT_VERSION, Lookup, MaterializeStateDelta, OverlayState, PlanProgress,
-    ReadSet, ReplayState, RunStatus, State, TAKEOVER_DECLINED_NOTE, apply_event,
+    ReadSet, ReplayState, RunStatus, State, CONTROL_REQUEST_DECLINED_NOTE, apply_event,
 };
 
 /// Returns a State comparison view with the runtime-ephemeral fields removed.
@@ -1711,7 +1711,7 @@ fn a_release_resumes_only_the_control_waits_of_its_own_screen() {
         owner,
         serde_json::json!({
             "run": second,
-            "reason": "takeover",
+            "reason": "control_request",
             "text": "Sign in.",
             "request": request,
         }),
@@ -1790,7 +1790,7 @@ fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in to the bank, then tell me.",
                 "request": request,
             }),
@@ -1807,7 +1807,7 @@ fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in to the bank, then tell me.",
                 "answer": "take_control",
                 "request": request,
@@ -1816,8 +1816,8 @@ fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
         ),
     );
     let wait = state.runs[&run].waiting.clone().unwrap();
-    assert_eq!(wait.reason, RunWaitReason::Takeover);
-    assert_eq!(wait.answer, Some(TakeoverAnswer::TakeControl));
+    assert_eq!(wait.reason, RunWaitReason::ControlRequest);
+    assert_eq!(wait.answer, Some(ControlAnswer::TakeControl));
     assert_eq!(wait.request, Some(request));
     assert_eq!(state.runs[&run].status, RunStatus::Waiting);
     assert_eq!(
@@ -1847,7 +1847,7 @@ fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
     );
     let wait = state.runs[&run].waiting.clone().unwrap();
     assert_eq!(wait.reason, RunWaitReason::Control);
-    assert_eq!(wait.answer, Some(TakeoverAnswer::TakeControl));
+    assert_eq!(wait.answer, Some(ControlAnswer::TakeControl));
     assert_eq!(state.runs[&run].status, RunStatus::Waiting);
     assert!(state.accepted_takeovers(computer, bot, owner).is_empty());
     assert_eq!(
@@ -1868,7 +1868,7 @@ fn an_accepted_takeover_waits_for_the_claim_and_then_for_the_screen() {
             owner,
             serde_json::json!({
                 "run": run,
-                "reason": "takeover_accepted",
+                "reason": "control_request_accepted",
                 "instruction": AFTER_CONTROL_NOTE,
             }),
             9,

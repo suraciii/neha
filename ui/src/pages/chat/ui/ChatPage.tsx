@@ -80,11 +80,11 @@ export default function ChatPage(props: ChatPageProps) {
     setFocus,
     setFocusMessage,
     screenOpen,
-    takeoverClaim,
+    controlRequestClaim,
     setScreenOpen,
-    setTakeoverClaim,
-    takeoverIntent,
-    clearTakeoverIntent,
+    setControlRequestClaim,
+    controlRequestIntent,
+    clearControlRequestIntent,
   } = page.run;
   const { mounted: panes, leaving: leavingChat, finishRetire: finishChatRetire } = page.panes;
   const {
@@ -104,8 +104,8 @@ export default function ChatPage(props: ChatPageProps) {
     grantCredential,
     declineCredential,
     allowAllApprovals,
-    decideTakeover,
-    cancelTakeover,
+    decideControlRequest,
+    cancelControlRequest,
     refreshQuestions,
     refreshComputers,
     refreshConversation,
@@ -475,7 +475,7 @@ export default function ChatPage(props: ChatPageProps) {
       return;
     }
     setScreenOpen(true);
-    setTakeoverClaim(false);
+    setControlRequestClaim(false);
   }
   createEffect(
     () => overview(),
@@ -546,7 +546,7 @@ export default function ChatPage(props: ChatPageProps) {
       const waiting = waitingOf();
       const pending = chat.takeover;
       const request = waiting?.request ?? pending?.request ?? null;
-      const intent = takeoverIntent();
+      const intent = controlRequestIntent();
       if (!run || !request || intent?.run !== run || intent.request !== request) return null;
       const computer = chat.activeComputer;
       if (!computer || !chat.activeBot) return null;
@@ -558,7 +558,7 @@ export default function ChatPage(props: ChatPageProps) {
       if (computerCanControl(computer, chat.activeBot, account().id, localId)) {
         return null;
       }
-      return { run, request, localId, cancel: cancelTakeover };
+      return { run, request, localId, cancel: cancelControlRequest };
     },
     (request) => {
       if (request) void request.cancel(request.run, request.request, request.localId);
@@ -721,9 +721,9 @@ export default function ChatPage(props: ChatPageProps) {
             () => waitingRunOf(),
             (values) => values.waitingRun,
           );
-          const takeoverPending = shown(
+          const controlRequestPending = shown(
             () => chat.takeover !== null,
-            (values) => values.takeoverPending,
+            (values) => values.controlRequestPending,
           );
           const error = shown(
             () => errorText(),
@@ -949,20 +949,20 @@ export default function ChatPage(props: ChatPageProps) {
                 }}
                 waiting={waiting()}
                 waitingRun={waitingRun()}
-                takeoverPending={takeoverPending()}
-                onTakeover={(run, takeControl) => {
-                  if (!retiring()) void decideTakeover(run, takeControl, localComputerId());
+                controlRequestPending={controlRequestPending()}
+                onControlRequest={(run, takeControl) => {
+                  if (!retiring()) void decideControlRequest(run, takeControl, localComputerId());
                 }}
                 screenOpen={!leavingChat() && screenOpen()}
-                claim={takeoverClaim()}
+                claim={controlRequestClaim()}
                 onClaimed={() => {
-                  clearTakeoverIntent();
-                  setTakeoverClaim(false);
+                  clearControlRequestIntent();
+                  setControlRequestClaim(false);
                 }}
                 onScreenToggle={() => {
                   if (leavingChat()) return;
                   setScreenOpen(!screenOpen());
-                  setTakeoverClaim(false);
+                  setControlRequestClaim(false);
                 }}
                 sidebarOpen={!!sidebarBot()}
                 onBotSettings={

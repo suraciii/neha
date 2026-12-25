@@ -574,7 +574,7 @@ export function fakeWaitingCount(space: FakeSpace): number {
     if (!request.saved && !request.declined && request.expired !== true) count += 1;
   }
   for (const wait of Object.values(space.waiting)) {
-    if (wait && wait.reason === "takeover" && wait.answer !== "not_now") count += 1;
+    if (wait && wait.reason === "control_request" && wait.answer !== "not_now") count += 1;
   }
   return count;
 }

@@ -519,9 +519,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 // Asking the User to take control records nothing here: the
                 // run ends standing aside and the wait is recorded once, with
                 // the step's other results, by the loop's end.
-                SpaceCall::Takeover { reason } => {
+                SpaceCall::ControlRequest { reason } => {
                     if let Ok(mut aside) = self.standing_aside.lock() {
-                        *aside = Some(Yield::Takeover { reason });
+                        *aside = Some(Yield::ControlRequest { reason });
                     }
                     Ok(ActionResult::succeeded(ToolOutput::full(
                         "I asked the User to take control of the screen.",

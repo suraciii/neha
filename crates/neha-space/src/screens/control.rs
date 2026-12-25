@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, RunResumeReason, RunWaitReason, TakeoverAnswer};
+use neha::record::{Author, EventDraft, EventKind, RunResumeReason, RunWaitReason, ControlAnswer};
 use neha_computer::channel::HostFrame;
 use serde_json::json;
 use tokio::sync::Mutex as AsyncMutex;
@@ -1112,8 +1112,8 @@ fn control_resume_draft(run: &neha_record::state::RunView) -> Option<EventDraft>
     if wait.reason != RunWaitReason::Control {
         return None;
     }
-    let reason = if wait.answer == Some(TakeoverAnswer::TakeControl) {
-        RunResumeReason::TakeoverAccepted
+    let reason = if wait.answer == Some(ControlAnswer::TakeControl) {
+        RunResumeReason::ControlRequestAccepted
     } else {
         RunResumeReason::Control
     };
@@ -1168,7 +1168,7 @@ pub(crate) fn claim_takeover_drafts(
                 json!({
                     "run": run.id,
                     "reason": neha::record::RunWaitReason::Control,
-                    "answer": neha::record::TakeoverAnswer::TakeControl,
+                    "answer": neha::record::ControlAnswer::TakeControl,
                     "request": request,
                 }),
             )

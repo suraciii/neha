@@ -199,14 +199,14 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       event.kind === "neha.run.waiting" &&
       trackedRunId !== null &&
       data.run === trackedRunId &&
-      data.reason === "takeover"
+      ((data.reason as string) === "control_request" || (data.reason as string) === "takeover")
     ) {
       updateTrackedReply((current) => {
         if (!current) return current;
         return {
           ...current,
           status: "waiting",
-          pendingKind: "takeover",
+          pendingKind: "control_request",
         };
       });
       return;

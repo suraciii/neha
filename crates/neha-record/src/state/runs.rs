@@ -1263,7 +1263,7 @@ where
     // it acts on what it sees.
     if matches!(
         data.reason,
-        RunResumeReason::Control | RunResumeReason::TakeoverAccepted
+        RunResumeReason::Control | RunResumeReason::ControlRequestAccepted
     ) {
         state.insert_handoff_run(data.run);
         state.insert_handoff_since(data.run, event.seq);
@@ -1545,7 +1545,7 @@ impl State {
                 | neha::tool::REQUEST_CREDENTIAL
                 | neha::tool::LIST_CREDENTIALS
                 | neha::tool::ASK_USER
-                | neha::tool::REQUEST_TAKEOVER
+                | neha::tool::REQUEST_CONTROL
                 // A meta tool that only loads tool schemas from the Space.
                 | neha::tool::LOAD_TOOLS
                 // Reading a process adds no observable change; a ProcessEvent
@@ -1893,8 +1893,8 @@ impl State {
                     && run.acting == user
                     && run.computer == Some(computer)
                     && run.waiting.as_ref().is_some_and(|wait| {
-                        wait.reason == RunWaitReason::Takeover
-                            && wait.answer == Some(TakeoverAnswer::TakeControl)
+                        wait.reason == RunWaitReason::ControlRequest
+                            && wait.answer == Some(ControlAnswer::TakeControl)
                     })
             })
             .collect();

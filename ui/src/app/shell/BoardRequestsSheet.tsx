@@ -10,12 +10,12 @@ import type {
   Commands,
   Computer,
   ComputerUpdateNotice,
+  ControlDecision,
   Group,
   OutcomeFile,
   OutgoingDraft,
   QuestionDecision,
   QuestionView,
-  TakeoverDecision,
   User,
   VaultEntry,
 } from "@/shared/api";
@@ -50,11 +50,11 @@ import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import {
   ApprovalCard,
+  ControlRequestCard,
   CredentialCard,
   GroupApprovalCard,
   OutgoingDraftCard,
   QuestionCard,
-  TakeoverCard,
 } from "@/widgets/answer-cards";
 import "./BoardRequestsSheet.css";
 
@@ -109,11 +109,11 @@ interface BoardRequestsSheetProps {
   onMarkSeen?: () => void;
   // Hands a takeover answer to the page's own screen-claim flow. It rejects
   // when the Space no longer holds the request or the Chat cannot be opened.
-  onTakeover?: (
+  onControlRequest?: (
     bot: string,
     run: string,
     request: string,
-    decision: TakeoverDecision,
+    decision: ControlDecision,
   ) => Promise<void> | void;
   onClose: () => void;
 }
@@ -463,8 +463,8 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     }
   }
 
-  async function decideTakeover(entry: AttentionEntry, takeControl: boolean) {
-    if (entry.kind !== "takeover") return;
+  async function decideControlRequest(entry: AttentionEntry, takeControl: boolean) {
+    if (entry.kind !== "control_request") return;
     const wait = entry.wait;
     const key = attentionId(entry);
     const request = wait.request ?? null;
@@ -477,7 +477,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
       // A wait recorded before requests had an identity cannot be answered.
       // Refuse it here as stale instead of inventing the Run as its request,
       // then reread the authoritative list.
-      setError(t("chat.takeover.stale"));
+      setError(t("chat.controlRequest.stale"));
       setAnswered((current) => ({ ...current, [key]: true }));
       props.onChanged();
       return;
@@ -485,17 +485,17 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     setPending(key, true);
     setError(null);
     try {
-      const decision = await props.commands.command("takeover_decide", {
+      const decision = await props.commands.command("control_decide", {
         run: entry.run,
         request,
         take_control: takeControl,
       });
       if (takeControl) {
-        if (!props.onTakeover) throw new Error(t("chat.takeover.unavailable"));
+        if (!props.onControlRequest) throw new Error(t("chat.controlRequest.unavailable"));
         // Taking control is a real handoff: the page validates the Space's
         // decision, opens the Bot's Chat, and enters the same screen-claim
         // state its own Takeover Card uses. A stale answer stays in the sheet.
-        await props.onTakeover(botId, entry.run, request, decision);
+        await props.onControlRequest(botId, entry.run, request, decision);
         props.onChanged();
         return;
       }
@@ -980,16 +980,18 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                             />
                           )}
                         </Show>
-                        <Show when={entry.kind === "takeover" ? entry.wait : null}>
+                        <Show when={entry.kind === "control_request" ? entry.wait : null}>
                           {(wait) => (
-                            <TakeoverCard
+                            <ControlRequestCard
                               botName={entry.botName || t("group.member")}
                               botPicture={botPicture(entry)}
                               text={wait().text ?? null}
                               accepted={wait().answer === "take_control"}
                               pending={pending()}
                               canControl={canControlTakeover(entry)}
-                              onDecide={(takeControl) => void decideTakeover(entry, takeControl)}
+                              onDecide={(takeControl) =>
+                                void decideControlRequest(entry, takeControl)
+                              }
                             />
                           )}
                         </Show>
@@ -1318,7 +1320,7 @@ function kindLabel(kind: AttentionEntry["kind"]): string {
       return t("boards.request.kind.approval");
     case "credential":
       return t("boards.request.kind.credential");
-    case "takeover":
-      return t("boards.request.kind.takeover");
+    case "control_request":
+      return t("boards.request.kind.controlRequest");
   }
 }

@@ -73,7 +73,7 @@ const CORE_BUILT_IN_TOOLS = [
   "task_release",
   "task_fail",
   "skill",
-  "request_takeover",
+  "request_control",
   "load_tools",
   "load_mcp_tools",
   "process_start",

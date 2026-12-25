@@ -14,13 +14,13 @@ use std::time::Duration;
 use neha::id::Id;
 use neha::record::{
     Author, Event, EventDraft, EventKind, RunOrigin, RunResumeReason, RunStatus, RunWaitReason,
-    TakeoverAnswer,
+    ControlAnswer,
 };
 use neha::time::Timestamp;
 
 use super::{
     AFTER_CONTROL_NOTE, ApprovalView, ColdAccess, ColdStore, RunView, RunWaitView, State,
-    StateCollections, TAKEOVER_DECLINED_NOTE, TaskChain, TaskView, VaultRequestView,
+    StateCollections, CONTROL_REQUEST_DECLINED_NOTE, TaskChain, TaskView, VaultRequestView,
 };
 
 /// The one active wait a Run is parked on, if any.
@@ -198,7 +198,7 @@ pub enum WaitTransition<'a> {
     ScreenWait {
         reason: RunWaitReason,
         text: Option<String>,
-        answer: Option<TakeoverAnswer>,
+        answer: Option<ControlAnswer>,
         request: Option<Id>,
         computer: Option<Id>,
     },
@@ -347,32 +347,33 @@ pub fn transition<W: WaitSlots>(slots: &mut W, event: WaitTransition<'_>) -> Res
                 })));
                 slots.set_status(RunStatus::Waiting);
             }
-            Some(TakeoverAnswer::NotNow) => {
+            Some(ControlAnswer::NotNow) => {
                 let Some(ActiveWait::Screen(mut waiting)) = slots.active_wait() else {
-                    return Err("a declined takeover answers a request".to_owned());
+                    return Err("a declined control request answers a request".to_owned());
                 };
-                if waiting.reason != RunWaitReason::Takeover
-                    || waiting.answer == Some(TakeoverAnswer::NotNow)
+                if waiting.reason != RunWaitReason::ControlRequest
+                    || waiting.answer == Some(ControlAnswer::NotNow)
                 {
-                    return Err("only an answered takeover request is declined".to_owned());
+                    return Err("only an answered control request is declined".to_owned());
                 }
                 if waiting.request != request {
                     return Err("a decline answers the request it names".to_owned());
                 }
-                waiting.answer = Some(TakeoverAnswer::NotNow);
+                waiting.answer = Some(ControlAnswer::NotNow);
                 slots.set_active_wait(Some(ActiveWait::Screen(waiting)));
                 slots.set_status(RunStatus::Running);
             }
-            Some(TakeoverAnswer::TakeControl) => {
+            Some(ControlAnswer::TakeControl) => {
                 if reason == RunWaitReason::Control {
                     let Some(ActiveWait::Screen(mut waiting)) = slots.active_wait() else {
-                        return Err("an accepted takeover answers a request".to_owned());
+                        return Err("an accepted control request answers a request".to_owned());
                     };
-                    if waiting.reason != RunWaitReason::Takeover
-                        || waiting.answer == Some(TakeoverAnswer::NotNow)
+                    if waiting.reason != RunWaitReason::ControlRequest
+                        || waiting.answer == Some(ControlAnswer::NotNow)
                     {
                         return Err(
-                            "only an accepted takeover becomes a wait for control".to_owned()
+                            "only an accepted control request becomes a wait for control"
+                                .to_owned(),
                         );
                     }
                     if waiting.request != request {
@@ -380,20 +381,20 @@ pub fn transition<W: WaitSlots>(slots: &mut W, event: WaitTransition<'_>) -> Res
                     }
                     waiting.reason = RunWaitReason::Control;
                     waiting.text = None;
-                    waiting.answer = Some(TakeoverAnswer::TakeControl);
+                    waiting.answer = Some(ControlAnswer::TakeControl);
                     slots.set_active_wait(Some(ActiveWait::Screen(waiting)));
                     slots.set_status(RunStatus::Waiting);
                 } else {
                     let Some(ActiveWait::Screen(mut waiting)) = slots.active_wait() else {
-                        return Err("an accepted takeover answers a request".to_owned());
+                        return Err("an accepted control request answers a request".to_owned());
                     };
-                    if waiting.reason != RunWaitReason::Takeover || waiting.answer.is_some() {
-                        return Err("only an unanswered takeover request is accepted".to_owned());
+                    if waiting.reason != RunWaitReason::ControlRequest || waiting.answer.is_some() {
+                        return Err("only an unanswered control request is accepted".to_owned());
                     }
                     if waiting.request != request {
                         return Err("an answer names the request it answers".to_owned());
                     }
-                    waiting.answer = Some(TakeoverAnswer::TakeControl);
+                    waiting.answer = Some(ControlAnswer::TakeControl);
                     slots.set_active_wait(Some(ActiveWait::Screen(waiting)));
                     slots.set_status(RunStatus::Waiting);
                 }
@@ -407,13 +408,13 @@ pub fn transition<W: WaitSlots>(slots: &mut W, event: WaitTransition<'_>) -> Res
                 RunResumeReason::Control => {
                     waiting.reason == RunWaitReason::Control && waiting.answer.is_none()
                 }
-                RunResumeReason::TakeoverAccepted => {
+                RunResumeReason::ControlRequestAccepted => {
                     waiting.reason == RunWaitReason::Control
-                        && waiting.answer == Some(TakeoverAnswer::TakeControl)
+                        && waiting.answer == Some(ControlAnswer::TakeControl)
                 }
-                RunResumeReason::TakeoverDeclined => {
-                    waiting.reason == RunWaitReason::Takeover
-                        && waiting.answer == Some(TakeoverAnswer::NotNow)
+                RunResumeReason::ControlRequestDeclined => {
+                    waiting.reason == RunWaitReason::ControlRequest
+                        && waiting.answer == Some(ControlAnswer::NotNow)
                 }
             };
             if !fits {
@@ -732,15 +733,15 @@ pub fn startup_screen_resume(run: &RunView) -> Option<(RunResumeReason, &'static
     let waiting = run.waiting.as_ref()?;
     match waiting.reason {
         RunWaitReason::Control => Some((
-            if waiting.answer == Some(TakeoverAnswer::TakeControl) {
-                RunResumeReason::TakeoverAccepted
+            if waiting.answer == Some(ControlAnswer::TakeControl) {
+                RunResumeReason::ControlRequestAccepted
             } else {
                 RunResumeReason::Control
             },
             AFTER_CONTROL_NOTE,
         )),
-        RunWaitReason::Takeover => (waiting.answer == Some(TakeoverAnswer::NotNow))
-            .then_some((RunResumeReason::TakeoverDeclined, TAKEOVER_DECLINED_NOTE)),
+        RunWaitReason::ControlRequest => (waiting.answer == Some(ControlAnswer::NotNow))
+            .then_some((RunResumeReason::ControlRequestDeclined, CONTROL_REQUEST_DECLINED_NOTE)),
     }
 }
 
@@ -1281,7 +1282,7 @@ fn board_task_thread_with_task(
 
 /// Why one account may not answer a takeover request, when it may not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TakeoverRefusal {
+pub enum ControlRequestRefusal {
     /// Refused: the Run acts for another User; only its acting User answers.
     Acting,
     /// Refused: the account cannot reach the Conversation or its Bot.
@@ -1291,21 +1292,21 @@ pub enum TakeoverRefusal {
 impl State {
     /// Returns why one account may not answer a Run's takeover request.
     ///
-    /// `takeover_decide` maps a refusal to the error it has always reported,
+    /// `control_decide` maps a refusal to the error it has always reported,
     /// and the attention projection offers only the requests this rule admits.
     /// A takeover belongs to the User the Run acts for, in a Chat it may use
     /// and in a Group it may post to.
-    pub fn takeover_refusal(&self, run: &RunView, account: Id) -> Option<TakeoverRefusal> {
+    pub fn control_request_refusal(&self, run: &RunView, account: Id) -> Option<ControlRequestRefusal> {
         if run.acting != account {
-            return Some(TakeoverRefusal::Acting);
+            return Some(ControlRequestRefusal::Acting);
         }
         // Board takeover requests require the same live Grants as the Run.
         if crate::state::StateAccess::is_threaded_container(self, run.chat) {
             if !self.can_act_in_conversation(run.chat, run.bot, account) {
-                return Some(TakeoverRefusal::Unreachable);
+                return Some(ControlRequestRefusal::Unreachable);
             }
         } else if self.can_use_bot(run.bot, account).is_none() {
-            return Some(TakeoverRefusal::Unreachable);
+            return Some(ControlRequestRefusal::Unreachable);
         }
         None
     }
@@ -1315,7 +1316,7 @@ impl State {
 mod tests {
     use neha::record::{
         ApprovalReason, EventData, QuestionDecision, QuestionInput, RunOrigin, RunStatus,
-        RunWaitReason, TakeoverAnswer,
+        RunWaitReason, ControlAnswer,
     };
     use neha::seq::Seq;
     use neha::vault::VaultKind;
@@ -1401,7 +1402,7 @@ mod tests {
                 call: "call-1".to_owned(),
             },
             Kind::Screen => WaitTransition::ScreenWait {
-                reason: RunWaitReason::Takeover,
+                reason: RunWaitReason::ControlRequest,
                 text: Some("Take control".to_owned()),
                 answer: None,
                 request: Some(id),
@@ -1459,9 +1460,9 @@ mod tests {
             transition(
                 &mut view,
                 WaitTransition::ScreenWait {
-                    reason: RunWaitReason::Takeover,
+                    reason: RunWaitReason::ControlRequest,
                     text: None,
-                    answer: Some(TakeoverAnswer::NotNow),
+                    answer: Some(ControlAnswer::NotNow),
                     request: Some(req),
                     computer: None,
                 },
@@ -1588,7 +1589,7 @@ mod tests {
                 Some(owner),
                 serde_json::json!({
                     "run": run,
-                    "reason": "takeover",
+                    "reason": "control_request",
                     "text": "Please sign in.",
                     "request": takeover,
                 }),

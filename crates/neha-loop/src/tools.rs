@@ -77,7 +77,7 @@ pub use neha::tool::{
     DOCUMENT_NAMES, DOCUMENT_RECALCULATE, DOCUMENT_RENDER, FORGET, GROUP_READ, GROUP_SEARCH,
     LIBRARY_SEARCH, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES, LOAD_TOOLS, PLAN, PROCESS_LIST,
     PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, READ_FILE, READ_HISTORY, REMEMBER,
-    REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
+    REQUEST_CREDENTIAL, REQUEST_CONTROL, RUN_SKILL_SCRIPT, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
     SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST, SUBAGENT_NAMES, SUBAGENT_SEND, SUBAGENT_SPAWN,
     SUBAGENT_STOP, TASK_LIST, WEB_FETCH, WEB_SEARCH, WRITE_FILE, clears_observation, is_browser,
     is_document, is_document_convert, is_document_recalculate, is_document_render, is_screen,
@@ -411,8 +411,8 @@ pub fn is_credential(name: &str) -> bool {
 /// A takeover request is a call the Space serves, not an action: it asks no
 /// approval, runs nothing on the Computer, and no lasting rule covers it.
 #[must_use]
-pub fn is_takeover(name: &str) -> bool {
-    name == REQUEST_TAKEOVER
+pub fn is_control_request(name: &str) -> bool {
+    name == REQUEST_CONTROL
 }
 
 /// Returns whether a tool asks the acting User a Question.
@@ -755,9 +755,9 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
 /// Returns the takeover request, which a run offers when its Bot has a screen
 /// a User can take control of.
 #[must_use]
-pub fn takeover_spec() -> ToolSpec {
+pub fn control_request_spec() -> ToolSpec {
     ToolSpec {
-        name: REQUEST_TAKEOVER.to_owned(),
+        name: REQUEST_CONTROL.to_owned(),
         description: "Ask the User to take control of the screen, for a sign-in or a decision \
                       only they can make. The run waits for them; Not now continues without \
                       them."
@@ -767,7 +767,7 @@ pub fn takeover_spec() -> ToolSpec {
             "properties": {
                 "reason": {
                     "type": "string",
-                    "maxLength": neha::record::MAX_TAKEOVER_TEXT_BYTES,
+                    "maxLength": neha::record::MAX_CONTROL_REQUEST_TEXT_BYTES,
                     "description": "What the User should do, in one sentence."
                 }
             },
@@ -1011,7 +1011,7 @@ pub enum SpaceCall {
     },
     /// Asks the User to take control of the Bot's screen, for a sign-in or a
     /// decision only they can make.
-    Takeover {
+    ControlRequest {
         /// What the User should do, in one sentence.
         reason: String,
     },
@@ -1097,10 +1097,10 @@ struct ScriptArguments {
     summary: Option<String>,
 }
 
-/// Parses the arguments of a `request_takeover` call.
+/// Parses the arguments of a `request_control` call.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TakeoverArguments {
+struct ControlRequestArguments {
     reason: String,
 }
 
@@ -1303,20 +1303,20 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 arguments: arguments.arguments,
             }))
         }
-        REQUEST_TAKEOVER => {
-            let arguments: TakeoverArguments =
+        REQUEST_CONTROL => {
+            let arguments: ControlRequestArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             let reason = arguments.reason.trim().to_owned();
             if reason.is_empty() {
-                return Err("the takeover request says what the User should do".to_owned());
+                return Err("the control request says what the User should do".to_owned());
             }
-            if reason.len() > neha::record::MAX_TAKEOVER_TEXT_BYTES {
+            if reason.len() > neha::record::MAX_CONTROL_REQUEST_TEXT_BYTES {
                 return Err(format!(
-                    "the takeover request is larger than {} bytes",
-                    neha::record::MAX_TAKEOVER_TEXT_BYTES
+                    "the control request is larger than {} bytes",
+                    neha::record::MAX_CONTROL_REQUEST_TEXT_BYTES
                 ));
             }
-            Ok(Call::Space(SpaceCall::Takeover { reason }))
+            Ok(Call::Space(SpaceCall::ControlRequest { reason }))
         }
         ASK_USER => parse_question_input(arguments).map(Call::Question),
         HANDOFF_TO_BOT => {

@@ -754,7 +754,7 @@ export default function App() {
     setFullAccess,
     setResponseMode,
     setScreenOpen,
-    openTakeover,
+    openControlRequest,
     selectGroup,
   } = chatRuntime;
 
@@ -1724,7 +1724,9 @@ export default function App() {
                             // Land on the same pending card the roster row names.
                             void selectChat(
                               chat,
-                              waiting && waiting.kind !== "takeover" ? attentionId(waiting) : null,
+                              waiting && waiting.kind !== "control_request"
+                                ? attentionId(waiting)
+                                : null,
                             );
                           }}
                           onGroup={(group, waiting) => {
@@ -1739,7 +1741,9 @@ export default function App() {
                             });
                             void selectGroup(
                               group,
-                              waiting && waiting.kind !== "takeover" ? attentionId(waiting) : null,
+                              waiting && waiting.kind !== "control_request"
+                                ? attentionId(waiting)
+                                : null,
                             );
                           }}
                           onCreateGroup={(name, users, bots, isPublic, description) =>
@@ -1828,7 +1832,8 @@ export default function App() {
                                 section: null,
                                 bot: null,
                               });
-                              const waiting = entry.kind !== "takeover" ? attentionId(entry) : null;
+                              const waiting =
+                                entry.kind !== "control_request" ? attentionId(entry) : null;
                               if ("members" in conversation) {
                                 void selectGroup(conversation, waiting);
                               } else {
@@ -1886,8 +1891,8 @@ export default function App() {
                             }}
                             onChanged={() => refreshAttention()}
                             onMarkSeen={() => void digestAck()}
-                            onTakeover={async (bot, run, request, decision) => {
-                              await openTakeover(bot, run, request, decision);
+                            onControlRequest={async (bot, run, request, decision) => {
+                              await openControlRequest(bot, run, request, decision);
                               // The Chat replaced the phone's sheet entry, so
                               // hiding the sheet leaves no Back marker behind.
                               boardInbox.dismiss();

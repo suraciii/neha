@@ -21,7 +21,7 @@ impl WaitingPayload {
             PendingCard::Approval { approval, .. } => *approval,
             PendingCard::Question { question, .. } => *question,
             PendingCard::Credential { request, .. } => *request,
-            PendingCard::Takeover { request, .. } => *request,
+            PendingCard::ControlRequest { request, .. } => *request,
             PendingCard::SkillSave { message, .. } => *message,
         }
     }
@@ -55,7 +55,7 @@ pub(super) enum PendingCard {
         label: String,
         purpose: String,
     },
-    Takeover {
+    ControlRequest {
         request: Id,
         text: String,
     },
@@ -162,7 +162,7 @@ async fn load_card_facts(server: &SpaceServer, chat: Id, card: &PendingCard) -> 
             .await
             .unwrap_or(false),
         },
-        PendingCard::Question { .. } | PendingCard::Takeover { .. } => CardFacts::default(),
+        PendingCard::Question { .. } | PendingCard::ControlRequest { .. } => CardFacts::default(),
     }
 }
 
@@ -181,7 +181,7 @@ pub(super) fn card_facts_from_state(
         // row through `load_card_facts`.
         PendingCard::Credential { .. }
         | PendingCard::Question { .. }
-        | PendingCard::Takeover { .. }
+        | PendingCard::ControlRequest { .. }
         | PendingCard::SkillSave { .. } => CardFacts::default(),
     }
 }
@@ -267,7 +267,7 @@ fn pending_card_allowed_with(
             }
             state.credential_refusal(view, user).is_none()
         }
-        PendingCard::Takeover { request, .. } => {
+        PendingCard::ControlRequest { request, .. } => {
             if state.container_kind(chat) != Some(ContainerKind::Chat) {
                 return false;
             }
@@ -280,13 +280,13 @@ fn pending_card_allowed_with(
             let Some(waiting) = &run.waiting else {
                 return false;
             };
-            if waiting.reason != RunWaitReason::Takeover
+            if waiting.reason != RunWaitReason::ControlRequest
                 || waiting.answer.is_some()
                 || waiting.request != Some(*request)
             {
                 return false;
             }
-            state.takeover_refusal(run, user).is_none()
+            state.control_request_refusal(run, user).is_none()
         }
         PendingCard::SkillSave { acting, .. } => {
             // A Skill draft stays in its one-to-one Chat and is answered only
@@ -341,7 +341,7 @@ pub(super) fn waiting_recipients_with(
                 .filter(|user| waiting_user_allowed_with(state, payload, *user, facts))
                 .collect(),
             PendingCard::Credential { .. }
-            | PendingCard::Takeover { .. }
+            | PendingCard::ControlRequest { .. }
             | PendingCard::SkillSave { .. } => Vec::new(),
         },
         None => Vec::new(),
@@ -1192,19 +1192,19 @@ async fn telegram_waiting_card(
             rows.push(row);
             out
         }
-        PendingCard::Takeover { request, text } => {
-            let ttag = takeover_tag(*request);
+        PendingCard::ControlRequest { request, text } => {
+            let ttag = control_request_tag(*request);
             let text = text.trim();
             let out = match (locale, text.is_empty()) {
-                (ChannelLocale::Zh, true) => format!("请求接管屏幕 ({ttag})"),
-                (ChannelLocale::Zh, false) => format!("请求接管屏幕 ({ttag})：{text}"),
-                (ChannelLocale::En, true) => format!("Screen takeover request ({ttag})"),
-                (ChannelLocale::En, false) => format!("Screen takeover request ({ttag}): {text}"),
+                (ChannelLocale::Zh, true) => format!("请求控制屏幕 ({ttag})"),
+                (ChannelLocale::Zh, false) => format!("请求控制屏幕 ({ttag})：{text}"),
+                (ChannelLocale::En, true) => format!("Screen control request ({ttag})"),
+                (ChannelLocale::En, false) => format!("Screen control request ({ttag}): {text}"),
             };
             let mut row = Vec::new();
             if let Some(origin) = origin {
                 row.push(InlineButton::url(
-                    copy::button_open_takeover(locale),
+                    copy::button_open_control_request(locale),
                     origin.trim_end_matches('/'),
                 ));
             }
@@ -1358,11 +1358,11 @@ pub(super) fn ready_waiting(
                 purpose: purpose.clone(),
             }
         }
-        PendingCard::Takeover { request, text } => {
+        PendingCard::ControlRequest { request, text } => {
             if container != ContainerKind::Chat {
                 return None;
             }
-            PendingCard::Takeover {
+            PendingCard::ControlRequest {
                 request: *request,
                 text: text.clone(),
             }
@@ -1447,12 +1447,12 @@ fn missed_waiting_summary(card: &ReadyWaiting, locale: ChannelLocale) -> (&'stat
             };
             ("credential", summary)
         }
-        PendingCard::Takeover { .. } => {
+        PendingCard::ControlRequest { .. } => {
             let summary = match locale {
-                ChannelLocale::Zh => format!("[{source}] 请求接管屏幕"),
-                ChannelLocale::En => format!("[{source}] Screen takeover requested"),
+                ChannelLocale::Zh => format!("[{source}] 请求控制屏幕"),
+                ChannelLocale::En => format!("[{source}] Screen control requested"),
             };
-            ("takeover", summary)
+            ("control_request", summary)
         }
         PendingCard::SkillSave { title, .. } => {
             let name = short_field(title, 50).unwrap_or_default();
@@ -1485,8 +1485,8 @@ fn delivered_card_for(card: &ReadyWaiting) -> Option<DeliveredCard> {
             kind: DeliveredCardKind::Vault,
             id: *request,
         },
-        PendingCard::Takeover { request, .. } => DeliveredCard {
-            kind: DeliveredCardKind::Takeover,
+        PendingCard::ControlRequest { request, .. } => DeliveredCard {
+            kind: DeliveredCardKind::ControlRequest,
             id: *request,
         },
         PendingCard::SkillSave { .. } => return None,
@@ -1605,21 +1605,21 @@ async fn single_waiting_text(
                 )
             }
         }
-        PendingCard::Takeover { request, text } => {
-            let ttag = takeover_tag(*request);
+        PendingCard::ControlRequest { request, text } => {
+            let ttag = control_request_tag(*request);
             if cross_bot {
                 match locale {
                     ChannelLocale::Zh => format!(
-                        "有一条待处理接管请求 ({ttag})，请在 Neha 客户端查看；回复 0 {ttag} 暂不。"
+                        "有一条待处理控制请求 ({ttag})，请在 Neha 客户端查看；回复 0 {ttag} 暂不。"
                     ),
                     ChannelLocale::En => format!(
-                        "A takeover request ({ttag}) is waiting in Neha; reply 0 {ttag} to decline."
+                        "A control request ({ttag}) is waiting in Neha; reply 0 {ttag} to decline."
                     ),
                 }
             } else {
                 let tag = (waiting_total(server, card.chat).await > 1).then_some(ttag);
                 waiting_text_for(
-                    &WaitingCard::Takeover {
+                    &WaitingCard::ControlRequest {
                         tag,
                         text: text.clone(),
                     },
@@ -1671,9 +1671,9 @@ fn merged_waiting_text(cards: &[ReadyWaiting], locale: ChannelLocale) -> String 
                 label: label.clone(),
                 cross_bot: card.cross_bot,
             },
-            PendingCard::Takeover { request, text } => BatchCard::Takeover {
+            PendingCard::ControlRequest { request, text } => BatchCard::ControlRequest {
                 source: card.source.clone(),
-                tag: takeover_tag(*request),
+                tag: control_request_tag(*request),
                 text: text.clone(),
                 cross_bot: card.cross_bot,
             },
@@ -1762,8 +1762,8 @@ fn waiting_skip_reason(
 
 /// Returns whether a Run's wait is an unanswered takeover request that counts
 /// as a pending item in the channel.
-pub(crate) fn takeover_wait_pending(waiting: &neha_record::state::RunWaitView) -> bool {
-    waiting.reason == RunWaitReason::Takeover
+pub(crate) fn control_request_wait_pending(waiting: &neha_record::state::RunWaitView) -> bool {
+    waiting.reason == RunWaitReason::ControlRequest
         && waiting.answer.is_none()
         && waiting.request.is_some()
 }
@@ -1809,7 +1809,7 @@ async fn waiting_total(server: &SpaceServer, chat: Id) -> usize {
             .runs
             .values()
             .filter(|view| {
-                view.chat == chat && view.waiting.as_ref().is_some_and(takeover_wait_pending)
+                view.chat == chat && view.waiting.as_ref().is_some_and(control_request_wait_pending)
             })
             .count();
         approvals + questions + vault + takeover
@@ -1916,7 +1916,7 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             let data = serde_json::from_value::<RunWaiting>(event.data.clone()).ok()?;
             // Only a pending takeover request with a request id asks the User
             // for an answer; a control wait says the User already holds the screen.
-            if data.reason != RunWaitReason::Takeover || data.answer.is_some() {
+            if data.reason != RunWaitReason::ControlRequest || data.answer.is_some() {
                 return None;
             }
             let request = data.request?;
@@ -1930,7 +1930,7 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             let pending = run
                 .waiting
                 .as_ref()
-                .is_some_and(|wait| takeover_wait_pending(wait) && wait.request == data.request);
+                .is_some_and(|wait| control_request_wait_pending(wait) && wait.request == data.request);
             if !pending {
                 return None;
             }
@@ -1940,7 +1940,7 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
                 bot: run.bot,
                 acting: run.acting,
                 source: String::new(),
-                card: PendingCard::Takeover {
+                card: PendingCard::ControlRequest {
                     request,
                     text: data.text.unwrap_or_default(),
                 },

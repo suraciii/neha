@@ -943,14 +943,15 @@ pub enum RunWaitReason {
     /// A User holds the screen's keyboard and mouse.
     Control,
     /// The Bot asked the User to take control.
-    Takeover,
+    #[serde(alias = "takeover")]
+    ControlRequest,
 }
 
 /// What the acting User answered a takeover request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(rename_all = "snake_case")]
-pub enum TakeoverAnswer {
+pub enum ControlAnswer {
     /// The User takes the screen; the run waits for it to be given back.
     TakeControl,
     /// The User cannot take over; the run continues without them.
@@ -958,7 +959,7 @@ pub enum TakeoverAnswer {
 }
 
 /// The largest takeover request text, in UTF-8 bytes.
-pub const MAX_TAKEOVER_TEXT_BYTES: usize = 1000;
+pub const MAX_CONTROL_REQUEST_TEXT_BYTES: usize = 1000;
 
 /// The data of `neha.run.waiting`.
 ///
@@ -985,7 +986,7 @@ pub struct RunWaiting {
     pub text: Option<String>,
     /// What the acting User answered, when they answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answer: Option<TakeoverAnswer>,
+    pub answer: Option<ControlAnswer>,
     /// For a takeover request: its identity, which an answer names.
     ///
     /// A request keeps one identity until it is answered. A record written
@@ -1019,26 +1020,26 @@ impl RunWaiting {
                         "a wait for control carries no request text".to_owned(),
                     ));
                 }
-                if self.answer == Some(TakeoverAnswer::NotNow) {
+                if self.answer == Some(ControlAnswer::NotNow) {
                     return Err(EventDataError::Data(
-                        "only a takeover request is answered Not now".to_owned(),
+                        "only a control request is answered Not now".to_owned(),
                     ));
                 }
             }
-            RunWaitReason::Takeover => {
+            RunWaitReason::ControlRequest => {
                 let Some(text) = &self.text else {
                     return Err(EventDataError::Data(
-                        "a takeover request says what the User should do".to_owned(),
+                        "a control request says what the User should do".to_owned(),
                     ));
                 };
                 if text.trim().is_empty() {
                     return Err(EventDataError::Data(
-                        "a takeover request needs what the User should do".to_owned(),
+                        "a control request needs what the User should do".to_owned(),
                     ));
                 }
-                if text.len() > MAX_TAKEOVER_TEXT_BYTES {
+                if text.len() > MAX_CONTROL_REQUEST_TEXT_BYTES {
                     return Err(EventDataError::Data(format!(
-                        "a takeover request is larger than {MAX_TAKEOVER_TEXT_BYTES} bytes"
+                        "a control request is larger than {MAX_CONTROL_REQUEST_TEXT_BYTES} bytes"
                     )));
                 }
             }
@@ -1054,10 +1055,12 @@ impl RunWaiting {
 pub enum RunResumeReason {
     /// A User gave a screen back, or the Space restarted with no one holding it.
     Control,
-    /// The acting User answered the takeover request Not now.
-    TakeoverDeclined,
-    /// The User who accepted a takeover request gave that screen back.
-    TakeoverAccepted,
+    /// The acting User answered the control request Not now.
+    #[serde(alias = "takeover_declined")]
+    ControlRequestDeclined,
+    /// The User who accepted a control request gave that screen back.
+    #[serde(alias = "takeover_accepted")]
+    ControlRequestAccepted,
 }
 
 /// The largest sentence a resumed run reads on its first request.

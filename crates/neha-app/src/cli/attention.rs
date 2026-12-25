@@ -158,7 +158,7 @@ fn kind_label(kind: AttentionKind) -> &'static str {
         AttentionKind::Approval => "approval",
         AttentionKind::Question => "question",
         AttentionKind::Credential => "credential",
-        AttentionKind::Takeover => "takeover",
+        AttentionKind::ControlRequest => "control_request",
     }
 }
 

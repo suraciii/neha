@@ -75,7 +75,7 @@ export type ReadingNoteKey = "chat.locate.missing" | "chat.return.missing" | "ch
 // composer can release a notification anchor after a send.
 export function createMessageTimeline(
   props: MessageTimelineProps,
-  status: Pick<ChatStatusView, "approvalCards" | "waiting" | "takeover">,
+  status: Pick<ChatStatusView, "approvalCards" | "waiting" | "controlRequest">,
   messages: () => Message[] = () => props.messages,
   focusMessage: () => string | null = () => props.focusMessage,
   fold: () => FoldController | undefined = () => undefined,
@@ -103,7 +103,7 @@ export function createMessageTimeline(
       props.stopped !== null ||
       status.approvalCards().length > 0 ||
       props.credentials.length > 0 ||
-      status.takeover() !== null,
+      status.controlRequest() !== null,
   );
   // A deep link may name a reply that the Group stream otherwise keeps inside
   // its Thread. Keep that one Message in the stream after the route clears, so
@@ -273,7 +273,7 @@ export function createMessageTimeline(
         status.approvalCards().length +
         props.credentials.length +
         Object.keys(props.questions).length +
-        (status.takeover() === null ? 0 : 1) +
+        (status.controlRequest() === null ? 0 : 1) +
         (props.activity === null ? 0 : 1) +
         (props.stopped === null ? 0 : 1) +
         (props.activities?.length ?? 0),
@@ -462,12 +462,12 @@ export function createMessageTimeline(
     | { kind: "question"; attribute: "data-question"; id: string }
     | { kind: "approval"; attribute: "data-approval"; id: string }
     | { kind: "credential"; attribute: "data-request"; id: string }
-    | { kind: "takeover" };
+    | { kind: "control_request" };
   const WAIT_ORDER: readonly VoiceSessionWaitKind[] = [
     "question",
     "approval",
     "credential",
-    "takeover",
+    "control_request",
   ];
 
   // A voice frame carries a kind and a summary, not a Run or Card id. Never
@@ -494,8 +494,8 @@ export function createMessageTimeline(
         const id = pending[0]?.request;
         return id === undefined ? null : { kind, attribute: "data-request", id };
       }
-      case "takeover":
-        return status.takeover() !== null ? { kind } : null;
+      case "control_request":
+        return status.controlRequest() !== null ? { kind } : null;
     }
   }
 
@@ -519,8 +519,8 @@ export function createMessageTimeline(
 
   function findWaitCard(wait: LiveWait): HTMLElement | null {
     if (!stream) return null;
-    if (wait.kind === "takeover") {
-      return stream.querySelector<HTMLElement>(".takeover");
+    if (wait.kind === "control_request") {
+      return stream.querySelector<HTMLElement>(".control-request");
     }
     return findAttribute(wait.attribute, wait.id) ?? null;
   }
@@ -633,7 +633,7 @@ export function createMessageTimeline(
       if (fromVoice) {
         const active = watchedWait();
         if (active?.kind !== wait.kind) return;
-        if (wait.kind !== "takeover" && !("id" in active && active.id === wait.id)) return;
+        if (wait.kind !== "control_request" && !("id" in active && active.id === wait.id)) return;
       }
       const located = locateWaitCard(wait);
       if (located === null) return;

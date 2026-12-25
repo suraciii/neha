@@ -330,9 +330,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     landscape,
     chromeCollapsed,
     setChromeCollapsed,
-    takeoverNotice,
-    showTakeoverNotice,
-    stopTakeoverNotice,
+    controlNotice,
+    showControlNotice,
+    stopControlNotice,
     collapseChrome,
     expandChrome,
     focusSurfaceEntry,
@@ -396,7 +396,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   let autoClaim: "idle" | "waiting" | "done" = "idle";
   // The takeover notice is a first-time welcome, not a caption on every
   // takeover: one connection shows it once.
-  let takeoverAnnounced = false;
+  let controlRequestAnnounced = false;
   // A click that completes the press which dismissed a popover is swallowed
   // once. The panel owns it so it survives the popover's unmount and is
   // released when the panel itself closes. A browser sends that completion
@@ -992,7 +992,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     clearTouchOverlays();
     clearIntentRing();
     resetIntentHistory();
-    stopTakeoverNotice();
+    stopControlNotice();
     setVaultOpen(false);
     setKeysOpen(false);
     setWorkbenchView("screen");
@@ -1102,7 +1102,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     const bot = untrack(() => props.bot);
     const locked = untrack(readOnly);
     closeScreen();
-    takeoverAnnounced = false;
+    controlRequestAnnounced = false;
     setState("starting");
     setPhase(untrack(startingPhase));
     setControlled(false);
@@ -1134,7 +1134,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             setControlled(false);
             setClaiming(false);
             setReleasing(false);
-            stopTakeoverNotice();
+            stopControlNotice();
             closeVaultPicker();
             closeDesktopKeys();
             clearTouchOverlays();
@@ -1165,9 +1165,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             // Taking control is an active return to the remote screen.
             escapedToChrome = false;
             autoClaim = "done";
-            if (!untrack(readOnly) && !takeoverAnnounced) {
-              takeoverAnnounced = true;
-              showTakeoverNotice();
+            if (!untrack(readOnly) && !controlRequestAnnounced) {
+              controlRequestAnnounced = true;
+              showControlNotice();
             }
             // Taking the screen returns to the picture and hides the Bot's
             // intent: the workbench and intent belong to watching.
@@ -1175,7 +1175,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             clearIntentRing();
             props.onClaimed?.();
           } else {
-            stopTakeoverNotice();
+            stopControlNotice();
             closeVaultPicker();
             closeDesktopKeys();
             clearTouchOverlays();
@@ -1649,7 +1649,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           edgeScrollVisible={edgeScrollVisible()}
           intent={visibleIntent()}
           intentRing={intentRing()}
-          takeoverNotice={takeoverNotice()}
+          controlNotice={controlNotice()}
           mobileTakeover={inputMode() === "touch"}
           landscapeCollapsed={landscape() && chromeCollapsed()}
           overlayPoint={overlayPoint}

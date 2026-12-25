@@ -147,8 +147,8 @@ pub enum DeliveredCardKind {
     Approval,
     /// A Question that waits for an answer.
     Question,
-    /// A takeover request.
-    Takeover,
+    /// A control request.
+    ControlRequest,
     /// A Credential request.
     Vault,
 }
@@ -158,7 +158,7 @@ impl DeliveredCardKind {
         match self {
             Self::Approval => "approval",
             Self::Question => "question",
-            Self::Takeover => "takeover",
+            Self::ControlRequest => "control_request",
             Self::Vault => "credential",
         }
     }
@@ -167,7 +167,7 @@ impl DeliveredCardKind {
         match value {
             "approval" => Some(Self::Approval),
             "question" => Some(Self::Question),
-            "takeover" => Some(Self::Takeover),
+            "control_request" | "takeover" => Some(Self::ControlRequest),
             "credential" | "vault" => Some(Self::Vault),
             _ => None,
         }
@@ -3165,5 +3165,18 @@ mod tests {
             !state.pending.contains_key(&expired),
             "another User's abandoned scan does not stay in memory forever"
         );
+    }
+
+    #[test]
+    fn delivered_card_kind_parses_current_and_legacy_control_request() {
+        assert_eq!(
+            DeliveredCardKind::parse("control_request"),
+            Some(DeliveredCardKind::ControlRequest)
+        );
+        assert_eq!(
+            DeliveredCardKind::parse("takeover"),
+            Some(DeliveredCardKind::ControlRequest)
+        );
+        assert_eq!(DeliveredCardKind::ControlRequest.as_str(), "control_request");
     }
 }

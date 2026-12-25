@@ -78,7 +78,7 @@ function runFinished(options: {
 function runWaiting(options: {
   run: string;
   request?: string | null;
-  reason?: "takeover" | "control";
+  reason?: "control_request" | "control";
   answer?: "take_control" | "not_now" | null;
   acting?: string;
 }): RecordEvent {
@@ -92,7 +92,7 @@ function runWaiting(options: {
     data: {
       run: options.run,
       computer: "c1",
-      reason: options.reason ?? "takeover",
+      reason: options.reason ?? "control_request",
       text: "Take the screen",
       answer: options.answer ?? null,
       request: options.request ?? null,

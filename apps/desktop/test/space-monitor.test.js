@@ -156,6 +156,14 @@ test("parseAttentionPayload validates schema and backoffDelayMs caps at 5 minute
         items: [
           { id: "w1", kind: "approval", bot_name: "Scout", conversation: "c1", muted: false },
           { id: "w2", kind: "vault", bot_name: "Pilot", conversation: "c2", muted: true },
+          {
+            id: "w3",
+            kind: "control_request",
+            bot_name: "Scout",
+            conversation: "c1",
+            muted: false,
+          },
+          { id: "w4", kind: "takeover", bot_name: "Scout", conversation: "c1", muted: false },
           { id: "bad", kind: "unknown", bot_name: "X", conversation: "c3", muted: false },
         ],
       }),
@@ -165,6 +173,8 @@ test("parseAttentionPayload validates schema and backoffDelayMs caps at 5 minute
       items: [
         { id: "w1", kind: "approval", botName: "Scout", conversation: "c1", muted: false },
         { id: "w2", kind: "vault", botName: "Pilot", conversation: "c2", muted: true },
+        { id: "w3", kind: "control_request", botName: "Scout", conversation: "c1", muted: false },
+        { id: "w4", kind: "control_request", botName: "Scout", conversation: "c1", muted: false },
       ],
     },
   );

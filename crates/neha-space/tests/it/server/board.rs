@@ -735,7 +735,7 @@ async fn board_task_control_request_take_control_and_done_transitions_and_comple
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task) = scripted_provider(vec![
         tool(
-            "request_takeover",
+            "request_control",
             json!({"reason": "Sign in to the dashboard, then tell me."}),
         ),
         text("all done"),
@@ -746,7 +746,7 @@ async fn board_task_control_request_take_control_and_done_transitions_and_comple
 
     let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "sign in flow").await;
     let waiting = wait_status(&mut socket, run, "waiting").await;
-    assert_eq!(waiting["waiting"]["reason"], "takeover");
+    assert_eq!(waiting["waiting"]["reason"], "control_request");
     let request = id_of(&waiting["waiting"]["request"]);
 
     // Control request Card moves Task Claimed -> Blocked in the same transaction as RunWaiting.
@@ -768,7 +768,7 @@ async fn board_task_control_request_take_control_and_done_transitions_and_comple
     let accepted = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run,
             request,
             take_control: true,
@@ -790,7 +790,7 @@ async fn board_task_control_request_take_control_and_done_transitions_and_comple
         vec!["claimed", "blocked"]
     );
 
-    // I'm done moves Blocked -> Claimed in the same transaction as RunResumed(TakeoverAccepted),
+    // I'm done moves Blocked -> Claimed in the same transaction as RunResumed(ControlRequestAccepted),
     // and the Run finishes cleanly with Completed.
     release(&mut viewer).await;
     expect_control_state(&mut viewer, false).await;
@@ -806,7 +806,7 @@ async fn board_task_control_request_take_control_and_done_transitions_and_comple
 
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 1);
-    assert_eq!(resumed[0].data["reason"], "takeover_accepted");
+    assert_eq!(resumed[0].data["reason"], "control_request_accepted");
     let state_events = task_state_events(&running, task).await;
     assert_eq!(
         task_states(&state_events),
@@ -814,7 +814,7 @@ async fn board_task_control_request_take_control_and_done_transitions_and_comple
     );
     assert_eq!(
         state_events[2].command, resumed[0].command,
-        "TaskStateChanged(Claimed) commits with RunResumed(TakeoverAccepted)"
+        "TaskStateChanged(Claimed) commits with RunResumed(ControlRequestAccepted)"
     );
 
     viewer.close(None).await.ok();
@@ -839,9 +839,9 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
     .unwrap();
     let (mut socket, owner) = admin(&running, "").await;
     let (base, provider_task) = scripted_provider(vec![
-        tool("request_takeover", json!({"reason": "Step one sign-in."})),
-        tool("request_takeover", json!({"reason": "Step two sign-in."})),
-        tool("request_takeover", json!({"reason": "Step three sign-in."})),
+        tool("request_control", json!({"reason": "Step one sign-in."})),
+        tool("request_control", json!({"reason": "Step two sign-in."})),
+        tool("request_control", json!({"reason": "Step three sign-in."})),
         text("recovered and completed"),
     ])
     .await;
@@ -853,14 +853,14 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
     let (task, _root, run) =
         create_assigned_task(&mut socket, group, bot, "three-step control").await;
 
-    // 1. Not now transitions Blocked -> Claimed atomically with RunResumed(TakeoverDeclined).
+    // 1. Not now transitions Blocked -> Claimed atomically with RunResumed(ControlRequestDeclined).
     let waiting = wait_status(&mut socket, run, "waiting").await;
     let first_request = id_of(&waiting["waiting"]["request"]);
     assert_eq!(task_show(&mut socket, task).await["state"], "blocked");
     let declined = command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run,
             request: first_request,
             take_control: false,
@@ -870,7 +870,7 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
     assert_eq!(declined["status"], "declined");
 
     // 2. Accepting Take control without claiming, then releasing ("I'm done"), withdraws and
-    // transitions Blocked -> Claimed atomically with RunResumed(TakeoverDeclined).
+    // transitions Blocked -> Claimed atomically with RunResumed(ControlRequestDeclined).
     let second_request = loop {
         let shown = wait_status(&mut socket, run, "waiting").await;
         let candidate = id_of(&shown["waiting"]["request"]);
@@ -883,7 +883,7 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
     command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run,
             request: second_request,
             take_control: true,
@@ -895,7 +895,7 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
     assert_eq!(withdrawn["action"], "withdrawn");
 
     // 3. Accepting Take control, claiming the Screen, and restarting the Space recovers the Run
-    // and moves Blocked -> Claimed atomically with RunResumed(TakeoverAccepted), then completes.
+    // and moves Blocked -> Claimed atomically with RunResumed(ControlRequestAccepted), then completes.
     let third_request = loop {
         let shown = wait_status(&mut socket, run, "waiting").await;
         let candidate = id_of(&shown["waiting"]["request"]);
@@ -910,7 +910,7 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
     command(
         &mut socket,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run,
             request: third_request,
             take_control: true,
@@ -954,9 +954,9 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
 
     let resumed = run_events(&restarted, run, EventKind::RunResumed).await;
     assert_eq!(resumed.len(), 3);
-    assert_eq!(resumed[0].data["reason"], "takeover_declined");
-    assert_eq!(resumed[1].data["reason"], "takeover_declined");
-    assert_eq!(resumed[2].data["reason"], "takeover_accepted");
+    assert_eq!(resumed[0].data["reason"], "control_request_declined");
+    assert_eq!(resumed[1].data["reason"], "control_request_declined");
+    assert_eq!(resumed[2].data["reason"], "control_request_accepted");
 
     let state_events = task_state_events(&restarted, task).await;
     assert_eq!(
@@ -1472,7 +1472,7 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
             }),
         ),
         tool(
-            "request_takeover",
+            "request_control",
             json!({"reason": "Should not be offered to non-owner"}),
         ),
         text("continued without takeover"),
@@ -1631,7 +1631,7 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
     assert_eq!(completed_task["state"], "completed");
     assert!(completed_task["active_run"].is_null());
 
-    // 3. Hosted request_takeover is NOT offered to non-owner User B (so User B cannot be
+    // 3. Hosted request_control is NOT offered to non-owner User B (so User B cannot be
     // stranded in an unclaimable Control request).
     let requests_before = recorded.lock().unwrap().len();
     let (task_takeover, run_takeover) =
@@ -1647,13 +1647,13 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
     assert_eq!(
         task_states(&task_state_events(&running, task_takeover).await),
         vec!["claimed", "completed"],
-        "refused request_takeover must not block the Task"
+        "refused request_control must not block the Task"
     );
     assert!(
         run_events(&running, run_takeover, EventKind::RunWaiting)
             .await
             .is_empty(),
-        "unoffered request_takeover writes no RunWaiting"
+        "unoffered request_control writes no RunWaiting"
     );
     let offered_tools: Vec<String> = {
         let requests = recorded.lock().unwrap();
@@ -1670,8 +1670,8 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
         "Hosted screen tools stay offered: {offered_tools:?}"
     );
     assert!(
-        !offered_tools.iter().any(|name| name == "request_takeover"),
-        "Hosted request_takeover must not be offered to a non-owner Acting User: {offered_tools:?}"
+        !offered_tools.iter().any(|name| name == "request_control"),
+        "Hosted request_control must not be offered to a non-owner Acting User: {offered_tools:?}"
     );
 
     member_socket.close(None).await.unwrap();

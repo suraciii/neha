@@ -48,7 +48,7 @@ export function boardRequestSummary(entry: AttentionEntry): string {
   return entry.detail;
 }
 
-export type TaskRequestKind = "question" | "approval" | "credential" | "takeover";
+export type TaskRequestKind = "question" | "approval" | "credential" | "control_request";
 
 // One answerable request as a Task card reads it: its own identity, the kind
 // that decides 等你回应 versus 等你审批, and the safe summary line.

@@ -1932,13 +1932,15 @@ describe("a standalone Board", () => {
     waitingBoard(taskFixture("t1", "m1", "blocked", { active_run: "r1" }));
     space.runs.r1 = { status: "waiting" };
     space.waiting.r1 = {
-      reason: "takeover",
+      reason: "control_request",
       text: "Open the payment window",
       answer: null,
       request: "req1",
     };
     const view = await openBoardTask();
-    await waitFor(() => expect(element(view, ".task-dialog__requests .takeover")).toBeTruthy());
+    await waitFor(() =>
+      expect(element(view, ".task-dialog__requests .control-request")).toBeTruthy(),
+    );
     // A browser without the Bot's Screen can withdraw the request, not accept it.
     expect(button(view, "Take control").disabled).toBe(true);
     flush(() => fireEvent.click(button(view, "Not now")));
@@ -1946,7 +1948,7 @@ describe("a standalone Board", () => {
       expect(space.takeovers).toEqual([{ run: "r1", request: "req1", take_control: false }]),
     );
     await waitFor(() =>
-      expect(document.querySelector(".task-dialog__requests .takeover")).toBeNull(),
+      expect(document.querySelector(".task-dialog__requests .control-request")).toBeNull(),
     );
   });
 
@@ -3054,7 +3056,7 @@ describe("a standalone Board", () => {
     space.groupThreads = space.groupMessages.map(threadFixture);
     space.tasks = [taskFixture("t1", "m1", "blocked", { active_run: "r1", claimed_by: "b2" })];
     space.waiting.r1 = {
-      reason: "takeover",
+      reason: "control_request",
       text: "Open the payment window",
       answer: null,
       request: "req1",
@@ -3105,13 +3107,15 @@ describe("a standalone Board", () => {
     space.extraBots = [space.otherBot];
     space.runs.r1 = { status: "waiting" };
     space.waiting.r1 = {
-      reason: "takeover",
+      reason: "control_request",
       text: "Open the payment window",
       answer: null,
       request: "req1",
     };
     const view = await openBoardTask();
-    await waitFor(() => expect(element(view, ".task-dialog__requests .takeover")).toBeTruthy());
+    await waitFor(() =>
+      expect(element(view, ".task-dialog__requests .control-request")).toBeTruthy(),
+    );
     flush(() => fireEvent.click(button(view, "View the Screen in the Bot's Chat")));
     await waitFor(() => expect(space.chatOpens).toContain("b2"));
     await waitFor(() => expect(view.container.querySelector(".board-view")).toBeNull());

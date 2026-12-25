@@ -59,11 +59,11 @@ mod data {
     };
     pub use run::{
         ActionFinished, ActionStarted, ActionStatus, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
-        MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, PlanEntry, PlanState, RecordedCall,
+        MAX_RESUME_INSTRUCTION_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES, PlanEntry, PlanState, RecordedCall,
         RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued,
         RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
         RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
-        SubagentAnswered, TakeoverAnswer,
+        SubagentAnswered, ControlAnswer,
     };
     pub use vault::{
         CredentialExpired, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted,
@@ -86,7 +86,7 @@ pub use data::{
     MAX_AUTOMATION_NAME_BYTES, MAX_AUTOMATION_PROMPT_BYTES, MAX_BOARD_CANVAS_BYTES,
     MAX_GROUP_CANVAS_BYTES, MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES,
     MAX_OUTGOING_DRAFT_SUBJECT_BYTES, MAX_OUTGOING_DRAFT_TO_BYTES, MAX_PLAN_ENTRIES,
-    MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
+    MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES,
     MAX_TASK_TITLE_CHARS, MIN_AUTOMATION_INTERVAL_SECONDS, OUTGOING_DRAFT_FIELDS, OutgoingDraft,
     OutgoingDraftBinding, OutgoingDraftKind, OutgoingDraftSpec, OutgoingDraftValues,
     PROTECTED_OUTGOING_DRAFT_KEYS, PlanEntry, PlanState, QuestionAnswer, QuestionDecided,
@@ -94,7 +94,7 @@ pub use data::{
     QuestionInput, QuestionRequested, RecordedCall, RunAccess, RunComputerAccess, RunContext,
     RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed,
     RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl,
-    ScreenControlAction, ShellOutput, SkippedCall, SubagentAnswered, TakeoverAnswer, TaskCreated,
+    ScreenControlAction, ShellOutput, SkippedCall, SubagentAnswered, ControlAnswer, TaskCreated,
     TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved,
     VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
     apply_outgoing_draft_override, parse_automation_time, validate_task_title,

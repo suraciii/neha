@@ -56,7 +56,7 @@ export interface VoiceDockProps {
 const WAITING_HINT_KEYS: Record<Exclude<VoiceSessionWaitKind, "question">, MessageKey> = {
   approval: "chatActions.voiceDock.waitingApproval",
   credential: "chatActions.voiceDock.waitingCredential",
-  takeover: "chatActions.voiceDock.waitingTakeover",
+  control_request: "chatActions.voiceDock.waitingControlRequest",
 };
 
 function waitingHint(wait: VoiceSessionWait): string {

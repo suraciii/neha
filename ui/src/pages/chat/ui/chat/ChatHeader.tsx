@@ -622,7 +622,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
     status.waiting().length > 0 ||
     status.questionWaiting() ||
     status.credentialWaiting() ||
-    status.takeover() !== null;
+    status.controlRequest() !== null;
   const projection = (): ChatStatus =>
     status.failed() ? "failed" : pending() ? "waiting" : props.busy ? "working" : "idle";
   const state = () =>

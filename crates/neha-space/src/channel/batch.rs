@@ -335,12 +335,12 @@ pub(crate) fn parse_vault_tag_token(token: &str) -> Option<String> {
 }
 
 /// Returns the deterministic `#T<8hex>` tag of one Takeover request.
-pub(crate) fn takeover_tag(request: Id) -> String {
+pub(crate) fn control_request_tag(request: Id) -> String {
     format!("#T{}", short_id_hex(request))
 }
 
 /// Parses a `#T<8hex>` token, case-insensitively, into its lowercase hex tag.
-pub(crate) fn parse_takeover_tag_token(token: &str) -> Option<String> {
+pub(crate) fn parse_control_request_tag_token(token: &str) -> Option<String> {
     parse_prefixed_hex_tag(token, "#t")
 }
 
@@ -589,14 +589,14 @@ mod tests {
         );
         assert_eq!(parse_vault_tag_token("#T12345678"), None);
 
-        let takeover_id = Id::from_deterministic(1_700_000_000_000, &[b"takeover"]);
-        let ttag = takeover_tag(takeover_id);
+        let control_request_id = Id::from_deterministic(1_700_000_000_000, &[b"takeover"]);
+        let ttag = control_request_tag(control_request_id);
         assert!(ttag.starts_with("#T") && ttag.len() == 10);
         assert_eq!(
-            parse_takeover_tag_token(&ttag.to_ascii_uppercase()),
-            Some(short_id_hex(takeover_id))
+            parse_control_request_tag_token(&ttag.to_ascii_uppercase()),
+            Some(short_id_hex(control_request_id))
         );
-        assert_eq!(parse_takeover_tag_token("#V12345678"), None);
+        assert_eq!(parse_control_request_tag_token("#V12345678"), None);
     }
 
     #[test]

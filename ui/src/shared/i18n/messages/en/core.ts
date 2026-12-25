@@ -1190,7 +1190,7 @@ const core = {
   "companion.bar.openNeedsApproval": "Waiting for approval in Neha",
   "companion.bar.openNeedsCredential": "Waiting for a credential in Neha",
   "companion.bar.openNeedsQuestion": "Waiting for your answer in Neha",
-  "companion.bar.openNeedsTakeover": "Waiting for screen control in Neha",
+  "companion.bar.openNeedsControl": "Waiting for screen control in Neha",
   "companion.bar.pickerAccessibility": "Enable Accessibility to snap page blocks directly.",
   "companion.bar.pickerCaptureFailed": "Could not capture that screen region. Try again.",
   "companion.bar.pickerOpenSettings": "Open System Settings",

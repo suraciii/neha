@@ -2081,10 +2081,10 @@ impl BotRunExecutor for CommandPlane {
         &'a self,
         deps: &'a RunDeps,
         run: &'a neha_record::state::RunView,
-        recovered_at_takeover: bool,
+        recovered_at_control_request: bool,
     ) -> BoxFuture<'a, Result<neha_bot::run::Finished, BotError>> {
         Box::pin(async move {
-            crate::commands::runs::resume_run(self, deps, run, recovered_at_takeover)
+            crate::commands::runs::resume_run(self, deps, run, recovered_at_control_request)
                 .await
                 .map_err(bot_error)
         })

@@ -904,7 +904,7 @@ fn a_restart_reads_the_skips_a_wait_recorded() {
     let computer = Id::new();
     let chat = Id::new();
     let run = Id::new();
-    let takeover_action = Id::new();
+    let control_request_action = Id::new();
     let request = Id::new();
     let bot_author = Author::Bot(bot);
     let arguments = json!({"reason": "Sign in to the bank, then tell me."});
@@ -955,7 +955,7 @@ fn a_restart_reads_the_skips_a_wait_recorded() {
                 "content": null,
                 "calls": [
                     {"call": "call-1", "tool": "screen_act", "arguments": {"actions": [{"kind": "left_click", "x": 1, "y": 2}], "observe": false}, "refused": null},
-                    {"call": "call-2", "tool": "request_takeover", "arguments": arguments, "refused": null},
+                    {"call": "call-2", "tool": "request_control", "arguments": arguments, "refused": null},
                 ],
                 "usage": null,
             }),
@@ -968,8 +968,8 @@ fn a_restart_reads_the_skips_a_wait_recorded() {
             json!({
                 "run": run,
                 "step": 1,
-                "action": takeover_action,
-                "tool": "request_takeover",
+                "action": control_request_action,
+                "tool": "request_control",
                 "arguments": arguments,
             }),
             7,
@@ -981,8 +981,8 @@ fn a_restart_reads_the_skips_a_wait_recorded() {
             json!({
                 "run": run,
                 "step": 1,
-                "action": takeover_action,
-                "tool": "request_takeover",
+                "action": control_request_action,
+                "tool": "request_control",
                 "status": "succeeded",
                 "output": "I asked the User to take control of the screen.",
                 "image": null,
@@ -995,7 +995,7 @@ fn a_restart_reads_the_skips_a_wait_recorded() {
             Some(user),
             json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in to the bank, then tell me.",
                 "request": request,
                 "skipped": [{"call": "call-1", "text": skip_text}],
@@ -1008,7 +1008,7 @@ fn a_restart_reads_the_skips_a_wait_recorded() {
             Some(user),
             json!({
                 "run": run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in to the bank, then tell me.",
                 "answer": "not_now",
                 "request": request,
@@ -1021,7 +1021,7 @@ fn a_restart_reads_the_skips_a_wait_recorded() {
             Some(user),
             json!({
                 "run": run,
-                "reason": "takeover_declined",
+                "reason": "control_request_declined",
                 "instruction": "The User could not take over; continue another way.",
             }),
             11,
@@ -1250,7 +1250,7 @@ fn a_restart_after_a_handoff_does_not_count_an_older_screenshot() {
     let takeover = Id::new();
     let request = Id::new();
     let bot_author = Author::Bot(bot);
-    let takeover_text = "Sign in to the bank, then tell me.";
+    let control_request_text = "Sign in to the bank, then tell me.";
     let events = vec![
         event(
             EventKind::ComputerCreated,
@@ -1297,8 +1297,8 @@ fn a_restart_after_a_handoff_does_not_count_an_older_screenshot() {
                 "content": null,
                 "calls": [
                     {"call": "call-1", "tool": "screenshot", "arguments": {}, "refused": null},
-                    {"call": "call-2", "tool": "request_takeover",
-                     "arguments": {"reason": takeover_text}, "refused": null},
+                    {"call": "call-2", "tool": "request_control",
+                     "arguments": {"reason": control_request_text}, "refused": null},
                 ],
                 "usage": null,
             }),
@@ -1330,8 +1330,8 @@ fn a_restart_after_a_handoff_does_not_count_an_older_screenshot() {
             EventKind::ActionStarted,
             bot_author,
             Some(user),
-            json!({"run": run, "step": 1, "action": takeover, "tool": "request_takeover",
-                   "arguments": {"reason": takeover_text}}),
+            json!({"run": run, "step": 1, "action": takeover, "tool": "request_control",
+                   "arguments": {"reason": control_request_text}}),
             9,
         ),
         event(
@@ -1342,7 +1342,7 @@ fn a_restart_after_a_handoff_does_not_count_an_older_screenshot() {
                 "run": run,
                 "step": 1,
                 "action": takeover,
-                "tool": "request_takeover",
+                "tool": "request_control",
                 "status": "succeeded",
                 "output": "I asked the User to take control of the screen.",
             }),
@@ -1352,7 +1352,7 @@ fn a_restart_after_a_handoff_does_not_count_an_older_screenshot() {
             EventKind::RunWaiting,
             bot_author,
             Some(user),
-            json!({"run": run, "reason": "takeover", "text": takeover_text, "request": request}),
+            json!({"run": run, "reason": "control_request", "text": control_request_text, "request": request}),
             11,
         ),
         event(
@@ -1368,7 +1368,7 @@ fn a_restart_after_a_handoff_does_not_count_an_older_screenshot() {
             Some(user),
             json!({
                 "run": run,
-                "reason": "takeover_accepted",
+                "reason": "control_request_accepted",
                 "instruction": "The User is done with the screen; take a fresh screenshot.",
             }),
             13,
@@ -3915,8 +3915,8 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
         created_bots: Default::default(),
-        pending_takeover: None,
-        recorded_takeover_wait: false,
+        pending_control_request: None,
+        recorded_control_request_wait: false,
         meter: None,
         compactor: super::super::Compactor {
             model_port: &model,
@@ -10495,7 +10495,7 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
     let task_id = Id::new();
     let run_id = Id::new();
     let run_command = Id::new();
-    let takeover_request = Id::new();
+    let control_request = Id::new();
 
     space
         .record(
@@ -10616,9 +10616,9 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
                     Author::Bot(bot),
                     json!({
                         "run": run_id,
-                        "reason": "takeover",
+                        "reason": "control_request",
                         "text": "Please sign in.",
-                        "request": takeover_request,
+                        "request": control_request,
                     }),
                 )
                 .acting(member),
@@ -10649,9 +10649,9 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
         &caller,
         &session,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run: run_id,
-            request: takeover_request,
+            request: control_request,
             take_control: true,
         },
     )
@@ -10678,9 +10678,9 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
         &caller,
         &session,
         Id::new(),
-        CommandCall::TakeoverDecide {
+        CommandCall::ControlDecide {
             run: run_id,
-            request: takeover_request,
+            request: control_request,
             take_control: false,
         },
     )

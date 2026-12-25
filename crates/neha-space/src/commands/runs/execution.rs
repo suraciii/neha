@@ -430,8 +430,8 @@ pub(crate) async fn finish_quiet_run(
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
         created_bots,
-        pending_takeover: None,
-        recorded_takeover_wait: false,
+        pending_control_request: None,
+        recorded_control_request_wait: false,
         meter: None,
         compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?),
         trusted_mcp: TrustedMcp::default(),
@@ -1577,7 +1577,7 @@ pub(crate) fn offer_subagent_tools(
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
             | neha_loop::tools::HANDOFF_TO_BOT
-            | neha_loop::tools::REQUEST_TAKEOVER
+            | neha_loop::tools::REQUEST_CONTROL
             | neha_loop::tools::PRESENT_CARD
             | neha_loop::tools::REMEMBER
             | neha_loop::tools::FORGET

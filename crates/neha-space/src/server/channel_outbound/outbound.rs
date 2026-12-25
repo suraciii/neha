@@ -443,7 +443,7 @@ async fn settle_takeover_wait(server: &Arc<SpaceServer>, event: &Event) {
     let Ok(data) = serde_json::from_value::<RunWaiting>(event.data.clone()) else {
         return;
     };
-    if data.reason != RunWaitReason::Takeover {
+    if data.reason != RunWaitReason::ControlRequest {
         return;
     }
     let Some(request) = data.request else {
@@ -452,9 +452,9 @@ async fn settle_takeover_wait(server: &Arc<SpaceServer>, event: &Event) {
     let Some(answer) = data.answer else {
         return;
     };
-    let taken = matches!(answer, neha::record::TakeoverAnswer::TakeControl);
-    settle_delivered_cards(server, DeliveredCardKind::Takeover, request, move |l| {
-        copy::settled_takeover_elsewhere(l, taken).to_owned()
+    let taken = matches!(answer, neha::record::ControlAnswer::TakeControl);
+    settle_delivered_cards(server, DeliveredCardKind::ControlRequest, request, move |l| {
+        copy::settled_control_request_elsewhere(l, taken).to_owned()
     })
     .await;
 }
@@ -489,11 +489,11 @@ async fn delivered_card_is_still_pending(
             .ok()
             .flatten()
             .is_some_and(|view| view.pending()),
-        DeliveredCardKind::Takeover => server.state.read().ok().is_some_and(|state| {
+        DeliveredCardKind::ControlRequest => server.state.read().ok().is_some_and(|state| {
             state.runs.values().any(|run| {
                 run.status == RunStatus::Waiting
                     && run.waiting.as_ref().is_some_and(|w| {
-                        w.reason == RunWaitReason::Takeover
+                        w.reason == RunWaitReason::ControlRequest
                             && w.answer.is_none()
                             && w.request == Some(card_id)
                     })

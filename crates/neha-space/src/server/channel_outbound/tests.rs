@@ -372,18 +372,18 @@ fn waiting_cards_number_every_question_option_and_detail() {
         "凭据请求\n请打开 Neha 客户端安全填写；回复 0 拒绝。"
     );
     assert_eq!(
-        waiting_text(&WaitingCard::Takeover {
+        waiting_text(&WaitingCard::ControlRequest {
             tag: None,
-            text: "请接管桌面".to_owned()
+            text: "请控制屏幕".to_owned()
         }),
-        "请求接管运行：请接管桌面\n回复 0 暂不。"
+        "请求控制屏幕：请控制屏幕\n回复 0 暂不。"
     );
     assert_eq!(
-        waiting_text(&WaitingCard::Takeover {
+        waiting_text(&WaitingCard::ControlRequest {
             tag: None,
             text: String::new()
         }),
-        "请求接管运行：回复 0 暂不。"
+        "请求控制屏幕：回复 0 暂不。"
     );
 }
 
@@ -665,7 +665,7 @@ fn batch_waiting_text_tags_vault_and_takeover_and_supports_english() {
             label: "API Key".to_owned(),
             cross_bot: false,
         },
-        BatchCard::Takeover {
+        BatchCard::ControlRequest {
             source: "Scout".to_owned(),
             tag: "#Tdeadbeef".to_owned(),
             text: "Solve 2FA".to_owned(),
@@ -845,34 +845,34 @@ fn only_an_https_public_origin_reaches_the_phone() {
 }
 
 #[test]
-fn takeover_wait_pending_ignores_answered_or_control_waits() {
-    use neha::record::TakeoverAnswer;
+fn control_request_wait_pending_ignores_answered_or_control_waits() {
+    use neha::record::ControlAnswer;
     use neha_record::state::RunWaitView;
 
     let answered = RunWaitView {
-        reason: RunWaitReason::Takeover,
+        reason: RunWaitReason::ControlRequest,
         request: Some(Id::new()),
         text: Some("help".to_owned()),
-        answer: Some(TakeoverAnswer::NotNow),
+        answer: Some(ControlAnswer::NotNow),
         computer: None,
     };
     let control = RunWaitView {
-        reason: RunWaitReason::Takeover,
+        reason: RunWaitReason::ControlRequest,
         request: None,
         text: None,
         answer: None,
         computer: None,
     };
     let pending = RunWaitView {
-        reason: RunWaitReason::Takeover,
+        reason: RunWaitReason::ControlRequest,
         request: Some(Id::new()),
         text: Some("help".to_owned()),
         answer: None,
         computer: None,
     };
-    assert!(!takeover_wait_pending(&answered));
-    assert!(!takeover_wait_pending(&control));
-    assert!(takeover_wait_pending(&pending));
+    assert!(!control_request_wait_pending(&answered));
+    assert!(!control_request_wait_pending(&control));
+    assert!(control_request_wait_pending(&pending));
 }
 
 #[test]
@@ -1670,7 +1670,7 @@ fn credential_and_takeover_cards_never_extend_to_shared_containers() {
             bot: fixture.bot,
             acting: fixture.owner,
             source: String::new(),
-            card: PendingCard::Takeover {
+            card: PendingCard::ControlRequest {
                 request: Id::new(),
                 text: "Sign in".to_owned(),
             },

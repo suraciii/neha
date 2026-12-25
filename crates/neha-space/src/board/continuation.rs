@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{
-    Author, EventDraft, EventKind, RunOrigin, RunStatus, RunWaitReason, TakeoverAnswer, TaskState,
+    Author, EventDraft, EventKind, RunOrigin, RunStatus, RunWaitReason, ControlAnswer, TaskState,
     TaskStateChanged,
 };
 
@@ -425,9 +425,9 @@ fn human_wait(
     // does not count.
     if let Some(wait) = &run.waiting {
         match (wait.reason, wait.answer) {
-            (RunWaitReason::Takeover, Some(TakeoverAnswer::NotNow)) => return false,
-            (RunWaitReason::Takeover, _) => return true,
-            (RunWaitReason::Control, Some(TakeoverAnswer::TakeControl)) => return true,
+            (RunWaitReason::ControlRequest, Some(ControlAnswer::NotNow)) => return false,
+            (RunWaitReason::ControlRequest, _) => return true,
+            (RunWaitReason::Control, Some(ControlAnswer::TakeControl)) => return true,
             (RunWaitReason::Control, _) => return false,
         }
     }

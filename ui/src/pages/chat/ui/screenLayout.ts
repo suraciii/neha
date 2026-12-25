@@ -40,7 +40,7 @@ export function createScreenLayout(inputs: ScreenLayoutInputs) {
   const [landscape, setLandscape] = createSignal(initialLandscape());
   const [chromeCollapsed, setChromeCollapsed] = createSignal(false);
   // The takeover notice fades after a moment rather than occupying space.
-  const [takeoverNotice, setTakeoverNotice] = createSignal(false);
+  const [controlNotice, setControlNotice] = createSignal(false);
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
   let landscapeQuery: MediaQueryList | null = null;
   let syncLandscape: (() => void) | null = null;
@@ -50,20 +50,20 @@ export function createScreenLayout(inputs: ScreenLayoutInputs) {
 
   // The takeover notice replaces the old permanent hint: it says who has the
   // screen and how to leave, then fades out of the picture's way.
-  function showTakeoverNotice() {
-    stopTakeoverNotice();
-    setTakeoverNotice(true);
+  function showControlNotice() {
+    stopControlNotice();
+    setControlNotice(true);
     if (typeof setTimeout !== "function") return;
     noticeTimer = setTimeout(() => {
       noticeTimer = null;
-      setTakeoverNotice(false);
+      setControlNotice(false);
     }, TAKEOVER_NOTICE_MS);
   }
 
-  function stopTakeoverNotice() {
+  function stopControlNotice() {
     if (noticeTimer !== null) clearTimeout(noticeTimer);
     noticeTimer = null;
-    setTakeoverNotice(false);
+    setControlNotice(false);
   }
 
   function collapseChrome() {
@@ -172,9 +172,9 @@ export function createScreenLayout(inputs: ScreenLayoutInputs) {
     landscape,
     chromeCollapsed,
     setChromeCollapsed,
-    takeoverNotice,
-    showTakeoverNotice,
-    stopTakeoverNotice,
+    controlNotice,
+    showControlNotice,
+    stopControlNotice,
     collapseChrome,
     expandChrome,
     focusSurfaceEntry,

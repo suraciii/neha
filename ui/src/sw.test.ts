@@ -617,28 +617,28 @@ describe("the installed shell worker", () => {
     );
   });
 
-  it("shows a takeover request in English and Chinese", async () => {
+  it("shows a control request in English and Chinese", async () => {
     const english = fakeWorker(async () => new Response("ok"));
     await pushed(english.handlers, {
-      kind: "takeover",
+      kind: "control_request",
       title: "Scout",
-      url: "/?chat=h1&takeover=t1",
+      url: "/?chat=h1&control_request=t1",
       tag: "chat-h1",
     });
     expect(english.showNotification).toHaveBeenCalledWith(
       "Scout",
       expect.objectContaining({
         body: "Waiting for you to take control.",
-        data: { url: "/?chat=h1&takeover=t1" },
+        data: { url: "/?chat=h1&control_request=t1" },
         tag: "chat-h1",
       }),
     );
 
     const chinese = fakeWorker(async () => new Response("ok"), "zh-CN");
     await pushed(chinese.handlers, {
-      kind: "takeover",
+      kind: "control_request",
       title: "Scout",
-      url: "/?chat=h1&takeover=t1",
+      url: "/?chat=h1&control_request=t1",
       tag: "chat-h1",
     });
     expect(chinese.showNotification).toHaveBeenCalledWith(

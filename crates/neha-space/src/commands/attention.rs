@@ -9,7 +9,7 @@
 //! [`State::approval_refusal`] and [`State::approval_audience`], Questions use
 //! [`State::question_refusal`], credential requests use
 //! [`State::credential_refusal`] beside the request rows read from the
-//! projection, and takeover requests use [`State::takeover_refusal`]. This
+//! projection, and takeover requests use [`State::control_request_refusal`]. This
 //! module only joins those answers into one list.
 //!
 //! The same projection also names the caller's recent unread Board Task
@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use neha::id::Id;
 use neha::record::{
-    Author, PageCardReference, RunStatus, RunWaitReason, TakeoverAnswer, TaskState,
+    Author, PageCardReference, RunStatus, RunWaitReason, ControlAnswer, TaskState,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -148,7 +148,7 @@ pub(crate) fn waiting_items(
     approvals(state, account, pending_approvals, &mut items);
     questions(state, account, &mut items);
     credentials(state, account, pending_requests, &mut items);
-    takeovers(state, account, &mut items);
+    control_requests(state, account, &mut items);
     items.sort_by(|left, right| {
         left.created_at
             .cmp(&right.created_at)
@@ -487,7 +487,7 @@ struct WaitingCounts {
     approval: u32,
     question: u32,
     credential: u32,
-    takeover: u32,
+    control_request: u32,
 }
 
 impl WaitingCounts {
@@ -500,7 +500,9 @@ impl WaitingCounts {
                 AttentionKind::Credential => {
                     counts.credential = counts.credential.saturating_add(1);
                 }
-                AttentionKind::Takeover => counts.takeover = counts.takeover.saturating_add(1),
+                AttentionKind::ControlRequest => {
+                    counts.control_request = counts.control_request.saturating_add(1)
+                }
             }
         }
         counts
@@ -779,7 +781,7 @@ fn digest_assist_input(counts: WaitingCounts, outcomes: &[BoardTaskOutcome]) -> 
             "approval": counts.approval,
             "question": counts.question,
             "credential": counts.credential,
-            "takeover": counts.takeover,
+            "control_request": counts.control_request,
         },
         "tasks": tasks,
     }))
@@ -1141,8 +1143,8 @@ fn credentials(
     }
 }
 
-/// Adds every screen takeover request the caller may answer.
-fn takeovers(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
+/// Adds every screen control request the caller may answer.
+fn control_requests(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
     for run in state.runs.values() {
         let Some(wait) = &run.waiting else {
             continue;
@@ -1150,10 +1152,10 @@ fn takeovers(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
         if run.status != RunStatus::Waiting {
             continue;
         }
-        if wait.reason != RunWaitReason::Takeover || wait.answer == Some(TakeoverAnswer::NotNow) {
+        if wait.reason != RunWaitReason::ControlRequest || wait.answer == Some(ControlAnswer::NotNow) {
             continue;
         }
-        if state.takeover_refusal(run, account).is_some() {
+        if state.control_request_refusal(run, account).is_some() {
             continue;
         }
         let Some(kind) = conversation_kind(state, run.chat) else {
@@ -1161,7 +1163,7 @@ fn takeovers(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
         };
         let id = wait.request.unwrap_or(run.id);
         items.push(AttentionItem {
-            kind: AttentionKind::Takeover,
+            kind: AttentionKind::ControlRequest,
             conversation: run.chat,
             conversation_kind: kind,
             bot: run.bot,
@@ -1172,7 +1174,7 @@ fn takeovers(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
             summary: wait
                 .text
                 .clone()
-                .unwrap_or_else(|| "Take over the screen".to_owned()),
+                .unwrap_or_else(|| "Take control of the screen".to_owned()),
             expires_at: None,
             approval: None,
             question: None,
@@ -1587,14 +1589,14 @@ mod tests {
             Author::Bot(fixture.bot),
             serde_json::json!({
                 "run": fixture.run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in to the bank.",
                 "request": takeover,
             }),
         );
         let items = fixture.items(fixture.owner);
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].kind, AttentionKind::Takeover);
+        assert_eq!(items[0].kind, AttentionKind::ControlRequest);
         // A Run that is no longer Waiting cannot be answered, whatever its
         // last recorded wait says.
         fixture.state.runs.get_mut(&fixture.run).unwrap().status = RunStatus::Running;
@@ -1610,7 +1612,7 @@ mod tests {
             Author::User(fixture.owner),
             serde_json::json!({
                 "run": fixture.run,
-                "reason": "takeover",
+                "reason": "control_request",
                 "text": "Sign in to the bank.",
                 "request": takeover,
                 "answer": "not_now",

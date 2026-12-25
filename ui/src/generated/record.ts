@@ -1593,6 +1593,11 @@ screen_geometry?: ScreenGeometry | null,
 update_policy?: ComputerUpdatePolicy | null, };
 
 /**
+ * What the acting User answered a takeover request.
+ */
+export type ControlAnswer = "take_control" | "not_now";
+
+/**
  * The data of `neha.credential.expired`.
  */
 export type CredentialExpired = {
@@ -3866,7 +3871,7 @@ web_activities?: Array<WebActivityRecord>, };
 /**
  * Why a run that stood aside resumed its work.
  */
-export type RunResumeReason = "control" | "takeover_declined" | "takeover_accepted";
+export type RunResumeReason = "control" | "control_request_declined" | "control_request_accepted";
 
 /**
  * The data of `neha.run.resumed`.
@@ -3981,7 +3986,7 @@ web_activities?: Array<WebActivityRecord>, };
 /**
  * Why a run stood aside.
  */
-export type RunWaitReason = "control" | "takeover";
+export type RunWaitReason = "control" | "control_request";
 
 /**
  * The data of `neha.run.waiting`.
@@ -4014,7 +4019,7 @@ text?: string | null,
 /**
  * What the acting User answered, when they answered.
  */
-answer?: TakeoverAnswer | null,
+answer?: ControlAnswer | null,
 /**
  * For a takeover request: its identity, which an answer names.
  *
@@ -4499,11 +4504,6 @@ call: string,
  * The tool result text the Model read.
  */
 answer: string, };
-
-/**
- * What the acting User answered a takeover request.
- */
-export type TakeoverAnswer = "take_control" | "not_now";
 
 /**
  * The data of `neha.task.created`.

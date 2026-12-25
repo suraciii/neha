@@ -468,8 +468,8 @@ pub async fn record_standing_aside(
 ) -> Result<(), BotError> {
     let (wait_reason, text) = match reason {
         Yield::Control => (neha::record::RunWaitReason::Control, Value::Null),
-        Yield::Takeover { reason } => {
-            (neha::record::RunWaitReason::Takeover, json!(reason.clone()))
+        Yield::ControlRequest { reason } => {
+            (neha::record::RunWaitReason::ControlRequest, json!(reason.clone()))
         }
     };
     // A test pauses here: the move of a Bot whose screen a User holds must
@@ -1867,8 +1867,8 @@ pub async fn execute_run<R: RunActionRuntime>(
         mcp: offered.mcp.clone(),
         identities: HashMap::new(),
         created_bots,
-        pending_takeover: None,
-        recorded_takeover_wait: false,
+        pending_control_request: None,
+        recorded_control_request_wait: false,
         compactor,
         trusted_mcp: TrustedMcp::default(),
         meter: review_meter,
@@ -2002,7 +2002,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                 // served result; a wait for control names no request and is
                 // recorded here, with the calls the step already skipped, so
                 // the resume reads them at their call positions.
-                if !recorder.recorded_takeover_wait {
+                if !recorder.recorded_control_request_wait {
                     record_standing_aside(store, state, &pending, &reason, &skipped).await?;
                 }
                 runs.clear_active_run(
@@ -2091,8 +2091,8 @@ pub async fn execute_run<R: RunActionRuntime>(
                 else {
                     return Ok(Finished::Cancelled);
                 };
-                recorder.pending_takeover = None;
-                recorder.recorded_takeover_wait = false;
+                recorder.pending_control_request = None;
+                recorder.recorded_control_request_wait = false;
                 history = next.history;
                 recorder.log.history_cursors = next.history_cursors;
                 attach_turn_pictures(store, state, &mut history, &pending, blobs).await;

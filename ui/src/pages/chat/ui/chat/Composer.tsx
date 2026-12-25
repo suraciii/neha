@@ -796,8 +796,8 @@ export default function Composer(props: ComposerProps) {
   // The waits that keep their own sentence: takeover, screen control, and a
   // credential request never read as an ordinary Question answer.
   const specialWait = () =>
-    status.takeover() !== null ||
-    status.waitingReason() === "takeover" ||
+    status.controlRequest() !== null ||
+    status.waitingReason() === "control_request" ||
     status.waitingReason() === "control" ||
     (status.waitingForAnswer() && status.credentialWaiting());
   // The send control's word follows the work the draft would join, and the

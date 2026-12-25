@@ -79,7 +79,7 @@ pub(super) async fn get(
                 AttentionKind::Approval => "approval",
                 AttentionKind::Question => "question",
                 AttentionKind::Credential => "vault",
-                AttentionKind::Takeover => "takeover",
+                AttentionKind::ControlRequest => "control_request",
             };
             let bot_name = state
                 .bots

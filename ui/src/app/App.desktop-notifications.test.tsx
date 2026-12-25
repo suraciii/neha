@@ -288,7 +288,7 @@ describe("desktop notifications", () => {
     });
     const waiting = {
       run: "r2",
-      reason: "takeover",
+      reason: "control_request",
       text: "Type the bank code from my phone.",
       answer: null,
       request: "q1",
@@ -327,7 +327,7 @@ describe("desktop notifications", () => {
     });
     record(
       "neha.run.waiting",
-      { run: "r2", reason: "takeover", text: null, answer: null, request: "q1" },
+      { run: "r2", reason: "control_request", text: null, answer: null, request: "q1" },
       { kind: "bot", id: "b2" },
     );
 
@@ -361,7 +361,7 @@ describe("desktop notifications", () => {
     });
     const takeover = {
       run: "r2",
-      reason: "takeover",
+      reason: "control_request",
       text: "Sign in to the bank.",
       answer: null,
       request: "q1",
@@ -399,7 +399,7 @@ describe("desktop notifications", () => {
     });
     record(
       "neha.run.waiting",
-      { run: "r2", reason: "takeover", text: null, answer: null, request: "q1" },
+      { run: "r2", reason: "control_request", text: null, answer: null, request: "q1" },
       { kind: "bot", id: "b2" },
     );
     record("neha.run.queued", {
@@ -415,12 +415,12 @@ describe("desktop notifications", () => {
     });
     record(
       "neha.run.waiting",
-      { run: "r3", reason: "takeover", text: null, answer: null, request: "q2" },
+      { run: "r3", reason: "control_request", text: null, answer: null, request: "q2" },
       { kind: "bot", id: "b1" },
     );
     record(
       "neha.run.waiting",
-      { run: "unknown", reason: "takeover", text: null, answer: null, request: "q3" },
+      { run: "unknown", reason: "control_request", text: null, answer: null, request: "q3" },
       { kind: "bot", id: "b1" },
     );
     await Promise.resolve();

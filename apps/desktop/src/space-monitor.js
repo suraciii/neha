@@ -15,10 +15,10 @@ const FETCH_TIMEOUT_MS = 5_000;
 const STAGGER_MS = 1_000;
 const MAX_CONCURRENT = 2;
 const MAX_ATTENTION_BYTES = 64 * 1024;
-const VALID_KINDS = new Set(["approval", "question", "vault", "takeover"]);
+const VALID_KINDS = new Set(["approval", "question", "vault", "control_request"]);
 
 /**
- * @typedef {{ id: string, kind: "approval" | "question" | "vault" | "takeover", botName: string, conversation: string, muted: boolean }} AttentionItemSummary
+ * @typedef {{ id: string, kind: "approval" | "question" | "vault" | "control_request", botName: string, conversation: string, muted: boolean }} AttentionItemSummary
  * @typedef {{ waitingBots: number, items: AttentionItemSummary[] }} AttentionSnapshot
  * @typedef {{
  *   key: string,
@@ -65,9 +65,11 @@ function parseAttentionPayload(raw) {
     const item = /** @type {Record<string, unknown>} */ (entry);
     if (typeof item.id !== "string" || item.id.trim() === "") continue;
     if (typeof item.conversation !== "string" || item.conversation.trim() === "") continue;
+    // Normalize legacy "takeover" kind from N-1 remote Spaces to "control_request".
+    const rawKind = item.kind === "takeover" ? "control_request" : item.kind;
     const kind =
-      typeof item.kind === "string" && VALID_KINDS.has(item.kind)
-        ? /** @type {"approval" | "question" | "vault" | "takeover"} */ (item.kind)
+      typeof rawKind === "string" && VALID_KINDS.has(rawKind)
+        ? /** @type {"approval" | "question" | "vault" | "control_request"} */ (rawKind)
         : null;
     if (kind === null) continue;
     items.push({
@@ -114,8 +116,8 @@ function formatMonitorNotification(spaceLabel, item, copy) {
     case "vault":
       body = copy.monitorWaitVault(item.botName);
       break;
-    case "takeover":
-      body = copy.monitorWaitTakeover(item.botName);
+    case "control_request":
+      body = copy.monitorWaitControlRequest(item.botName);
       break;
     default:
       body = copy.monitorWaitDefault(item.botName);
