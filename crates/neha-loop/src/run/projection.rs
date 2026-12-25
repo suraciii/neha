@@ -278,7 +278,8 @@ fn tokens_of(units: u64) -> u32 {
 
 /// Estimates the tokens a request costs, weighting wide CJK characters at one
 /// token each, other characters at four characters per token, and each
-/// picture a Message carries by its patch grid (see [`picture_tokens`]).
+/// picture a Message carries by its 28-pixel patch grid, clamped to the range
+/// a Provider bills.
 #[must_use]
 pub fn estimate_tokens(messages: &[Message], tools: &[ToolSpec]) -> u32 {
     tokens_of(token_units_of(messages).saturating_add(tool_token_units(tools)))
