@@ -236,7 +236,7 @@ recipient, and status. On a Hosted Deployment,
 optional `--display-name <name>`), and `neha invitation decline <id>` read and
 answer the signed-in Account's received invitations; accepting selects the
 joined Space. `neha invitation create --json` includes the one-time link in
-link mode. `neha space invite [--board <id> | --group <id>] [--max-uses <n>]
+link mode. `neha invitation create [--board <id> | --group <id>] [--max-uses <n>]
 [--label <text>]` makes a link invitation for the selected Space that lands the
 new Member on the Board or Group it names, which you must manage; `--max-uses`
 is 1 to 10 and the link prints once. `neha user list|role|transfer|remove`
@@ -505,7 +505,7 @@ and password reset reports that email delivery is not configured.
 
 An email address proves ownership only after an Account verifies it. Accounts
 made in self-test mode, and the first Operator, start unverified; they can
-verify from their signed-in root session (or `neha email verify`) before using
+verify from their signed-in root session (or `neha account email verify`) before using
 password reset. An invitation redemption or Email OTP sign-up that required a code
 marks the new Account verified. When a mail transport is configured, automatic
 initial Deployment credits are granted only after email verification.

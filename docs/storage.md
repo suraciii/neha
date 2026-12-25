@@ -338,16 +338,16 @@ Use a dedicated runtime role with only `SELECT`, `INSERT`, `UPDATE`, and `DELETE
 
 ### PostgreSQL extensions and indexes
 
-Fresh Space schemas and `neha migrate-schema --expand` install the `pg_trgm` and `btree_gin` extensions and the three trigram GIN search indexes on Message text, File names, and Conversation-scoped File names when the schema owner may create extensions. If the managed PostgreSQL service forbids `CREATE EXTENSION` for that role, install both extensions once as a database superuser before expanding:
+Fresh Space schemas and `neha deployment migrate-schema --expand` install the `pg_trgm` and `btree_gin` extensions and the three trigram GIN search indexes on Message text, File names, and Conversation-scoped File names when the schema owner may create extensions. If the managed PostgreSQL service forbids `CREATE EXTENSION` for that role, install both extensions once as a database superuser before expanding:
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public;
 CREATE EXTENSION IF NOT EXISTS btree_gin SCHEMA public;
 ```
 
-Then rerun `neha migrate-schema --expand`. When the extensions are unavailable or cannot be created, Neha logs one warning and skips the three trigram indexes; search returns the same results without the index acceleration, and the next expand installs them once the extensions exist.
+Then rerun `neha deployment migrate-schema --expand`. When the extensions are unavailable or cannot be created, Neha logs one warning and skips the three trigram indexes; search returns the same results without the index acceleration, and the next expand installs them once the extensions exist.
 
-The current Space schema adds tenant-scoped lookup indexes for pinned Library entries, background processes, Bot-scoped approvals and compactions, paired direct-access peers, and per-Bot usage history; Local SQLite Spaces add the matching indexes through the in-place schema migration. For PostgreSQL rolling upgrades this migration is index-only and forward-compatible: readers from the previous release ignore the extra indexes and keep serving, while the new build refuses to start until `neha migrate-schema --expand` has installed them. A Local SQLite Space upgrades in place when the new build opens it; an older local build refuses the upgraded file as too new.
+The current Space schema adds tenant-scoped lookup indexes for pinned Library entries, background processes, Bot-scoped approvals and compactions, paired direct-access peers, and per-Bot usage history; Local SQLite Spaces add the matching indexes through the in-place schema migration. For PostgreSQL rolling upgrades this migration is index-only and forward-compatible: readers from the previous release ignore the extra indexes and keep serving, while the new build refuses to start until `neha deployment migrate-schema --expand` has installed them. A Local SQLite Space upgrades in place when the new build opens it; an older local build refuses the upgraded file as too new.
 
 The DBA must also pre-create the `neha_migrate_reader` role before the first schema initialization. Use `deploy/k8s/catalog-reader.sql` as the SQL source. The role is `LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`; it owns no Neha table and receives only schema `USAGE` and `SELECT` on the Space catalog tables. Neha adds a permissive `SELECT` policy for this role on those tables. Direct runtime queries still see zero rows without a Space scope. `migrate-db` connects through `NEHA_PG_CATALOG_DATABASE_URL` to enumerate target Space ids, including ids absent from the source.
 
@@ -365,7 +365,7 @@ Point the Gateway's `NEHA_DATABASE_URL` at this role. Keep the Space and Host ru
 
 One process shares one business pool per database URL. `NEHA_PG_MAX_CONNECTIONS` sets the business pool size, must be at least 2, and defaults to 10. Each Space has a separate concurrency semaphore whose default permit count is `(max / 2).max(1)` for the configured business pool size `max` — at least 1 and at most `max - 1` — leaving business headroom for other Spaces and bookkeeping. `NEHA_PG_SPACE_MAX_CONCURRENCY` may override that count explicitly; the override is parsed leniently (a trimmed positive integer; missing, zero, or invalid values keep the default) and clamped to `1..=max.saturating_sub(1).max(1)`. Lease heartbeats and Hosting maintenance locks use a separate two-connection control pool, so business and Hosting queries cannot consume their connections. A Space takes a PostgreSQL lease before it reads the record; a second writer is refused until the lease is released or its 15-second heartbeat expires. Heartbeats run every 3 seconds.
 
-The pool disables named prepared statements by default for PgBouncer transaction pooling: `NEHA_PG_STATEMENT_CACHE` defaults to `0` and should stay there behind a transaction-pooling PgBouncer. On a direct PostgreSQL connection only, you may set it explicitly (for example `NEHA_PG_STATEMENT_CACHE=128`) to enable the client-side statement cache. Runtime pools use transaction-scoped advisory locks (`pg_advisory_xact_lock`) to stay compatible with PgBouncer transaction pooling; `neha migrate-schema` runs on a direct owner connection and acquires session-scoped advisory lock `734_220_002` to serialize mixed transactional DDL and `CREATE INDEX CONCURRENTLY`.
+The pool disables named prepared statements by default for PgBouncer transaction pooling: `NEHA_PG_STATEMENT_CACHE` defaults to `0` and should stay there behind a transaction-pooling PgBouncer. On a direct PostgreSQL connection only, you may set it explicitly (for example `NEHA_PG_STATEMENT_CACHE=128`) to enable the client-side statement cache. Runtime pools use transaction-scoped advisory locks (`pg_advisory_xact_lock`) to stay compatible with PgBouncer transaction pooling; `neha deployment migrate-schema` runs on a direct owner connection and acquires session-scoped advisory lock `734_220_002` to serialize mixed transactional DDL and `CREATE INDEX CONCURRENTLY`.
 
 ### Run the PostgreSQL tests
 
@@ -380,7 +380,7 @@ For a transaction-pooling PgBouncer endpoint, also set `NEHA_TEST_DATABASE_SHARE
 
 ## Migrate from SQLite to PostgreSQL
 
-`neha migrate-db` copies a stopped SQLite Home or multi-Space deployment into PostgreSQL. It does not replace a backup. Keep a verified `neha deployment backup` and the original KEK before you start.
+`neha deployment migrate-db` copies a stopped SQLite Home or multi-Space deployment into PostgreSQL. It does not replace a backup. Keep a verified `neha deployment backup` and the original KEK before you start.
 
 The command moves database records only. Keep the Space home, `config.toml`, File-store objects, Hosted Computer Workspaces, and `host/host.key` or `NEHA_HOST_KEY`. A Local Computer keeps its own pairing and Bot directories on its machine.
 
@@ -420,7 +420,7 @@ Set these variables for the migration:
    NEHA_PG_INIT_DATABASE_URL=postgres://owner:secret@db/neha \
    NEHA_DATABASE_URL=postgres://runtime:secret@db/neha \
    NEHA_PG_RUNTIME_ROLE=neha_runtime \
-   neha migrate-db --data /var/lib/neha --dry-run
+   neha deployment migrate-db --data /var/lib/neha --dry-run
    ```
 
 5. Run the migration without `--dry-run`.
@@ -431,7 +431,7 @@ A single Space uses its Home directly. A multi-Space deployment uses the Hosting
 
 For a single Space, the command also records the migrated Space identity in `state/postgres-space-id` so the first PostgreSQL start reuses it instead of generating a new one.
 
-`neha migrate-db` copies each Space's database records directly into the target PostgreSQL database, verifies sorted SHA-256 checksums across the copied tables, and rebuilds background wakeup schedules for Automations, pending expiries, and working directory archiving.
+`neha deployment migrate-db` copies each Space's database records directly into the target PostgreSQL database, verifies sorted SHA-256 checksums across the copied tables, and rebuilds background wakeup schedules for Automations, pending expiries, and working directory archiving.
 
 The target must be empty on the first run. `--resume` clears and recopies migrated Spaces and Host records cleanly, and refuses a target that has already served live traffic. Do not start the target deployment until every Space has migrated.
 
@@ -520,11 +520,11 @@ To check database continuity and integrity offline without modifying any data:
 
 ```bash
 # Single SQLite Home or Hosting root
-neha db verify --data /path/to/home
+neha deployment db verify --data /path/to/home
 
 # PostgreSQL deployment (all Spaces in host_spaces, or one Space)
-NEHA_DATABASE_URL=postgres://... neha db verify
-NEHA_DATABASE_URL=postgres://... neha db verify --space <space-id> --json
+NEHA_DATABASE_URL=postgres://... neha deployment db verify
+NEHA_DATABASE_URL=postgres://... neha deployment db verify --space <space-id> --json
 ```
 
 ## Run the S3 tests locally

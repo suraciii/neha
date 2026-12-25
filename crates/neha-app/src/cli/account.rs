@@ -70,7 +70,7 @@ pub(super) enum SessionCommand {
     },
     /// End one of your sessions.
     Revoke {
-        /// The session identifier from `neha session list`.
+        /// The session identifier from `neha account session list`.
         session: String,
     },
     /// End every other client session except this one.
@@ -216,6 +216,28 @@ pub(super) enum EmailCommand {
     },
 }
 
+/// Account-scoped email verification and address change without raw secret flags.
+#[derive(Subcommand)]
+pub(super) enum AccountEmailCommand {
+    /// Verify this deployment Account's email address.
+    Verify {
+        /// Read the six-digit code from this argument instead of the terminal.
+        #[arg(long, hide = true)]
+        code: Option<String>,
+    },
+    /// Change this deployment Account's email address.
+    Change {
+        /// The new address.
+        email: String,
+        /// Read the Authenticator code from this argument instead of the terminal.
+        #[arg(long, hide = true)]
+        authenticator: Option<String>,
+        /// Read the six-digit code from this argument instead of the terminal.
+        #[arg(long, hide = true)]
+        code: Option<String>,
+    },
+}
+
 #[derive(Subcommand)]
 pub(super) enum AccountCommand {
     /// Show this Account's Deployment credit balance, cross-Space usage, and grant ledger.
@@ -226,6 +248,32 @@ pub(super) enum AccountCommand {
         /// Print the deployment's JSON answer instead of text.
         #[arg(long)]
         json: bool,
+    },
+    /// Change your password, or reset a forgotten deployment password.
+    Password {
+        #[command(subcommand)]
+        command: Option<PasswordSubcommand>,
+    },
+    /// Verify or change this deployment Account's email address.
+    Email {
+        #[command(subcommand)]
+        command: AccountEmailCommand,
+    },
+    /// Manage an Authenticator: the app that shows the code a sign-in asks
+    /// for after the password.
+    Authenticator {
+        #[command(subcommand)]
+        command: AuthenticatorCommand,
+    },
+    /// List or end the clients signed in as you.
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
+    /// Redeem an Account invitation link or token to raise this Account's Space quota.
+    Redeem {
+        /// The Account invitation link or its token.
+        link_or_token: String,
     },
     /// Manage the external identities linked to this Account.
     Identities {
@@ -1423,6 +1471,18 @@ pub(super) async fn email(command: EmailCommand) -> Result<()> {
 pub(super) async fn account(command: AccountCommand) -> Result<()> {
     match command {
         AccountCommand::Billing { period, json } => account_billing(&period, json).await,
+        AccountCommand::Password { command } => password(command).await,
+        AccountCommand::Email { command } => match command {
+            AccountEmailCommand::Verify { code } => email(EmailCommand::Verify { code }).await,
+            AccountEmailCommand::Change {
+                email: next,
+                authenticator,
+                code,
+            } => change_email(&next, None, authenticator.as_deref(), code.as_deref()).await,
+        },
+        AccountCommand::Authenticator { command } => authenticator(command).await,
+        AccountCommand::Session { command } => session(command).await,
+        AccountCommand::Redeem { link_or_token } => super::operator::accept(&link_or_token).await,
         AccountCommand::Identities { command } => identities(command).await,
         AccountCommand::Passkeys { command } => passkeys(command).await,
     }
@@ -1602,7 +1662,7 @@ async fn identities(command: IdentitiesCommand) -> Result<()> {
                     ),
                     Some(true) => bail!(
                         "this is the only way this Account can sign in; set a password with \
-                         `neha password` or add a passkey in the browser before unlinking it"
+                         `neha account password` or add a passkey in the browser before unlinking it"
                     ),
                     None => bail!(
                         "this is the only way this Account can sign in; add another sign-in \
@@ -2201,7 +2261,7 @@ fn invitation_refusal(error: anyhow::Error, list: InvitationList) -> anyhow::Err
     match refusal.code() {
         "email_unverified" => {
             return error.context(
-                "verify your email address first with `neha email verify`, then run this command again",
+                "verify your email address first with `neha account email verify`, then run this command again",
             );
         }
         "name_taken" => {
@@ -2285,7 +2345,7 @@ pub(super) async fn authenticator(command: AuthenticatorCommand) -> Result<()> {
             println!("Authenticator: {}", started.uri);
             println!("Key: {}", started.secret);
             println!("Scan the code or type the key into your Authenticator app, then run:");
-            println!("  neha authenticator confirm <code>");
+            println!("  neha account authenticator confirm <code>");
             println!("The key is shown only once.");
         }
         AuthenticatorCommand::Confirm { code } => {
@@ -2585,7 +2645,7 @@ mod tests {
                 StatusCode::FORBIDDEN,
                 "email_unverified",
                 "verify your email before answering Space invitations",
-                "neha email verify",
+                "neha account email verify",
             ),
             (
                 StatusCode::CONFLICT,

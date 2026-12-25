@@ -4241,7 +4241,7 @@ async fn invitation_refusals_wire_through_sent_and_received_commands() {
     assert!(!refused.status.success(), "{refused:?}");
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("email_unverified"), "{stderr}");
-    assert!(stderr.contains("neha email verify"), "{stderr}");
+    assert!(stderr.contains("neha account email verify"), "{stderr}");
     assert!(!stderr.contains("member-token"), "{stderr}");
     assert!(refused.stdout.is_empty(), "{refused:?}");
     assert_eq!(

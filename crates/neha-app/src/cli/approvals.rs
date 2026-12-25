@@ -1,4 +1,4 @@
-//! The `neha approval`, `neha question`, and `neha rule` command families.
+//! The `neha approval` and `neha question` command families.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -66,6 +66,11 @@ pub(super) enum ApprovalCommand {
     Exception {
         #[command(subcommand)]
         command: ApprovalExceptionCommand,
+    },
+    /// Manage approval rules.
+    Rule {
+        #[command(subcommand)]
+        command: RuleCommand,
     },
 }
 
@@ -310,8 +315,12 @@ pub(super) fn decision_line(allow: bool, approval: Id, run: Option<&str>) -> Str
 
 /// Lists the approvals waiting for the caller.
 pub(super) async fn approval(command: ApprovalCommand) -> Result<()> {
+    if let ApprovalCommand::Rule { command } = command {
+        return rule(command).await;
+    }
     let credential = Credential::load()?;
     match command {
+        ApprovalCommand::Rule { .. } => unreachable!("handled above"),
         ApprovalCommand::List { json } => {
             let list: Vec<CommandApprovalCard> =
                 client::command_typed(&credential, CommandCall::ApprovalList { chat: None })

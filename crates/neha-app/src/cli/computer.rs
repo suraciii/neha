@@ -283,7 +283,7 @@ pub(super) enum ComputerCommand {
         #[command(subcommand)]
         command: ComputerAdminCommand,
     },
-    /// Give a screen back from a terminal.
+    /// Release a screen or decline a waiting screen control request.
     Control {
         #[command(subcommand)]
         command: ControlCommand,
@@ -358,6 +358,17 @@ pub(super) enum ControlCommand {
     Release {
         /// The Bot whose screen you control.
         bot: Id,
+    },
+    /// Decline a waiting screen control request so the Bot continues on its own.
+    Decline {
+        /// The waiting run identifier.
+        run: Id,
+        /// The control request identifier (auto-detected from the waiting run when omitted).
+        #[arg(long)]
+        request: Option<Id>,
+        /// Print the Space's decision as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -852,6 +863,11 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             let result: ControlReleaseResult =
                 client::command_typed(&credential, CommandCall::ControlRelease { bot }).await?;
             println!("{}", control_release_line(&result));
+        }
+        ComputerCommand::Control {
+            command: ControlCommand::Decline { run, request, json },
+        } => {
+            super::run::control(super::run::ControlCommand::Decline { run, request, json }).await?;
         }
         ComputerCommand::Process { command } => {
             let credential = Credential::load()?;

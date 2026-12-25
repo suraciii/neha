@@ -132,7 +132,7 @@ mail-send send --to <address> [--subject <text>] [--body <text>]
 `mail-read` 脚本未标记 `alwaysAsk`：在托管电脑上，除非你专门配置了询问规则，否则它可直接运行而无需审批卡片；在本地电脑上则遵循该电脑的执行策略。不过一旦运行，本次运行会被标记为接触过外部内容。如果希望每次读邮件前都弹出审批卡片，可为该技能脚本添加一条询问规则（Windows 下脚本名为 `mail-read.ps1`）：
 
 ```bash
-neha rule add --bot "$BOT_ID" --effect ask \
+neha approval rule add --bot "$BOT_ID" --effect ask \
   --tool run_skill_script --skill email --script mail-read.sh
 ```
 

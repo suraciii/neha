@@ -44,7 +44,7 @@ neha board update "$BOARD" --clear-description
 neha board grant set "$BOARD" --user Ada post
 neha board grant set "$BOARD" --everyone read
 neha board grant list "$BOARD"
-neha board revoke "$BOARD" --everyone
+neha board grant revoke "$BOARD" --everyone
 ```
 
 `read` 允许查看看板；`post` 允许发送消息、创建任务、上传资料库文件与编辑画布；`manage` 额外允许管理权限授权、移除资料库文件以及归档或恢复看板。看板所有者始终拥有 `manage` 权限。Bot 只能拥有 `post` 权限；“所有人”只能拥有 `read` 或 `post` 权限。

@@ -17,7 +17,7 @@
 - CLI entry points:
   - `neha approval list`, `neha approval show <id>`, `neha approval allow <id> [--always]`, `neha approval deny <id>`
   - `neha question list [--chat <id> | --group <id>]`, `neha question answer <id> [--option N] [TEXT]`, `neha question skip <id>`
-  - `neha rule list [--bot <id>]`, `neha rule add ...`
+  - `neha approval rule list [--bot <id>]`, `neha approval rule add ...`
   - `neha approval exception list`, `neha approval exception enable builtin:payments` (**Ask every time**), `neha approval exception disable builtin:payments` (**Follow approval mode**)
   - `neha vault list`, `neha vault requests`, `neha vault set <name> --label ... --hint ... [--secret-file KEY=PATH]`, `neha vault replace <id>`, `neha vault submit <request> [--grant-entry <id>]`, `neha vault decline <request>`
   - `neha space review-model [set <model-id> | clear]` shows, chooses, or clears the Space's review Model for Auto review; `neha preference review-model` stays an alias that names its new home on stderr

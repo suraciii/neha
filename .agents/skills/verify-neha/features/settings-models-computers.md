@@ -40,7 +40,7 @@
   - `neha space quotas` and `neha space quotas set --per-user <n> --per-space <n>` read and change the Hosted Computer limits (Space Owner or Admin)
   - `neha space review-model [set <model-id> | clear]` shows, chooses, or clears the Space's review Model; `neha preference review-model` stays an alias that names its new home on stderr
   - `neha automation <list|show|create|pause|resume|run|delete|update>` manages Automations from the CLI
-  - `neha space invite [--board <id> | --group <id>] [--max-uses <n>] [--label <text>]` creates a Shareable link invitation that lands the new Member on that Board or Group (link shown once)
+  - `neha invitation create [--board <id> | --group <id>] [--max-uses <n>] [--label <text>]` creates a Shareable link invitation that lands the new Member on that Board or Group (link shown once)
   - `neha feature list [--all] [--json]` lists available experimental features (`--all` also shows deployment ops/WIP toggles); `neha feature enable|disable|reset <key> [--space] [--json]` toggles or resets a persistent Labs override (`--space` requires Space Owner/Admin and updates Space scope)
   - `neha space export --to <archive.tar.gz>` exports a running Space online via `GET /api/space/export` (`--offline [--space <id>] [--data <root>]` exports a stopped Local Space from disk); `neha operator space import <archive.tar.gz>|--file <archive.tar.gz> --owner <account> [--name <name>] [--address <slug>]` imports it as a new Space (Operator only)
 

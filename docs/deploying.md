@@ -226,10 +226,10 @@ Startup refuses a directory and a base URL together, a directory on a Cluster de
 
 #### Fill a hosting directory from a release
 
-`neha downloads sync` fills that directory from a published release, verifying every byte against the release's manifest before moving it into place:
+`neha deployment downloads sync` fills that directory from a published release, verifying every byte against the release's manifest before moving it into place:
 
 ```bash
-neha downloads sync --dir /data/downloads --channel stable
+neha deployment downloads sync --dir /data/downloads --channel stable
 ```
 
 | Flag | What it does |

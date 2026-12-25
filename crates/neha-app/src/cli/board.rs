@@ -185,6 +185,7 @@ pub(super) enum BoardCommand {
         command: BoardGrantCommand,
     },
     /// Revoke one Board Grant.
+    #[command(hide = true)]
     Revoke(BoardPrincipal),
     /// Stop current work and make a Board read-only.
     Archive { board: Id },

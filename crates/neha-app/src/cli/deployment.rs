@@ -125,6 +125,20 @@ pub(super) enum DeploymentCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect and verify Space database integrity offline.
+    Db {
+        #[command(subcommand)]
+        command: super::db::DbCommand,
+    },
+    /// Download or refresh the client installers a Deployment serves.
+    Downloads {
+        #[command(subcommand)]
+        command: super::downloads::DownloadsCommand,
+    },
+    /// Migrate a stopped SQLite Home or deployment to PostgreSQL.
+    MigrateDb(#[command(flatten)] super::migrate_db::MigrateDb),
+    /// Expand or contract the PostgreSQL schema for a Cluster rollout.
+    MigrateSchema(#[command(flatten)] super::migrate_schema::MigrateSchema),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -235,6 +249,10 @@ pub(super) async fn run(command: DeploymentCommand) -> Result<()> {
             super::deployment_doctor::setup_url(data.as_deref(), origin.as_deref(), rotate, json)
                 .await
         }
+        DeploymentCommand::Db { command } => super::db::run(command).await,
+        DeploymentCommand::Downloads { command } => super::downloads::run(command).await,
+        DeploymentCommand::MigrateDb(command) => super::migrate_db::run(command).await,
+        DeploymentCommand::MigrateSchema(command) => super::migrate_schema::run(command).await,
     }
 }
 
