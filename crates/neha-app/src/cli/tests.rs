@@ -586,6 +586,7 @@ fn approval_card(tool: &str, reason: ApprovalReason) -> ApprovalCard {
     ApprovalCard {
         approval: Id::new(),
         tool: tool.to_owned(),
+        server: None,
         summary: "printf approved > proof.txt".to_owned(),
         reason,
         review_reason: None,
@@ -2341,6 +2342,36 @@ fn approval_show_marks_an_ambiguous_approval() {
     write_approval_details(&mut out, &approval).unwrap();
     let out = String::from_utf8(out).unwrap();
     assert!(out.contains("  ambiguous false"), "{out}");
+
+    // Recorded cautions are printed on `approval show`.
+    let approval = command_approval(
+        "shell",
+        ApprovalReason::Rule,
+        json!({
+            "summary": "rm -rf build",
+            "cautions": ["not_undoable"],
+            "arguments": {"command": "rm -rf build"},
+        }),
+    );
+    let mut out = Vec::new();
+    write_approval_details(&mut out, &approval).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains("  caution This action cannot be undone."),
+        "{out}"
+    );
+}
+
+#[test]
+fn approval_card_render_preserves_multiline_summary_lines() {
+    let mut card = approval_card("create_issue", ApprovalReason::FirstMcpCall);
+    card.server = Some(Id::new());
+    card.summary = "linear: create_issue\ntitle: Fix login\npriority: 1".to_owned();
+    let rendered = card.render();
+    assert!(
+        rendered.contains("\n  linear: create_issue\n    title: Fix login\n    priority: 1"),
+        "{rendered}"
+    );
 }
 
 #[test]

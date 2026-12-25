@@ -740,6 +740,8 @@ const core = {
   "error.invitationLimitReached":
     "This Space has reached its limit of pending direct invitations. Revoke one or wait for it to expire.",
   "error.invitationNotPending": "This invitation is no longer available. Ask for a new one.",
+  "error.mcpDomainNotAllowed":
+    "This Deployment does not allow connecting to that MCP server domain.",
   "error.membershipCleanupPending":
     "The previous membership is still being removed. Try again in a moment.",
   "error.nameTaken":

@@ -1491,20 +1491,28 @@ struct McpSettings {
 }
 
 /// Reads optional comma-separated `NEHA_ALLOWED_MCP_DOMAINS` from the environment.
+///
+/// Unset falls back to `config.toml`; an explicit empty value (`""`) overrides
+/// the file to unrestricted (`Some(vec![])`), while malformed empty comma
+/// segments (for example `",,,"`) return a configuration error.
 fn allowed_mcp_domains_from_lookup(
     lookup: &mut impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Option<Vec<String>>, ConfigError> {
     let Some(value) = utf8_env(lookup, "NEHA_ALLOWED_MCP_DOMAINS")? else {
         return Ok(None);
     };
-    let entries: Vec<String> = value
-        .split(',')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if entries.is_empty() {
-        return Ok(None);
+    if value.trim().is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let mut entries = Vec::new();
+    for segment in value.split(',') {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            return Err(ConfigError::Invalid(
+                "NEHA_ALLOWED_MCP_DOMAINS must not contain empty entries".to_owned(),
+            ));
+        }
+        entries.push(trimmed.to_owned());
     }
     validate_allowed_mcp_domains(entries).map(Some)
 }

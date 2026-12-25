@@ -768,6 +768,7 @@ export default function LibraryPage(props: LibraryPageProps) {
           homepage: entry.homepage,
           version: entry.version,
         },
+        "directory",
       );
       if (disposed || token !== navigationGeneration) {
         actions.closePersonalUrlPreview();

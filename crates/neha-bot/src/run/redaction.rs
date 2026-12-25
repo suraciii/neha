@@ -550,7 +550,7 @@ fn fold_summary_text(text: &str, limit: usize) -> String {
 }
 
 /// Whether one character is an invisible bidirectional or format control.
-fn is_format_control(character: char) -> bool {
+pub fn is_format_control(character: char) -> bool {
     matches!(
         character,
         '\u{00ad}'
@@ -561,6 +561,25 @@ fn is_format_control(character: char) -> bool {
             | '\u{2060}'..='\u{2069}'
             | '\u{feff}'
     )
+}
+
+/// Whether an MCP tool name fits safe declaration rules: non-empty, at most
+/// 256 bytes, and free of control characters (`\0`, `\r`, `\n`, etc.) and
+/// invisible bidirectional/format controls.
+#[must_use]
+pub fn valid_mcp_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && !name
+            .chars()
+            .any(|ch| ch.is_control() || is_format_control(ch))
+}
+
+/// Strips control and bidirectional/format characters and folds whitespace into
+/// single spaces for an MCP approval summary header line.
+#[must_use]
+pub fn clean_mcp_approval_header(raw: &str) -> String {
+    fold_summary_text(raw, 512)
 }
 
 /// Builds the bounded row stored for one Provider capture and its scrubber.

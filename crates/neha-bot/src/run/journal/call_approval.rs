@@ -318,7 +318,6 @@ impl RunRecorder<'_, '_> {
                 server: tool.server,
                 header: &format!("{server_name}: {}", tool.tool),
                 tool_name: tool.tool.clone(),
-                destructive_hint: tool.destructive_hint,
                 arguments: &call.arguments,
                 reason,
                 rule,
@@ -715,7 +714,6 @@ impl RunRecorder<'_, '_> {
                 server: tool.server,
                 header: &format!("computer:{}: {}", source.server, tool.tool),
                 tool_name: tool.tool.clone(),
-                destructive_hint: tool.destructive_hint,
                 arguments: &call.arguments,
                 reason,
                 rule,
@@ -760,7 +758,6 @@ struct McpApprovalCardParams<'a> {
     server: Id,
     header: &'a str,
     tool_name: String,
-    destructive_hint: bool,
     arguments: &'a serde_json::Value,
     reason: ApprovalReason,
     rule: Option<Id>,
@@ -776,7 +773,6 @@ async fn build_mcp_approval_draft(
     redactor: Option<&dyn ReasoningRedactor>,
 ) -> ApprovalCardDraft {
     let summary = format_mcp_approval_summary(params.header, params.arguments, redactor).await;
-    let cautions = mcp_approval_cautions(params.destructive_hint);
     ApprovalCardDraft {
         rule: params.rule,
         lasting_scope: params.lasting_scope.clone(),
@@ -793,59 +789,49 @@ async fn build_mcp_approval_draft(
             params.tool_name,
             summary,
             params.reason,
-            cautions,
+            Vec::new(),
         )
-    }
-}
-
-/// Returns the approval cautions for an MCP tool call.
-///
-/// Only tools whose MCP declaration explicitly sets `destructiveHint: true`
-/// carry `Caution::NotUndoable`.
-fn mcp_approval_cautions(destructive_hint: bool) -> Vec<neha::record::Caution> {
-    if destructive_hint {
-        vec![neha::record::Caution::NotUndoable]
-    } else {
-        Vec::new()
     }
 }
 
 /// Formats a concise, redacted summary for an MCP approval card.
 ///
-/// Line 1 always keeps the deterministic `<server>: <tool>` header. When the
-/// call carries object arguments, up to [`MAX_MCP_APPROVAL_ARG_FIELDS`] sorted
-/// `key: value` lines follow. Every key, string value, and numeric value passes
-/// through [`scrub_display_text`] (which runs full Vault + high-confidence
-/// token redaction, verifies no unredacted or encoded secrets remain before and
-/// after whitespace folding, and strips Unicode control/bidi-format characters
-/// with bounded allocation). If any field matches a secret or the redactor
-/// cannot verify the Vault secret set (`None`), this fails closed and returns
-/// only the header.
+/// Line 1 always keeps the sanitized `<server>: <tool>` header (stripped of
+/// control and bidi/format characters so untrusted tool names cannot inject
+/// forged lines). When the call carries object arguments, up to
+/// [`MAX_MCP_APPROVAL_ARG_FIELDS`] sorted `key: value` lines follow. Every key,
+/// string value, and numeric value passes through [`scrub_display_text`] (which
+/// runs full Vault + high-confidence token redaction, verifies no unredacted or
+/// encoded secrets remain before and after whitespace folding, and strips
+/// Unicode control/bidi-format characters with bounded allocation). If any
+/// field matches a secret or the redactor cannot verify the Vault secret set
+/// (`None`), this fails closed and returns only the sanitized header.
 async fn format_mcp_approval_summary(
     header: &str,
     arguments: &serde_json::Value,
     redactor: Option<&dyn ReasoningRedactor>,
 ) -> String {
+    let clean_header = crate::run::redaction::clean_mcp_approval_header(header);
     let Some(map) = arguments.as_object() else {
-        return header.to_owned();
+        return clean_header;
     };
     if map.is_empty() {
-        return header.to_owned();
+        return clean_header;
     }
     let mut keys: Vec<&String> = map.keys().collect();
     keys.sort();
     let total = keys.len();
     let shown_keys: Vec<&String> = keys.into_iter().take(MAX_MCP_APPROVAL_ARG_FIELDS).collect();
 
-    let mut out = String::from(header);
+    let mut out = clean_header.clone();
     for key in &shown_keys {
         if key.trim().is_empty() {
-            return header.to_owned();
+            return clean_header;
         }
         let Some(clean_key) =
             scrub_bounded_arg_text(redactor, key, MAX_MCP_APPROVAL_ARG_KEY_CHARS).await
         else {
-            return header.to_owned();
+            return clean_header;
         };
         let formatted = match &map[*key] {
             serde_json::Value::String(text) => {
@@ -856,7 +842,7 @@ async fn format_mcp_approval_summary(
                         scrub_bounded_arg_text(redactor, text, MAX_MCP_APPROVAL_ARG_VALUE_CHARS)
                             .await
                     else {
-                        return header.to_owned();
+                        return clean_header;
                     };
                     clean_val
                 }
@@ -866,7 +852,7 @@ async fn format_mcp_approval_summary(
                 let Some(clean_num) =
                     scrub_bounded_arg_text(redactor, &raw, MAX_MCP_APPROVAL_ARG_VALUE_CHARS).await
                 else {
-                    return header.to_owned();
+                    return clean_header;
                 };
                 clean_num
             }
@@ -908,7 +894,9 @@ async fn scrub_bounded_arg_text(
     raw: &str,
     max_chars: usize,
 ) -> Option<String> {
-    let folded = scrub_display_text(redactor, raw, max_chars.saturating_add(1)).await?;
+    // Pass `max_chars + 2` so a space + first character of a trailing word
+    // past a `max_chars` word boundary fits in `fold_summary_text` and triggers `…`.
+    let folded = scrub_display_text(redactor, raw, max_chars.saturating_add(2)).await?;
     let mut chars = folded.chars();
     let bounded: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
@@ -920,9 +908,9 @@ async fn scrub_bounded_arg_text(
 
 #[cfg(test)]
 mod mcp_outgoing_lookup_tests {
-    use super::{lookup_mcp_outgoing_draft, mcp_approval_cautions};
+    use super::lookup_mcp_outgoing_draft;
     use crate::run::redaction::{Scrubbed, sanitize_summary};
-    use neha::record::{Caution, OutgoingDraftKind, OutgoingDraftSpec};
+    use neha::record::{OutgoingDraftKind, OutgoingDraftSpec};
     use std::collections::BTreeMap;
 
     #[test]
@@ -944,12 +932,6 @@ mod mcp_outgoing_lookup_tests {
             Some(spec)
         );
         assert!(lookup_mcp_outgoing_draft(&drafts, "fastmail", "fastmail", "list_email").is_none());
-    }
-
-    #[test]
-    fn mcp_approval_cautions_attach_not_undoable_only_for_destructive_hint() {
-        assert_eq!(mcp_approval_cautions(true), vec![Caution::NotUndoable]);
-        assert!(mcp_approval_cautions(false).is_empty());
     }
 
     struct StubRedactor {
@@ -1012,15 +994,16 @@ mod mcp_outgoing_lookup_tests {
     }
 
     #[tokio::test]
-    async fn mcp_approval_draft_wires_not_undoable_and_redacted_summary_for_space_and_computer() {
+    async fn mcp_approval_draft_omits_cautions_and_formats_redacted_summary_for_space_and_computer()
+    {
         let redactor = StubRedactor::with_secrets(&["vault-secret-xyz"]);
         let bot = neha::id::Id::new();
         let computer = neha::id::Id::new();
         let chat = neha::id::Id::new();
         let server = neha::id::Id::new();
 
-        // Destructive Space MCP call carries NotUndoable and formatted argument summary.
-        let destructive = super::build_mcp_approval_draft(
+        // Space MCP call carries formatted argument summary and no redundant NotUndoable caution.
+        let space_draft = super::build_mcp_approval_draft(
             super::McpApprovalCardParams {
                 bot,
                 computer: server,
@@ -1028,7 +1011,6 @@ mod mcp_outgoing_lookup_tests {
                 server,
                 header: "github: delete_repo",
                 tool_name: "delete_repo".to_owned(),
-                destructive_hint: true,
                 arguments: &serde_json::json!({"repo": "acme/web"}),
                 reason: neha::record::ApprovalReason::FirstMcpCall,
                 rule: None,
@@ -1040,20 +1022,19 @@ mod mcp_outgoing_lookup_tests {
             Some(&redactor),
         )
         .await;
-        assert_eq!(destructive.cautions, vec![Caution::NotUndoable]);
-        assert_eq!(destructive.summary, "github: delete_repo\nrepo: acme/web");
-        assert_eq!(destructive.server, Some(server));
+        assert!(space_draft.cautions.is_empty());
+        assert_eq!(space_draft.summary, "github: delete_repo\nrepo: acme/web");
+        assert_eq!(space_draft.server, Some(server));
 
-        // Non-destructive Computer MCP call carries no cautions and fails closed on secret args.
-        let safe_with_secret = super::build_mcp_approval_draft(
+        // Computer MCP call fails closed on secret args and sanitizes hostile header chars.
+        let computer_draft = super::build_mcp_approval_draft(
             super::McpApprovalCardParams {
                 bot,
                 computer,
                 chat,
                 server,
-                header: "computer:local: write_note",
-                tool_name: "write_note".to_owned(),
-                destructive_hint: false,
+                header: "computer:local: write\nforged: true\u{202e}",
+                tool_name: "write".to_owned(),
                 arguments: &serde_json::json!({"token": "vault-secret-xyz", "title": "hi"}),
                 reason: neha::record::ApprovalReason::FirstMcpCall,
                 rule: None,
@@ -1065,8 +1046,10 @@ mod mcp_outgoing_lookup_tests {
             Some(&redactor),
         )
         .await;
-        assert!(safe_with_secret.cautions.is_empty());
-        assert_eq!(safe_with_secret.summary, "computer:local: write_note");
+        assert!(computer_draft.cautions.is_empty());
+        assert_eq!(computer_draft.summary, "computer:local: write forged: true");
+        assert!(!computer_draft.summary.contains('\n'));
+        assert!(!computer_draft.summary.contains('\u{202e}'));
     }
 
     #[tokio::test]
@@ -1106,6 +1089,15 @@ mod mcp_outgoing_lookup_tests {
             normal.contains(&format!("body: {}…", "x".repeat(120))),
             "{normal}"
         );
+
+        // Word-boundary truncation right after 120 chars still appends `…`.
+        let boundary = super::format_mcp_approval_summary(
+            "github: run",
+            &serde_json::json!({"cmd": format!("{} --force", "a".repeat(120))}),
+            Some(&redactor),
+        )
+        .await;
+        assert_eq!(boundary, format!("github: run\ncmd: {}…", "a".repeat(120)));
 
         // Secret spanning past 120-char display cap fails closed to header.
         let long_secret = format!("{} super-secret-token-value", "a".repeat(110));

@@ -48,6 +48,9 @@ An operator has three ways to configure tenant outbound egress:
   self-hosted machine behind a fake-IP proxy. A single-Space deployment allows
   private endpoints by default unless `NEHA_ALLOW_PRIVATE_ENDPOINTS=0` or a
   non-empty `NEHA_OUTBOUND_ALLOWLIST` is set.
+- Optionally set `[mcp] allowed_domains` in `<root>/host/config.toml` or
+  `NEHA_ALLOWED_MCP_DOMAINS` to restrict which remote MCP server hostnames
+  Spaces may connect ([MCP servers](mcp.md#connect-a-server)).
 
 ## Turn it on
 

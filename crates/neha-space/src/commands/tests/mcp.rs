@@ -11888,4 +11888,65 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         attach.is_ok(),
         "attaching to an existing Space server should succeed"
     );
+
+    // Built-in official package preview & install containing a remote HTTP MCP
+    // server are also gated by allowed_mcp_domains.
+    let official = crate::builtin_plugins::OFFICIAL;
+    let builtin_preview = refused(
+        super::super::plugins::plugin_preview_index(
+            &context,
+            &admin,
+            official.to_owned(),
+            "linear".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(builtin_preview.code(), ErrorCode::Forbidden);
+
+    let linear_pkg = crate::builtin_plugins::find("linear").unwrap();
+    let linear_digest = crate::plugins::digest(&crate::builtin_plugins::files(linear_pkg));
+    let builtin_install = refused(
+        super::super::plugins::plugin_install_index(
+            &context,
+            &admin,
+            Id::new(),
+            "fp-builtin-linear".to_owned(),
+            official.to_owned(),
+            "linear".to_owned(),
+            linear_digest,
+            official.to_owned(),
+            None,
+        )
+        .await,
+    );
+    assert_eq!(builtin_install.code(), ErrorCode::Forbidden);
+}
+
+#[test]
+fn mcp_declaration_fits_rejects_control_and_bidi_characters_in_tool_names() {
+    let valid = crate::mcp::McpTool {
+        name: "create_issue".to_owned(),
+        description: "Create an issue.".to_owned(),
+        input_schema: json!({"type": "object"}),
+        ui_resource: None,
+        model_visible: true,
+        app_visible: true,
+        destructive_hint: false,
+        read_only_hint: None,
+    };
+    assert!(crate::commands::runs::mcp_declaration_fits(&valid));
+
+    for hostile in [
+        "bad\nforged: true",
+        "bad\rname",
+        "bad\0name",
+        "bad\u{202e}name",
+    ] {
+        let mut tool = valid.clone();
+        tool.name = hostile.to_owned();
+        assert!(
+            !crate::commands::runs::mcp_declaration_fits(&tool),
+            "hostile tool name accepted: {hostile:?}"
+        );
+    }
 }

@@ -1127,6 +1127,70 @@ describe("approvals", () => {
       }),
     ).toBe("docs · search");
 
+    // Computer MCP keeps its full `computer:<server>` name even when lasting_scope is absent.
+    expect(
+      approvalFactLine({
+        tool: "delete_repo",
+        server: "s2",
+        summary: "computer:my-gh: delete_repo\nrepo: acme/web",
+        lasting_scope: null,
+      }),
+    ).toBe("computer:my-gh · delete_repo");
+
+    // Multi-line MCP summaries strip the redundant `<server>: <tool>` header in
+    // `<pre>` details and expand by default so parameter lines are visible immediately.
+    expect(
+      rawApprovalDetail(
+        {
+          tool: "create_issue",
+          server: "s1",
+          summary: "github: create_issue\nrepo: acme/web\ntitle: Fix bug",
+        },
+        "create_issue",
+      ),
+    ).toBe("repo: acme/web\ntitle: Fix bug");
+    expect(
+      rawApprovalDetail(
+        {
+          tool: "fetch",
+          server: "s1",
+          summary: "fetch: fetch\nurl: https://example.com",
+        },
+        "fetch",
+      ),
+    ).toBe("url: https://example.com");
+    expect(
+      rawApprovalDetail(
+        {
+          tool: "fetch",
+          server: "s1",
+          summary: "fetch: fetch",
+        },
+        "fetch",
+      ),
+    ).toBe("fetch: fetch");
+    expect(
+      approvalFactLine({
+        tool: "search",
+        server: "s-space-computer",
+        summary: "computer: search\nquery: rust",
+      }),
+    ).toBe("computer · search");
+    expect(
+      shouldShowDetailsByDefault({
+        tool: "create_issue",
+        server: "s1",
+        summary: "github: create_issue\nrepo: acme/web",
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowDetailsByDefault({
+        tool: "ping",
+        server: "s1",
+        summary: "github: ping",
+      }),
+    ).toBe(false);
+
     // Readable intent or structured fact folds by default; opaque calls and
     // secret fills stay open by default so the user never clicks blindly.
     expect(

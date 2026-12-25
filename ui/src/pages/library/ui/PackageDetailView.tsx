@@ -687,9 +687,11 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                       <Show when={result() !== null}>
                         <span class="muted">
                           {t(
-                            tools().length === 1
-                              ? "plugins.tools.count.one"
-                              : "plugins.tools.count.many",
+                            result()?.truncated === true
+                              ? "plugins.tools.count.truncated"
+                              : tools().length === 1
+                                ? "plugins.tools.count.one"
+                                : "plugins.tools.count.many",
                             { count: tools().length },
                           )}
                         </span>

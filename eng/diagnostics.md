@@ -97,6 +97,7 @@ credential, a path, or an unbounded identity.
 | `neha::command` | one client command |
 | `neha::model` | Provider Model calls |
 | `neha::mcp` | MCP server calls |
+| `neha::mcp_app` | MCP App card tool and resource relays |
 | `neha::security` | refused requests and sign-in limits |
 | `neha::metrics` | the metrics endpoint |
 | `neha::store` | record reads, appends, and recovery |
@@ -140,6 +141,8 @@ identifiers that connect it to the record, and no content.
 | `run.finish` | info | `run_id`, `bot_id`, `chat_id`, `outcome`, `duration_ms`, and the usage fields when reported | a run ends |
 | `model.call` | info or warn | `outcome`, `duration_ms`, `error_kind` on failure, and the token fields on success | one Model call ends |
 | `mcp.call` | debug or warn | `method`, `transport`, `outcome`, `error_kind` on failure | one MCP call ends |
+| `mcp_app.call` | info or warn | `server`, `confirmed`, `outcome`, `duration_ms` | one relayed MCP App tool call ends or awaits confirmation |
+| `mcp_app.resource` | info or warn | `server`, `outcome`, `duration_ms` | one relayed MCP App `ui://` resource read ends |
 | `computer.connected` | debug | `computer_id` | a Computer channel opened |
 | `computer.disconnected` | debug | `computer_id` | a Computer channel closed |
 | `computer.screen.opened`, `computer.screen.closed` | info | `viewers`, `controlled` | a Local viewer bridge opens or ends |
@@ -279,8 +282,10 @@ bot, account, computer, message, file, arbitrary MCP tool name, URL, or raw
 error is never a label.
 
 Histogram boundaries are fixed in code: HTTP, Model, run, and action/MCP
-buckets. Counter names end in `_total`, time uses `_seconds`, and bytes use
-`_bytes`.
+buckets (including `neha_mcp_call_duration_seconds{method,outcome}` with
+bounded `method` values `initialize`, `tools/list`, `tools/call`,
+`resources/read`, or `other`). Counter names end in `_total`, time uses
+`_seconds`, and bytes use `_bytes`.
 
 `GET /readyz` is public: 200 `{"status":"ready"}` before `Running::shutdown`
 starts, then 503 `{"status":"shutting_down"}`. It reports whether the Space

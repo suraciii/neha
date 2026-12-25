@@ -2355,6 +2355,7 @@ const app = {
   "plugins.tools.connectionFailed": "The server connection failed. Try again.",
   "plugins.tools.count.many": "{count} tools",
   "plugins.tools.count.one": "1 tool",
+  "plugins.tools.count.truncated": "{count}+ tools",
   "plugins.tools.empty": "This server offers no tools.",
   "plugins.tools.expand": "Show tools",
   "plugins.tools.failed": "The tools could not be loaded.",

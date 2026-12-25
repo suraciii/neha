@@ -1109,11 +1109,16 @@ export function createLibrary(deps: LibraryDeps) {
       homepage?: string | null;
       version?: string | null;
     },
+    errorTarget: "library" | "directory" = "library",
   ): Promise<boolean> {
     if (libraryBusy() || request.url.trim() === "") return false;
     const token = ++personalUrlPreviewToken;
     beginLibraryWork();
-    setLibraryError(null);
+    if (errorTarget === "directory") {
+      setDirectorySearchError(null);
+    } else {
+      setLibraryError(null);
+    }
     try {
       const probed = await commands.command("mcp_preview_url", request, INDEX_PACKAGE_TIMEOUT_MS);
       if (!personalUrlPreviewCurrent(token)) return false;
@@ -1126,7 +1131,13 @@ export function createLibrary(deps: LibraryDeps) {
       setPersonalUrlPreview({ request, view });
       return true;
     } catch (reason) {
-      if (personalUrlPreviewCurrent(token)) setLibraryError(messageFor(reason));
+      if (personalUrlPreviewCurrent(token)) {
+        if (errorTarget === "directory") {
+          setDirectorySearchError(messageFor(reason));
+        } else {
+          setLibraryError(messageFor(reason));
+        }
+      }
       return false;
     } finally {
       endLibraryWork();

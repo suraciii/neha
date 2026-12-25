@@ -2238,6 +2238,7 @@ const app: Record<AppKey, string> = {
   "plugins.tools.connectionFailed": "服务器连接失败。请重试",
   "plugins.tools.count.many": "{count} 个工具",
   "plugins.tools.count.one": "1 个工具",
+  "plugins.tools.count.truncated": "{count}+ 个工具",
   "plugins.tools.empty": "这个服务器没有提供工具",
   "plugins.tools.expand": "展开工具",
   "plugins.tools.failed": "无法加载工具",

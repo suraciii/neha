@@ -294,7 +294,10 @@ Plugin from another source replaces its components. `plugin preview-url`
 prints the same preview without installing anything. Only an Admin may preview
 or install a URL Plugin.
 
-The Deployment's `allow_custom_mcp_urls` policy (default on) gates this flow.
+The Deployment's `allow_custom_mcp_urls` policy (default on) gates this flow,
+and `[mcp] allowed_domains` / `NEHA_ALLOWED_MCP_DOMAINS` can additionally
+restrict which MCP server hostnames URL flows and package installs may target
+([MCP servers](mcp.md#connect-a-server)).
 When an Operator turns it off, a manual URL preview or install is refused with
 `Forbidden`. A URL claimed as directory-sourced is accepted only after the
 Space re-runs the enabled public directory's search — for at most three

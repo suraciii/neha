@@ -1003,7 +1003,7 @@ pub(super) async fn plugin_preview(
     // The read's answer, refused or not, is the Admins' data. Ask again before
     // forwarding it: another Admin may have changed the role while it read.
     require_still_administers(context, account, "only the Admin previews a package")?;
-    preview_read(context, read?)
+    preview_read(context, read?).await
 }
 
 /// Reads a package from an index without installing it.
@@ -1022,7 +1022,7 @@ pub(super) async fn plugin_preview_index(
     // The fetch can outlive the role that admitted it. Only the current Admin
     // sees conflicts derived from the Space's private libraries.
     if still_administers(context, account)? {
-        preview_read(context, read)
+        preview_read(context, read).await
     } else {
         preview_declared(read)
     }
@@ -1032,8 +1032,48 @@ pub(super) async fn plugin_preview_index(
 ///
 /// The plan is the one an install would apply: it is made against the state the
 /// preview reads, and the install plans again against the state it writes to.
-fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outcome, ApiError> {
-    view_outcome(planned_view(context, read)?)
+async fn preview_read(
+    context: &CommandContext<'_>,
+    read: ReadPackage,
+) -> Result<Outcome, ApiError> {
+    let deployment = context.deployment_plugins().await?;
+    let name = read.package.manifest.name.clone();
+    let (plan, old_servers, align_components) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let replaced = state.plugins.iter().find(|view| view.name == name);
+        let align_components = replaced.is_some_and(|old| {
+            old.source_identity.as_deref() == Some(read.source_identity.as_str())
+        });
+        let old_servers: Vec<neha_record::state::McpServerView> = replaced
+            .map(|plugin| {
+                state
+                    .mcps
+                    .iter()
+                    .filter(|server| server.plugin == Some(plugin.plugin))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let plan = plan_package(&state, &read.package, replaced, read.skipped.clone())?;
+        (plan, old_servers, align_components)
+    };
+    check_package_allowed_mcp_domains(
+        &deployment.allowed_mcp_domains,
+        &plan.servers,
+        &old_servers,
+        align_components,
+    )?;
+    let view = read.view(
+        None,
+        None,
+        declared_servers(&plan.servers),
+        declared_skills(&plan.skills),
+        bound_skipped(plan.skipped),
+    );
+    view_outcome(view)
 }
 
 /// States what one read package's install would bring now, as a package page.
@@ -2030,12 +2070,37 @@ struct PlannedInstall {
 /// one state. The returned drafts, credential removals, and answer are the
 /// exact events the interactive install appends; an import folds the same
 /// drafts into its own atomic append and writes no separate receipt.
+/// Refuses any new or URL-changed HTTP MCP server in a package whose host is
+/// not permitted by `[mcp] allowed_domains` / `NEHA_ALLOWED_MCP_DOMAINS`.
+/// Existing servers whose canonical URL is unchanged stay exempt only on an
+/// in-place same-source update (`align_components == true`), matching
+/// `component_events`.
+fn check_package_allowed_mcp_domains(
+    allowed_domains: &[String],
+    servers: &[crate::plugins::PackageServer],
+    old_servers: &[neha_record::state::McpServerView],
+    align_components: bool,
+) -> Result<(), ApiError> {
+    if allowed_domains.is_empty() {
+        return Ok(());
+    }
+    for server in servers {
+        if align_components && old_servers.iter().any(|old| server_matches(old, server)) {
+            continue;
+        }
+        let crate::plugins::PackageTransport::Http { url, .. } = &server.transport;
+        super::mcp::check_mcp_allowed_domain(allowed_domains, url)?;
+    }
+    Ok(())
+}
+
 async fn plan_package_install(
     context: &CommandContext<'_>,
     account: &Account,
     prepared: &PreparedInstall,
     expected_installed_digest: Option<&str>,
 ) -> Result<PlannedInstall, ApiError> {
+    let deployment = context.deployment_plugins().await?;
     let plan = {
         let state = context
             .state
@@ -2043,6 +2108,12 @@ async fn plan_package_install(
             .map_err(|_| ApiError::internal("state lock"))?;
         plan_install(&state, prepared, expected_installed_digest)?
     };
+    check_package_allowed_mcp_domains(
+        &deployment.allowed_mcp_domains,
+        &plan.servers,
+        &plan.old_servers,
+        plan.align_components,
+    )?;
     finish_package_install(context, account, prepared, &plan).await
 }
 
@@ -2318,7 +2389,7 @@ pub(crate) async fn sync_builtin_plugins(context: &CommandContext<'_>) {
         {
             continue;
         }
-        sync_builtin_plugin(context, name).await;
+        sync_builtin_plugin(context, name, &deployment.allowed_mcp_domains).await;
     }
 }
 
@@ -2326,7 +2397,11 @@ pub(crate) async fn sync_builtin_plugins(context: &CommandContext<'_>) {
 ///
 /// A failure is this package's own: it is logged and never blocks the Space
 /// from opening or the other packages from syncing.
-async fn sync_builtin_plugin(context: &CommandContext<'_>, name: &'static str) {
+async fn sync_builtin_plugin(
+    context: &CommandContext<'_>,
+    name: &'static str,
+    allowed_mcp_domains: &[String],
+) {
     let prepared = match read_builtin_package(name).and_then(|read| prepare_install(read, None)) {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -2420,6 +2495,15 @@ async fn sync_builtin_plugin(context: &CommandContext<'_>, name: &'static str) {
             plugin = name,
             "an installed built-in plugin changed its MCP servers or removed components; it waits for an Admin to update it"
         );
+        return;
+    }
+    if let Err(error) = check_package_allowed_mcp_domains(
+        allowed_mcp_domains,
+        &plan.servers,
+        &plan.old_servers,
+        plan.align_components,
+    ) {
+        warn_builtin_sync_failed(name, error);
         return;
     }
     let planned = match finish_package_install(context, &account, &prepared, &plan).await {

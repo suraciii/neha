@@ -57,11 +57,14 @@ An Operator may also restrict new remote MCP server URLs by hostname with
 `<root>/config.toml`, or `<home>/config.toml` for a Space opened without a
 Control Plane) or `NEHA_ALLOWED_MCP_DOMAINS` (a comma-separated list of exact
 hosts such as `mcp.stripe.com` or wildcard subdomains such as
-`*.corp.example.com`; environment overrides the file). When empty (the default),
-no extra domain restriction applies beyond transport and egress rules; when set,
-previewing, probing, adding, installing from a URL, or starting OAuth sign-in
-for a new server refuses any host outside the allowlist, while reconnecting or
-attaching a credential to an already-registered Space server stays available.
+`*.corp.example.com`; an explicit empty `NEHA_ALLOWED_MCP_DOMAINS=""` overrides
+a file list to unrestricted, while empty comma segments such as `",,,"` fail
+configuration loading). When empty (the default), no extra domain restriction
+applies beyond transport and egress rules; when set, previewing, probing,
+adding, installing a URL or Plugin package with a new or changed MCP server
+address, or starting OAuth sign-in for a new server refuses any host outside
+the allowlist, while reconnecting, attaching a credential, or updating an
+already-registered Space server at the same address stays available.
 
 `mcp add` requires an address and connects an HTTP server. An Admin adds a
 Space-wide credential to an HTTP server a Plugin brought by naming that server
@@ -346,10 +349,12 @@ Built-in web search covers DeepSeek Search, Tavily, Brave, and SearXNG, and `web
 A tool that writes asks the acting User before every call until they Always
 allow it. A tool the server declares read-only, whose name the Space also reads
 as a read, runs without asking. The card names the server and the tool it
-calls, and the answer is bound to them: a server whose tool list changes cannot
-make the answer run another tool. An Always allow writes a lasting Allow rule
-for that server's tool, and every Bot the User owns that has the server enabled
-uses it.
+calls, includes up to six scrubbed top-level `key: value` parameter lines when
+arguments are present (failing closed to the header alone if any key or value
+matches a secret or cannot be verified), and binds the answer to them: a server
+whose tool list changes cannot make the answer run another tool. An Always
+allow writes a lasting Allow rule for that server's tool, and every Bot the
+User owns that has the server enabled uses it.
 
 ```bash
 neha rule add --bot <bot-id> --effect ask --tool search --server docs
@@ -371,6 +376,19 @@ without a credential.
 A Bot reads an enabled server that discovery could not reach as its name and
 one fixed reason. The Bot asks the user to reconnect it in Plugins and does not
 claim it has no such tool.
+
+Each HTTP MCP server accepts up to 512 tools across at most 32 pages; a larger
+catalog stops cleanly and marks the server as truncated in the Bot's catalog
+and tool listings rather than failing the whole server. Successful Run
+discoveries are cached in memory for 30 seconds per server and acting User and
+invalidated immediately on any credential, server, or Plugin change. Read-only
+discovery probes (`initialize` and `tools/list`) retry at most once on a short
+HTTP 429 (`Retry-After <= 2s` or absent) or transient `502`/`503`/`504` within
+the call timeout; `tools/call` and `resources/read` never auto-retry. When a
+Bot has more than 20 MCP tools, `load_tools` searches across split identifiers
+(such as `snake_case` and `camelCase`), descriptions, and up to 32 top-level
+input-schema property names, ranking exact all-term matches first and falling
+back to partial term coverage when a multi-term query has zero exact hits.
 
 A tool may declare an MCP App: a `ui://` resource that the Space reads when
 the tool runs, stores as a File in the Chat, and records as an `app` card on

@@ -111,6 +111,9 @@ neha_computers_connected < 1 and neha_runs_queued > 0
 
 # Record growth over an hour
 delta(neha_record_bytes[1h]) > 1e9
+
+# MCP call latency (p95 by method)
+histogram_quantile(0.95, sum by (le, method) (rate(neha_mcp_call_duration_seconds_bucket[5m])))
 ```
 
 `GET /readyz` answers 200 `{"status":"ready"}` while the Space accepts new
