@@ -123,6 +123,7 @@ type ChatHeaderProps = Pick<
   canJumpToWait: () => boolean;
   onOpenMembers: () => void;
   onGroupAction: (action: GroupAction) => void;
+  onExportGroup?: () => void;
   groupView: GroupView;
   onGroupView: (view: GroupView) => void;
   canvasOpen: boolean;
@@ -798,6 +799,17 @@ export default function ChatHeader(props: ChatHeaderProps) {
                 disabled={groupNotifications.busy()}
                 onSelect={() => void groupNotifications.toggle()}
               />
+              <Show when={props.onExportGroup}>
+                <MenuItem
+                  icon="download"
+                  label={t("chat.export.action")}
+                  data-group-action="export"
+                  onSelect={() => {
+                    setMoreMenu(false);
+                    props.onExportGroup?.();
+                  }}
+                />
+              </Show>
               <Show when={canManageGroup(group(), props.account) && props.onGroupSettings}>
                 <MenuItem
                   icon="gear"

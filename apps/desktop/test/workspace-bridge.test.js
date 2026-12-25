@@ -1384,3 +1384,56 @@ test("Space export allows one save at a time and drops a stale page", async (t) 
   );
   assert.equal(main.saveDialogs.length, dialogsBeforeRefusal);
 });
+
+test("verifyDroppedFile resolves only regular files for authorized local or paired Spaces", async (t) => {
+  const main = loadBridge(t);
+  const verify = registered(main, "verifyDroppedFile");
+  const folder = path.join(main.home, "dropped-folder");
+  const file = path.join(main.home, "dropped-file.mp3");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(file, "audio bytes");
+
+  const local = localSpace(main);
+  activate(main, "local");
+  assert.equal(await verify(eventOf(local), file), file);
+  assert.equal(await verify(eventOf(local), folder), null);
+  assert.equal(await verify(eventOf(local), path.join(main.home, "missing.mp3")), null);
+  assert.equal(await verify(eventOf(local), "relative/file.mp3"), null);
+  assert.equal(await verify(eventOf(local), `${file}\u0000x`), null);
+
+  const studio = spaceSender(main, STUDIO, STUDIO);
+  activate(main, STUDIO);
+  assert.equal(await verify(eventOf(studio), file), null);
+});
+
+test("saveChatExportAs writes a Space conversation export where the User chooses", async (t) => {
+  const main = loadBridge(t);
+  const save = registered(main, "saveChatExportAs");
+  const seen = [];
+  const session = {
+    fetch: async (url) => {
+      seen.push(String(url));
+      return new Response("# Neha\n\n## User\n\nHello\n", {
+        status: 200,
+        headers: { "content-type": "text/markdown; charset=utf-8" },
+      });
+    },
+  };
+  const acme = spaceSender(main, ACME, ACME, session);
+  activate(main, ACME);
+  const outDir = path.join(main.home, "exports");
+  fs.mkdirSync(outDir, { recursive: true });
+  const target = path.join(outDir, "neha-chat.md");
+  main.setSaveDialogResult({ canceled: false, filePath: target });
+  const chatId = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+
+  const ok = await save(eventOf(acme), chatId, "Neha");
+  assert.deepEqual(plain(ok), { ok: true, path: target });
+  assert.equal(fs.readFileSync(target, "utf8"), "# Neha\n\n## User\n\nHello\n");
+  assert.deepEqual(seen, [`${ACME}/api/chats/${chatId}/export`]);
+
+  // Invalid chat ids are refused before opening a save dialog.
+  const dialogsBefore = main.saveDialogs.length;
+  assert.equal((await save(eventOf(acme), "../escape", "Neha")).ok, false);
+  assert.equal(main.saveDialogs.length, dialogsBefore);
+});

@@ -1667,6 +1667,23 @@ fn transcribe_query_params(options: AudioTranscribeOptions<'_>) -> Vec<(&'static
     params
 }
 
+/// Downloads a readable Chat's or Group's Markdown export.
+pub async fn export_chat(credential: &Credential, chat: Id) -> Result<Vec<u8>> {
+    let response = space_http_client(&credential.url)?
+        .get(format!("{}/api/chats/{chat}/export", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+
+    let bytes = accepted_session(response)
+        .await?
+        .bytes()
+        .await
+        .context("the exported conversation could not be read")?;
+    Ok(bytes.to_vec())
+}
+
 /// Downloads one File and returns the name the Space gave it and its bytes.
 ///
 /// The name is only a suggestion for a destination: the caller decides

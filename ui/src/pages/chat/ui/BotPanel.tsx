@@ -97,6 +97,7 @@ import ComputerTab, { computerKindLabel, moveTargets } from "./botPanel/Computer
 import RulesTab from "./botPanel/RulesTab";
 import { cloneAccess, namedMembers, sameAccess } from "./botPanel/shareAccess";
 import VaultTab from "./botPanel/VaultTab";
+import { exportConversation } from "./exportConversation";
 import "./BotPanel.css";
 
 // One page of the Bot's settings. `info` is the settings home: identity,
@@ -284,6 +285,7 @@ interface BotPanelProps {
   // none leaves the page to its opening read and its own writes.
   vaultEvents?: number;
   bot: Bot | null;
+  chatId?: string | null;
   computer: Computer | null;
   // The Computers this Space knows, which is where a Bot may move.
   computers: Computer[];
@@ -430,6 +432,13 @@ export default function BotPanel(props: BotPanelProps) {
     );
   const entryValue = createMemo(entry);
   const [section, setSection] = createSignal<Section>(untrack(entryValue));
+  const [exportError, setExportError] = createSignal<string | null>(null);
+  createEffect(
+    () => [props.bot?.id, props.chatId] as const,
+    () => {
+      setExportError(null);
+    },
+  );
   // The Share sheet is the owner's one entry for access and copies. An old
   // share link (the panel entry or a recorded phone section) opens it directly
   // instead of the retired access page.
@@ -1511,6 +1520,22 @@ export default function BotPanel(props: BotPanelProps) {
         onSelect: () => props.onOpenChannels?.(),
       });
     }
+    if (props.chatId) {
+      const chatId = props.chatId;
+      const exportFileName = `${known.name.trim() || "chat"}.md`;
+      items.push({
+        label: t("chat.export.action"),
+        icon: "download",
+        onSelect: () => {
+          setExportError(null);
+          void exportConversation(chatId, exportFileName).then((result) => {
+            if (!result.ok && props.chatId === chatId) {
+              setExportError(result.error ?? t("chat.export.failed"));
+            }
+          });
+        },
+      });
+    }
     if (isOwner() && known.primary !== true) {
       items.push({
         label: t("bot.delete.action"),
@@ -1853,6 +1878,14 @@ export default function BotPanel(props: BotPanelProps) {
                     <p class="bot-settings__primary-note" data-bot-primary-note>
                       {t("bot.primary.note")}
                     </p>
+                  </Show>
+
+                  <Show when={exportError()}>
+                    {(said) => (
+                      <Banner tone="error" class="bot-settings__warning" data-bot-export-error>
+                        {said()}
+                      </Banner>
+                    )}
                   </Show>
 
                   <Show when={unpairedHome()}>

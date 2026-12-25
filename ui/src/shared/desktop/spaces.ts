@@ -313,6 +313,10 @@ export interface SpacePageBridge {
   // Electron for the path and the main process confirms it is a directory; a
   // non-folder, a browser, or an older shell answers `null`.
   resolveDroppedFolderPath?(file: File): Promise<string | null>;
+  // Resolves a dropped regular File to its verified local file path. Only an
+  // active local or paired Space in the desktop shell answers a path; every
+  // other case answers `null`.
+  resolveDroppedFilePath?(file: File): Promise<string | null>;
   // Opens one File of this Space through the shell: the main process downloads
   // it with this page's session, then opens it or, for an executable kind,
   // reveals it in the file manager without running it. An older shell has no
@@ -326,6 +330,10 @@ export interface SpacePageBridge {
   // dialog. `canceled` is the User dismissing the dialog, not a failure. An
   // older shell has no such method.
   saveSpaceExportAs?(fileName?: string): Promise<SaveSpaceExportResult>;
+  // Saves one Chat or readable Group's Markdown export through a native save
+  // dialog. `canceled` is the User dismissing the dialog, not a failure. An
+  // older shell has no such method.
+  saveChatExportAs?(chatId: string, fileName?: string): Promise<SaveSpaceExportResult>;
   // The shell's terminal pairing state. Connected means the pairing table, the
   // saved Space, and the daemon all succeeded; failed is retryable.
   onLocalComputerState?(callback: (payload: LocalComputerState) => void): () => void;
@@ -516,6 +524,18 @@ export async function resolveDroppedFolderPath(file: File): Promise<string | nul
   }
 }
 
+export async function resolveDroppedFilePath(file: File): Promise<string | null> {
+  const bridge = spacePageBridge();
+  const resolve = bridge?.resolveDroppedFilePath;
+  if (!bridge || typeof resolve !== "function") return null;
+  try {
+    const path: unknown = await resolve.call(bridge, file);
+    return typeof path === "string" && path !== "" ? path : null;
+  } catch {
+    return null;
+  }
+}
+
 // Opens one File of this Space in the desktop shell. A browser and an older
 // shell answer `{ ok: false }`, so a caller can keep its download link.
 export async function openSpaceFileInDesktop(
@@ -583,6 +603,35 @@ export async function saveSpaceExportAsInDesktop(
   if (!bridge || typeof save !== "function") return { ok: false };
   try {
     const answer: unknown = await save.call(bridge, fileName);
+    if (!answer || typeof answer !== "object") return { ok: false };
+    const { ok, path, canceled, error } = answer as {
+      ok?: unknown;
+      path?: unknown;
+      canceled?: unknown;
+      error?: unknown;
+    };
+    return {
+      ok: ok === true,
+      ...(typeof path === "string" && path !== "" ? { path } : {}),
+      ...(canceled === true ? { canceled: true } : {}),
+      ...(typeof error === "string" && error !== "" ? { error } : {}),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+// Exports one Chat or readable Group as Markdown through the desktop shell's
+// native save dialog. A browser and an older shell answer `{ ok: false }`.
+export async function saveChatExportAsInDesktop(
+  chatId: string,
+  fileName: string = "neha-chat-export.md",
+): Promise<SaveSpaceExportResult> {
+  const bridge = spacePageBridge();
+  const save = bridge?.saveChatExportAs;
+  if (!bridge || typeof save !== "function") return { ok: false };
+  try {
+    const answer: unknown = await save.call(bridge, chatId, fileName);
     if (!answer || typeof answer !== "object") return { ok: false };
     const { ok, path, canceled, error } = answer as {
       ok?: unknown;

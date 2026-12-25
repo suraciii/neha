@@ -2342,3 +2342,157 @@ async fn a_subagent_run_token_can_read_files_but_never_writes_to_the_chat() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_export_returns_markdown_for_owner_and_hides_other_users_chats() {
+    let (_directory, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    let client = crate::server::http_client().clone();
+
+    let uploaded: Value = client
+        .post(format!("{}/api/chats/{chat}/files", running.url()))
+        .query(&[("name", "exam.docx"), ("media_type", "text/plain")])
+        .bearer_auth(&token)
+        .body("exam bytes")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let file_id: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+
+    let _ = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(neha::surface::MessageSend {
+            chat,
+            text: "Please review this paper.".to_owned(),
+            file: Some(file_id),
+            files: vec![file_id],
+            reply_to: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            cwd: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        }),
+    )
+    .await;
+
+    // Unauthenticated export is refused.
+    let unauth = client
+        .get(format!("{}/api/chats/{chat}/export", running.url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Owner gets deterministic Markdown including message text and file metadata.
+    let exported = client
+        .get(format!("{}/api/chats/{chat}/export", running.url()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(exported.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        exported
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/markdown; charset=utf-8")
+    );
+    let disposition = exported
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        disposition.contains("filename*=UTF-8''"),
+        "expected RFC 8187 filename*: {disposition}"
+    );
+    let md = exported.text().await.unwrap();
+    assert!(md.contains("Please review this paper."), "{md}");
+    assert!(md.contains("`exam.docx` (10 bytes)"), "{md}");
+
+    // Another member cannot export the owner's private Chat.
+    let (member_id, member_token) = add_joined_member(&running, "Bob").await;
+    let foreign = client
+        .get(format!("{}/api/chats/{chat}/export", running.url()))
+        .bearer_auth(&member_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // Readable Group export works for a member and returns 404 for a non-member.
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            name: "高三英语组".to_owned(),
+            description: None,
+            users: vec![member_id],
+            bots: Vec::new(),
+            public: false,
+        }),
+    )
+    .await;
+    let group_id: Id = serde_json::from_value(created["group"].clone()).unwrap();
+    let _ = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(neha::surface::MessageSend {
+            chat: group_id,
+            text: "Group lesson plan ready.".to_owned(),
+            file: None,
+            files: Vec::new(),
+            reply_to: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            cwd: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        }),
+    )
+    .await;
+    let group_export = client
+        .get(format!("{}/api/chats/{group_id}/export", running.url()))
+        .bearer_auth(&member_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(group_export.status(), reqwest::StatusCode::OK);
+    let group_disp = group_export
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        group_disp.contains("filename*=UTF-8''%E9%AB%98"),
+        "expected UTF-8 Group filename in Content-Disposition: {group_disp}"
+    );
+    let group_md = group_export.text().await.unwrap();
+    assert!(group_md.contains("# 高三英语组"), "{group_md}");
+    assert!(group_md.contains("Group lesson plan ready."), "{group_md}");
+
+    let (_outsider_id, outsider_token) = add_joined_member(&running, "Carol").await;
+    let outsider_group = client
+        .get(format!("{}/api/chats/{group_id}/export", running.url()))
+        .bearer_auth(&outsider_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(outsider_group.status(), reqwest::StatusCode::NOT_FOUND);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

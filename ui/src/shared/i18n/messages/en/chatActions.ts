@@ -21,6 +21,8 @@ const chatActions = {
   // pasted path instead.
   "chatActions.composer.dropFolderHint":
     "To reference a folder, drag it into the Neha desktop app or paste its path.",
+  "chatActions.composer.dropFileHint":
+    "To reference a file by local path, drag it into the Neha desktop app or paste its path.",
 
   // Voice dictation in the Chat and Board composers. The microphone, the
   // in-place recording strip, and its calm failure rows speak this one set.

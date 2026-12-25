@@ -58,9 +58,11 @@ const CHANNELS = Object.freeze({
   // authorizes every call against the page's own Space.
   openLocalWorkspace: "desktop:open-local-workspace",
   verifyDroppedFolder: "desktop:verify-dropped-folder",
+  verifyDroppedFile: "desktop:verify-dropped-file",
   openSpaceFile: "desktop:open-space-file",
   saveSpaceFileAs: "desktop:save-space-file-as",
   saveSpaceExportAs: "desktop:save-space-export-as",
+  saveChatExportAs: "desktop:save-chat-export-as",
   // A Space page's native notification and the shell's open request back.
   spaceNotify: "desktop:space-notify",
   notificationOpen: "desktop:notification-open",

@@ -87,6 +87,7 @@ import {
   releasePendingAttachments,
 } from "./chat/useComposer";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
+import { exportConversation } from "./exportConversation";
 import type { GroupAction } from "./GroupActionDialog";
 import GroupCanvas from "./GroupCanvas";
 import GroupThreads from "./GroupThreads";
@@ -1281,6 +1282,25 @@ export default function ChatView(props: ChatViewProps) {
   // Only the composer-owned error is kept out of the Banner. A failed workspace
   // read still shows its own retry Banner.
   const bannerError = () => (composerOwnsError() ? null : shownError());
+  const [exportError, setExportError] = createSignal<string | null>(null);
+  createEffect(
+    () => props.conversationId,
+    () => {
+      setExportError(null);
+    },
+  );
+  function exportActiveGroup() {
+    const group = props.group;
+    if (!group) return;
+    setExportError(null);
+    const groupId = group.id;
+    const exportFileName = `${group.name.trim() || "group"}.md`;
+    void exportConversation(groupId, exportFileName).then((result) => {
+      if (!result.ok && props.conversationId === groupId) {
+        setExportError(result.error ?? t("chat.export.failed"));
+      }
+    });
+  }
 
   // Brief non-persisted ready confirmation when a Bot transitions from needing
   // a Model to ready during the current visit, focusing the unlocked composer.
@@ -1985,6 +2005,7 @@ export default function ChatView(props: ChatViewProps) {
           narrowColumn={chatNarrow()}
           onOpenMembers={openMembers}
           onGroupAction={openGroupAction}
+          onExportGroup={props.group ? exportActiveGroup : undefined}
         />
         <Show when={coding.hostDirectory().active.length > 0}>
           <div class="chat__coding-bar">
@@ -2001,6 +2022,7 @@ export default function ChatView(props: ChatViewProps) {
             !showReconnectBanner() &&
             ((modelReadiness() !== "needs_setup" && (bannerError() || props.readFailed)) ||
               groupNotifications.errorText() ||
+              exportError() ||
               tasksError())
           }
         >
@@ -2013,6 +2035,7 @@ export default function ChatView(props: ChatViewProps) {
             {bannerError() ??
               (props.readFailed ? t("roster.readFailed") : null) ??
               groupNotifications.errorText() ??
+              exportError() ??
               tasksError()}
           </Banner>
         </Show>
