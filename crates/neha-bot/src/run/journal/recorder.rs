@@ -86,24 +86,29 @@ fn delivery_owes_the_user_an_answer(state: &State, run: Id) -> bool {
         return false;
     }
     // A Run that spawned or continued a child is still working: the answer it
-    // read is an intermediate result it reports later.
+    // read is an intermediate result it reports later. Refused calls and
+    // MCP-owned tools with matching names never started a Subagent.
     if state.run_replies(run).iter().any(|reply| {
         reply.calls.iter().any(|call| {
-            call.tool == neha::tool::SUBAGENT_SPAWN || call.tool == neha::tool::SUBAGENT_SEND
+            call.server.is_none()
+                && call.refused.is_none()
+                && (call.tool == neha::tool::SUBAGENT_SPAWN
+                    || call.tool == neha::tool::SUBAGENT_SEND)
         })
     }) {
         return false;
     }
     // A child still working will report something the User waits for, so this
-    // reply is not that report either.
-    let thread = state.run_thread(view);
+    // reply is not that report either. Match `deliveries_in_thread` by using
+    // `run_thread_id` so 1:1 Chat siblings from earlier turns share `None`.
+    let thread = state.run_thread_id(view);
     !state.runs.values().any(|run| {
         run.subagent.is_some()
             && run.status.is_active()
             && run.bot == view.bot
             && run.chat == view.chat
             && run.acting == view.acting
-            && state.run_thread(run) == thread
+            && state.run_thread_id(run) == thread
     })
 }
 
@@ -3052,6 +3057,46 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_or_mcp_subagent_call_does_not_suppress_the_delivery_nudge() {
+        let (mut state, run) = delivery_state();
+        state.replies.insert(
+            run.id,
+            vec![neha::record::RunReply {
+                run: run.id,
+                step: 1,
+                consumed_steers: Vec::new(),
+                content: None,
+                calls: vec![
+                    neha::record::RecordedCall {
+                        call: "call-refused".to_owned(),
+                        tool: neha::tool::SUBAGENT_SPAWN.to_owned(),
+                        server: None,
+                        model_name: None,
+                        arguments: json!({}),
+                        refused: Some("subagents are disabled".to_owned()),
+                    },
+                    neha::record::RecordedCall {
+                        call: "call-mcp".to_owned(),
+                        tool: neha::tool::SUBAGENT_SPAWN.to_owned(),
+                        server: Some(Id::new()),
+                        model_name: Some("subagent_spawn".to_owned()),
+                        arguments: json!({}),
+                        refused: None,
+                    },
+                ],
+                usage: None,
+                decision: None,
+                consumed_deliveries: Vec::new(),
+                web_activities: Vec::new(),
+            }],
+        );
+        assert!(
+            delivery_owes_the_user_an_answer(&state, run.id),
+            "neither a refused call nor an MCP tool with a matching name delegated a Subagent"
+        );
+    }
+
+    #[test]
     fn a_delivery_run_with_a_child_still_working_waits_for_it() {
         let (mut state, run) = delivery_state();
         let mut child = run_view(
@@ -3061,11 +3106,13 @@ mod tests {
             neha::record::RunOrigin::Subagent,
         );
         child.subagent = Some(Id::new());
-        child.message = run.message;
+        // Different anchor Message from `run` (a sibling spawned on an earlier
+        // turn of the same 1:1 Chat, both with `thread_id: None`).
+        assert_ne!(child.message, run.message);
         state.runs.insert(child.id, child);
         assert!(
             !delivery_owes_the_user_an_answer(&state, run.id),
-            "the working child will report something the User waits for"
+            "the working child from an earlier turn will still report something the User waits for"
         );
     }
 

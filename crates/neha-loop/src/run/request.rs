@@ -18,8 +18,8 @@ use super::projection::{
 use super::resume::PreparedStep;
 use super::{
     CompactionMode, FAILURE_STREAK_BREAKER, FAILURE_STREAK_THRESHOLD, FailureKind,
-    FailureSignature, LoopError, REPEAT_STREAK_THRESHOLD, Recorder, RepeatKey, RepeatStreak,
-    RunOutcome, Runtime,
+    FailureSignature, FailureStreak, LoopError, REPEAT_STREAK_THRESHOLD, Recorder, RepeatKey,
+    RepeatStreak, RunOutcome, Runtime,
 };
 
 /// The maximum automatic retries inside one Run when a reply is cut off at the
@@ -37,9 +37,6 @@ pub(super) struct RequestConfig<'a> {
     pub(super) allow_empty: bool,
     pub(super) allow_silent: bool,
     pub(super) reads_images: bool,
-    /// A one-shot factual hint about a repeated tool failure; it rides only
-    /// this request's projection.
-    pub(super) failure_hint: Option<String>,
     /// Keep the tool declarations attached for wire compatibility and cache
     /// reuse, but tell the Provider not to invoke any tool on this turn.
     pub(super) disable_tools: bool,
@@ -57,9 +54,14 @@ pub(super) struct RequestState<'a> {
     pub(super) compacted: &'a mut bool,
     /// Whether this Run already tried the passive `ContextTooLong` recovery.
     pub(super) overflow_compacted: &'a mut bool,
+    /// Whether this Run already nudged a silent reply across any step.
+    pub(super) silent_nudged: &'a mut bool,
     /// How many automatic output-truncation recovery retries this Run has spent.
     pub(super) truncation_retries: &'a mut u8,
     pub(super) continuation: &'a mut Option<Continuation>,
+    /// The Run's consecutive-failure streak, cleared when a Steer changes what
+    /// the Model should do next.
+    pub(super) failure: &'a mut FailureStreak,
     /// The Run's repeated-success streak, cleared when a Steer changes what
     /// the Model should do next: what it was repeating is no longer the answer
     /// the Run owes, so the reminder starts over under the new direction.
@@ -95,7 +97,6 @@ where
         allow_empty,
         allow_silent,
         reads_images,
-        failure_hint,
         disable_tools,
         native_web_search,
     } = config;
@@ -105,8 +106,10 @@ where
         anchor,
         compacted,
         overflow_compacted,
+        silent_nudged,
         truncation_retries,
         continuation,
+        failure,
         repeat,
     } = state;
 
@@ -129,27 +132,25 @@ where
     }
     if !consumed_steers.is_empty() {
         // A Steer is a new instruction from the acting User: the Run's
-        // direction changed, so an earlier idle loop is history rather than
-        // the state the Model is still in. A hint the last step queued goes
-        // with it, because this request would otherwise remind the Model
-        // about work the User just replaced. A tripped breaker is not cleared
-        // this way: it is how the Run ends, and the last reply still owes the
-        // User the reason it stopped.
+        // direction changed, so an earlier failure or idle loop is history
+        // rather than the state the Model is still in. Any hint the last step
+        // queued goes with it, because this request would otherwise remind the
+        // Model about work the User just replaced. A tripped breaker is not
+        // cleared this way: it is how the Run ends, and the last reply still
+        // owes the User the reason it stopped.
+        if !failure.is_tripped() {
+            failure.clear();
+        }
         if !repeat.is_tripped() {
             repeat.clear();
         }
     }
-    // Taken after the Steer check above, which cleared the streak: a Steer that
-    // arrived for this very request replaced what the Run was doing, so a
+    // Taken after the Steer check above, which cleared both streaks: a Steer
+    // that arrived for this very request replaced what the Run was doing, so a
     // reminder about the work it replaced must not ride along. Read here rather
     // than held in the config because the overflow and truncation retries
-    // rebuild the projection and must carry it.
-    let repeat_hint = repeat.take_hint();
-    // One request carries at most one hint per rule. Different rules can both
-    // be pending — a step may fail one call three times and then succeed
-    // another three times — and both facts stay true, so they ride one turn
-    // rather than one replacing the other.
-    let failure_hint = match (failure_hint, repeat_hint) {
+    // rebuild the projection and must carry them.
+    let failure_hint = match (failure.take_hint(), repeat.take_hint()) {
         (Some(failure), Some(repeat)) => Some(format!("{failure}\n\n{repeat}")),
         (failure, repeat) => failure.or(repeat),
     };
@@ -234,10 +235,40 @@ where
     // Keep the unretried projection so a second truncation retry replaces its
     // own hint instead of duplicating hints or stacking consecutive User turns.
     let mut truncation_base: Option<Vec<Message>> = None;
-    // A final reply that chose silence is asked once, and only once, whether it
-    // meant to swallow work the User is waiting on. A Model that answers
-    // `NO_REPLY` again after being told not to is taken at its word.
-    let mut silent_nudged = false;
+    // Whether the overflow last-resort slim ran on this step's projection, so
+    // any subsequent silent-nudge or truncation rebuild keeps the slimmed shape
+    // instead of re-inflating pictures and old tool results.
+    let mut overflow_slimmed = false;
+    // The one-shot silent-reply nudge active on this step's retries, kept so a
+    // subsequent overflow or truncation rebuild still carries it.
+    let mut active_silent_nudge: Option<String> = None;
+    let rebuild_projection = |messages: &[Message],
+                              anchor: Option<&Anchor>,
+                              rebuild_with_anchor: bool,
+                              apply_overflow_slim: bool,
+                              silent_nudge: Option<&str>| {
+        let mut rebuilt = project_for_model(
+            messages,
+            tools,
+            rebuild_with_anchor.then_some(anchor).flatten(),
+            context_window,
+            max_output,
+            reads_images,
+        );
+        if let Some(note) = note.as_deref() {
+            rebuilt.messages.push(Message::user(note));
+        }
+        if let Some(hint) = failure_hint.as_deref() {
+            rebuilt.messages = with_user_hint(rebuilt.messages, hint);
+        }
+        if let Some(nudge) = silent_nudge {
+            rebuilt.messages = with_user_hint(rebuilt.messages, nudge);
+        }
+        if apply_overflow_slim {
+            slim_for_overflow(&mut rebuilt, tools);
+        }
+        rebuilt
+    };
     let reply = loop {
         // Compaction and a context-too-large retry can both wait on the record.
         // Recheck immediately before every request, including the retried one,
@@ -278,7 +309,8 @@ where
                 max_output: wire_output,
                 thinking,
                 continuation: continuation.clone(),
-                allow_empty: !silent_nudged && (allow_empty || runtime.may_finish_silently()),
+                allow_empty: active_silent_nudge.is_none()
+                    && (allow_empty || runtime.may_finish_silently()),
                 disable_tools,
                 native_web_search,
             })
@@ -294,7 +326,7 @@ where
                 // outcome instead of staying silent.
                 if reply.tool_calls.is_empty()
                     && allow_silent
-                    && !silent_nudged
+                    && !*silent_nudged
                     && matches!(
                         crate::silent::classify_final_reply(
                             reply.content.as_deref().unwrap_or(""),
@@ -304,34 +336,20 @@ where
                     )
                     && let Some(nudge) = recorder.silent_reply_nudge(&consumed_deliveries).await
                 {
-                    silent_nudged = true;
+                    *silent_nudged = true;
+                    active_silent_nudge = Some(nudge);
+                    truncation_base = None;
                     // The silent reply was paid for, so its usage stays even
                     // though the reply itself is not recorded: the retry's
                     // usage is added on top when it answers.
                     *usage += reply.usage;
-                    let base = {
-                        let anchor = if rebuild_with_anchor {
-                            anchor.as_ref()
-                        } else {
-                            None
-                        };
-                        let mut rebuilt = project_for_model(
-                            messages,
-                            tools,
-                            anchor,
-                            context_window,
-                            max_output,
-                            reads_images,
-                        );
-                        if let Some(note) = note.as_deref() {
-                            rebuilt.messages.push(Message::user(note));
-                        }
-                        if let Some(hint) = failure_hint.as_deref() {
-                            rebuilt.messages = with_user_hint(rebuilt.messages, hint);
-                        }
-                        rebuilt.messages
-                    };
-                    projection.replace_messages(with_user_hint(base, &nudge), tools);
+                    projection = rebuild_projection(
+                        messages,
+                        anchor.as_ref(),
+                        rebuild_with_anchor,
+                        overflow_slimmed,
+                        active_silent_nudge.as_deref(),
+                    );
                     continue;
                 }
                 break (reply, sent_prefix);
@@ -374,36 +392,46 @@ where
                     let compaction = recorder
                         .compact(step, messages, tools, CompactionMode::Overflow, 0)
                         .await?;
+                    let did_compact = compaction.is_some();
                     if let Some(compaction) = compaction {
                         *messages = with_system(messages, compaction);
                     }
-                    let mut candidate = project_for_model(
+                    let mut candidate = rebuild_projection(
                         messages,
-                        tools,
                         None,
-                        context_window,
-                        max_output,
-                        reads_images,
+                        false,
+                        false,
+                        active_silent_nudge.as_deref(),
                     );
-                    if let Some(note) = note.as_deref() {
-                        candidate.messages.push(Message::user(note));
-                    }
-                    if let Some(hint) = failure_hint.as_deref() {
-                        candidate.messages = with_user_hint(candidate.messages, hint);
-                    }
-                    if shrink_overflow_candidate(
-                        &mut candidate,
-                        tools,
-                        (sent_chars, sent_pic_bytes),
-                        sent_has_continuation,
-                    ) {
+                    // Only run the last-resort picture/tool-result slim when
+                    // Overflow compaction produced nothing or failed to shrink
+                    // the request on its own: a successful compaction keeps its
+                    // current-turn pictures and retained tool results intact.
+                    let mut did_slim = false;
+                    let smaller = if did_compact
+                        && is_smaller_than_sent(
+                            &candidate,
+                            (sent_chars, sent_pic_bytes),
+                            sent_has_continuation,
+                        ) {
+                        true
+                    } else {
+                        did_slim = slim_for_overflow(&mut candidate, tools);
+                        is_smaller_than_sent(
+                            &candidate,
+                            (sent_chars, sent_pic_bytes),
+                            sent_has_continuation,
+                        )
+                    };
+                    if smaller {
                         // The anchor names the count of the request that was
                         // refused, so it must not outlive it: the retry's
-                        // estimate starts over from the slim candidate.
+                        // estimate starts over from the candidate.
                         *continuation = None;
                         *anchor = None;
                         truncation_base = None;
                         rebuild_with_anchor = false;
+                        overflow_slimmed = did_slim;
                         projection = candidate;
                         continue;
                     }
@@ -424,26 +452,14 @@ where
                     *usage += failure.usage;
                     let base = truncation_base
                         .get_or_insert_with(|| {
-                            let anchor = if rebuild_with_anchor {
-                                anchor.as_ref()
-                            } else {
-                                None
-                            };
-                            let mut rebuilt = project_for_model(
+                            rebuild_projection(
                                 messages,
-                                tools,
-                                anchor,
-                                context_window,
-                                max_output,
-                                reads_images,
-                            );
-                            if let Some(note) = note.as_deref() {
-                                rebuilt.messages.push(Message::user(note));
-                            }
-                            if let Some(hint) = failure_hint.as_deref() {
-                                rebuilt.messages = with_user_hint(rebuilt.messages, hint);
-                            }
-                            rebuilt.messages
+                                anchor.as_ref(),
+                                rebuild_with_anchor,
+                                overflow_slimmed,
+                                active_silent_nudge.as_deref(),
+                            )
+                            .messages
                         })
                         .clone();
                     let hint =
@@ -533,31 +549,22 @@ where
     }))
 }
 
-/// Shrinks a projection the Provider just refused as too large, and reports
-/// whether the result is worth retrying.
-///
-/// A recovery has two halves. [`slim_for_overflow`] sheds what the request can
-/// obviously lose without a Model call: every picture, every tool result but
-/// the newest, and the `plan` result's protection. The judgement then compares
-/// the candidate against the request the Provider actually refused, in the
-/// three ways a request can shrink - characters, picture bytes, and a dropped
-/// Provider-native continuation - because no single figure answers it: a retry
-/// that drops megabytes of screenshots without changing a character is cheaper,
-/// and a retry whose text grew is not, however few pictures it carries.
-fn shrink_overflow_candidate(
-    candidate: &mut Projection,
-    tools: &[ToolSpec],
+/// Reports whether an overflow recovery candidate is strictly smaller than the
+/// request the Provider just refused, in any of the three ways a request can
+/// shrink - characters, picture bytes, or a dropped Provider-native
+/// continuation - without growing along the remaining axes.
+fn is_smaller_than_sent(
+    candidate: &Projection,
     (sent_chars, sent_pic_bytes): (u64, u64),
     sent_has_continuation: bool,
 ) -> bool {
-    slim_for_overflow(candidate, tools);
     let (candidate_chars, candidate_pic_bytes) = projection_chars_and_picture_bytes(candidate);
     // The retry drops the continuation, so it never carries one: that is the
     // third term below, and it only counts when the text and the pictures did
     // not grow.
     let now_has_continuation = false;
 
-    candidate_chars < sent_chars
+    (candidate_chars < sent_chars && candidate_pic_bytes <= sent_pic_bytes)
         || (candidate_pic_bytes < sent_pic_bytes && candidate_chars <= sent_chars)
         || (sent_has_continuation
             && !now_has_continuation
