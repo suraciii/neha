@@ -100,7 +100,29 @@ describe("Console navigation", () => {
     expect(shown.getByRole("link", { name: "Your Spaces" })).toBeTruthy();
     expect(shown.getByRole("link", { name: "Account & security" })).toBeTruthy();
     expect(shown.baseElement.textContent).toContain("2");
+    expect(shown.baseElement.querySelector('nav a[href="/console/billing"]')).toBeNull();
     expect(shown.baseElement.querySelector('nav a[href^="/console/admin"]')).toBeNull();
+  });
+
+  it("shows the Billing section and loads /console/billing when Deployment billing is active", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    const fetchSpy = mockHostApi({
+      account,
+      auth: {
+        consoleCapabilities: consoleCapabilitiesOf({
+          billing: { visible: true },
+        }),
+      },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("link", { name: "Billing" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("link", { name: "Billing" })));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/billing"));
+    await waitFor(() => expect(view.getByRole("heading", { name: "Billing" })).toBeTruthy());
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).startsWith("/api/host/billing"))).toBe(
+      true,
+    );
   });
 
   it("denies Administration to an Account without the capability", async () => {

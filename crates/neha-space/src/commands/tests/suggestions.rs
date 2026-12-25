@@ -14,7 +14,7 @@ use axum::routing::post;
 use neha::id::Id;
 use neha::record::{Author, ComputerSharing, EventDraft, EventKind};
 use neha::seq::Seq;
-use neha::surface::{CommandCall, SpaceCreditSummary};
+use neha::surface::{AccountCreditSummary, CommandCall};
 use neha::usage::{ProviderScope, UsageCallKind};
 use serde_json::{Value, json};
 
@@ -1164,7 +1164,11 @@ struct HostedVisionModels {
 }
 
 impl DelegatedModels for HostedVisionModels {
-    fn catalog(&self, _space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+    fn catalog(
+        &self,
+        _space_id: Id,
+        _subject: Option<String>,
+    ) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
         let provider = self.provider.clone();
         let model = self.model.clone();
         let default_model_id = Some(model.id);
@@ -1194,10 +1198,11 @@ impl DelegatedModels for HostedVisionModels {
         Box::pin(async move { Ok(runtime) })
     }
 
-    fn space_credit(
+    fn account_credit(
         &self,
         _space_id: Id,
-    ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
+        _subject: Option<String>,
+    ) -> BoxFuture<'_, Result<Option<AccountCreditSummary>, String>> {
         Box::pin(async {
             Ok(Some(neha_record::billing::build_credit_summary(
                 1_000_000, 0, false, false,

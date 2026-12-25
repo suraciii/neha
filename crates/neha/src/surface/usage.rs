@@ -90,10 +90,10 @@ pub struct MemberQuotaStatus {
     pub exhausted: bool,
 }
 
-/// One Space's Deployment hosted credit balance summary.
+/// One Account's Deployment hosted credit balance summary.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "usage.ts")]
-pub struct SpaceCreditSummary {
+pub struct AccountCreditSummary {
     /// Total granted Deployment credit in micro-USD.
     pub granted_micro_usd: u64,
     /// Total consumed Deployment spend in micro-USD.
@@ -106,7 +106,7 @@ pub struct SpaceCreditSummary {
     pub model_spent_micro_usd: u64,
     /// Remaining Deployment credit in micro-USD (`granted.saturating_sub(spent)`).
     pub remaining_micro_usd: u64,
-    /// True when the Operator suspended this Space's hosted access.
+    /// True when the Operator suspended this Account's hosted access.
     pub suspended: bool,
     /// True when the Operator globally paused hosted Models.
     pub global_paused: bool,
@@ -114,8 +114,8 @@ pub struct SpaceCreditSummary {
     pub low_credit: bool,
     /// True when remaining is zero, suspended, or globally paused.
     pub exhausted: bool,
-    /// The optional HTTPS or `mailto:` destination where a Space Owner or an
-    /// Admin asks the Operator for more Deployment credit. Absent keeps every
+    /// The optional HTTPS or `mailto:` destination where a User asks the
+    /// Operator for more Deployment credit or tops up. Absent keeps every
     /// client's existing wording without an action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -128,10 +128,10 @@ pub struct SpaceCreditSummary {
 pub struct QuotaStatusResult {
     /// The caller's current-month Space quota status.
     pub member: MemberQuotaStatus,
-    /// The Space's Deployment hosted credit balance, when Deployment hosting is active.
+    /// The caller's Account Deployment hosted credit balance, when Deployment hosting is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub deployment_credit: Option<SpaceCreditSummary>,
+    pub deployment_credit: Option<AccountCreditSummary>,
     /// Whether the Space allows Members to configure Personal Providers.
     #[serde(default)]
     pub allow_personal_providers: bool,
@@ -367,10 +367,10 @@ pub struct UsageSummaryResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub my_quota: Option<MemberQuotaStatus>,
-    /// Space Deployment credit balance, when active.
+    /// The caller's Account Deployment credit balance (populated for `me` scope when active).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub deployment_credit: Option<SpaceCreditSummary>,
+    pub deployment_credit: Option<AccountCreditSummary>,
 }
 
 /// The answer to `space_quota_get`.
@@ -390,10 +390,10 @@ pub struct SpaceQuotaGetResult {
     /// Space Models lacking pricing (warning when a quota is configured).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unpriced_space_models: Vec<UnpricedModelHint>,
-    /// Space Deployment credit balance, when active.
+    /// Legacy optional credit slot; omitted for Space-scoped quota reads now that Deployment credit belongs to each Account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub deployment_credit: Option<SpaceCreditSummary>,
+    pub deployment_credit: Option<AccountCreditSummary>,
 }
 
 /// The parameters of `space_quota_default_set`.

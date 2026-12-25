@@ -5413,11 +5413,18 @@ fn legacy_failure_sentences_name_their_class_and_other_text_names_none() {
         QuotaRefusal::UnpricedModelBlocked {
             model_name: "glm-5.4".to_owned(),
         },
-        QuotaRefusal::SpaceCreditExhausted {
+        QuotaRefusal::AccountCreditExhausted {
             granted_micro_usd: 10_000_000,
             spent_micro_usd: 10_000_000,
+            for_owner: true,
         },
-        QuotaRefusal::SpaceCreditSuspended,
+        QuotaRefusal::AccountCreditExhausted {
+            granted_micro_usd: 10_000_000,
+            spent_micro_usd: 10_000_000,
+            for_owner: false,
+        },
+        QuotaRefusal::AccountCreditSuspended { for_owner: true },
+        QuotaRefusal::AccountCreditSuspended { for_owner: false },
         QuotaRefusal::DeploymentPaused,
         QuotaRefusal::StoreUnavailable,
     ] {

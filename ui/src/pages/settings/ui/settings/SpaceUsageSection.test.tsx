@@ -657,81 +657,15 @@ describe("SpaceUsageSection reads", () => {
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the credit balance and limits without a period summary", () => {
+  it("shows limits without a period summary and never renders personal Account credit", () => {
     const view = renderSection({ summary: null, summaryStatus: "idle" });
-    expect(view.getByText("Deployment credit balance")).toBeTruthy();
-    expect(view.getByText(/\$87\.50/)).toBeTruthy();
+    expect(view.container.querySelector(".space-usage__credit")).toBeNull();
+    expect(view.queryByText("Deployment credit balance")).toBeNull();
+    expect(view.queryByText(/\$87\.50/)).toBeNull();
     expect(view.getAllByText("$25.00").length).toBeGreaterThan(0);
     // Unknown spend is never presented as a real zero.
     expect(ledgerRow(view, "Ada").querySelector(".space-usage__member-amount")?.textContent).toBe(
       "—",
-    );
-  });
-
-  it("offers the configured Operator credit link only while the balance needs attention", () => {
-    const credit = {
-      granted_micro_usd: 100_000_000,
-      spent_micro_usd: 90_000_000,
-      compute_spent_micro_usd: 0,
-      model_spent_micro_usd: 90_000_000,
-      remaining_micro_usd: 10_000_000,
-      suspended: false,
-      global_paused: false,
-      low_credit: true,
-      exhausted: false,
-      billing_support_url: "https://example.com/credits",
-    };
-    const low = renderSection({
-      quota: quota({ deployment_credit: credit }),
-    });
-    const link = low.container.querySelector<HTMLAnchorElement>(".space-usage__credit a");
-    expect(link?.textContent).toBe("Request more credit");
-    expect(link?.getAttribute("href")).toBe("https://example.com/credits");
-    expect(link?.getAttribute("target")).toBe("_blank");
-    expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
-    cleanup();
-
-    const healthy = renderSection({
-      quota: quota({
-        deployment_credit: {
-          ...credit,
-          spent_micro_usd: 12_500_000,
-          model_spent_micro_usd: 10_000_000,
-          remaining_micro_usd: 87_500_000,
-          low_credit: false,
-        },
-      }),
-    });
-    expect(healthy.container.querySelector(".space-usage__credit a")).toBeNull();
-    cleanup();
-
-    const unconfigured = renderSection({
-      quota: quota({
-        deployment_credit: {
-          ...credit,
-          spent_micro_usd: 100_000_000,
-          model_spent_micro_usd: 100_000_000,
-          remaining_micro_usd: 0,
-          low_credit: false,
-          exhausted: true,
-          billing_support_url: undefined,
-        },
-      }),
-    });
-    expect(unconfigured.container.querySelector(".space-usage__credit a")).toBeNull();
-    cleanup();
-
-    const paused = renderSection({
-      quota: quota({
-        deployment_credit: {
-          ...credit,
-          exhausted: true,
-          global_paused: true,
-        },
-      }),
-    });
-    expect(paused.container.querySelector(".space-usage__credit a")?.textContent).toBe(
-      "Contact Operator",
     );
   });
 

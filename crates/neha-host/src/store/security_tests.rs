@@ -680,12 +680,15 @@ pub async fn compute_billing_contract(store: &HostStore) {
     assert!(stored.hosted_compute_rate_configured);
     assert!(stored.hosted_compute_paused);
 
+    let account = Id::new();
+    let other_account = Id::new();
     let space = Id::new();
     let other_space = Id::new();
     let computer = Id::new();
     let debit = |space: Id, slice: u64, cost: u64, created_at: i64| ComputeUsageDebit {
         idempotency_key: format!("compute:{space}:session:{slice}"),
         space_id: space,
+        subject: None,
         computer_id: computer,
         session_id: "session".to_owned(),
         slice_index: slice,
@@ -698,13 +701,13 @@ pub async fn compute_billing_contract(store: &HostStore) {
     };
 
     let first = store
-        .record_host_compute_usage(&debit(space, 0, 1_000, 2_000))
+        .record_host_compute_usage(&debit(space, 0, 1_000, 2_000), Some(account))
         .await
         .expect("the first slice");
     assert_eq!(first.spent_micro_usd, 1_000);
     assert_eq!(first.compute_spent_micro_usd, 1_000);
     let replay = store
-        .record_host_compute_usage(&debit(space, 0, 1_000, 2_000))
+        .record_host_compute_usage(&debit(space, 0, 1_000, 2_000), Some(account))
         .await
         .expect("the replayed slice");
     assert_eq!(
@@ -712,41 +715,45 @@ pub async fn compute_billing_contract(store: &HostStore) {
         "a replayed idempotency key must neither debit again nor rewrite the row"
     );
     let second = store
-        .record_host_compute_usage(&debit(space, 1, 500, 3_000))
+        .record_host_compute_usage(&debit(space, 1, 500, 3_000), Some(account))
         .await
         .expect("the second slice");
     assert_eq!(second.spent_micro_usd, 1_500);
     assert_eq!(second.compute_spent_micro_usd, 1_500);
 
     let credit = store
-        .space_credit(space)
+        .account_credit(account)
         .await
         .expect("the credit read")
         .expect("the credit row");
     assert_eq!(credit.spent_micro_usd, 1_500);
     assert_eq!(credit.compute_spent_micro_usd, 1_500);
 
-    // Model spend and Hosted Compute spend share one balance; only the compute
-    // column moves for a compute slice.
+    // Model spend and Hosted Compute spend share one Account balance; only the
+    // compute column moves for a compute slice.
     let model = store
-        .record_deployment_usage(&DeploymentUsageDebit {
-            idempotency_key: format!("{space}:run:call:0"),
-            space_id: space,
-            provider_id: Id::new(),
-            model_id: None,
-            model_name: "model".to_owned(),
-            usage: neha::usage::Usage::default(),
-            cost_micro_usd: 300,
-            cache_savings_micro_usd: 0,
-            created_at: 3_500,
-            month_key: "2026-12".to_owned(),
-            day_key: "2026-12-10".to_owned(),
-        })
+        .record_deployment_usage(
+            &DeploymentUsageDebit {
+                idempotency_key: format!("{space}:run:call:0"),
+                space_id: space,
+                subject: None,
+                provider_id: Id::new(),
+                model_id: None,
+                model_name: "model".to_owned(),
+                usage: neha::usage::Usage::default(),
+                cost_micro_usd: 300,
+                cache_savings_micro_usd: 0,
+                created_at: 3_500,
+                month_key: "2026-12".to_owned(),
+                day_key: "2026-12-10".to_owned(),
+            },
+            Some(account),
+        )
         .await
         .expect("the Model debit");
     assert!(model);
     let credit = store
-        .space_credit(space)
+        .account_credit(account)
         .await
         .expect("the credit read")
         .expect("the credit row");
@@ -760,24 +767,24 @@ pub async fn compute_billing_contract(store: &HostStore) {
 
     // Grant, pause, and revocation keep the Hosted Compute split intact.
     let granted = store
-        .grant_space_credit(space, 5_000, Some("contract"), Id::new())
+        .grant_account_credit(account, 5_000, Some("contract"), Id::new())
         .await
         .expect("the grant");
     assert_eq!(granted.compute_spent_micro_usd, 1_500);
     assert_eq!(granted.spent_micro_usd, 1_800);
     let suspended = store
-        .set_space_credit_suspended(space, true)
+        .set_account_credit_suspended(account, true)
         .await
         .expect("suspend");
     assert_eq!(suspended.compute_spent_micro_usd, 1_500);
     let revoked = store
-        .revoke_space_credit(space, 1_000, None, Id::new())
+        .revoke_account_credit(account, 1_000, None, Id::new())
         .await
         .expect("the revoke");
     assert_eq!(revoked.compute_spent_micro_usd, 1_500);
 
     store
-        .record_host_compute_usage(&debit(other_space, 0, 250, 4_000))
+        .record_host_compute_usage(&debit(other_space, 0, 250, 4_000), Some(other_account))
         .await
         .expect("another Space's slice");
     let all = store
@@ -810,46 +817,51 @@ pub async fn compute_billing_contract(store: &HostStore) {
     assert_eq!(recent.len(), 1);
     assert_eq!(recent[0].space_id, other_space);
 
-    // Billed seconds aggregate per Space in SQL, optionally for one Space.
+    // Billed seconds aggregate per Account in SQL, optionally for one Account.
     let mut seconds = store
-        .list_host_compute_seconds(None)
+        .list_host_compute_seconds_by_account(None)
         .await
-        .expect("compute seconds per Space");
-    seconds.sort_by_key(|(space_id, _)| *space_id);
-    let mut expected = vec![(space, 120), (other_space, 60)];
-    expected.sort_by_key(|(space_id, _)| *space_id);
+        .expect("compute seconds per Account");
+    seconds.sort_by_key(|(account_id, _)| *account_id);
+    let mut expected = vec![(account, 120), (other_account, 60)];
+    expected.sort_by_key(|(account_id, _)| *account_id);
     assert_eq!(seconds, expected);
     assert_eq!(
         store
-            .list_host_compute_seconds(Some(space))
+            .list_host_compute_seconds_by_account(Some(account))
             .await
-            .expect("one Space's compute seconds"),
-        vec![(space, 120)]
+            .expect("one Account's compute seconds"),
+        vec![(account, 120)]
     );
 
     // A Free (`$0/hr`) slice records usage without ever opening a balance row.
+    let free_account = Id::new();
     let free_space = Id::new();
     let free = store
-        .record_host_compute_usage(&ComputeUsageDebit {
-            idempotency_key: format!("compute:{free_space}:free:0"),
-            space_id: free_space,
-            computer_id: Id::new(),
-            session_id: "free".to_owned(),
-            slice_index: 0,
-            duration_seconds: 60,
-            rate_micro_usd_per_hour: 0,
-            cost_micro_usd: 0,
-            created_at: 5_000,
-            month_key: "2026-12".to_owned(),
-            day_key: "2026-12-10".to_owned(),
-        })
+        .record_host_compute_usage(
+            &ComputeUsageDebit {
+                idempotency_key: format!("compute:{free_space}:free:0"),
+                space_id: free_space,
+                subject: None,
+                computer_id: Id::new(),
+                session_id: "free".to_owned(),
+                slice_index: 0,
+                duration_seconds: 60,
+                rate_micro_usd_per_hour: 0,
+                cost_micro_usd: 0,
+                created_at: 5_000,
+                month_key: "2026-12".to_owned(),
+                day_key: "2026-12-10".to_owned(),
+            },
+            Some(free_account),
+        )
         .await
         .expect("a Free slice");
     assert_eq!(free.spent_micro_usd, 0);
     assert_eq!(free.compute_spent_micro_usd, 0);
     assert!(
         store
-            .space_credit(free_space)
+            .account_credit(free_account)
             .await
             .expect("the credit read")
             .is_none(),

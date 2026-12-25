@@ -1,12 +1,13 @@
-//! Wire shapes for Deployment credit management and usage analytics.
+//! Wire shapes for Account-bound Deployment credit management, self-service
+//! Account billing, and Deployment usage analytics.
 
 use neha::id::Id;
-use neha::surface::UsagePeriod;
+use neha::surface::{AccountCreditSummary, UsagePeriod};
 use neha::usage::{Usage, UsageKindFilter};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::store::{HostDeploymentConfig, HostSpaceCreditGrant};
+use crate::store::{HostAccountCreditGrant, HostDeploymentConfig};
 
 /// Request payload for updating global Deployment billing policy.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
@@ -25,22 +26,23 @@ pub struct AdminBillingConfigPatch {
     pub default_model_id: Option<Option<Id>>,
 }
 
-/// Operator-facing view of one Space's credit balance.
+/// Operator-facing view of one Account's Deployment credit balance.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
-pub struct AdminSpaceCreditRow {
-    pub space_id: Id,
-    pub space_name: String,
-    pub space_address: String,
+pub struct AdminAccountCreditRow {
+    pub account_id: Id,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub space_host: Option<String>,
-    pub space_status: String,
-    pub owner_email: String,
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub username: Option<String>,
+    pub display_name: String,
+    pub account_status: String,
+    #[serde(default)]
+    pub space_count: u32,
     pub granted_micro_usd: u64,
     pub spent_micro_usd: u64,
-    // Fields added after the first typed Host CLI release: an N-1 Control
-    // Plane omits them, and a strict deserializer must still read the answer.
     #[serde(default)]
     pub compute_spent_micro_usd: u64,
     #[serde(default)]
@@ -64,31 +66,30 @@ pub struct AdminCreditsOverview {
     #[serde(default)]
     pub total_compute_seconds: u64,
     pub active_remaining_exposure_micro_usd: u64,
-    pub deleted_frozen_remaining_micro_usd: u64,
-    pub spaces: Vec<AdminSpaceCreditRow>,
+    pub accounts: Vec<AdminAccountCreditRow>,
 }
 
-/// Detail returned by `GET /api/host/admin/credits/{space_id}`.
+/// Detail returned by `GET /api/host/admin/credits/{account_id}`.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
-pub struct AdminSpaceCreditDetail {
-    pub space: AdminSpaceCreditRow,
-    pub grants: Vec<HostSpaceCreditGrant>,
+pub struct AdminAccountCreditDetail {
+    pub account: AdminAccountCreditRow,
+    pub grants: Vec<HostAccountCreditGrant>,
 }
 
-/// One Space's credit balance as a credit adjustment answers it.
+/// One Account's credit balance as a credit adjustment answers it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 pub struct AdminCreditBalanceView {
-    /// The Space.
-    pub space_id: Id,
+    /// The Account.
+    pub account_id: Id,
     /// Deployment credit granted so far, in micro-USD.
     pub granted_micro_usd: u64,
     /// Deployment credit spent so far, in micro-USD.
     pub spent_micro_usd: u64,
     /// Consumed Deployment spend attributable to Hosted Compute, in micro-USD.
     pub compute_spent_micro_usd: u64,
-    /// Whether the Space is suspended from Deployment Models.
+    /// Whether the Account is suspended from Deployment hosted resources.
     pub suspended: bool,
     /// When the balance last changed, in microseconds since the Unix epoch.
     pub updated_at: i64,
@@ -98,11 +99,11 @@ pub struct AdminCreditBalanceView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 pub struct AdminCreditAdjustmentResponse {
-    /// The Space's balance after the change.
+    /// The Account's balance after the change.
     pub credit: AdminCreditBalanceView,
 }
 
-/// Operator-facing Deployment hosted Model usage summary.
+/// Operator-facing Deployment hosted usage summary.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 pub struct AdminUsageSummary {
@@ -124,6 +125,8 @@ pub struct AdminUsageSummary {
     pub usage: Usage,
     pub calls: u64,
     pub daily: Vec<AdminDailyUsage>,
+    #[serde(default)]
+    pub by_account: Vec<AdminAccountUsageRow>,
     pub by_space: Vec<AdminSpaceUsageRow>,
     #[serde(default)]
     pub by_computer: Vec<AdminComputerUsageRow>,
@@ -143,6 +146,28 @@ pub struct AdminDailyUsage {
     pub calls: u64,
 }
 
+/// Operator-facing Deployment usage aggregated by Account.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminAccountUsageRow {
+    pub account_id: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub username: Option<String>,
+    pub display_name: String,
+    pub calls: u64,
+    pub usage: Usage,
+    pub cost_micro_usd: u64,
+    #[serde(default)]
+    pub compute_cost_micro_usd: u64,
+    #[serde(default)]
+    pub compute_seconds: u64,
+    pub remaining_micro_usd: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 pub struct AdminSpaceUsageRow {
@@ -159,7 +184,6 @@ pub struct AdminSpaceUsageRow {
     pub compute_cost_micro_usd: u64,
     #[serde(default)]
     pub compute_seconds: u64,
-    pub remaining_micro_usd: u64,
 }
 
 /// Operator-facing Hosted Compute usage for one Computer.
@@ -186,4 +210,62 @@ pub struct AdminModelUsageRow {
     pub usage: Usage,
     pub cost_micro_usd: u64,
     pub cache_savings_micro_usd: u64,
+}
+
+/// One Space's share of the signed-in Account's Deployment usage.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AccountSpaceUsageRow {
+    pub space_id: Id,
+    pub space_name: String,
+    pub space_address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub space_host: Option<String>,
+    pub calls: u64,
+    pub usage: Usage,
+    pub cost_micro_usd: u64,
+    #[serde(default)]
+    pub compute_cost_micro_usd: u64,
+    #[serde(default)]
+    pub compute_seconds: u64,
+}
+
+/// Self-service cross-Space Deployment usage summary for the signed-in Account.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AccountUsageSummary {
+    pub period: UsagePeriod,
+    pub total_cost_micro_usd: u64,
+    #[serde(default)]
+    pub model_cost_micro_usd: u64,
+    #[serde(default)]
+    pub compute_cost_micro_usd: u64,
+    #[serde(default)]
+    pub compute_seconds: u64,
+    #[serde(default)]
+    pub compute_sessions: u64,
+    pub cache_savings_micro_usd: u64,
+    pub usage: Usage,
+    pub calls: u64,
+    pub daily: Vec<AdminDailyUsage>,
+    pub by_space: Vec<AccountSpaceUsageRow>,
+    pub by_model: Vec<AdminModelUsageRow>,
+}
+
+/// Self-service Account billing overview returned by `GET /api/host/billing`.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AccountBillingOverview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub credit: Option<AccountCreditSummary>,
+    #[serde(default)]
+    pub compute_supported: bool,
+    #[serde(default)]
+    pub compute_rate_micro_usd_per_hour: u64,
+    #[serde(default)]
+    pub compute_paused: bool,
+    pub grants: Vec<HostAccountCreditGrant>,
+    pub usage: AccountUsageSummary,
 }

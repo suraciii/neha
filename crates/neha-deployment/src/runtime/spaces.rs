@@ -609,19 +609,8 @@ impl DeploymentRuntime {
                         spaces.insert(id, runtime);
                     }
                 }
-                if !single_default
-                    && self.cp.config.multi_space
-                    && (!self.cp.verification_required() || owner.email_verified)
-                    && let Err(error) = self.cp.store.grant_initial_credit_once(owner.id, id).await
-                {
-                    tracing::warn!(
-                        target: "neha::hosting",
-                        event = "hosting.billing.initial_credit_failed",
-                        space = %id,
-                        owner = %owner.id,
-                        error = %error,
-                        "could not grant one-time initial Deployment credit to the new Space"
-                    );
+                if !single_default {
+                    self.cp.grant_initial_credit_if_eligible(owner).await;
                 }
                 let mut space = space;
                 space.status = "active".to_owned();
@@ -683,23 +672,7 @@ impl DeploymentRuntime {
             ));
         }
         self.cp.store.activate_space(space.id).await?;
-        if self.cp.config.multi_space
-            && (!self.cp.verification_required() || owner.email_verified)
-            && let Err(error) = self
-                .cp
-                .store
-                .grant_initial_credit_once(owner.id, space.id)
-                .await
-        {
-            tracing::warn!(
-                target: "neha::hosting",
-                event = "hosting.billing.initial_credit_failed",
-                space = %space.id,
-                owner = %owner.id,
-                error = %error,
-                "could not grant one-time initial Deployment credit to the cold Space"
-            );
-        }
+        self.cp.grant_initial_credit_if_eligible(owner).await;
         Ok(())
     }
 

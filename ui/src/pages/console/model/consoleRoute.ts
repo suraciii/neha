@@ -15,7 +15,13 @@ import type { AdminTab, ConsoleSection } from "./hostTypes";
 export type { ConsoleSection };
 export { isConsolePath, isLegacyConsolePath };
 
-const SECTIONS: ReadonlySet<string> = new Set(["spaces", "invitations", "account", "admin"]);
+const SECTIONS: ReadonlySet<string> = new Set([
+  "spaces",
+  "invitations",
+  "billing",
+  "account",
+  "admin",
+]);
 
 const ADMIN_TABS: ReadonlySet<string> = new Set([
   "invitations",

@@ -804,7 +804,8 @@ fn build_run_usage_meter(
         pending.model.name.clone(),
         pending.model.pricing.clone(),
     )
-    .with_reservations(Arc::clone(&plane.quota_reservations));
+    .with_reservations(Arc::clone(&plane.quota_reservations))
+    .with_subject_resolver(plane.identity.subject_resolver());
     if let Some(worker) = plane.worker_runtime.as_ref() {
         meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
     }

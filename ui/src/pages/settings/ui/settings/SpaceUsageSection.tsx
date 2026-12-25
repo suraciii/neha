@@ -23,13 +23,11 @@ import {
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Disclosure from "@/shared/ui/Disclosure";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Input, Select } from "@/shared/ui/Field";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import Meter from "@/shared/ui/Meter";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
 import type { SettingsReadStatus } from "../../model/store";
@@ -231,12 +229,6 @@ export default function SpaceUsageSection(props: {
       (answer.compute_seconds ?? 0) > 0 ||
       (answer.compute_sessions ?? 0) > 0
     );
-  };
-
-  const credit = () => {
-    const answer = summary();
-    if (quotaReady()) return props.quota?.deployment_credit ?? answer?.deployment_credit ?? null;
-    return answer?.deployment_credit ?? null;
   };
 
   const unpriced = () => {
@@ -1216,76 +1208,6 @@ export default function SpaceUsageSection(props: {
               count: String(unpriced().length),
             })}
           </Banner>
-        </Show>
-
-        <Show when={credit()}>
-          {(balance) => {
-            return (
-              <div class="space-usage__credit">
-                <div class="space-usage__credit-head">
-                  <span class="space-usage__credit-title">
-                    {t("settings.spaceUsage.credit.title")}
-                  </span>
-                  <span class="space-usage__meta">
-                    {t("settings.spaceUsage.credit.remaining", {
-                      remaining: formatMicroUsd(balance().remaining_micro_usd),
-                    })}{" "}
-                    ·{" "}
-                    {t("settings.spaceUsage.credit.detail", {
-                      spent: formatMicroUsd(balance().spent_micro_usd),
-                      granted: formatMicroUsd(balance().granted_micro_usd),
-                    })}
-                  </span>
-                </div>
-                <Meter
-                  class="space-usage__meter"
-                  label={t("settings.spaceUsage.credit.title")}
-                  value={balance().spent_micro_usd}
-                  max={balance().granted_micro_usd}
-                  zeroMax="full"
-                  tone={
-                    balance().exhausted ? "danger" : balance().low_credit ? "warning" : "accent"
-                  }
-                  valueText={t("settings.spaceUsage.credit.detail", {
-                    spent: formatMicroUsd(balance().spent_micro_usd),
-                    granted: formatMicroUsd(balance().granted_micro_usd),
-                  })}
-                />
-                <Show when={hasCompute() && !props.isLocalDeployment}>
-                  <p class="space-usage__meta">
-                    {t("settings.spaceUsage.credit.split", {
-                      models: formatMicroUsd(balance().model_spent_micro_usd ?? 0),
-                      computers: formatMicroUsd(balance().compute_spent_micro_usd ?? 0),
-                    })}
-                  </p>
-                </Show>
-                <Show when={balance().global_paused}>
-                  <p class="panel__note space-usage__error">
-                    {t("settings.models.deployment.paused")}
-                  </p>
-                </Show>
-                <Show when={!balance().global_paused && balance().suspended}>
-                  <p class="panel__note space-usage__error">
-                    {t("settings.models.deployment.suspended")}
-                  </p>
-                </Show>
-                <Show
-                  when={
-                    (balance().exhausted || balance().low_credit) && balance().billing_support_url
-                  }
-                >
-                  <CreditSupportLink
-                    href={balance().billing_support_url ?? null}
-                    label={t(
-                      balance().suspended || balance().global_paused
-                        ? "credit.contactOperator"
-                        : "credit.requestMore",
-                    )}
-                  />
-                </Show>
-              </div>
-            );
-          }}
         </Show>
 
         <Show

@@ -66,6 +66,14 @@ pub(crate) fn review_default_candidates(
     candidates
 }
 
+/// Resolves the delegated Host subject for one local Space User, if bound.
+pub(crate) async fn subject_for(
+    identity: &crate::identity::Identity,
+    user_id: Id,
+) -> Option<String> {
+    identity.delegated_subject(user_id).await.ok().flatten()
+}
+
 /// Reads the Deployment's catalog for a write that must not guess.
 ///
 /// A read failure is not "no hosted Models": a stale policy or a funded
@@ -74,13 +82,18 @@ pub(crate) fn review_default_candidates(
 /// commands use `load_deployment_catalog`, which degrades to the local view.
 pub(crate) async fn try_load_deployment_catalog(
     deployment: Option<(Id, &Arc<dyn crate::seam::DelegatedModels>)>,
+    subject: Option<String>,
 ) -> Result<Option<DeploymentModelCatalog>, ApiError> {
     let Some((space_id, delegated)) = deployment else {
         return Ok(None);
     };
-    delegated.catalog(space_id).await.map(Some).map_err(|_| {
-        ApiError::unavailable("the Deployment's hosted Models could not be read; try again")
-    })
+    delegated
+        .catalog(space_id, subject)
+        .await
+        .map(Some)
+        .map_err(|_| {
+            ApiError::unavailable("the Deployment's hosted Models could not be read; try again")
+        })
 }
 
 /// Resolves the single effective Space default Model across Space and Deployment scopes.
@@ -128,9 +141,10 @@ pub(crate) fn effective_space_default_model_id(
 /// Fetches the Deployment Model catalog when this Space runs under a Control Plane.
 pub(crate) async fn load_deployment_catalog(
     deployment: Option<(Id, &Arc<dyn crate::seam::DelegatedModels>)>,
+    subject: Option<String>,
 ) -> Option<DeploymentModelCatalog> {
     let (space_id, delegated) = deployment?;
-    match delegated.catalog(space_id).await {
+    match delegated.catalog(space_id, subject).await {
         Ok(catalog) => Some(catalog),
         Err(error) => {
             tracing::warn!(

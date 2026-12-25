@@ -375,11 +375,12 @@ fn deployment_supply(
 /// Resolves a Deployment hosted supply, when one is configured.
 async fn resolve_deployment_search(
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    subject: Option<String>,
     expected: Option<WebSearchProviderKind>,
 ) -> Option<ResolvedClientSearch> {
     let (space_id, delegated) = delegated?;
     let runtime = delegated
-        .resolve_web_search_runtime(space_id)
+        .resolve_web_search_runtime(space_id, subject)
         .await
         .ok()
         .flatten()?;
@@ -394,10 +395,12 @@ async fn resolve_deployment_search(
 /// container never reads any Personal key or Personal Provider. An explicit
 /// provider is never replaced by another backend; for Automatic, a candidate
 /// already cooling down after a provider failure is skipped.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_client_search(
     scope: &ClientSearchScope,
     secrets: &crate::secrets::Secrets,
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    subject: Option<String>,
     acting: Id,
     solo: bool,
     effective_scope: WebSearchScope,
@@ -407,6 +410,7 @@ pub(crate) async fn resolve_client_search(
         scope,
         secrets,
         delegated,
+        subject,
         acting,
         solo,
         effective_scope,
@@ -418,10 +422,12 @@ pub(crate) async fn resolve_client_search(
 
 /// Resolves a diagnostic Test's source. Unlike routing, a Test still tries
 /// Automatic candidates that are in their cooldown window.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_client_search_for_test(
     scope: &ClientSearchScope,
     secrets: &crate::secrets::Secrets,
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    subject: Option<String>,
     acting: Id,
     solo: bool,
     effective_scope: WebSearchScope,
@@ -431,6 +437,7 @@ pub(crate) async fn resolve_client_search_for_test(
         scope,
         secrets,
         delegated,
+        subject,
         acting,
         solo,
         effective_scope,
@@ -445,6 +452,7 @@ async fn resolve_client_search_inner(
     scope: &ClientSearchScope,
     secrets: &crate::secrets::Secrets,
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    subject: Option<String>,
     acting: Id,
     solo: bool,
     effective_scope: WebSearchScope,
@@ -465,6 +473,7 @@ async fn resolve_client_search_inner(
             scope,
             secrets,
             delegated,
+            subject,
             acting,
             personal_allowed,
             respect_cooldown,
@@ -478,6 +487,7 @@ async fn resolve_client_search_inner(
                 scope,
                 secrets,
                 delegated,
+                subject,
                 acting,
                 personal_allowed,
                 respect_cooldown,
@@ -486,13 +496,15 @@ async fn resolve_client_search_inner(
             .await
         }
         WebSearchProviderKind::DeepSeek => {
-            resolve_explicit_deepseek(scope, secrets, delegated, acting, personal_allowed).await
+            resolve_explicit_deepseek(scope, secrets, delegated, subject, acting, personal_allowed)
+                .await
         }
         WebSearchProviderKind::Tavily | WebSearchProviderKind::Brave => {
             resolve_explicit_keyed(
                 scope,
                 secrets,
                 delegated,
+                subject,
                 acting,
                 personal_allowed,
                 config.provider,
@@ -500,17 +512,26 @@ async fn resolve_client_search_inner(
             .await
         }
         WebSearchProviderKind::Searxng => {
-            resolve_explicit_searxng(delegated, personal_allowed, effective_scope, config).await
+            resolve_explicit_searxng(
+                delegated,
+                subject,
+                personal_allowed,
+                effective_scope,
+                config,
+            )
+            .await
         }
     }
 }
 
 /// Resolves an Automatic supply: DeepSeek reuse first, then the Deployment's
 /// hosted runtime. A candidate in cooldown is skipped.
+#[allow(clippy::too_many_arguments)]
 async fn resolve_automatic_search(
     scope: &ClientSearchScope,
     secrets: &crate::secrets::Secrets,
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    subject: Option<String>,
     acting: Id,
     personal_allowed: bool,
     respect_cooldown: bool,
@@ -568,7 +589,7 @@ async fn resolve_automatic_search(
             provider.id,
         ));
     }
-    let resolved = resolve_deployment_search(delegated, deployment_expected).await?;
+    let resolved = resolve_deployment_search(delegated, subject, deployment_expected).await?;
     if respect_cooldown && provider_is_cooling_down(resolved.provider, &resolved.base_url) {
         return None;
     }
@@ -581,6 +602,7 @@ async fn resolve_explicit_deepseek(
     scope: &ClientSearchScope,
     secrets: &crate::secrets::Secrets,
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    subject: Option<String>,
     acting: Id,
     personal_allowed: bool,
 ) -> Option<ResolvedClientSearch> {
@@ -632,7 +654,7 @@ async fn resolve_explicit_deepseek(
             provider.id,
         ));
     }
-    resolve_deployment_search(delegated, Some(DeepSeek)).await
+    resolve_deployment_search(delegated, subject, Some(DeepSeek)).await
 }
 
 /// Resolves an explicit Tavily or Brave supply from its scope's dedicated key
@@ -641,6 +663,7 @@ async fn resolve_explicit_keyed(
     scope: &ClientSearchScope,
     secrets: &crate::secrets::Secrets,
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    subject: Option<String>,
     acting: Id,
     personal_allowed: bool,
     provider: WebSearchProviderKind,
@@ -675,19 +698,21 @@ async fn resolve_explicit_keyed(
             ProviderScope::Space,
         ));
     }
-    resolve_deployment_search(delegated, Some(provider)).await
+    resolve_deployment_search(delegated, subject, Some(provider)).await
 }
 
 /// Resolves an explicit SearXNG supply. SearXNG is keyless: its base URL comes
 /// from the effective stored configuration.
 async fn resolve_explicit_searxng(
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    subject: Option<String>,
     personal_allowed: bool,
     effective_scope: WebSearchScope,
     config: &StoredWebSearchConfig,
 ) -> Option<ResolvedClientSearch> {
     if effective_scope == WebSearchScope::Deployment {
-        return resolve_deployment_search(delegated, Some(WebSearchProviderKind::Searxng)).await;
+        return resolve_deployment_search(delegated, subject, Some(WebSearchProviderKind::Searxng))
+            .await;
     }
     let base_url = config.base_url.as_deref()?.trim().to_owned();
     let scope = match effective_scope {

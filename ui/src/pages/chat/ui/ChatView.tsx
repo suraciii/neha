@@ -1024,14 +1024,12 @@ export default function ChatView(props: ChatViewProps) {
     // Deployment's Compute switch reaches free Workers too, so the pause shows
     // without waiting for a rate.
     if (hostedComputer() && computePaused()) {
-      const admin = viewerIsAdmin();
+      const supportUrl = current.deployment_credit?.billing_support_url ?? undefined;
       return {
         key: "compute-paused",
         text: t("chat.quotaBanner.computePaused"),
-        supportUrl: admin
-          ? (current.deployment_credit?.billing_support_url ?? undefined)
-          : undefined,
-        supportLabel: admin ? t("credit.contactOperator") : undefined,
+        supportUrl,
+        supportLabel: supportUrl ? t("credit.contactOperator") : undefined,
       };
     }
     // Personal Models bypass Space monthly quotas and Deployment credits. A
@@ -1046,8 +1044,8 @@ export default function ChatView(props: ChatViewProps) {
           (credit.granted_micro_usd > 0 || credit.global_paused || credit.suspended)));
     if (creditRelevant && credit?.suspended) {
       const admin = viewerIsAdmin();
-      const personal =
-        admin && personalModelsAllowed() ? ` ${t("chat.quotaBanner.personalModelHint")}` : "";
+      const personal = personalModelsAllowed() ? ` ${t("chat.quotaBanner.personalModelHint")}` : "";
+      const supportUrl = credit.billing_support_url ?? undefined;
       return {
         key: "credit-suspended",
         text:
@@ -1056,8 +1054,8 @@ export default function ChatView(props: ChatViewProps) {
               ? "chat.quotaBanner.creditSuspendedAdmin"
               : "chat.quotaBanner.creditSuspendedMember",
           ) + personal,
-        supportUrl: admin ? (credit.billing_support_url ?? undefined) : undefined,
-        supportLabel: admin ? t("credit.contactOperator") : undefined,
+        supportUrl,
+        supportLabel: supportUrl ? t("credit.contactOperator") : undefined,
       };
     }
     // `global_paused` stops managed Models only; Compute has its own switch
@@ -1065,15 +1063,15 @@ export default function ChatView(props: ChatViewProps) {
     // flag as a pause.
     if (scope === "deployment" && credit?.global_paused) {
       const admin = viewerIsAdmin();
-      const personal =
-        admin && personalModelsAllowed() ? ` ${t("chat.quotaBanner.personalModelHint")}` : "";
+      const personal = personalModelsAllowed() ? ` ${t("chat.quotaBanner.personalModelHint")}` : "";
+      const supportUrl = credit.billing_support_url ?? undefined;
       return {
         key: "credit-paused",
         text:
           t(admin ? "chat.quotaBanner.creditPausedAdmin" : "chat.quotaBanner.creditPausedMember") +
           personal,
-        supportUrl: admin ? (credit.billing_support_url ?? undefined) : undefined,
-        supportLabel: admin ? t("credit.contactOperator") : undefined,
+        supportUrl,
+        supportLabel: supportUrl ? t("credit.contactOperator") : undefined,
       };
     }
     // `exhausted` also folds in a Model-only global pause. A paused balance is
@@ -1092,20 +1090,20 @@ export default function ChatView(props: ChatViewProps) {
             : "chat.quotaBanner.creditExhaustedMember",
         ),
       ];
-      if (admin && personalModelsAllowed()) {
+      if (personalModelsAllowed()) {
         parts.push(t("chat.quotaBanner.personalModelHint"));
       }
       if (billed) parts.push(t("chat.quotaBanner.computeFilesKept"));
       return {
         key: "credit-exhausted",
         text: parts.join(" "),
-        supportUrl: admin ? (credit.billing_support_url ?? undefined) : undefined,
+        supportUrl: credit.billing_support_url ?? undefined,
       };
     }
-    // The viewer's own Space quota governs their Space and Deployment Model
-    // spend, and a Hosted Computer's running time only its owner's quota. A
-    // Personal Model spends neither, so a Computer another User owns leaves
-    // the viewer's own limit out.
+    // The viewer's own Space quota governs Space-shared Model spend (and
+    // Hosted Compute on single-Space Hosted Deployments). A Personal Model
+    // spends neither, so a Computer another User owns leaves the viewer's own
+    // limit out.
     const member = scope === "personal" && (!billed || !owned) ? null : current.member;
     if (member?.exhausted) {
       const files = billed && owned ? ` ${t("chat.quotaBanner.computeFilesKept")}` : "";
@@ -1145,7 +1143,7 @@ export default function ChatView(props: ChatViewProps) {
           remaining: formatMicroUsd(credit.remaining_micro_usd),
           granted: formatMicroUsd(credit.granted_micro_usd),
         }),
-        supportUrl: viewerIsAdmin() ? (credit.billing_support_url ?? undefined) : undefined,
+        supportUrl: credit.billing_support_url ?? undefined,
       };
     }
     if (member?.low_quota) {

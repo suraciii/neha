@@ -836,43 +836,39 @@ describe("ConsoleApp administration", () => {
     expect(body.models).toBeUndefined();
   });
 
-  it("grants $100 Space credit with an audit note and displays the ledger in Credits", async () => {
+  it("grants $100 Account credit with an audit note and displays the ledger in Credits", async () => {
     window.history.replaceState(null, "", "/admin");
     const fetchSpy = mockHostApi({ account: operator, admin: {} });
     const view = render(() => <ConsoleApp />);
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Credits" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Credits" })));
-    await waitFor(() => expect(view.baseElement.textContent).toContain("Alpha Space"));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Alpha User"));
     expect(view.baseElement.textContent).toContain("$15.00");
 
-    const row = rowByText(view.baseElement, "Alpha Space");
-    const amount = required(
-      row.querySelector<HTMLInputElement>('input[placeholder="USD"]'),
-      "USD amount input missing",
-    );
-    const note = required(
-      row.querySelector<HTMLInputElement>('input[placeholder="Audit note"]'),
-      "Audit note input missing",
-    );
+    const row = rowByText(view.baseElement, "Alpha User");
+    flush(() => fireEvent.click(required(buttonByText(row, "Adjust"), "Adjust button missing")));
+    const amount = view.getByPlaceholderText("USD") as HTMLInputElement;
+    const note = view.getByPlaceholderText("Audit note") as HTMLInputElement;
+    const panel = required(amount.closest("form"), "Adjust form missing");
     flush(() => fireEvent.input(amount, { target: { value: "100" } }));
     flush(() => fireEvent.input(note, { target: { value: "Enterprise starter credit" } }));
-    flush(() => fireEvent.click(required(buttonByText(row, "Grant"), "Grant button missing")));
+    flush(() => fireEvent.submit(panel));
 
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
-        "/api/host/admin/credits/space-alpha/grant",
+        "/api/host/admin/credits/account-alpha/grant",
         expect.objectContaining({ method: "POST" }),
       ),
     );
     await waitFor(() =>
-      expect(rowByText(view.baseElement, "Alpha Space").textContent).toContain("$115.00"),
+      expect(rowByText(view.baseElement, "Alpha User").textContent).toContain("$115.00"),
     );
 
     flush(() =>
       fireEvent.click(
         required(
-          buttonByText(rowByText(view.baseElement, "Alpha Space"), "Ledger"),
+          buttonByText(rowByText(view.baseElement, "Alpha User"), "Ledger"),
           "Ledger missing",
         ),
       ),

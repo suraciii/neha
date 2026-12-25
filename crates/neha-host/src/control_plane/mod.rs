@@ -50,8 +50,8 @@ pub use crate::types::*;
 pub use address::validate;
 #[allow(unused_imports)]
 pub use credits::{
-    AdminBillingConfigPatch, AdminCreditAdjustmentResponse, AdminCreditsOverview,
-    AdminSpaceCreditDetail,
+    AccountBillingOverview, AdminAccountCreditDetail, AdminBillingConfigPatch,
+    AdminCreditAdjustmentResponse, AdminCreditsOverview,
 };
 #[allow(unused_imports)]
 pub use providers::{

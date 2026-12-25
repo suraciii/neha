@@ -6,7 +6,7 @@
 //! direction is Runtime → Control Plane, as every other hosting adapter is.
 
 use neha::id::Id;
-use neha::surface::SpaceCreditSummary;
+use neha::surface::AccountCreditSummary;
 use neha::usage::ComputePolicy;
 
 use super::seam::{DeploymentCatalog, ResolvedDeploymentModel};
@@ -78,9 +78,16 @@ impl DeploymentRuntime {
 }
 
 impl DelegatedModels for DeploymentRuntime {
-    fn catalog(&self, space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+    fn catalog(
+        &self,
+        space_id: Id,
+        subject: Option<String>,
+    ) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
         Box::pin(async move {
-            let catalog = self.cp.delegated_catalog(space_id).await?;
+            let catalog = self
+                .cp
+                .delegated_catalog(space_id, subject.as_deref())
+                .await?;
             Ok(self.catalog_views(catalog))
         })
     }
@@ -99,18 +106,27 @@ impl DelegatedModels for DeploymentRuntime {
     fn resolve_web_search_runtime(
         &self,
         space_id: Id,
+        subject: Option<String>,
     ) -> BoxFuture<'_, Result<Option<DeploymentWebSearchRuntime>, String>> {
         Box::pin(async move {
-            let resolved = self.cp.delegated_web_search_runtime(space_id).await?;
+            let resolved = self
+                .cp
+                .delegated_web_search_runtime(space_id, subject.as_deref())
+                .await?;
             Ok(resolved.map(Self::web_search_runtime))
         })
     }
 
-    fn space_credit(
+    fn account_credit(
         &self,
         space_id: Id,
-    ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
-        Box::pin(self.cp.delegated_space_credit(space_id))
+        subject: Option<String>,
+    ) -> BoxFuture<'_, Result<Option<AccountCreditSummary>, String>> {
+        Box::pin(async move {
+            self.cp
+                .delegated_account_credit(space_id, subject.as_deref())
+                .await
+        })
     }
 
     fn record_debit(&self, debit: DeploymentUsageDebit) -> BoxFuture<'_, Result<(), String>> {
@@ -124,7 +140,7 @@ impl DelegatedModels for DeploymentRuntime {
     fn record_compute_debit(
         &self,
         debit: ComputeUsageDebit,
-    ) -> BoxFuture<'_, Result<SpaceCreditSummary, String>> {
+    ) -> BoxFuture<'_, Result<AccountCreditSummary, String>> {
         Box::pin(async move { self.cp.delegated_record_compute_debit(&debit).await })
     }
 }

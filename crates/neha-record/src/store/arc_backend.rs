@@ -882,14 +882,16 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         &self,
         user: Id,
         month_key: String,
+        include_compute: bool,
     ) -> BoxFuture<'_, Result<u64, StoreError>> {
-        (**self).member_month_space_spend(user, month_key)
+        (**self).member_month_space_spend(user, month_key, include_compute)
     }
     fn all_members_month_space_spend(
         &self,
         month_key: String,
+        include_compute: bool,
     ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>> {
-        (**self).all_members_month_space_spend(month_key)
+        (**self).all_members_month_space_spend(month_key, include_compute)
     }
     fn compute_totals_by_member(
         &self,
@@ -953,8 +955,11 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     fn unsynced_deployment_pending(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         (**self).unsynced_deployment_pending()
     }
-    fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
-        (**self).unsynced_deployment_spend_micro_usd()
+    fn unsynced_deployment_spend_micro_usd(
+        &self,
+        user: Option<Id>,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        (**self).unsynced_deployment_spend_micro_usd(user)
     }
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         (**self).mark_deployment_usage_synced(id)

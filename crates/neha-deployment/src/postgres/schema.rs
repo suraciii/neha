@@ -64,11 +64,16 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_account_initial_credits (account_id TEXT PRIMARY KEY, first_space_id TEXT NOT NULL, granted_micro_usd BIGINT NOT NULL, granted_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_space_credit_grants (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micro_usd BIGINT NOT NULL, note TEXT, created_by TEXT, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_space_credit_grants_space ON host_space_credit_grants(space_id, created_at DESC)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, web_search_requests BIGINT NOT NULL DEFAULT 0, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_account_credits (account_id TEXT PRIMARY KEY, granted_micro_usd BIGINT NOT NULL DEFAULT 0, spent_micro_usd BIGINT NOT NULL DEFAULT 0, compute_spent_micro_usd BIGINT NOT NULL DEFAULT 0, suspended BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_account_credit_grants (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micro_usd BIGINT NOT NULL, note TEXT, created_by TEXT, created_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_account_credit_grants_account ON host_account_credit_grants(account_id, created_at DESC)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, account_id TEXT, provider_id TEXT NOT NULL, model_id TEXT, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, web_search_requests BIGINT NOT NULL DEFAULT 0, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_deployment_usage_space_created ON host_deployment_usage(space_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS host_deployment_usage_account_created ON host_deployment_usage(account_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS host_deployment_usage_created ON host_deployment_usage(created_at DESC)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_compute_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, computer_id TEXT NOT NULL, session_id TEXT NOT NULL, slice_index BIGINT NOT NULL, duration_seconds BIGINT NOT NULL, rate_micro_usd_per_hour BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_compute_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, account_id TEXT, computer_id TEXT NOT NULL, session_id TEXT NOT NULL, slice_index BIGINT NOT NULL, duration_seconds BIGINT NOT NULL, rate_micro_usd_per_hour BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_space_created ON host_deployment_compute_usage(space_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_account_created ON host_deployment_compute_usage(account_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_created ON host_deployment_compute_usage(created_at DESC)",
     "CREATE TABLE IF NOT EXISTS host_account_identities (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, provider_id TEXT NOT NULL, subject TEXT NOT NULL, email TEXT, created_at BIGINT NOT NULL, UNIQUE (provider_id, subject))",
     "CREATE INDEX IF NOT EXISTS host_account_identities_account ON host_account_identities(account_id)",
@@ -147,6 +152,7 @@ async fn current_host_schema_converged_in_tx(
         || !host_v17_schema_present(connection).await?
         || !host_v18_schema_present(connection).await?
         || !host_v19_schema_present(connection).await?
+        || !host_v20_schema_present(connection).await?
     {
         return Ok(false);
     }
@@ -225,6 +231,48 @@ pub(crate) const HOST_V19_SCHEMA: [&str; 2] = [
     "CREATE UNIQUE INDEX IF NOT EXISTS host_spaces_custom_host ON host_spaces(custom_host) WHERE custom_host IS NOT NULL",
 ];
 
+/// Additive Host schema 20 Account-bound Deployment credit tables and
+/// `account_id` attribution columns applied to an expanded v19 baseline.
+pub(crate) const HOST_V20_SCHEMA: [&str; 7] = [
+    "CREATE TABLE IF NOT EXISTS host_account_credits (account_id TEXT PRIMARY KEY, granted_micro_usd BIGINT NOT NULL DEFAULT 0, spent_micro_usd BIGINT NOT NULL DEFAULT 0, compute_spent_micro_usd BIGINT NOT NULL DEFAULT 0, suspended BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_account_credit_grants (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micro_usd BIGINT NOT NULL, note TEXT, created_by TEXT, created_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_account_credit_grants_account ON host_account_credit_grants(account_id, created_at DESC)",
+    "ALTER TABLE host_deployment_usage ADD COLUMN IF NOT EXISTS account_id TEXT",
+    "CREATE INDEX IF NOT EXISTS host_deployment_usage_account_created ON host_deployment_usage(account_id, created_at DESC)",
+    "ALTER TABLE host_deployment_compute_usage ADD COLUMN IF NOT EXISTS account_id TEXT",
+    "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_account_created ON host_deployment_compute_usage(account_id, created_at DESC)",
+];
+
+const HOST_V20_BACKFILL_SQL: &str = "\
+INSERT INTO host_account_credits \
+    (account_id, granted_micro_usd, spent_micro_usd, compute_spent_micro_usd, suspended, updated_at) \
+SELECT s.owner_account_id, \
+       COALESCE(SUM(c.granted_micro_usd), 0)::BIGINT, \
+       COALESCE(SUM(c.spent_micro_usd), 0)::BIGINT, \
+       COALESCE(SUM(c.compute_spent_micro_usd), 0)::BIGINT, \
+       COALESCE(MIN(c.suspended), 0)::BIGINT, \
+       COALESCE(MAX(c.updated_at), 0)::BIGINT \
+FROM host_space_credits c \
+JOIN host_spaces s ON s.id = c.space_id \
+WHERE s.deleted_at IS NULL AND s.status != 'deleted' \
+GROUP BY s.owner_account_id \
+ON CONFLICT (account_id) DO NOTHING;\n\
+INSERT INTO host_account_credit_grants \
+    (id, account_id, kind, amount_micro_usd, note, created_by, created_at) \
+SELECT g.id, s.owner_account_id, g.kind, g.amount_micro_usd, g.note, g.created_by, g.created_at \
+FROM host_space_credit_grants g \
+JOIN host_spaces s ON s.id = g.space_id \
+WHERE s.deleted_at IS NULL AND s.status != 'deleted' \
+ON CONFLICT (id) DO NOTHING;\n\
+UPDATE host_deployment_usage u \
+SET account_id = s.owner_account_id \
+FROM host_spaces s \
+WHERE u.account_id IS NULL AND s.id = u.space_id;\n\
+UPDATE host_deployment_compute_usage c \
+SET account_id = s.owner_account_id \
+FROM host_spaces s \
+WHERE c.account_id IS NULL AND s.id = c.space_id;\n";
+
 static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::new();
     for statement in HOST_V15_SCHEMA
@@ -233,6 +281,7 @@ static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
         .chain(HOST_V17_SCHEMA.iter())
         .chain(HOST_V18_SCHEMA.iter())
         .chain(HOST_V19_SCHEMA.iter())
+        .chain(HOST_V20_SCHEMA.iter())
     {
         sql.push_str(statement);
         sql.push_str(";\n");
@@ -258,13 +307,28 @@ pub(super) async fn ensure_host_cluster_schema(
     Ok(())
 }
 
-/// Adds the Host schema 15/16/17/18 columns, constraints, and tables in place.
+/// Runs the idempotent PostgreSQL backfill from legacy Space-bound credits
+/// (`host_space_credits` / `host_space_credit_grants`) to Account-bound credits
+/// (`host_account_credits` / `host_account_credit_grants`) and fills missing
+/// `account_id` columns on historical usage rows.
+pub(crate) async fn backfill_account_credits_from_spaces_pg(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    sqlx::raw_sql(HOST_V20_BACKFILL_SQL)
+        .execute(&mut *connection)
+        .await
+        .map_err(schema_database)?;
+    Ok(())
+}
+
+/// Adds the Host schema 15..20 columns, constraints, and tables in place,
+/// and idempotently backfills Account-bound credits from non-deleted Spaces.
 pub(crate) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(HOST_SCHEMA_UPGRADE_SQL.as_str()))
         .execute(&mut *connection)
         .await
         .map_err(schema_database)?;
-    Ok(())
+    backfill_account_credits_from_spaces_pg(connection).await
 }
 
 /// Grants the separate Gateway role read-only routing access to `host_spaces`.
@@ -429,6 +493,50 @@ pub(crate) async fn host_v19_schema_present(
     .await
     .map_err(|error| SchemaError::Database(error.to_string()))?;
     Ok(has_index)
+}
+
+/// Returns whether a Host baseline already has every schema 20 table, column,
+/// and index for Account-bound Deployment credits.
+pub(crate) async fn host_v20_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    let tables = ["host_account_credits", "host_account_credit_grants"];
+    if space_schema::existing_tables(connection, &tables)
+        .await?
+        .len()
+        != tables.len()
+    {
+        return Ok(false);
+    }
+    for (table, column) in [
+        ("host_deployment_usage", "account_id"),
+        ("host_deployment_compute_usage", "account_id"),
+    ] {
+        if !space_schema::column_exists(connection, table, column).await? {
+            return Ok(false);
+        }
+    }
+    let valid_indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND i.indisvalid",
+    )
+    .bind(
+        [
+            "host_account_credit_grants_account",
+            "host_deployment_usage_account_created",
+            "host_deployment_compute_usage_account_created",
+        ]
+        .as_slice(),
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| SchemaError::Database(error.to_string()))?;
+    Ok(valid_indexes == 3)
 }
 
 /// Creates or verifies both the Space and Host baseline schemas in one transaction.
@@ -658,12 +766,13 @@ pub(crate) async fn initialize_connection_with_role(
                         || !host_v16_schema_present(&mut transaction).await?
                         || !host_v17_schema_present(&mut transaction).await?
                         || !host_v18_schema_present(&mut transaction).await?
-                        || !host_v19_schema_present(&mut transaction).await?)
+                        || !host_v19_schema_present(&mut transaction).await?
+                        || !host_v20_schema_present(&mut transaction).await?)
                 {
                     return Err(SchemaError::Database(
                         sqlx::Error::Configuration(
                             format!(
-                                "the PostgreSQL Host schema {host} baseline has no schema 15/16/17/18/19 objects; run migrate-schema --expand before startup"
+                                "the PostgreSQL Host schema {host} baseline has no schema 15/16/17/18/19/20 objects; run migrate-schema --expand before startup"
                             )
                             .into(),
                         )
@@ -743,7 +852,7 @@ mod tests {
     use super::{
         HOST_SCHEMA, HOST_SCHEMA_VERSION, ensure_host_schema, host_v15_schema_present,
         host_v16_schema_present, host_v17_schema_present, host_v18_schema_present,
-        host_v19_schema_present, initialize, initialize_convergence,
+        host_v19_schema_present, host_v20_schema_present, initialize, initialize_convergence,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
     use neha_record_sql::postgres::drop_test_schema;
@@ -769,6 +878,8 @@ mod tests {
             "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS sealed_web_search_api_key",
             "ALTER TABLE host_deployment_usage DROP COLUMN IF EXISTS web_search_requests",
             "DROP TABLE IF EXISTS host_deployment_usage",
+            "DROP TABLE IF EXISTS host_account_credit_grants",
+            "DROP TABLE IF EXISTS host_account_credits",
             "DROP TABLE IF EXISTS host_space_credit_grants",
             "DROP TABLE IF EXISTS host_account_initial_credits",
             "DROP TABLE IF EXISTS host_space_credits",
@@ -994,6 +1105,41 @@ mod tests {
             ensure_host_schema(&mut connection).await.unwrap();
             assert!(
                 host_v19_schema_present(&mut connection).await.unwrap(),
+                "ensure_host_schema restores {label}"
+            );
+        }
+
+        // v20: Account-bound credit tables and account_id attribution columns.
+        assert!(
+            host_v20_schema_present(&mut connection).await.unwrap(),
+            "a fresh Host baseline must have the schema 20 Account-credit objects"
+        );
+        for (label, statement) in [
+            ("host_account_credits", "DROP TABLE host_account_credits"),
+            (
+                "host_account_credit_grants",
+                "DROP TABLE host_account_credit_grants",
+            ),
+            (
+                "host_deployment_usage.account_id",
+                "ALTER TABLE host_deployment_usage DROP COLUMN account_id",
+            ),
+            (
+                "host_deployment_compute_usage.account_id",
+                "ALTER TABLE host_deployment_compute_usage DROP COLUMN account_id",
+            ),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            assert!(
+                !host_v20_schema_present(&mut connection).await.unwrap(),
+                "a Host without {label} must fail the v20 probe"
+            );
+            ensure_host_schema(&mut connection).await.unwrap();
+            assert!(
+                host_v20_schema_present(&mut connection).await.unwrap(),
                 "ensure_host_schema restores {label}"
             );
         }

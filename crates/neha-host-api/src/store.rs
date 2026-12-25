@@ -60,12 +60,12 @@ impl HostDeploymentConfig {
     }
 }
 
-/// One immutable audit entry in `host_space_credit_grants`.
+/// One immutable audit entry in `host_account_credit_grants`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
-pub struct HostSpaceCreditGrant {
+pub struct HostAccountCreditGrant {
     pub id: Id,
-    pub space_id: Id,
+    pub account_id: Id,
     pub kind: String,
     pub amount_micro_usd: i64,
     pub note: Option<String>,

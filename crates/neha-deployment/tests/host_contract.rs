@@ -1648,11 +1648,13 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
     security_tests::compute_billing_contract(host).await;
 
     // A $0 compute slice never fabricates a credit row, while a later paid slice opens it.
+    let zero_account = Id::new();
     let zero_space = Id::new();
-    assert!(host.space_credit(zero_space).await.unwrap().is_none());
+    assert!(host.account_credit(zero_account).await.unwrap().is_none());
     let zero_debit = |session: &str, cost_micro_usd: u64| ComputeUsageDebit {
         idempotency_key: format!("compute:{zero_space}:{session}:0"),
         space_id: zero_space,
+        subject: None,
         computer_id: Id::new(),
         session_id: session.to_owned(),
         slice_index: 0,
@@ -1664,16 +1666,16 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
         day_key: "2026-12-10".to_owned(),
     };
     let free = host
-        .record_host_compute_usage(&zero_debit("free", 0))
+        .record_host_compute_usage(&zero_debit("free", 0), Some(zero_account))
         .await
         .unwrap();
     assert_eq!(free.spent_micro_usd, 0);
     assert_eq!(free.compute_spent_micro_usd, 0);
-    assert!(host.space_credit(zero_space).await.unwrap().is_none());
-    host.record_host_compute_usage(&zero_debit("paid", 1_000))
+    assert!(host.account_credit(zero_account).await.unwrap().is_none());
+    host.record_host_compute_usage(&zero_debit("paid", 1_000), Some(zero_account))
         .await
         .unwrap();
-    let opened = host.space_credit(zero_space).await.unwrap().unwrap();
+    let opened = host.account_credit(zero_account).await.unwrap().unwrap();
     assert_eq!(opened.spent_micro_usd, 1_000);
     assert_eq!(opened.compute_spent_micro_usd, 1_000);
 
@@ -1758,53 +1760,49 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
 
     // One-time initial credit per Account, credit listing, and grant audit ledger.
     let account_id = Id::new();
+    let other_account_id = Id::new();
     let admin_id = Id::new();
     let space_a = Id::new();
     let space_b = Id::new();
     assert!(
-        !host
-            .grant_initial_credit_once(account_id, space_a)
-            .await
-            .unwrap(),
+        !host.grant_initial_credit_once(account_id).await.unwrap(),
         "zero default initial credit grants nothing"
     );
     let mut cfg = host.deployment_config().await.unwrap();
     cfg.default_initial_credit_micro_usd = 2_500_000;
     cfg.updated_at = 300;
     host.set_deployment_config(&cfg).await.unwrap();
+    assert!(host.grant_initial_credit_once(account_id).await.unwrap());
     assert!(
-        host.grant_initial_credit_once(account_id, space_a)
+        !host.grant_initial_credit_once(account_id).await.unwrap(),
+        "one Account receives initial credit at most once"
+    );
+    assert!(
+        host.account_credit(other_account_id)
             .await
             .unwrap()
+            .is_none()
     );
-    assert!(
-        !host
-            .grant_initial_credit_once(account_id, space_b)
-            .await
-            .unwrap(),
-        "one Account receives initial credit at most once across Spaces"
-    );
-    assert!(host.space_credit(space_b).await.unwrap().is_none());
-    host.grant_space_credit(space_a, 1_000_000, Some("top-up"), admin_id)
+    host.grant_account_credit(account_id, 1_000_000, Some("top-up"), admin_id)
         .await
         .unwrap();
-    host.revoke_space_credit(space_a, 500_000, Some("adjust"), admin_id)
+    host.revoke_account_credit(account_id, 500_000, Some("adjust"), admin_id)
         .await
         .unwrap();
     assert!(matches!(
-        host.revoke_space_credit(space_a, 10_000_000, None, admin_id)
+        host.revoke_account_credit(account_id, 10_000_000, None, admin_id)
             .await,
         Err(HostError::InsufficientCredit)
     ));
-    let credits = host.list_space_credits().await.unwrap();
+    let credits = host.list_account_credits().await.unwrap();
     let credit_a = credits
         .iter()
-        .find(|row| row.space_id == space_a)
-        .expect("space_a in list_space_credits");
+        .find(|row| row.account_id == account_id)
+        .expect("account_id in list_account_credits");
     assert_eq!(credit_a.granted_micro_usd, 3_000_000);
     assert_eq!(credit_a.spent_micro_usd, 0);
 
-    let grants = host.list_space_credit_grants(space_a).await.unwrap();
+    let grants = host.list_account_credit_grants(account_id).await.unwrap();
     assert_eq!(grants.len(), 3);
     assert!(grants.iter().any(|g| {
         g.kind == "initial" && g.amount_micro_usd == 2_500_000 && g.created_by.is_none()
@@ -1826,6 +1824,7 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
     let make_usage = |key: &str, space_id: Id, cost: u64, created_at: i64| DeploymentUsageDebit {
         idempotency_key: key.to_owned(),
         space_id,
+        subject: None,
         provider_id: provider2.id,
         model_id: Some(model2.id),
         model_name: model2.name.clone(),
@@ -1845,23 +1844,36 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
         day_key: "2026-12-11".to_owned(),
     };
     let d1 = make_usage("usage:a:1", space_a, 400, 10_000);
-    assert!(host.record_deployment_usage(&d1).await.unwrap());
     assert!(
-        !host.record_deployment_usage(&d1).await.unwrap(),
+        host.record_deployment_usage(&d1, Some(account_id))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !host
+            .record_deployment_usage(&d1, Some(account_id))
+            .await
+            .unwrap(),
         "replayed model usage key must not double-debit"
     );
     assert!(
-        host.record_deployment_usage(&make_usage("usage:b:1", space_b, 200, 15_000))
-            .await
-            .unwrap()
+        host.record_deployment_usage(
+            &make_usage("usage:b:1", space_b, 200, 15_000),
+            Some(other_account_id)
+        )
+        .await
+        .unwrap()
     );
     assert!(
-        host.record_deployment_usage(&make_usage("usage:a:2", space_a, 600, 20_000))
-            .await
-            .unwrap()
+        host.record_deployment_usage(
+            &make_usage("usage:a:2", space_a, 600, 20_000),
+            Some(account_id)
+        )
+        .await
+        .unwrap()
     );
     assert_eq!(
-        host.space_credit(space_a)
+        host.account_credit(account_id)
             .await
             .unwrap()
             .unwrap()
@@ -1900,6 +1912,8 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
     // as the row-based report, without loading ledger rows.
     let aggregate_space_a = Id::new();
     let aggregate_space_b = Id::new();
+    let aggregate_account_a = Id::new();
+    let aggregate_account_b = Id::new();
     let aggregate_cutoff = 9_000_000_000_000_000_i64;
     let aggregate_usage = |key: &str,
                            space: Id,
@@ -1911,6 +1925,7 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
                            day: &str| DeploymentUsageDebit {
         idempotency_key: format!("{key}-{}", unique_suffix()),
         space_id: space,
+        subject: None,
         provider_id: provider2.id,
         model_id: None,
         model_name: model.to_owned(),
@@ -1974,7 +1989,16 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
             "2026-12-21",
         ),
     ] {
-        assert!(host.record_deployment_usage(&debit).await.unwrap());
+        let acct = if debit.space_id == aggregate_space_a {
+            aggregate_account_a
+        } else {
+            aggregate_account_b
+        };
+        assert!(
+            host.record_deployment_usage(&debit, Some(acct))
+                .await
+                .unwrap()
+        );
     }
 
     let compute_a_computer = Id::new();
@@ -1989,6 +2013,7 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
                          day: &str| ComputeUsageDebit {
         idempotency_key: format!("{key}-{}", unique_suffix()),
         space_id: space,
+        subject: None,
         computer_id: computer,
         session_id: session.to_owned(),
         slice_index: 0,
@@ -2051,11 +2076,18 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
             "2026-12-21",
         ),
     ] {
-        host.record_host_compute_usage(&debit).await.unwrap();
+        let acct = if debit.space_id == aggregate_space_a {
+            aggregate_account_a
+        } else {
+            aggregate_account_b
+        };
+        host.record_host_compute_usage(&debit, Some(acct))
+            .await
+            .unwrap();
     }
 
     let models = host
-        .deployment_model_usage_aggregate(Some(aggregate_cutoff), None)
+        .deployment_model_usage_aggregate(Some(aggregate_cutoff), None, None)
         .await
         .unwrap();
     assert_eq!(models.calls, 3);
@@ -2101,7 +2133,7 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
     );
 
     let compute = host
-        .deployment_compute_usage_aggregate(Some(aggregate_cutoff), None)
+        .deployment_compute_usage_aggregate(Some(aggregate_cutoff), None, None)
         .await
         .unwrap();
     assert_eq!(compute.cost_micro_usd, 142);
@@ -2157,15 +2189,26 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
         vec![("2026-12-20", 125, 75), ("2026-12-21", 17, 22),]
     );
     let filtered_models = host
-        .deployment_model_usage_aggregate(Some(aggregate_cutoff), Some(aggregate_space_a))
+        .deployment_model_usage_aggregate(Some(aggregate_cutoff), Some(aggregate_space_a), None)
         .await
         .unwrap();
     assert_eq!(
         (filtered_models.calls, filtered_models.cost_micro_usd),
         (2, 300)
     );
+    let filtered_models_by_acct = host
+        .deployment_model_usage_aggregate(Some(aggregate_cutoff), None, Some(aggregate_account_a))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            filtered_models_by_acct.calls,
+            filtered_models_by_acct.cost_micro_usd
+        ),
+        (2, 300)
+    );
     let filtered_compute = host
-        .deployment_compute_usage_aggregate(Some(aggregate_cutoff), Some(aggregate_space_a))
+        .deployment_compute_usage_aggregate(Some(aggregate_cutoff), Some(aggregate_space_a), None)
         .await
         .unwrap();
     assert_eq!(
@@ -2173,6 +2216,18 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
             filtered_compute.sessions,
             filtered_compute.seconds,
             filtered_compute.cost_micro_usd
+        ),
+        (2, 85, 130)
+    );
+    let filtered_compute_by_acct = host
+        .deployment_compute_usage_aggregate(Some(aggregate_cutoff), None, Some(aggregate_account_a))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            filtered_compute_by_acct.sessions,
+            filtered_compute_by_acct.seconds,
+            filtered_compute_by_acct.cost_micro_usd
         ),
         (2, 85, 130)
     );

@@ -119,6 +119,8 @@ pub enum ConsoleSection {
     Spaces,
     /// Invitations the Account received.
     Invitations,
+    /// The Account's Deployment credit balance, grant ledger, and cross-Space spend.
+    Billing,
     /// The Account's own credentials, email, identities, sessions, and devices.
     Account,
     /// Deployment administration, for an Operator only.
@@ -135,12 +137,24 @@ pub struct ConsoleCapabilities {
     pub spaces: ConsoleSpacesCapability,
     /// The received-invitations capability.
     pub invitations: ConsoleInvitationsCapability,
+    /// The Account billing capability, present when multi-Space hosted billing is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub billing: Option<ConsoleBillingCapability>,
     /// The Account page capability.
     pub account: ConsoleAccountCapability,
     /// Deployment administration, present only for an Operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub administration: Option<ConsoleAdminCapabilities>,
+}
+
+/// Whether the Account's Console exposes the self-service Billing view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ConsoleBillingCapability {
+    /// Whether the Console shows the Billing section.
+    pub visible: bool,
 }
 
 /// The Spaces a Console shows and whether the Account may create one.

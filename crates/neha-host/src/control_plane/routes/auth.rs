@@ -232,6 +232,10 @@ pub(super) async fn config(
         (Some(account), true) => hosting.received_space_invitation_count(account).await,
         _ => 0,
     };
+    let billing_visible = match &account {
+        Some(account) => hosting.account_billing_visible(account).await,
+        None => false,
+    };
     // A Local deployment runs the Console inside the Space view, so it
     // advertises no Console of its own. Every hosted deployment tells the
     // client which sections it may open; administration exists only for an
@@ -253,6 +257,9 @@ pub(super) async fn config(
                     can_join_by_link: !single_origin,
                     pending_count: pending_invitations,
                 },
+                billing: (!single_origin).then_some(neha_host_api::ConsoleBillingCapability {
+                    visible: billing_visible,
+                }),
                 account: ConsoleAccountCapability {
                     credentials: true,
                     email: hosting.policy.security.require_email,

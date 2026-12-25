@@ -249,13 +249,17 @@ export function receivedInvitationOf(
 
 export function consoleCapabilitiesOf(
   overrides: Partial<
-    Record<"default_section" | "administration" | "invitations" | "spaces" | "account", unknown>
+    Record<
+      "default_section" | "administration" | "invitations" | "spaces" | "billing" | "account",
+      unknown
+    >
   > = {},
 ): Record<string, unknown> {
   return {
     default_section: "spaces",
     spaces: { visible: true, can_create: true },
     invitations: { received: false, can_join_by_link: false, pending_count: 0 },
+    billing: { visible: false },
     account: {
       credentials: true,
       email: true,
@@ -376,6 +380,46 @@ export function hostAuthRoutes(options: HostAuthOptions = {}): HostRouteHandler 
     }
     if (path === "/api/host/sessions") return answer([]);
     if (path === "/api/host/passkeys") return answer([]);
+    if (path.startsWith("/api/host/billing")) {
+      return answer({
+        credit: {
+          granted_micro_usd: 20_000_000,
+          spent_micro_usd: 5_000_000,
+          compute_spent_micro_usd: 0,
+          model_spent_micro_usd: 5_000_000,
+          remaining_micro_usd: 15_000_000,
+          suspended: false,
+          global_paused: false,
+          low_credit: false,
+          exhausted: false,
+        },
+        compute_supported: false,
+        compute_rate_micro_usd_per_hour: 0,
+        compute_paused: false,
+        usage: {
+          period: "month",
+          total_cost_micro_usd: 5_000_000,
+          model_cost_micro_usd: 5_000_000,
+          compute_cost_micro_usd: 0,
+          compute_seconds: 0,
+          compute_sessions: 0,
+          cache_savings_micro_usd: 0,
+          usage: {
+            uncached_input: 0,
+            cache_read: 0,
+            cache_write: 0,
+            output: 0,
+            reasoning: 0,
+            web_search_requests: 0,
+          },
+          calls: 2,
+          daily: [],
+          by_model: [],
+          by_space: [],
+        },
+        grants: [],
+      });
+    }
     return undefined;
   };
 }
@@ -771,13 +815,15 @@ export function hostAdminRoutes(options: HostAdminOptions = {}): HostRouteHandle
   ];
   let billingCredits = [
     {
-      space_id: "space-alpha",
-      space_name: "Alpha Space",
-      space_address: "alpha",
-      space_status: "active",
-      owner_email: "alpha@example.test",
+      account_id: "account-alpha",
+      display_name: "Alpha User",
+      email: "alpha@example.test",
+      account_status: "active",
+      space_count: 1,
       granted_micro_usd: 20_000_000,
       spent_micro_usd: 5_000_000,
+      compute_spent_micro_usd: 0,
+      compute_seconds: 0,
       remaining_micro_usd: 15_000_000,
       suspended: false,
       updated_at: 1_700_000_000_000_000,
@@ -787,7 +833,7 @@ export function hostAdminRoutes(options: HostAdminOptions = {}): HostRouteHandle
     string,
     {
       id: string;
-      space_id: string;
+      account_id: string;
       kind: string;
       amount_micro_usd: number;
       note: string | null;
@@ -1011,19 +1057,16 @@ export function hostAdminRoutes(options: HostAdminOptions = {}): HostRouteHandle
     if (path === "/api/host/admin/credits" && method === "GET") {
       const totalGranted = billingCredits.reduce((acc, row) => acc + row.granted_micro_usd, 0);
       const totalSpent = billingCredits.reduce((acc, row) => acc + row.spent_micro_usd, 0);
-      const activeExposure = billingCredits
-        .filter((row) => row.space_status !== "deleted")
-        .reduce((acc, row) => acc + row.remaining_micro_usd, 0);
-      const deletedFrozen = billingCredits
-        .filter((row) => row.space_status === "deleted")
-        .reduce((acc, row) => acc + row.remaining_micro_usd, 0);
+      const activeExposure = billingCredits.reduce((acc, row) => acc + row.remaining_micro_usd, 0);
       return answer({
         config: billingConfig,
+        compute_supported: false,
         total_granted_micro_usd: totalGranted,
         total_spent_micro_usd: totalSpent,
+        total_compute_spent_micro_usd: 0,
+        total_compute_seconds: 0,
         active_remaining_exposure_micro_usd: activeExposure,
-        deleted_frozen_remaining_micro_usd: deletedFrozen,
-        spaces: billingCredits,
+        accounts: billingCredits,
       });
     }
     if (
@@ -1036,7 +1079,7 @@ export function hostAdminRoutes(options: HostAdminOptions = {}): HostRouteHandle
       );
       const body = JSON.parse(String(init?.body)) as { amount_micro_usd: number; note?: string };
       billingCredits = billingCredits.map((row) =>
-        row.space_id === id
+        row.account_id === id
           ? {
               ...row,
               granted_micro_usd: row.granted_micro_usd + body.amount_micro_usd,
@@ -1047,7 +1090,7 @@ export function hostAdminRoutes(options: HostAdminOptions = {}): HostRouteHandle
       billingGrants[id] = [
         {
           id: `g-${Date.now()}`,
-          space_id: id,
+          account_id: id,
           kind: "grant",
           amount_micro_usd: body.amount_micro_usd,
           note: body.note ?? null,
@@ -1056,12 +1099,12 @@ export function hostAdminRoutes(options: HostAdminOptions = {}): HostRouteHandle
         },
         ...(billingGrants[id] ?? []),
       ];
-      return answer({ credit: billingCredits.find((row) => row.space_id === id) });
+      return answer({ credit: billingCredits.find((row) => row.account_id === id) });
     }
     if (path.startsWith("/api/host/admin/credits/") && method === "GET") {
       const id = decodeURIComponent(path.slice("/api/host/admin/credits/".length));
-      const row = billingCredits.find((entry) => entry.space_id === id);
-      return answer({ space: row, grants: billingGrants[id] ?? [] });
+      const row = billingCredits.find((entry) => entry.account_id === id);
+      return answer({ account: row, grants: billingGrants[id] ?? [] });
     }
     if (path === "/api/host/admin/plugins" && method === "GET") {
       return answer({

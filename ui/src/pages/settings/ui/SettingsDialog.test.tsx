@@ -1518,7 +1518,8 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
 
-    expect(view.baseElement.textContent).toContain("$87.50");
+    // Space Usage & Limits never leaks any Member's Account Deployment credit.
+    expect(view.baseElement.textContent).not.toContain("$87.50");
     // Admin cannot edit the Owner's quota row, only the Member's.
     const rows = Array.from(
       view.baseElement.querySelectorAll<HTMLElement>(".space-usage__member-item"),

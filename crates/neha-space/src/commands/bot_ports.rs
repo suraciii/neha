@@ -1195,6 +1195,7 @@ pub(crate) async fn preflight_ssh_create(
 /// The quota seams one adapter reads.
 struct QuotaSeams<'a> {
     store: &'a ProjectedStore,
+    identity: &'a crate::identity::Identity,
     delegated_models: Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)>,
     reservations: &'a Arc<neha_record::billing::QuotaReservations>,
     worker_runtime: Option<&'a crate::workers::WorkerRuntime>,
@@ -1236,6 +1237,7 @@ impl QuotaSeams<'_> {
                 store,
                 delegated_models: delegated,
                 space_id,
+                subject_resolver: Some(self.identity),
                 reservations: Some(self.reservations),
                 worker_runtime,
                 scope,
@@ -1271,7 +1273,9 @@ impl QuotaSeams<'_> {
             });
             (bot_model_id, local_model)
         };
-        let deployment = crate::commands::load_deployment_catalog(self.delegated_models).await;
+        let subject = crate::model::deployment::subject_for(self.identity, work.creator).await;
+        let deployment =
+            crate::commands::load_deployment_catalog(self.delegated_models, subject).await;
         let target: Option<(ProviderScope, String, bool)> = if let Some(local) = local_model {
             Some(local)
         } else if let Some(selected_id) = bot_model_id {
@@ -1350,6 +1354,7 @@ impl QuotaSeams<'_> {
                 store: record.as_ref(),
                 delegated_models: delegated,
                 space_id,
+                subject_resolver: Some(self.identity),
                 reservations: Some(self.reservations),
                 worker_runtime,
                 scope,
@@ -1371,6 +1376,7 @@ impl CommandPlane {
     fn quota_seams(&self) -> QuotaSeams<'_> {
         QuotaSeams {
             store: &self.store,
+            identity: &self.identity,
             delegated_models: self.delegated_models(),
             reservations: &self.quota_reservations,
             worker_runtime: self.worker_runtime.as_deref(),
@@ -1383,6 +1389,7 @@ impl crate::commands::CommandContext<'_> {
     fn quota_seams(&self) -> QuotaSeams<'_> {
         QuotaSeams {
             store: self.store,
+            identity: self.identity,
             delegated_models: self.delegated_models(),
             reservations: self.quota_reservations,
             worker_runtime: self.worker,
@@ -1627,10 +1634,11 @@ impl PlaneModel {
                 && guard.user_web_search(&acting).is_some();
             !personal && guard.space_web_search().is_none()
         };
+        let subject = crate::model::deployment::subject_for(&self.plane.identity, acting).await;
         let deployment = if needs_deployment {
             match self.plane.delegated_models() {
                 Some((space_id, delegated)) => delegated
-                    .catalog(space_id)
+                    .catalog(space_id, subject.clone())
                     .await
                     .ok()
                     .map(|catalog| catalog.web_search),
@@ -1678,6 +1686,7 @@ impl PlaneModel {
                 &search_scope,
                 &self.plane.secrets,
                 self.plane.delegated_models(),
+                subject,
                 acting,
                 solo,
                 scope,
@@ -1840,7 +1849,9 @@ impl PlaneModel {
                             })?;
                     (model, provider, api_key)
                 } else if let Some((space_id, delegated)) = deployment {
-                    let catalog = delegated.catalog(space_id).await.ok();
+                    let subject =
+                        crate::model::deployment::subject_for(&self.plane.identity, acting).await;
+                    let catalog = delegated.catalog(space_id, subject).await.ok();
                     let dep_id = catalog
                         .filter(|c| c.funded || c.ever_funded)
                         .and_then(|c| c.default_model_id);
@@ -1965,6 +1976,7 @@ impl BotModelPort for PlaneModel {
                 approvals: &plane.config.approvals,
                 secrets: &plane.secrets,
                 store: plane.store.as_ref(),
+                identity: &plane.identity,
                 deployment: plane.delegated_models(),
             }
             .resolve(acting)
@@ -2097,6 +2109,7 @@ pub(crate) struct ReviewSource<'a> {
     pub(crate) approvals: &'a ApprovalsConfig,
     pub(crate) secrets: &'a Secrets,
     pub(crate) store: &'a ProjectedStore,
+    pub(crate) identity: &'a crate::identity::Identity,
     pub(crate) deployment: Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)>,
 }
 
@@ -2254,13 +2267,19 @@ impl<'a> ReviewSource<'a> {
         let (configured, space) = self.space_choice();
         let mut catalog = None;
         let mut catalog_loaded = false;
+        let subject = crate::model::deployment::subject_for(self.identity, acting).await;
         match space {
             SpaceChoice::Local(selection) => return self.finish(configured, *selection).await,
             SpaceChoice::Missing(id) => {
                 // A recorded id outside Space state may name a Deployment
                 // Model. A failed catalog read must not silently fall down to
                 // another reviewer, so it leaves the choice unresolved.
-                match crate::model::deployment::try_load_deployment_catalog(self.deployment).await {
+                match crate::model::deployment::try_load_deployment_catalog(
+                    self.deployment,
+                    subject.clone(),
+                )
+                .await
+                {
                     Ok(found) => {
                         catalog_loaded = true;
                         catalog = found;
@@ -2292,7 +2311,9 @@ impl<'a> ReviewSource<'a> {
             return self.finish(configured, selection).await;
         }
         if !catalog_loaded {
-            match crate::model::deployment::try_load_deployment_catalog(self.deployment).await {
+            match crate::model::deployment::try_load_deployment_catalog(self.deployment, subject)
+                .await
+            {
                 Ok(found) => catalog = found,
                 // A failed catalog read would hide the Deployment default and
                 // could switch the reviewer to a Personal key; fail closed.

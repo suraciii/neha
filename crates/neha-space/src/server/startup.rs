@@ -1181,6 +1181,7 @@ impl SpaceServer {
                 fixed_policy,
                 compute_settle,
             )
+            .with_subject_resolver(identity.subject_resolver())
             .with_worker_runtime(Arc::downgrade(worker))
         });
         sweep_stale_export_tmp(&home);

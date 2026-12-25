@@ -1,6 +1,5 @@
-// The Credits tab owns two operator surfaces: the global hosted pricing switch
-// and the Deployment-wide usage read. These tests pin the rate validation, the
-// two-press pause, and the Models/Computers narrowing without a live Host.
+// The Credits tab owns two operator views: Account credits & hosted pricing
+// policy, and Deployment-wide usage (by Account, Space, Computer, and day).
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +8,7 @@ import { setLocale } from "@/shared/i18n";
 import type { UsageKind } from "@/shared/lib/usage";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import type {
+  AdminAccountCreditRow,
   AdminCreditsOverview,
   AdminUsageSummary,
   HostDeploymentConfig,
@@ -22,29 +22,49 @@ const config: HostDeploymentConfig = {
   hosted_compute_rate_configured: false,
   registration_mode: "invite_only",
   default_space_quota: 0,
-  default_initial_credit_micro_usd: 0,
+  default_initial_credit_micro_usd: 5_000_000,
   default_model_id: null,
   updated_at: 0,
 };
 
-function creditsOverview(): AdminCreditsOverview {
+function accountRow(overrides: Partial<AdminAccountCreditRow> = {}): AdminAccountCreditRow {
+  return {
+    account_id: "acct-1",
+    display_name: "Ada Lovelace",
+    email: "ada@example.test",
+    account_status: "active",
+    space_count: 2,
+    granted_micro_usd: 10_000_000,
+    spent_micro_usd: 1_500_000,
+    compute_spent_micro_usd: 500_000,
+    compute_seconds: 9_000,
+    remaining_micro_usd: 8_500_000,
+    suspended: false,
+    updated_at: 0,
+    ...overrides,
+  };
+}
+
+function creditsOverview(accounts: AdminAccountCreditRow[] = [accountRow()]): AdminCreditsOverview {
   return {
     config,
     compute_supported: true,
-    total_granted_micro_usd: 10_000_000,
-    total_spent_micro_usd: 1_500_000,
-    total_compute_spent_micro_usd: 500_000,
-    total_compute_seconds: 9_000,
-    active_remaining_exposure_micro_usd: 8_500_000,
-    deleted_frozen_remaining_micro_usd: 0,
-    spaces: [],
+    total_granted_micro_usd: accounts.reduce((sum, r) => sum + r.granted_micro_usd, 0),
+    total_spent_micro_usd: accounts.reduce((sum, r) => sum + r.spent_micro_usd, 0),
+    total_compute_spent_micro_usd: accounts.reduce(
+      (sum, r) => sum + (r.compute_spent_micro_usd ?? 0),
+      0,
+    ),
+    total_compute_seconds: accounts.reduce((sum, r) => sum + (r.compute_seconds ?? 0), 0),
+    active_remaining_exposure_micro_usd: accounts.reduce(
+      (sum, r) => sum + r.remaining_micro_usd,
+      0,
+    ),
+    accounts,
   };
 }
 
 function usageSummary(kind: UsageKind): AdminUsageSummary {
-  // The Host reports each family's own total; with `compute` the Space row's
-  // `cost_micro_usd` is the compute total, and with `all` it is Models +
-  // Computers. The row split reads the same contract in both views.
   const costs =
     kind === "model"
       ? { total: 1_000_000, model: 1_000_000, compute: 0, seconds: 0, sessions: 0, calls: 4 }
@@ -87,6 +107,26 @@ function usageSummary(kind: UsageKind): AdminUsageSummary {
         calls: costs.calls,
       },
     ],
+    by_account: [
+      {
+        account_id: "acct-1",
+        display_name: "Ada Lovelace",
+        email: "ada@example.test",
+        calls: costs.calls,
+        usage: {
+          uncached_input: 10,
+          cache_read: 0,
+          cache_write: 0,
+          output: 20,
+          reasoning: 0,
+          web_search_requests: 0,
+        },
+        cost_micro_usd: costs.total,
+        compute_cost_micro_usd: costs.compute,
+        compute_seconds: costs.seconds,
+        remaining_micro_usd: 8_500_000,
+      },
+    ],
     by_space: [
       {
         space_id: "s1",
@@ -104,7 +144,6 @@ function usageSummary(kind: UsageKind): AdminUsageSummary {
         cost_micro_usd: costs.total,
         compute_cost_micro_usd: costs.compute,
         compute_seconds: costs.seconds,
-        remaining_micro_usd: 4_500_000,
       },
     ],
     by_computer: [
@@ -120,16 +159,18 @@ function usageSummary(kind: UsageKind): AdminUsageSummary {
   };
 }
 
-function billingController() {
-  const [credits, setCredits] = createSignal<AdminCreditsOverview | null>(creditsOverview());
+function billingController(accounts?: AdminAccountCreditRow[]) {
+  const [credits, setCredits] = createSignal<AdminCreditsOverview | null>(
+    creditsOverview(accounts),
+  );
   const [armed, setArmed] = createSignal(false);
   const [usage, setUsage] = createSignal<AdminUsageSummary | null>(usageSummary("all"));
   const [usageKind, setUsageKind] = createSignal<UsageKind>("all");
   const [usagePeriod, setUsagePeriod] = createSignal<UsagePeriod>("month");
   const saveHostedComputeRate = vi.fn(async () => true);
   const saveInitialCredit = vi.fn(async () => true);
+  const adjustCredit = vi.fn(async () => true);
   const toggleHostedComputePaused = vi.fn(async () => {
-    // One call arms the switch; the next writes it, as the controller does.
     if (!armed()) {
       setArmed(true);
       return;
@@ -171,10 +212,10 @@ function billingController() {
     setArmedGlobalPause: () => {},
     armedSuspendCredit: () => null,
     setArmedSuspendCredit: () => {},
-    expandedCreditSpace: () => null,
+    expandedCreditAccount: () => null,
     creditDetails: () => ({}),
     toggleLedger: async () => {},
-    adjustCredit: async () => true,
+    adjustCredit,
     toggleSuspendCredit: async () => {},
     disarmBilling: () => {},
   } as unknown as AdminBillingController;
@@ -183,6 +224,7 @@ function billingController() {
     saveHostedComputeRate,
     toggleHostedComputePaused,
     loadAdminUsage,
+    adjustCredit,
   };
 }
 
@@ -199,9 +241,6 @@ function rateInput(container: HTMLElement): HTMLInputElement {
   return found;
 }
 
-// One row of a Deployment usage table, by its caption. A Space row is the
-// surface that proves Models and Computers stay separate amounts under one
-// family total.
 function usageRows(container: HTMLElement, caption: string): string[][] {
   const table = [...container.querySelectorAll("table")].find((candidate) =>
     candidate.querySelector("caption")?.textContent?.includes(caption),
@@ -225,7 +264,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("AdminCreditsTab hosted pricing", () => {
+describe("AdminCreditsTab hosted pricing and Account adjustments", () => {
   it("rejects a malformed rate without saving, and saves a valid one", async () => {
     const { container, controller } = renderTab();
     const input = rateInput(container);
@@ -249,18 +288,77 @@ describe("AdminCreditsTab hosted pricing", () => {
     const { container, getByRole, controller } = renderTab();
     fireEvent.click(getByRole("button", { name: "Pause Hosted Computers" }));
     await waitFor(() => expect(controller.toggleHostedComputePaused).toHaveBeenCalledTimes(1));
-    // The first press arms the switch; nothing has been written yet.
     expect(container.textContent).toContain("Confirm pause");
     fireEvent.click(getByRole("button", { name: "Confirm pause" }));
     await waitFor(() => expect(controller.toggleHostedComputePaused).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(container.textContent).toContain("Hosted Computers are paused"));
   });
+
+  it("opens an on-demand Adjust panel for one Account and submits grant or revoke", async () => {
+    const { getByRole, getByPlaceholderText, queryByPlaceholderText, controller } = renderTab();
+    expect(queryByPlaceholderText("USD")).toBeNull();
+
+    fireEvent.click(getByRole("button", { name: "Adjust" }));
+    flush();
+    const amount = getByPlaceholderText("USD") as HTMLInputElement;
+    const note = getByPlaceholderText("Audit note") as HTMLInputElement;
+    const panel = amount.closest("form") as HTMLFormElement;
+
+    fireEvent.input(amount, { target: { value: "12.50" } });
+    fireEvent.input(note, { target: { value: "Starter top-up" } });
+    flush();
+    fireEvent.submit(panel);
+    await waitFor(() =>
+      expect(controller.adjustCredit).toHaveBeenCalledWith(
+        "acct-1",
+        "grant",
+        12_500_000,
+        "Starter top-up",
+      ),
+    );
+  });
+
+  it("reveals search and status filters once at least 8 Accounts exist", () => {
+    const small = renderTab();
+    expect(small.queryByRole("searchbox")).toBeNull();
+    cleanup();
+
+    const many = Array.from({ length: 8 }, (_, index) =>
+      accountRow({
+        account_id: `acct-${index}`,
+        display_name: index === 7 ? "Grace Hopper" : `Member ${index}`,
+        email: index === 7 ? "grace@example.test" : `member${index}@example.test`,
+        remaining_micro_usd: index === 7 ? 0 : 5_000_000,
+        suspended: index === 6,
+      }),
+    );
+    const { container, getByRole } = renderTab(billingController(many));
+    const search = getByRole("searchbox") as HTMLInputElement;
+    expect(search).toBeTruthy();
+
+    fireEvent.click(getByRole("button", { name: "Suspended" }));
+    flush();
+    expect(container.textContent).toContain("Member 6");
+    expect(container.textContent).not.toContain("Grace Hopper");
+
+    fireEvent.click(getByRole("button", { name: "All" }));
+    flush();
+    fireEvent.input(search, { target: { value: "grace@" } });
+    flush();
+    expect(container.textContent).toContain("Grace Hopper");
+    expect(container.textContent).not.toContain("Member 0");
+  });
 });
 
 describe("AdminCreditsTab Deployment usage", () => {
-  it("shows the period and family filters and reads the chosen family", async () => {
-    const { container, queryAllByRole, getAllByRole, controller } = renderTab();
+  it("switches to the Usage view and narrows between Models and Computers", async () => {
+    const { container, queryAllByRole, getAllByRole, getByRole, controller } = renderTab();
+    // Credits view is active first; Usage stays behind the segmented switch.
+    expect(container.textContent).not.toContain("Usage by Account");
+    fireEvent.click(getByRole("button", { name: "Usage" }));
+    flush();
     expect(container.textContent).toContain("Deployment usage");
+
     const kindFilter = container.querySelector<HTMLElement>('[aria-label="Usage family"]');
     if (!kindFilter) throw new Error("no usage family filter");
     const chip = (label: string) => {
@@ -271,8 +369,8 @@ describe("AdminCreditsTab Deployment usage", () => {
       return found;
     };
     expect(chip("All").getAttribute("aria-pressed")).toBe("true");
-    // The All read counts Model calls, so its day table keeps the Calls column.
     expect(queryAllByRole("columnheader", { name: "Calls" }).length).toBeGreaterThan(0);
+
     fireEvent.click(chip("Computers"));
     await waitFor(() =>
       expect(controller.loadAdminUsage).toHaveBeenCalledWith(undefined, "compute"),
@@ -280,39 +378,49 @@ describe("AdminCreditsTab Deployment usage", () => {
     await waitFor(() => expect(chip("Computers").getAttribute("aria-pressed")).toBe("true"));
     expect(chip("All").getAttribute("aria-pressed")).toBe("false");
 
-    // A Computers read hides the Model-only columns and keeps the runtime.
     expect(container.textContent).toContain("Hosted Computer cost");
     expect(queryAllByRole("columnheader", { name: "Models" })).toHaveLength(0);
-    // A Computers-only day counts no Model calls, so its always-zero Calls
-    // column would be noise.
     expect(queryAllByRole("columnheader", { name: "Calls" })).toHaveLength(0);
     expect(getAllByRole("columnheader", { name: "Computers" }).length).toBeGreaterThan(0);
     expect(getAllByRole("columnheader", { name: "Runtime" }).length).toBeGreaterThan(0);
     expect(container.textContent).toContain("2h 30m");
 
-    // The Space row's cost is the compute-only total the Host reports for this
-    // family, not the Model+Compute total of the All read.
-    const [row] = usageRows(container, "Usage by Space");
-    expect(row?.[0]).toContain("Studio");
-    expect(row?.[1]).toBe("$0.50");
-    expect(row?.[2]).toBe("2h 30m");
-    expect(row?.[3]).toBe("$0.50");
-    expect(row?.[4]).toBe("$4.50");
+    const [acctRow] = usageRows(container, "Usage by Account");
+    expect(acctRow?.[0]).toContain("Ada Lovelace");
+    expect(acctRow?.[1]).toBe("$0.50");
+    expect(acctRow?.[2]).toBe("2h 30m");
+    expect(acctRow?.[3]).toBe("$0.50");
+    expect(acctRow?.[4]).toBe("$8.50");
+
+    // Space usage rows are a drill-down only and carry no Remaining column.
+    const [spaceRow] = usageRows(container, "Usage by Space");
+    expect(spaceRow).toHaveLength(4);
+    expect(spaceRow?.[0]).toContain("Studio");
+    expect(spaceRow?.[1]).toBe("$0.50");
+    expect(spaceRow?.[2]).toBe("2h 30m");
+    expect(spaceRow?.[3]).toBe("$0.50");
   });
 
-  it("splits each Space row into Models and Computers under a cost total", () => {
-    const { container } = renderTab();
-    expect(container.textContent).toContain("Usage by Space");
-    // `cost_micro_usd` is Models + Computers, so the Models cell is the
-    // difference and the Cost cell the total. The sum must not read as Models
-    // alone (a row would then show $1.50 there and $1.50 again as cost).
-    const [row] = usageRows(container, "Usage by Space");
-    expect(row?.[0]).toContain("Studio");
-    expect(row?.[1]).toBe("$1.00");
-    expect(row?.[2]).toBe("$0.50");
-    expect(row?.[3]).toBe("2h 30m");
-    expect(row?.[4]).toBe("$1.50");
-    expect(row?.[5]).toBe("$4.50");
+  it("splits Account and Space usage rows into Models and Computers under a cost total", () => {
+    const { container, getByRole } = renderTab();
+    fireEvent.click(getByRole("button", { name: "Usage" }));
+    flush();
+
+    const [acctRow] = usageRows(container, "Usage by Account");
+    expect(acctRow?.[0]).toContain("Ada Lovelace");
+    expect(acctRow?.[1]).toBe("$1.00");
+    expect(acctRow?.[2]).toBe("$0.50");
+    expect(acctRow?.[3]).toBe("2h 30m");
+    expect(acctRow?.[4]).toBe("$1.50");
+    expect(acctRow?.[5]).toBe("$8.50");
+
+    const [spaceRow] = usageRows(container, "Usage by Space");
+    expect(spaceRow).toHaveLength(5);
+    expect(spaceRow?.[0]).toContain("Studio");
+    expect(spaceRow?.[1]).toBe("$1.00");
+    expect(spaceRow?.[2]).toBe("$0.50");
+    expect(spaceRow?.[3]).toBe("2h 30m");
+    expect(spaceRow?.[4]).toBe("$1.50");
     expect(container.textContent).toContain("Usage by Computer");
   });
 });

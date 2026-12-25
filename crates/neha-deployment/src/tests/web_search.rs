@@ -13,12 +13,27 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
     let root_cookie = fixture.set_up().await;
     let (_member, member_cookie) = fixture.account_cookie("search-member@example.com", 1).await;
     let path = "/api/host/admin/web-search";
-    // A funded Space may resolve a paid hosted search; an unfunded one cannot.
+    // A funded Account may resolve a paid hosted search; an unfunded one cannot.
     let funded = fixture.create_space(&root_cookie, "Search").await;
     let funded_id: Id = funded["id"].as_str().unwrap().parse().unwrap();
+    let owner_account_id = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .space(funded_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .owner_account_id;
+    let funded_subject = fixture
+        ._running
+        .hosting
+        .cp
+        .subject(funded_id, owner_account_id);
     let granted = fixture
         .post(
-            &format!("/api/host/admin/credits/{funded_id}/grant"),
+            &format!("/api/host/admin/credits/{owner_account_id}/grant"),
             DOMAIN,
             Some(&root_cookie),
             json!({ "amount_usd": "100" }),
@@ -107,7 +122,7 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
         ._running
         .hosting
         .cp
-        .delegated_web_search_runtime(funded_id)
+        .delegated_web_search_runtime(funded_id, Some(&funded_subject))
         .await
         .unwrap()
         .expect("the sealed Tavily key resolves a runtime");
@@ -133,7 +148,7 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
         ._running
         .hosting
         .cp
-        .delegated_web_search_runtime(funded_id)
+        .delegated_web_search_runtime(funded_id, Some(&funded_subject))
         .await
         .unwrap()
         .unwrap();
@@ -165,7 +180,7 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
             ._running
             .hosting
             .cp
-            .delegated_web_search_runtime(funded_id)
+            .delegated_web_search_runtime(funded_id, Some(&funded_subject))
             .await
             .unwrap()
             .is_none(),
@@ -424,17 +439,18 @@ async fn free_hosted_search_needs_no_credit_but_still_honors_pause_and_suspensio
 
     use neha::billing::{CallEstimate, UsageMeter as _};
     use neha::id::Id;
-    use neha::surface::SpaceCreditSummary;
+    use neha::surface::AccountCreditSummary;
     use neha::usage::UsageCallKind;
     use neha_record::billing::{RunUsageMeter, build_credit_summary};
     use neha_space::home::Home;
 
-    struct SearchModels(Mutex<Result<Option<SpaceCreditSummary>, String>>);
+    struct SearchModels(Mutex<Result<Option<AccountCreditSummary>, String>>);
 
     impl DelegatedModels for SearchModels {
         fn catalog(
             &self,
             _space_id: Id,
+            _subject: Option<String>,
         ) -> neha_space::server::BoxFuture<
             '_,
             Result<neha_space::server::DeploymentModelCatalog, String>,
@@ -453,10 +469,12 @@ async fn free_hosted_search_needs_no_credit_but_still_honors_pause_and_suspensio
             Box::pin(async { Ok(None) })
         }
 
-        fn space_credit(
+        fn account_credit(
             &self,
             _space_id: Id,
-        ) -> neha_space::server::BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
+            _subject: Option<String>,
+        ) -> neha_space::server::BoxFuture<'_, Result<Option<AccountCreditSummary>, String>>
+        {
             let credit = self.0.lock().unwrap().clone();
             Box::pin(async move { credit })
         }
@@ -590,21 +608,29 @@ async fn automatic_deepseek_reuse_requires_credit_before_unsealing_the_provider_
         .await
         .unwrap();
 
-    let unfunded = fixture.create_space(&root_cookie, "Auto Unfunded").await;
+    let (unfunded_account, unfunded_cookie) =
+        fixture.account_cookie("auto-unfunded@example.com", 2).await;
+    let unfunded = fixture
+        .create_space(&unfunded_cookie, "Auto Unfunded")
+        .await;
     let unfunded_id: Id = unfunded["id"].as_str().unwrap().parse().unwrap();
+    let unfunded_subject = cp.subject(unfunded_id, unfunded_account.id);
     assert!(
-        cp.delegated_web_search_runtime(unfunded_id)
+        cp.delegated_web_search_runtime(unfunded_id, Some(&unfunded_subject))
             .await
             .unwrap()
             .is_none(),
-        "Automatic reuse bills DeepSeek at the fallback rate and needs Space credit"
+        "Automatic reuse bills DeepSeek at the fallback rate and needs Account credit"
     );
 
-    let funded = fixture.create_space(&root_cookie, "Auto Funded").await;
+    let (funded_account, funded_cookie) =
+        fixture.account_cookie("auto-funded@example.com", 2).await;
+    let funded = fixture.create_space(&funded_cookie, "Auto Funded").await;
     let funded_id: Id = funded["id"].as_str().unwrap().parse().unwrap();
+    let funded_subject = cp.subject(funded_id, funded_account.id);
     let granted = fixture
         .post(
-            &format!("/api/host/admin/credits/{funded_id}/grant"),
+            &format!("/api/host/admin/credits/{}/grant", funded_account.id),
             DOMAIN,
             Some(&root_cookie),
             json!({ "amount_usd": "5" }),
@@ -612,8 +638,10 @@ async fn automatic_deepseek_reuse_requires_credit_before_unsealing_the_provider_
         .await;
     assert_eq!(granted.status(), StatusCode::OK);
     assert!(
-        cp.delegated_web_search_runtime(funded_id).await.is_err(),
-        "a funded Space passes admission and reaches the unreadable provider seal"
+        cp.delegated_web_search_runtime(funded_id, Some(&funded_subject))
+            .await
+            .is_err(),
+        "a funded Account passes admission and reaches the unreadable provider seal"
     );
 }
 
@@ -669,13 +697,13 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
                 .await
         }
     };
-    let set_suspended = |space_id: Id, suspended: bool| {
+    let set_suspended = |account_id: Id, suspended: bool| {
         let fixture = &fixture;
         let root_cookie = &root_cookie;
         async move {
             fixture
                 .patch(
-                    &format!("/api/host/admin/credits/{space_id}"),
+                    &format!("/api/host/admin/credits/{account_id}"),
                     DOMAIN,
                     Some(root_cookie),
                     json!({ "suspended": suspended }),
@@ -684,37 +712,44 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
         }
     };
 
-    let funded = fixture.create_space(&root_cookie, "Funded").await;
+    let (funded_account, funded_cookie) =
+        fixture.account_cookie("funded-search@example.com", 2).await;
+    let (unfunded_account, unfunded_cookie) = fixture
+        .account_cookie("unfunded-search@example.com", 2)
+        .await;
+    let funded = fixture.create_space(&funded_cookie, "Funded").await;
     let funded_id: Id = funded["id"].as_str().unwrap().parse().unwrap();
     let granted = fixture
         .post(
-            &format!("/api/host/admin/credits/{funded_id}/grant"),
+            &format!("/api/host/admin/credits/{}/grant", funded_account.id),
             DOMAIN,
             Some(&root_cookie),
             json!({ "amount_usd": "100" }),
         )
         .await;
     assert_eq!(granted.status(), StatusCode::OK);
-    let unfunded = fixture.create_space(&root_cookie, "Unfunded").await;
+    let unfunded = fixture.create_space(&unfunded_cookie, "Unfunded").await;
     let unfunded_id: Id = unfunded["id"].as_str().unwrap().parse().unwrap();
+    let funded_subject = cp.subject(funded_id, funded_account.id);
+    let unfunded_subject = cp.subject(unfunded_id, unfunded_account.id);
 
     let runtime = cp
-        .delegated_web_search_runtime(funded_id)
+        .delegated_web_search_runtime(funded_id, Some(&funded_subject))
         .await
         .unwrap()
-        .expect("an active funded Space resolves the paid hosted runtime");
+        .expect("an active funded Account resolves the paid hosted runtime");
     assert_eq!(runtime.api_key, secret);
     assert_eq!(runtime.price_per_1k_micro_usd, Some(25));
     assert!(
-        cp.delegated_web_search_runtime(unfunded_id)
+        cp.delegated_web_search_runtime(unfunded_id, Some(&unfunded_subject))
             .await
             .unwrap()
             .is_none(),
-        "paid hosted search needs a Space with remaining credit"
+        "paid hosted search needs an Account with remaining credit"
     );
 
-    // Publishing a Model makes `delegated_space_credit` synthesize a `$0`
-    // balance for a Space with no credit row; a paid search still refuses it.
+    // Publishing a Model makes `delegated_account_credit` synthesize a `$0`
+    // balance for an Account with no credit row; a paid search still refuses it.
     let added = fixture
         .post(
             "/api/host/admin/providers",
@@ -736,14 +771,14 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
         .await;
     assert_eq!(added.status(), StatusCode::OK);
     assert!(
-        cp.delegated_space_credit(unfunded_id)
+        cp.delegated_account_credit(unfunded_id, Some(&unfunded_subject))
             .await
             .unwrap()
             .is_some_and(|credit| credit.remaining_micro_usd == 0),
-        "a published Model surfaces an exhausted balance for an unfunded Space"
+        "a published Model surfaces an exhausted balance for an unfunded Account"
     );
     assert!(
-        cp.delegated_web_search_runtime(unfunded_id)
+        cp.delegated_web_search_runtime(unfunded_id, Some(&unfunded_subject))
             .await
             .unwrap()
             .is_none(),
@@ -751,46 +786,46 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
     );
 
     assert_eq!(
-        set_suspended(funded_id, true).await.status(),
+        set_suspended(funded_account.id, true).await.status(),
         StatusCode::OK
     );
     assert!(
-        cp.delegated_web_search_runtime(funded_id)
+        cp.delegated_web_search_runtime(funded_id, Some(&funded_subject))
             .await
             .unwrap()
             .is_none(),
-        "a suspended Space cannot resolve paid hosted search"
+        "a suspended Account cannot resolve paid hosted search"
     );
     assert_eq!(
-        set_suspended(funded_id, false).await.status(),
+        set_suspended(funded_account.id, false).await.status(),
         StatusCode::OK
     );
     assert!(
-        cp.delegated_web_search_runtime(funded_id)
+        cp.delegated_web_search_runtime(funded_id, Some(&funded_subject))
             .await
             .unwrap()
             .is_some(),
-        "resuming the Space restores admission"
+        "resuming the Account restores admission"
     );
 
     assert_eq!(set_paused(true).await.status(), StatusCode::OK);
     assert!(
-        cp.delegated_web_search_runtime(funded_id)
+        cp.delegated_web_search_runtime(funded_id, Some(&funded_subject))
             .await
             .unwrap()
             .is_none(),
         "a paused Deployment refuses paid hosted search"
     );
     assert!(
-        cp.delegated_web_search_runtime(unfunded_id)
+        cp.delegated_web_search_runtime(unfunded_id, Some(&unfunded_subject))
             .await
             .unwrap()
             .is_none(),
-        "a paused Deployment refuses every Space"
+        "a paused Deployment refuses every Account"
     );
     assert_eq!(set_paused(false).await.status(), StatusCode::OK);
 
-    // Free ($0) hosted search admits a Space with no credit row at all.
+    // Free ($0) hosted search admits an Account with no credit row at all.
     let free = fixture
         .put(
             path,
@@ -807,29 +842,29 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
         .await;
     assert_eq!(free.status(), StatusCode::OK);
     let runtime = cp
-        .delegated_web_search_runtime(unfunded_id)
+        .delegated_web_search_runtime(unfunded_id, Some(&unfunded_subject))
         .await
         .unwrap()
         .expect("free hosted search needs no credit");
     assert_eq!(runtime.price_per_1k_micro_usd, Some(0));
 
     assert_eq!(
-        set_suspended(unfunded_id, true).await.status(),
+        set_suspended(unfunded_account.id, true).await.status(),
         StatusCode::OK
     );
     assert!(
-        cp.delegated_web_search_runtime(unfunded_id)
+        cp.delegated_web_search_runtime(unfunded_id, Some(&unfunded_subject))
             .await
             .unwrap()
             .is_none(),
         "suspension also refuses free hosted search"
     );
     assert_eq!(
-        set_suspended(unfunded_id, false).await.status(),
+        set_suspended(unfunded_account.id, false).await.status(),
         StatusCode::OK
     );
     assert!(
-        cp.delegated_web_search_runtime(unfunded_id)
+        cp.delegated_web_search_runtime(unfunded_id, Some(&unfunded_subject))
             .await
             .unwrap()
             .is_some()
@@ -858,7 +893,7 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
         .unwrap();
     assert_eq!(set_paused(true).await.status(), StatusCode::OK);
     assert!(
-        cp.delegated_web_search_runtime(funded_id)
+        cp.delegated_web_search_runtime(funded_id, Some(&funded_subject))
             .await
             .unwrap()
             .is_none(),
@@ -866,7 +901,9 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
     );
     assert_eq!(set_paused(false).await.status(), StatusCode::OK);
     assert!(
-        cp.delegated_web_search_runtime(funded_id).await.is_err(),
+        cp.delegated_web_search_runtime(funded_id, Some(&funded_subject))
+            .await
+            .is_err(),
         "without admission refusal the unreadable seal fails when opened"
     );
 }

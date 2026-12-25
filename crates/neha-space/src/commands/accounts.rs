@@ -424,7 +424,10 @@ pub(super) async fn space_quotas_update(
 }
 
 /// Reads the Space settings a client may see.
-pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
+pub(super) async fn space_settings(
+    context: &CommandContext<'_>,
+    acting: Option<Id>,
+) -> Result<Outcome, ApiError> {
     // A subdomain Space needs the root it signs in at. A SingleOrigin Space
     // is its own root, so the client's own origin is the answer and no
     // listener address is sent to a remote client.
@@ -451,7 +454,12 @@ pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outco
         .ok()
         .flatten();
 
-    let deployment = super::providers::load_deployment_catalog(context.delegated_models()).await;
+    let subject = match acting {
+        Some(user_id) => crate::model::deployment::subject_for(context.identity, user_id).await,
+        None => None,
+    };
+    let deployment =
+        super::providers::load_deployment_catalog(context.delegated_models(), subject).await;
     let policy = context.store.quota_policy().await.unwrap_or_default();
 
     read(context.state, |state| {

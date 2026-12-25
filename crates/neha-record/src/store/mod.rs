@@ -881,10 +881,12 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         user: Id,
         month_key: String,
+        include_compute: bool,
     ) -> BoxFuture<'_, Result<u64, StoreError>>;
     fn all_members_month_space_spend(
         &self,
         month_key: String,
+        include_compute: bool,
     ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>>;
     fn compute_totals_by_member(
         &self,
@@ -942,7 +944,10 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
     fn unsynced_deployment_usage(&self) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>>;
     fn unsynced_deployment_pending(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
-    fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>>;
+    fn unsynced_deployment_spend_micro_usd(
+        &self,
+        user: Option<Id>,
+    ) -> BoxFuture<'_, Result<u64, StoreError>>;
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
     fn record_compute_usage(
         &self,

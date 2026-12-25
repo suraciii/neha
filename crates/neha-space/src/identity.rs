@@ -200,6 +200,33 @@ impl Identity {
         })
     }
 
+    /// Returns a read-only clone of this Identity handle suitable for
+    /// background subject lookups (`SubjectResolver`) without holding a writer
+    /// lease.
+    #[must_use]
+    pub fn read_only_clone(&self) -> Self {
+        match &self.pool {
+            IdentityPool::Sqlite(pool) => Self {
+                pool: IdentityPool::Sqlite(pool.clone()),
+            },
+            #[cfg(feature = "postgres")]
+            IdentityPool::Postgres { pool, space_id, .. } => Self {
+                pool: IdentityPool::Postgres {
+                    pool: pool.clone(),
+                    space_id: *space_id,
+                    lease: None,
+                },
+            },
+        }
+    }
+
+    /// Returns a shared `SubjectResolver` backed by a read-only clone of this
+    /// Identity handle.
+    #[must_use]
+    pub fn subject_resolver(&self) -> std::sync::Arc<dyn neha_record::billing::SubjectResolver> {
+        std::sync::Arc::new(self.read_only_clone())
+    }
+
     pub(super) async fn begin_read(&self) -> Result<DbRead, IdentityError> {
         match &self.pool {
             IdentityPool::Sqlite(pool) => Ok(DbRead::acquire_sqlite(pool)

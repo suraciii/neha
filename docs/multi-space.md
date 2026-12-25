@@ -135,8 +135,10 @@ the Account menu inside the default Space. The Console's **Your Spaces** page
 Hosted Deployment that sends email or offers external sign-in; on a multi-Space
 Deployment it also joins a Space from an invitation link;
 **Account & security** (`/console/account`) holds the Account's sign-in
-settings; and **Administration** (`/console/admin`) appears only to an
-Operator. A Hosted Deployment that sends no email and offers no external
+settings; **Billing** (`/console/billing`) appears on multi-Space Deployments
+with hosted billing to show the Account's Deployment credit balance, grant
+history, and cross-Space spend; and **Administration** (`/console/admin`)
+appears only to an Operator. A Hosted Deployment that sends no email and offers no external
 sign-in offers link invitations only; its Console shows no received-invitation
 inbox or email-verification prompt, and omits **Invitations** when it also has
 no link form. The old `/admin`, `/your-spaces`, and `/account` addresses
@@ -282,7 +284,7 @@ A hosted Space's File objects live in the deployment store under
 record, secrets, workspaces, and any local File bytes when the deployment uses
 the local store.
 
-A deployment migrates `host.db` in place to the current schema (version 19); an
+A deployment migrates `host.db` in place to the current schema (version 20); an
 older binary refuses the newer database by design. The old flat single-Space
 home is not migrated: archive it and start with an empty root.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the

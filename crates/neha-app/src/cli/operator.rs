@@ -108,7 +108,7 @@ pub(super) enum OperatorCommand {
         #[command(subcommand)]
         command: OperatorModelCommand,
     },
-    /// Manage per-Space Deployment credit balances, initial credits, and global pause.
+    /// Manage per-Account Deployment credit balances, initial credits, and global pause.
     Credit {
         #[command(subcommand)]
         command: OperatorCreditCommand,
@@ -130,11 +130,14 @@ pub(super) enum OperatorCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Show Deployment hosted Model usage and total committed credit exposure.
+    /// Show Deployment hosted usage and total committed credit exposure.
     Usage {
         /// Narrow to one Space by id or address.
         #[arg(long)]
         space: Option<String>,
+        /// Narrow to one Account by id, email, or username.
+        #[arg(long)]
+        account: Option<String>,
         /// Time window: today, 7d, month, 30d, or all.
         #[arg(long, default_value = "month")]
         period: String,
@@ -428,24 +431,24 @@ pub(super) enum OperatorModelCommand {
 
 #[derive(Subcommand)]
 pub(super) enum OperatorCreditCommand {
-    /// List every Space's credit balance and total remaining exposure.
+    /// List every Account's credit balance and total remaining exposure.
     List {
         /// Print raw JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Show one Space's credit balance and immutable grant/revoke ledger.
+    /// Show one Account's credit balance and immutable grant/revoke ledger.
     Show {
-        /// Space id or address.
-        space: String,
+        /// Account id, email, or username.
+        account: String,
         /// Print raw JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Grant positive Deployment credit to a Space.
+    /// Grant positive Deployment credit to an Account.
     Grant {
-        /// Space id or address.
-        space: String,
+        /// Account id, email, or username.
+        account: String,
         /// Dollar amount to grant (e.g. 100 or 25.50).
         #[arg(long, value_name = "USD")]
         amount: String,
@@ -453,10 +456,10 @@ pub(super) enum OperatorCreditCommand {
         #[arg(long)]
         note: Option<String>,
     },
-    /// Revoke remaining Deployment credit from a Space.
+    /// Revoke remaining Deployment credit from an Account.
     Revoke {
-        /// Space id or address.
-        space: String,
+        /// Account id, email, or username.
+        account: String,
         /// Dollar amount to revoke (cannot exceed remaining balance).
         #[arg(long, value_name = "USD")]
         amount: String,
@@ -464,23 +467,23 @@ pub(super) enum OperatorCreditCommand {
         #[arg(long)]
         note: Option<String>,
     },
-    /// Suspend a Space's access to Deployment hosted Models.
+    /// Suspend an Account's access to Deployment hosted Models and Hosted Compute.
     Suspend {
-        /// Space id or address.
-        space: String,
+        /// Account id, email, or username.
+        account: String,
     },
-    /// Resume a suspended Space's access to Deployment hosted Models.
+    /// Resume a suspended Account's access to Deployment hosted Models and Hosted Compute.
     Resume {
-        /// Space id or address.
-        space: String,
+        /// Account id, email, or username.
+        account: String,
     },
-    /// Set the one-time initial Deployment credit granted to each new Account's first Space.
+    /// Set the one-time initial Deployment credit granted to each newly verified Account.
     DefaultInitial {
         /// Dollar amount (e.g. 5 or 0 to disable).
         #[arg(long, value_name = "USD")]
         amount: String,
     },
-    /// Pause Deployment hosted Models globally across every Space.
+    /// Pause Deployment hosted Models globally across every Account.
     Pause,
     /// Resume Deployment hosted Models globally.
     Unpause,
@@ -850,10 +853,11 @@ pub(super) async fn run(command: OperatorCommand) -> Result<()> {
         } => operator_admission(credential, mode, default_space_quota, json).await,
         OperatorCommand::Usage {
             space,
+            account,
             period,
             kind,
             json,
-        } => operator_usage(credential, space, &period, kind, json).await,
+        } => operator_usage(credential, space, account, &period, kind, json).await,
         OperatorCommand::Plugins { command } => operator_plugins(credential, command).await,
         OperatorCommand::OAuthClient { command } => {
             operator_oauth_client(credential, command).await
@@ -1979,6 +1983,14 @@ async fn operator_model(credential: HostCredential, command: OperatorModelComman
     Ok(())
 }
 
+async fn account_target(credential: &HostCredential, target: &str) -> Result<String> {
+    let trimmed = target.trim();
+    if trimmed.parse::<Id>().is_ok() {
+        return Ok(trimmed.to_owned());
+    }
+    account_id(credential, trimmed).await
+}
+
 async fn operator_credit(credential: HostCredential, command: OperatorCreditCommand) -> Result<()> {
     match command {
         OperatorCreditCommand::List { json } => {
@@ -2001,37 +2013,41 @@ async fn operator_credit(credential: HostCredential, command: OperatorCreditComm
                 format_micro_usd(cfg.default_initial_credit_micro_usd)
             );
             println!(
-                "  Total spent: {}  |  Active remaining exposure: {}  |  Deleted frozen: {}",
+                "  Total spent: {}  |  Active remaining exposure: {}",
                 format_micro_usd(overview.total_spent_micro_usd),
                 format_micro_usd(overview.active_remaining_exposure_micro_usd),
-                format_micro_usd(overview.deleted_frozen_remaining_micro_usd),
             );
-            if !overview.spaces.is_empty() {
+            if !overview.accounts.is_empty() {
                 println!();
                 println!(
-                    "{:<38} {:<18} {:<10} {:<12} {:<12} {:<12}",
-                    "SPACE ID", "ADDRESS", "STATUS", "GRANTED", "SPENT", "REMAINING"
+                    "{:<38} {:<26} {:<10} {:<12} {:<12} {:<12}",
+                    "ACCOUNT ID", "IDENTIFIER", "STATUS", "GRANTED", "SPENT", "REMAINING"
                 );
-                for space in &overview.spaces {
-                    let status = if space.suspended {
+                for account in &overview.accounts {
+                    let status = if account.suspended {
                         "suspended"
                     } else {
-                        space.space_status.as_str()
+                        account.account_status.as_str()
                     };
+                    let identifier = account
+                        .email
+                        .as_deref()
+                        .or(account.username.as_deref())
+                        .unwrap_or(&account.display_name);
                     println!(
-                        "{:<38} {:<18} {:<10} {:<12} {:<12} {:<12}",
-                        space.space_id,
-                        escape_text(&space.space_address),
+                        "{:<38} {:<26} {:<10} {:<12} {:<12} {:<12}",
+                        account.account_id,
+                        escape_text(identifier),
                         status,
-                        format_micro_usd(space.granted_micro_usd),
-                        format_micro_usd(space.spent_micro_usd),
-                        format_micro_usd(space.remaining_micro_usd),
+                        format_micro_usd(account.granted_micro_usd),
+                        format_micro_usd(account.spent_micro_usd),
+                        format_micro_usd(account.remaining_micro_usd),
                     );
                 }
             }
         }
-        OperatorCreditCommand::Show { space, json } => {
-            let id = space_target(&credential, &space).await?;
+        OperatorCreditCommand::Show { account, json } => {
+            let id = account_target(&credential, &account).await?;
             let detail = host::admin_credit_detail(&credential, &id).await?;
             if json {
                 println!(
@@ -2040,18 +2056,19 @@ async fn operator_credit(credential: HostCredential, command: OperatorCreditComm
                 );
                 return Ok(());
             }
-            let space = &detail.space;
-            println!(
-                "Space {} ({})",
-                escape_text(&space.space_name),
-                space.space_id
-            );
+            let row = &detail.account;
+            let identifier = row
+                .email
+                .as_deref()
+                .or(row.username.as_deref())
+                .unwrap_or(&row.display_name);
+            println!("Account {} ({})", escape_text(identifier), row.account_id);
             println!(
                 "  Granted: {}  |  Spent: {}  |  Remaining: {}  |  Suspended: {}",
-                format_micro_usd(space.granted_micro_usd),
-                format_micro_usd(space.spent_micro_usd),
-                format_micro_usd(space.remaining_micro_usd),
-                space.suspended,
+                format_micro_usd(row.granted_micro_usd),
+                format_micro_usd(row.spent_micro_usd),
+                format_micro_usd(row.remaining_micro_usd),
+                row.suspended,
             );
             if !detail.grants.is_empty() {
                 println!("\nLedger:");
@@ -2061,27 +2078,27 @@ async fn operator_credit(credential: HostCredential, command: OperatorCreditComm
             }
         }
         OperatorCreditCommand::Grant {
-            space,
+            account,
             amount,
             note,
         } => {
-            let id = space_target(&credential, &space).await?;
+            let id = account_target(&credential, &account).await?;
             let body = host::admin_grant_credit(&credential, &id, &amount, note.as_deref()).await?;
             let remaining = body
                 .credit
                 .granted_micro_usd
                 .saturating_sub(body.credit.spent_micro_usd);
             println!(
-                "Granted ${amount} to Space {id}. Remaining balance: {}.",
+                "Granted ${amount} to Account {id}. Remaining balance: {}.",
                 format_micro_usd(remaining)
             );
         }
         OperatorCreditCommand::Revoke {
-            space,
+            account,
             amount,
             note,
         } => {
-            let id = space_target(&credential, &space).await?;
+            let id = account_target(&credential, &account).await?;
             let body =
                 host::admin_revoke_credit(&credential, &id, &amount, note.as_deref()).await?;
             let remaining = body
@@ -2089,19 +2106,19 @@ async fn operator_credit(credential: HostCredential, command: OperatorCreditComm
                 .granted_micro_usd
                 .saturating_sub(body.credit.spent_micro_usd);
             println!(
-                "Revoked ${amount} from Space {id}. Remaining balance: {}.",
+                "Revoked ${amount} from Account {id}. Remaining balance: {}.",
                 format_micro_usd(remaining)
             );
         }
-        OperatorCreditCommand::Suspend { space } => {
-            let id = space_target(&credential, &space).await?;
+        OperatorCreditCommand::Suspend { account } => {
+            let id = account_target(&credential, &account).await?;
             host::admin_set_credit_suspended(&credential, &id, true).await?;
-            println!("Suspended Deployment hosted Model access for Space {id}.");
+            println!("Suspended Deployment hosted access for Account {id}.");
         }
-        OperatorCreditCommand::Resume { space } => {
-            let id = space_target(&credential, &space).await?;
+        OperatorCreditCommand::Resume { account } => {
+            let id = account_target(&credential, &account).await?;
             host::admin_set_credit_suspended(&credential, &id, false).await?;
-            println!("Resumed Deployment hosted Model access for Space {id}.");
+            println!("Resumed Deployment hosted access for Account {id}.");
         }
         OperatorCreditCommand::DefaultInitial { amount } => {
             let micro = parse_usd_to_micro_usd(&amount)
@@ -2182,7 +2199,7 @@ async fn operator_compute(
 /// The Space records the signed amount of each grant or revoke; reading the
 /// ledger's old `delta_micro_usd` spelling always found nothing and printed
 /// $0.00 for every row.
-fn credit_grant_row(grant: &neha_host::HostSpaceCreditGrant) -> String {
+fn credit_grant_row(grant: &neha_host::HostAccountCreditGrant) -> String {
     format!(
         "  {}  {:<12}  {}",
         instant(grant.created_at),
@@ -2203,19 +2220,24 @@ fn hosted_compute_text(overview: &AdminCreditsOverview) -> String {
         format_micro_usd(overview.total_compute_spent_micro_usd),
         format_duration(overview.total_compute_seconds),
     );
-    if !overview.spaces.is_empty() {
-        out.push_str("\nBy Space:\n");
+    if !overview.accounts.is_empty() {
+        out.push_str("\nBy Account:\n");
         out.push_str(&format!(
-            "  {:<38} {:<20} {:<10} {:<12}\n",
-            "SPACE ID", "ADDRESS", "RUNTIME", "COMPUTE"
+            "  {:<38} {:<26} {:<10} {:<12}\n",
+            "ACCOUNT ID", "IDENTIFIER", "RUNTIME", "COMPUTE"
         ));
-        for space in &overview.spaces {
+        for account in &overview.accounts {
+            let identifier = account
+                .email
+                .as_deref()
+                .or(account.username.as_deref())
+                .unwrap_or(&account.display_name);
             out.push_str(&format!(
-                "  {:<38} {:<20} {:<10} {:<12}\n",
-                space.space_id,
-                escape_text(&space.space_address),
-                format_duration(space.compute_seconds),
-                format_micro_usd(space.compute_spent_micro_usd),
+                "  {:<38} {:<26} {:<10} {:<12}\n",
+                account.account_id,
+                escape_text(identifier),
+                format_duration(account.compute_seconds),
+                format_micro_usd(account.compute_spent_micro_usd),
             ));
         }
     }
@@ -2225,6 +2247,7 @@ fn hosted_compute_text(overview: &AdminCreditsOverview) -> String {
 async fn operator_usage(
     credential: HostCredential,
     space: Option<String>,
+    account: Option<String>,
     period: &str,
     kind: UsageKind,
     json: bool,
@@ -2233,8 +2256,18 @@ async fn operator_usage(
         Some(target) => Some(space_target(&credential, target).await?),
         None => None,
     };
-    let summary =
-        host::admin_usage(&credential, period, space_id.as_deref(), kind.as_query()).await?;
+    let account_id = match account.as_deref() {
+        Some(target) => Some(account_target(&credential, target).await?),
+        None => None,
+    };
+    let summary = host::admin_usage(
+        &credential,
+        period,
+        space_id.as_deref(),
+        account_id.as_deref(),
+        kind.as_query(),
+    )
+    .await?;
     if json {
         println!(
             "{}",
@@ -2301,24 +2334,26 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
         "  Active remaining exposure: {}\n",
         format_micro_usd(summary.active_remaining_exposure_micro_usd)
     ));
-    if !summary.by_space.is_empty() {
-        out.push_str("\nBy Space:\n");
+    if !summary.by_account.is_empty() {
+        out.push_str("\nBy Account:\n");
         match kind {
             UsageKind::All => {
                 out.push_str(&format!(
-                    "  {:<22} {:<16} {:<12} {:<12} {:<12} {:<12}\n",
-                    "SPACE", "ADDRESS", "MODELS", "COMPUTERS", "TOTAL", "REMAINING"
+                    "  {:<24} {:<12} {:<12} {:<12} {:<12}\n",
+                    "ACCOUNT", "MODELS", "COMPUTERS", "TOTAL", "REMAINING"
                 ));
-                for row in &summary.by_space {
+                for row in &summary.by_account {
+                    let identifier = row
+                        .email
+                        .as_deref()
+                        .or(row.username.as_deref())
+                        .unwrap_or(&row.display_name);
                     let total = row.cost_micro_usd;
                     let computers = row.compute_cost_micro_usd;
-                    // `cost_micro_usd` is the per-Space total; Models is the
-                    // remainder after its itemized Hosted Compute share.
                     let models = total.saturating_sub(computers);
                     out.push_str(&format!(
-                        "  {:<22} {:<16} {:<12} {:<12} {:<12} {:<12}\n",
-                        escape_text(&row.space_name),
-                        escape_text(&row.space_address),
+                        "  {:<24} {:<12} {:<12} {:<12} {:<12}\n",
+                        escape_text(identifier),
                         format_micro_usd(models),
                         format_micro_usd(computers),
                         format_micro_usd(total),
@@ -2328,14 +2363,18 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
             }
             UsageKind::Model => {
                 out.push_str(&format!(
-                    "  {:<22} {:<16} {:<8} {:<12} {:<12}\n",
-                    "SPACE", "ADDRESS", "CALLS", "SPENT", "REMAINING"
+                    "  {:<24} {:<8} {:<12} {:<12}\n",
+                    "ACCOUNT", "CALLS", "SPENT", "REMAINING"
                 ));
-                for row in &summary.by_space {
+                for row in &summary.by_account {
+                    let identifier = row
+                        .email
+                        .as_deref()
+                        .or(row.username.as_deref())
+                        .unwrap_or(&row.display_name);
                     out.push_str(&format!(
-                        "  {:<22} {:<16} {:<8} {:<12} {:<12}\n",
-                        escape_text(&row.space_name),
-                        escape_text(&row.space_address),
+                        "  {:<24} {:<8} {:<12} {:<12}\n",
+                        escape_text(identifier),
                         row.calls,
                         format_micro_usd(row.cost_micro_usd),
                         format_micro_usd(row.remaining_micro_usd),
@@ -2344,17 +2383,77 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
             }
             UsageKind::Compute => {
                 out.push_str(&format!(
-                    "  {:<22} {:<16} {:<10} {:<12} {:<12}\n",
-                    "SPACE", "ADDRESS", "RUNTIME", "COMPUTE", "REMAINING"
+                    "  {:<24} {:<10} {:<12} {:<12}\n",
+                    "ACCOUNT", "RUNTIME", "COMPUTE", "REMAINING"
+                ));
+                for row in &summary.by_account {
+                    let identifier = row
+                        .email
+                        .as_deref()
+                        .or(row.username.as_deref())
+                        .unwrap_or(&row.display_name);
+                    out.push_str(&format!(
+                        "  {:<24} {:<10} {:<12} {:<12}\n",
+                        escape_text(identifier),
+                        format_duration(row.compute_seconds),
+                        format_micro_usd(row.compute_cost_micro_usd),
+                        format_micro_usd(row.remaining_micro_usd),
+                    ));
+                }
+            }
+        }
+    }
+    if !summary.by_space.is_empty() {
+        out.push_str("\nBy Space:\n");
+        match kind {
+            UsageKind::All => {
+                out.push_str(&format!(
+                    "  {:<22} {:<16} {:<12} {:<12} {:<12}\n",
+                    "SPACE", "ADDRESS", "MODELS", "COMPUTERS", "TOTAL"
+                ));
+                for row in &summary.by_space {
+                    let total = row.cost_micro_usd;
+                    let computers = row.compute_cost_micro_usd;
+                    // `cost_micro_usd` is the per-Space total; Models is the
+                    // remainder after its itemized Hosted Compute share.
+                    let models = total.saturating_sub(computers);
+                    out.push_str(&format!(
+                        "  {:<22} {:<16} {:<12} {:<12} {:<12}\n",
+                        escape_text(&row.space_name),
+                        escape_text(&row.space_address),
+                        format_micro_usd(models),
+                        format_micro_usd(computers),
+                        format_micro_usd(total),
+                    ));
+                }
+            }
+            UsageKind::Model => {
+                out.push_str(&format!(
+                    "  {:<22} {:<16} {:<8} {:<12}\n",
+                    "SPACE", "ADDRESS", "CALLS", "SPENT"
                 ));
                 for row in &summary.by_space {
                     out.push_str(&format!(
-                        "  {:<22} {:<16} {:<10} {:<12} {:<12}\n",
+                        "  {:<22} {:<16} {:<8} {:<12}\n",
+                        escape_text(&row.space_name),
+                        escape_text(&row.space_address),
+                        row.calls,
+                        format_micro_usd(row.cost_micro_usd),
+                    ));
+                }
+            }
+            UsageKind::Compute => {
+                out.push_str(&format!(
+                    "  {:<22} {:<16} {:<10} {:<12}\n",
+                    "SPACE", "ADDRESS", "RUNTIME", "COMPUTE"
+                ));
+                for row in &summary.by_space {
+                    out.push_str(&format!(
+                        "  {:<22} {:<16} {:<10} {:<12}\n",
                         escape_text(&row.space_name),
                         escape_text(&row.space_address),
                         format_duration(row.compute_seconds),
                         format_micro_usd(row.compute_cost_micro_usd),
-                        format_micro_usd(row.remaining_micro_usd),
                     ));
                 }
             }
@@ -3191,7 +3290,7 @@ mod tests {
     };
     use neha::id::Id;
     use neha::surface::{WebSearchMode, WebSearchProviderKind};
-    use neha_host::HostSpaceCreditGrant;
+    use neha_host::HostAccountCreditGrant;
     use neha_host::{AdminCreditsOverview, AdminUsageSummary};
 
     #[test]
@@ -3612,9 +3711,9 @@ mod tests {
     fn a_credit_ledger_row_prints_its_signed_amount() {
         // The ledger records each change as a signed `amount_micro_usd`; the
         // old `delta_micro_usd` spelling read nothing and printed $0.00.
-        let grant = HostSpaceCreditGrant {
+        let grant = HostAccountCreditGrant {
             id: Id::new(),
-            space_id: Id::new(),
+            account_id: Id::new(),
             kind: "grant".to_owned(),
             amount_micro_usd: 5_000_000,
             note: Some("Launch credit".to_owned()),
@@ -3625,7 +3724,7 @@ mod tests {
         assert!(row.contains("+$5.00"), "{row}");
         assert!(row.contains("Launch credit"), "{row}");
 
-        let revoke = HostSpaceCreditGrant {
+        let revoke = HostAccountCreditGrant {
             amount_micro_usd: -2_000_000,
             kind: "revoke".to_owned(),
             note: None,
@@ -3656,13 +3755,13 @@ mod tests {
             "total_compute_spent_micro_usd": 4_200_000,
             "total_compute_seconds": 45_300,
             "active_remaining_exposure_micro_usd": 0,
-            "deleted_frozen_remaining_micro_usd": 0,
-            "spaces": [{
-                "space_id": "01890a5d-ac96-774b-bcce-b302099a805f",
-                "space_name": "Work",
-                "space_address": "work",
-                "space_status": "active",
-                "owner_email": "owner@example.com",
+            "accounts": [{
+                "account_id": "01890a5d-ac96-774b-bcce-b302099a805f",
+                "display_name": "Owner",
+                "email": "owner@example.com",
+                "username": null,
+                "account_status": "active",
+                "space_count": 1,
                 "granted_micro_usd": 0,
                 "spent_micro_usd": 4_200_000,
                 "compute_spent_micro_usd": 4_200_000,
@@ -3678,7 +3777,7 @@ mod tests {
         assert!(text.contains("Hosted Compute: $0.06/hr"), "{text}");
         assert!(text.contains("Total spent:   $4.20"), "{text}");
         assert!(text.contains("Total runtime: 12h 35m"), "{text}");
-        assert!(text.contains("work"), "{text}");
+        assert!(text.contains("owner@example.com"), "{text}");
         assert!(text.contains("12h 35m"), "{text}");
 
         // `operator compute show` keeps a sub-cent rate's own precision.
@@ -3705,6 +3804,7 @@ mod tests {
             "active_remaining_exposure_micro_usd": 0,
             "usage": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
             "daily": [],
+            "by_account": [],
             "by_space": [{
                 "space_id": "01890a5d-ac96-774b-bcce-b302099a805f",
                 "space_name": "Work",
@@ -3713,8 +3813,7 @@ mod tests {
                 "usage": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
                 "cost_micro_usd": 5_200_000,
                 "compute_cost_micro_usd": 4_200_000,
-                "compute_seconds": 45_300,
-                "remaining_micro_usd": 0
+                "compute_seconds": 45_300
             }],
             "by_computer": [{
                 "space_id": "01890a5d-ac96-774b-bcce-b302099a805f",

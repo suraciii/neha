@@ -4448,6 +4448,7 @@ mod resolution {
             approvals,
             secrets: &space.plane.secrets,
             store: space.plane.store.as_ref(),
+            identity: &space.plane.identity,
             deployment,
         }
         .resolve(acting)
@@ -4705,7 +4706,11 @@ mod resolution {
     }
 
     impl DelegatedModels for DeploymentStub {
-        fn catalog(&self, _space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+        fn catalog(
+            &self,
+            _space_id: Id,
+            _subject: Option<String>,
+        ) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
             let catalog = self.catalog.clone();
             Box::pin(async move { Ok(catalog) })
         }
@@ -4722,10 +4727,11 @@ mod resolution {
             Box::pin(async move { Ok(runtime) })
         }
 
-        fn space_credit(
+        fn account_credit(
             &self,
             _space_id: Id,
-        ) -> BoxFuture<'_, Result<Option<neha::surface::SpaceCreditSummary>, String>> {
+            _subject: Option<String>,
+        ) -> BoxFuture<'_, Result<Option<neha::surface::AccountCreditSummary>, String>> {
             Box::pin(async { Ok(None) })
         }
 

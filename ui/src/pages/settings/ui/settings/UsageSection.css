@@ -91,6 +91,13 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .usage-credit__links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
   /* A single day is one line, not a full-width bar that looks like a limit. A
      longer trend folds to its peak and shows the date and amount beside every
      bar once opened. */

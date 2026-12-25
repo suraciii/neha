@@ -143,9 +143,10 @@ async fn settings_view(
         ),
         None => (None, false),
     };
+    let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
     let deployment = match context.delegated_models() {
         Some((space_id, models)) => models
-            .catalog(space_id)
+            .catalog(space_id, subject)
             .await
             .ok()
             .map(|catalog| catalog.web_search),
@@ -483,10 +484,12 @@ pub(super) async fn web_search_test(
         );
         (config, effective_scope, search_scope)
     };
+    let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
     let resolved = resolve_client_search_for_test(
         &search_scope,
         context.secrets,
         context.delegated_models(),
+        subject.clone(),
         account.id,
         personal,
         effective_scope,
@@ -494,17 +497,20 @@ pub(super) async fn web_search_test(
     )
     .await;
     let Some(resolved) = resolved else {
-        let deployment_unavailable = match context.delegated_models() {
-            Some((space_id, models)) => {
-                models.catalog(space_id).await.ok().is_some_and(|catalog| {
-                    let view = catalog.web_search;
-                    view.mode != WebSearchMode::Auto
-                        || view.provider != WebSearchProviderKind::Auto
-                        || view.has_api_key
-                })
-            }
-            None => false,
-        };
+        let deployment_unavailable =
+            match context.delegated_models() {
+                Some((space_id, models)) => models
+                    .catalog(space_id, subject)
+                    .await
+                    .ok()
+                    .is_some_and(|catalog| {
+                        let view = catalog.web_search;
+                        view.mode != WebSearchMode::Auto
+                            || view.provider != WebSearchProviderKind::Auto
+                            || view.has_api_key
+                    }),
+                None => false,
+            };
         return test_outcome(WebSearchTestResult {
             ok: false,
             provider: config.provider,

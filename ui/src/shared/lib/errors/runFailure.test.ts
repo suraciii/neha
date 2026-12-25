@@ -310,7 +310,7 @@ describe("quotaFailureOf", () => {
 
   it("offers the support link only to an Admin and labels credit versus access states", () => {
     expect(quotaFailureOffersSupport("deployment_credit", true)).toBe(true);
-    expect(quotaFailureOffersSupport("deployment_credit", false)).toBe(false);
+    expect(quotaFailureOffersSupport("deployment_credit", false)).toBe(true);
     expect(quotaFailureOffersSupport("deployment_suspended", true)).toBe(true);
     expect(quotaFailureOffersSupport("deployment_unavailable", true)).toBe(false);
     expect(quotaFailureOffersSupport("compute_credit", true)).toBe(true);

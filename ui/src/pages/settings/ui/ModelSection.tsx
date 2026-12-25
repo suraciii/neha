@@ -3,6 +3,7 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
 import type {
+  AccountCreditSummary,
   CatalogModelMatch,
   CatalogStatus,
   CatalogVendor,
@@ -14,7 +15,6 @@ import type {
   ProviderPreviewResult,
   ProviderProtocol,
   ProviderTestResult,
-  SpaceCreditSummary,
   ThinkingLevel,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -63,7 +63,7 @@ export interface ModelSectionProps {
   catalog: CatalogStatus | null;
   catalogLoadStatus: SettingsReadStatus;
   providersStatus: SettingsReadStatus;
-  deploymentCredit?: SpaceCreditSummary | null;
+  deploymentCredit?: AccountCreditSummary | null;
   defaultThinking?: ThinkingLevel | null;
   lastProviderDefault?: string | null;
   lastProviderId?: string | null;
@@ -108,7 +108,7 @@ export interface ModelSectionProps {
   onPreviewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
 }
 
-function DeploymentCredit(props: { credit: SpaceCreditSummary; admin: boolean }) {
+function DeploymentCredit(props: { credit: AccountCreditSummary }) {
   const credit = () => props.credit;
   const spentOfGrant = () =>
     t("settings.spaceUsage.credit.detail", {
@@ -140,11 +140,7 @@ function DeploymentCredit(props: { credit: SpaceCreditSummary; admin: boolean })
         tone={credit().exhausted ? "danger" : credit().low_credit ? "warning" : "accent"}
         valueText={spentOfGrant()}
       />
-      <Show
-        when={
-          props.admin && (credit().exhausted || credit().low_credit) && credit().billing_support_url
-        }
-      >
+      <Show when={(credit().exhausted || credit().low_credit) && credit().billing_support_url}>
         <CreditSupportLink
           href={credit().billing_support_url ?? null}
           label={t(
@@ -396,7 +392,7 @@ export default function ModelSection(props: ModelSectionProps) {
         />
       </Show>
       <Show when={!personal() && props.deploymentCredit}>
-        {(credit) => <DeploymentCredit credit={credit()} admin={props.admin} />}
+        {(credit) => <DeploymentCredit credit={credit()} />}
       </Show>
       <Show when={personal() && !canManage()}>
         <p class="panel__note">{t("settings.personalModels.disabled")}</p>

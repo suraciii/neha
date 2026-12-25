@@ -224,8 +224,12 @@ fn push_usage_record_filters(q: &mut Sql<'_>, query: &UsageSummaryQuery) {
     if let Some(since) = query.since_micros {
         q.push(" AND created_at >= ").bind(since);
     }
-    if query.exclude_personal {
+    if query.exclude_personal && query.exclude_deployment {
+        q.push(" AND provider_scope = 'space'");
+    } else if query.exclude_personal {
         q.push(" AND provider_scope IN ('space', 'deployment')");
+    } else if query.exclude_deployment {
+        q.push(" AND provider_scope IN ('personal', 'space')");
     }
     if let Some(bot) = query.bot {
         q.push(" AND bot_id = ").bind(bot);
@@ -684,11 +688,13 @@ pub async fn usage_summary_aggregates(
     Ok(UsageSummaryAggregates { model, compute })
 }
 
-/// Sums one Member's Space-provided (Space + Deployment) spend in `month_key`.
+/// Sums one Member's Space-shared spend in `month_key` (Space Providers, plus
+/// Hosted Compute on single-Space Deployments when `include_compute` is true).
 pub async fn member_month_space_spend(
     exec: &mut DbExec<'_>,
     user: Id,
     month_key: &str,
+    include_compute: bool,
 ) -> Result<u64, StoreError> {
     let mut q = exec.sql();
     q.push("SELECT CAST(COALESCE((SELECT SUM(cost_micro_usd) FROM usage_records WHERE ")
@@ -697,24 +703,26 @@ pub async fn member_month_space_spend(
         .bind(month_key)
         .push(" AND acting_user_id = ")
         .bind(user)
-        .push(
-            " AND provider_scope IN ('space', 'deployment')), 0) AS BIGINT) \
-             + CAST(COALESCE((SELECT SUM(cost_micro_usd) FROM compute_usage_records WHERE ",
-        )
-        .where_space()
-        .push("month_key = ")
-        .bind(month_key)
-        .push(" AND owner_user_id = ")
-        .bind(user)
-        .push("), 0) AS BIGINT)");
+        .push(" AND provider_scope = 'space'), 0) AS BIGINT)");
+    if include_compute {
+        q.push(" + CAST(COALESCE((SELECT SUM(cost_micro_usd) FROM compute_usage_records WHERE ")
+            .where_space()
+            .push("month_key = ")
+            .bind(month_key)
+            .push(" AND owner_user_id = ")
+            .bind(user)
+            .push("), 0) AS BIGINT)");
+    }
     let total = exec.fetch_i64(q).await?;
     Ok(saturating_non_negative_u64(total))
 }
 
-/// Sums every Member's Space-provided spend in `month_key`.
+/// Sums every Member's Space-shared spend in `month_key` (Space Providers, plus
+/// Hosted Compute on single-Space Deployments when `include_compute` is true).
 pub async fn all_members_month_space_spend(
     exec: &mut DbExec<'_>,
     month_key: &str,
+    include_compute: bool,
 ) -> Result<HashMap<Id, u64>, StoreError> {
     let mut totals: HashMap<Id, u64> = HashMap::new();
     let mut q = exec.sql();
@@ -725,7 +733,7 @@ pub async fn all_members_month_space_spend(
     .where_space()
     .push("month_key = ")
     .bind(month_key)
-    .push(" AND provider_scope IN ('space', 'deployment') GROUP BY acting_user_id");
+    .push(" AND provider_scope = 'space' GROUP BY acting_user_id");
     for row in exec.fetch_all(q).await? {
         let user = row
             .get_str("acting_user_id")?
@@ -735,23 +743,25 @@ pub async fn all_members_month_space_spend(
         totals.insert(user, saturating_non_negative_u64(total));
     }
 
-    let mut q = exec.sql();
-    q.push(
-        "SELECT owner_user_id, CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS total \
-         FROM compute_usage_records WHERE ",
-    )
-    .where_space()
-    .push("month_key = ")
-    .bind(month_key)
-    .push(" GROUP BY owner_user_id");
-    for row in exec.fetch_all(q).await? {
-        let user = row
-            .get_str("owner_user_id")?
-            .parse::<Id>()
-            .map_err(|_| corrupt("compute usage owner_user_id"))?;
-        let total = saturating_non_negative_u64(row.get_i64("total")?);
-        let entry = totals.entry(user).or_default();
-        *entry = entry.saturating_add(total);
+    if include_compute {
+        let mut q = exec.sql();
+        q.push(
+            "SELECT owner_user_id, CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS total \
+             FROM compute_usage_records WHERE ",
+        )
+        .where_space()
+        .push("month_key = ")
+        .bind(month_key)
+        .push(" GROUP BY owner_user_id");
+        for row in exec.fetch_all(q).await? {
+            let user = row
+                .get_str("owner_user_id")?
+                .parse::<Id>()
+                .map_err(|_| corrupt("compute usage owner_user_id"))?;
+            let total = saturating_non_negative_u64(row.get_i64("total")?);
+            let entry = totals.entry(user).or_default();
+            *entry = entry.saturating_add(total);
+        }
     }
     Ok(totals)
 }
@@ -1350,21 +1360,33 @@ pub async fn unsynced_deployment_pending(exec: &mut DbExec<'_>) -> Result<bool, 
     exec.fetch_bool(q).await.map_err(StoreError::from)
 }
 
-/// Sums local Deployment ledger costs whose Control Plane debit has not yet confirmed.
-pub async fn unsynced_deployment_spend_micro_usd(exec: &mut DbExec<'_>) -> Result<u64, StoreError> {
+/// Sums local Deployment ledger costs whose Control Plane debit has not yet
+/// confirmed, optionally narrowed to one User (Acting User for Models and
+/// Computer owner for Hosted Compute).
+pub async fn unsynced_deployment_spend_micro_usd(
+    exec: &mut DbExec<'_>,
+    user: Option<Id>,
+) -> Result<u64, StoreError> {
     let mut q = exec.sql();
     q.push("SELECT CAST(COALESCE((SELECT SUM(cost_micro_usd) FROM usage_records")
         .indexed_by("usage_records_unsynced_deployment")
         .push(" WHERE ")
         .where_space()
-        .push(
-            "provider_scope = 'deployment' AND deployment_synced = 0), 0) AS BIGINT) \
-             + CAST(COALESCE((SELECT SUM(cost_micro_usd) FROM compute_usage_records",
-        )
-        .indexed_by("compute_usage_unsynced_deployment")
-        .push(" WHERE ")
-        .where_space()
-        .push("billing_scope = 'deployment' AND deployment_synced = 0), 0) AS BIGINT)");
+        .push("provider_scope = 'deployment' AND deployment_synced = 0");
+    if let Some(user_id) = user {
+        q.push(" AND acting_user_id = ").bind(user_id);
+    }
+    q.push(
+        "), 0) AS BIGINT) + CAST(COALESCE((SELECT SUM(cost_micro_usd) FROM compute_usage_records",
+    )
+    .indexed_by("compute_usage_unsynced_deployment")
+    .push(" WHERE ")
+    .where_space()
+    .push("billing_scope = 'deployment' AND deployment_synced = 0");
+    if let Some(user_id) = user {
+        q.push(" AND owner_user_id = ").bind(user_id);
+    }
+    q.push("), 0) AS BIGINT)");
     let total = exec.fetch_i64(q).await?;
     Ok(saturating_non_negative_u64(total))
 }

@@ -315,7 +315,8 @@ pub(super) async fn provider_edit(
     // A Personal Provider never holds it, so its edits must not depend on the
     // hosting directory being reachable.
     if arguments.enabled == Some(false) && owner.is_none() {
-        let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
+        let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
+        let deployment = try_load_deployment_catalog(context.delegated_models(), subject).await?;
         let state = context
             .state
             .read()
@@ -630,7 +631,9 @@ pub(super) async fn model_default(
                 events: appended.events,
             }
         } else {
-            let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
+            let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
+            let deployment =
+                try_load_deployment_catalog(context.delegated_models(), subject).await?;
             let selected = deployment
                 .as_ref()
                 .and_then(|catalog| catalog.models.iter().find(|view| view.id == model))
@@ -758,7 +761,8 @@ pub(super) async fn provider_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    let deployment = load_deployment_catalog(context.delegated_models()).await;
+    let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
+    let deployment = load_deployment_catalog(context.delegated_models(), subject).await;
     let mut providers: Vec<ProviderView> = {
         let state = context
             .state
@@ -788,7 +792,8 @@ pub(super) async fn model_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    let deployment = load_deployment_catalog(context.delegated_models()).await;
+    let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
+    let deployment = load_deployment_catalog(context.delegated_models(), subject).await;
     let policy = context.store.quota_policy().await.unwrap_or_default();
     let (mut models, effective_default) = {
         let state = context

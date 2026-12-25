@@ -91,13 +91,14 @@ fn a_drain_code_names_the_hosted_compute_refusal() {
     for (refusal, code) in [
         (ComputeRefusal::Paused, super::DrainCode::ComputePaused),
         (
-            ComputeRefusal::SpaceSuspended,
+            ComputeRefusal::AccountSuspended { for_owner: true },
             super::DrainCode::CreditSuspended,
         ),
         (
-            ComputeRefusal::SpaceCreditExhausted {
+            ComputeRefusal::AccountCreditExhausted {
                 granted_micro_usd: 1_000,
                 spent_micro_usd: 1_000,
+                for_owner: true,
             },
             super::DrainCode::CreditSuspended,
         ),

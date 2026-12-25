@@ -93,6 +93,8 @@ export default function UsageSection(props: {
   isLocalDeployment?: boolean;
   /** Opens the existing Personal Models section when the Member may use it. */
   onOpenPersonalModels?: () => void;
+  /** Console `/console/billing` address on a Hosted Deployment, when available. */
+  billingUrl?: string | null;
   modelPrice?: UsageModelPrice;
   onPeriod: (period: UsagePeriod) => Promise<void>;
   onKind: (kind: UsageKind) => Promise<void>;
@@ -836,19 +838,35 @@ export default function UsageSection(props: {
                     </Show>
                     <Show
                       when={
-                        props.admin &&
-                        (credit().exhausted || credit().low_credit) &&
-                        credit().billing_support_url
+                        props.billingUrl ||
+                        ((credit().exhausted || credit().low_credit) &&
+                          credit().billing_support_url)
                       }
                     >
-                      <CreditSupportLink
-                        href={credit().billing_support_url ?? null}
-                        label={t(
-                          credit().suspended || credit().global_paused
-                            ? "credit.contactOperator"
-                            : "credit.requestMore",
-                        )}
-                      />
+                      <div class="usage-credit__links">
+                        <Show when={props.billingUrl}>
+                          {(href) => (
+                            <Button variant="link" size="sm" href={href()}>
+                              {t("settings.spaceUsage.credit.manage")}
+                            </Button>
+                          )}
+                        </Show>
+                        <Show
+                          when={
+                            (credit().exhausted || credit().low_credit) &&
+                            credit().billing_support_url
+                          }
+                        >
+                          <CreditSupportLink
+                            href={credit().billing_support_url ?? null}
+                            label={t(
+                              credit().suspended || credit().global_paused
+                                ? "credit.contactOperator"
+                                : "credit.requestMore",
+                            )}
+                          />
+                        </Show>
+                      </div>
                     </Show>
                   </div>
                 )}

@@ -162,7 +162,7 @@ const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
 /// `neha-space` does not depend on `neha-host`; the deployment tests assert
 /// this stays equal to `neha_host::HOST_SCHEMA_VERSION` so a Host schema bump
 /// cannot silently drift from exported source metadata.
-pub const SPACE_EXPORT_HOST_SCHEMA_VERSION: i64 = 19;
+pub const SPACE_EXPORT_HOST_SCHEMA_VERSION: i64 = 20;
 /// Maximum concurrent subscription catch-up / lag-recovery DB reads per Space.
 pub(crate) const CATCHUP_RECOVERY_PERMITS: usize = 8;
 /// How many pairing attempts one User may have in a window.

@@ -132,6 +132,37 @@ impl ControlPlane {
         Ok(None)
     }
 
+    /// Resolves any Member's Host Account id by indexed `(space_id, subject)`,
+    /// including departed Members so deferred Deployment debits still settle
+    /// against the right Account.
+    pub async fn resolve_member_account_any(
+        &self,
+        space_id: Id,
+        subject: &str,
+    ) -> Result<Option<Id>, HostError> {
+        if let Some(account_id) = self
+            .store
+            .account_by_space_subject_any(space_id, subject)
+            .await?
+        {
+            return Ok(Some(account_id));
+        }
+        let _ = self.ensure_space_member_subjects(space_id).await?;
+        if let Some(account_id) = self
+            .store
+            .account_by_space_subject_any(space_id, subject)
+            .await?
+        {
+            return Ok(Some(account_id));
+        }
+        if let Some(space) = self.store.space(space_id).await?
+            && self.subject(space_id, space.owner_account_id) == subject
+        {
+            return Ok(Some(space.owner_account_id));
+        }
+        Ok(None)
+    }
+
     /// Matches Space-local roles against delegated host Account subjects using
     /// the indexed `space_members.subject` column (after lazily backfilling any
     /// `NULL` subjects for this Space). Never scans deployment-wide Accounts.
@@ -1127,6 +1158,7 @@ impl ControlPlane {
                 ));
             }
         };
+        self.grant_initial_credit_if_eligible(&account).await;
         if let Err(error) = self.withdraw_desktop_session_tickets().await {
             tracing::warn!(
                 target: "neha::hosting",

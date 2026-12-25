@@ -8,10 +8,10 @@ use neha_space::server::{ComputeUsageDebit, DelegatedModels, DeploymentUsageDebi
 use super::*;
 
 #[tokio::test]
-async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abuse() {
+async fn deployment_providers_account_credits_metering_and_initial_credit_anti_abuse() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
-    let (_member, member_cookie) = fixture.account_cookie("builder@example.com", 4).await;
+    let (member, member_cookie) = fixture.account_cookie("builder@example.com", 4).await;
 
     // 1. Non-Operator cannot access Operator billing endpoints.
     for path in [
@@ -123,7 +123,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
         .await;
     assert_eq!(cfg.status(), StatusCode::OK);
 
-    // 5. Member creates Space A -> receives $5.00 initial credit automatically.
+    // 5. Member creates Space A -> Account receives $5.00 initial credit automatically.
     let space_a = fixture
         .post(
             "/api/host/spaces",
@@ -138,7 +138,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
     let space_a_id: Id = space_a["space"]["id"].as_str().unwrap().parse().unwrap();
     let detail_a = fixture
         .get(
-            &format!("/api/host/admin/credits/{space_a_id}"),
+            &format!("/api/host/admin/credits/{}", member.id),
             DOMAIN,
             Some(&root_cookie),
         )
@@ -146,11 +146,11 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
         .json::<Value>()
         .await
         .unwrap();
-    assert_eq!(detail_a["space"]["granted_micro_usd"], json!(5_000_000));
-    assert_eq!(detail_a["space"]["remaining_micro_usd"], json!(5_000_000));
+    assert_eq!(detail_a["account"]["granted_micro_usd"], json!(5_000_000));
+    assert_eq!(detail_a["account"]["remaining_micro_usd"], json!(5_000_000));
     assert_eq!(detail_a["grants"].as_array().unwrap().len(), 1);
 
-    // 6. Anti-abuse: Member deletes Space A and creates Space B -> Space B gets $0!
+    // 6. Account-bound credit survives deleting Space A and does NOT re-grant initial credit on Space B.
     let deleted = fixture
         .post(
             &format!("/api/host/spaces/{space_a_id}/delete"),
@@ -175,7 +175,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
     let space_b_id: Id = space_b["space"]["id"].as_str().unwrap().parse().unwrap();
     let detail_b = fixture
         .get(
-            &format!("/api/host/admin/credits/{space_b_id}"),
+            &format!("/api/host/admin/credits/{}", member.id),
             DOMAIN,
             Some(&root_cookie),
         )
@@ -183,26 +183,26 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
         .json::<Value>()
         .await
         .unwrap();
-    assert_eq!(detail_b["space"]["granted_micro_usd"], json!(0));
-    assert_eq!(detail_b["space"]["remaining_micro_usd"], json!(0));
+    assert_eq!(detail_b["account"]["granted_micro_usd"], json!(5_000_000));
+    assert_eq!(detail_b["account"]["remaining_micro_usd"], json!(5_000_000));
+    assert_eq!(detail_b["grants"].as_array().unwrap().len(), 1);
 
-    // Credits overview separates deleted Space A's frozen balance from active exposure.
+    // Credits overview tracks active remaining exposure on Accounts (no deleted-Space frozen balance).
     let overview = fixture
         .get("/api/host/admin/credits", DOMAIN, Some(&root_cookie))
         .await
         .json::<Value>()
         .await
         .unwrap();
-    assert_eq!(overview["active_remaining_exposure_micro_usd"], json!(0));
     assert_eq!(
-        overview["deleted_frozen_remaining_micro_usd"],
+        overview["active_remaining_exposure_micro_usd"],
         json!(5_000_000)
     );
 
-    // 7. Operator grants $100.00 to Space B with an audit note and verifies revoke guard.
+    // 7. Operator grants $100.00 to the Account with an audit note and verifies revoke guard.
     let grant = fixture
         .post(
-            &format!("/api/host/admin/credits/{space_b_id}/grant"),
+            &format!("/api/host/admin/credits/{}/grant", member.id),
             DOMAIN,
             Some(&root_cookie),
             json!({ "amount_usd": "100", "note": "Team Q1 allowance" }),
@@ -211,7 +211,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
     assert_eq!(grant.status(), StatusCode::OK);
     let over_revoke = fixture
         .post(
-            &format!("/api/host/admin/credits/{space_b_id}/revoke"),
+            &format!("/api/host/admin/credits/{}/revoke", member.id),
             DOMAIN,
             Some(&root_cookie),
             json!({ "amount_usd": "150", "note": "too much" }),
@@ -286,10 +286,16 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
     );
 
     // 9. Idempotent debit metering: sending the same idempotency_key twice only debits once!
+    let owner_subject = server
+        .identity
+        .delegated_subject(owner_local.id)
+        .await
+        .unwrap();
     let now = neha::time::Timestamp::now();
     let debit = DeploymentUsageDebit {
         idempotency_key: format!("{space_b_id}:{}:chat:1", Id::new()),
         space_id: space_b_id,
+        subject: owner_subject.clone(),
         provider_id,
         model_id: Some(pro_model_id),
         model_name: "hosted-pro".to_owned(),
@@ -318,7 +324,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
         .expect("quota_status");
     assert_eq!(
         quota_status["deployment_credit"]["granted_micro_usd"],
-        json!(100_000_000)
+        json!(105_000_000)
     );
     assert_eq!(
         quota_status["deployment_credit"]["spent_micro_usd"],
@@ -326,10 +332,31 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
     );
     assert_eq!(
         quota_status["deployment_credit"]["remaining_micro_usd"],
-        json!(97_000_000)
+        json!(102_000_000)
     );
 
-    // Admin usage analytics reports the $3.00 spend and $97.00 remaining exposure.
+    // Self-service `/api/host/billing` returns the Account's balance, ledger, and cross-Space usage.
+    let self_billing = fixture
+        .get("/api/host/billing?period=30d", DOMAIN, Some(&member_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        self_billing["credit"]["granted_micro_usd"],
+        json!(105_000_000)
+    );
+    assert_eq!(
+        self_billing["credit"]["remaining_micro_usd"],
+        json!(102_000_000)
+    );
+    assert_eq!(self_billing["grants"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        self_billing["usage"]["total_cost_micro_usd"],
+        json!(3_000_000)
+    );
+
+    // Admin usage analytics reports the $3.00 spend, $102.00 remaining exposure, and by_account row.
     let admin_usage = fixture
         .get(
             "/api/host/admin/usage?period=month",
@@ -343,11 +370,12 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
     assert_eq!(admin_usage["total_cost_micro_usd"], json!(3_000_000));
     assert_eq!(
         admin_usage["active_remaining_exposure_micro_usd"],
-        json!(97_000_000)
+        json!(102_000_000)
     );
     assert_eq!(admin_usage["calls"], json!(1));
+    assert_eq!(admin_usage["by_account"][0]["account_id"], json!(member.id));
 
-    // 10. Global pause kill switch & Space suspend both refuse Deployment Model pre-flight checks.
+    // 10. Global pause kill switch & Account suspend both refuse Deployment Model pre-flight checks.
     let paused = fixture
         .patch(
             "/api/host/admin/billing/config",
@@ -364,6 +392,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
             store: record.as_ref(),
             delegated_models: Some(&delegated_ref),
             space_id: Some(space_b_id),
+            subject_resolver: Some(&server.identity),
             reservations: None,
             worker_runtime: None,
             scope: ProviderScope::Deployment,
@@ -376,7 +405,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
         .await;
     assert!(check.is_err(), "global pause must block Deployment calls");
 
-    // Unpause, then suspend Space B specifically -> still refused.
+    // Unpause, then suspend the Account specifically -> still refused.
     fixture
         .patch(
             "/api/host/admin/billing/config",
@@ -387,7 +416,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
         .await;
     let suspended = fixture
         .patch(
-            &format!("/api/host/admin/credits/{space_b_id}"),
+            &format!("/api/host/admin/credits/{}", member.id),
             DOMAIN,
             Some(&root_cookie),
             json!({ "suspended": true }),
@@ -399,6 +428,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
             store: record.as_ref(),
             delegated_models: Some(&delegated_ref),
             space_id: Some(space_b_id),
+            subject_resolver: Some(&server.identity),
             reservations: None,
             worker_runtime: None,
             scope: ProviderScope::Deployment,
@@ -409,12 +439,15 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
             now: neha::time::Timestamp::now(),
         })
         .await;
-    assert!(check.is_err(), "Space suspend must block Deployment calls");
+    assert!(
+        check.is_err(),
+        "Account suspend must block Deployment calls"
+    );
 
-    // Resume Space B -> allowed again!
+    // Resume Account -> allowed again!
     fixture
         .patch(
-            &format!("/api/host/admin/credits/{space_b_id}"),
+            &format!("/api/host/admin/credits/{}", member.id),
             DOMAIN,
             Some(&root_cookie),
             json!({ "suspended": false }),
@@ -425,6 +458,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
             store: record.as_ref(),
             delegated_models: Some(&delegated_ref),
             space_id: Some(space_b_id),
+            subject_resolver: Some(&server.identity),
             reservations: None,
             worker_runtime: None,
             scope: ProviderScope::Deployment,
@@ -435,45 +469,47 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
             now: neha::time::Timestamp::now(),
         })
         .await;
-    assert!(check.is_ok(), "resumed funded Space must be allowed");
+    assert!(check.is_ok(), "resumed funded Account must be allowed");
 
-    // 11. Unfunded Space (`$0` credit) catalog reports `funded = false, ever_funded = false`,
-    //     so it does NOT adopt the Deployment default Model automatically, whereas a funded
-    //     Space reports `funded = true, ever_funded = true`. A suspended or paused funded Space
-    //     reports `funded = false, ever_funded = true` so preflight still resolves Deployment
+    // 11. Unfunded Account (`$0` credit) catalog reports `funded = false, ever_funded = false`,
+    //     whereas a funded Account reports `funded = true, ever_funded = true`. A suspended funded
+    //     Account reports `funded = false, ever_funded = true` so preflight still resolves Deployment
     //     scope and returns the actionable quota refusal instead of "no default Model".
-    let funded_catalog = hosting.catalog(space_b_id).await.expect("funded catalog");
+    let funded_catalog = hosting
+        .catalog(space_b_id, owner_subject.clone())
+        .await
+        .expect("funded catalog");
     assert!(funded_catalog.funded);
     assert!(funded_catalog.ever_funded);
     assert!(funded_catalog.default_model_id.is_some());
     let unfunded_space_id = Id::new();
     let unfunded_catalog = hosting
-        .catalog(unfunded_space_id)
+        .catalog(unfunded_space_id, None)
         .await
         .expect("unfunded catalog");
     assert!(
         !unfunded_catalog.funded && !unfunded_catalog.ever_funded,
-        "Space with $0 credit must be neither funded nor ever_funded"
+        "Account with $0 credit must be neither funded nor ever_funded"
     );
     fixture
         .patch(
-            &format!("/api/host/admin/credits/{space_b_id}"),
+            &format!("/api/host/admin/credits/{}", member.id),
             DOMAIN,
             Some(&root_cookie),
             json!({ "suspended": true }),
         )
         .await;
     let suspended_catalog = hosting
-        .catalog(space_b_id)
+        .catalog(space_b_id, owner_subject.clone())
         .await
         .expect("suspended catalog");
     assert!(
         !suspended_catalog.funded && suspended_catalog.ever_funded,
-        "suspended hosted Space must keep ever_funded = true for Deployment quota preflight"
+        "suspended hosted Account must keep ever_funded = true for Deployment quota preflight"
     );
     fixture
         .patch(
-            &format!("/api/host/admin/credits/{space_b_id}"),
+            &format!("/api/host/admin/credits/{}", member.id),
             DOMAIN,
             Some(&root_cookie),
             json!({ "suspended": false }),
@@ -674,9 +710,9 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
 async fn hosted_compute_policy_debits_and_admin_breakdown() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
-    let (_member, member_cookie) = fixture.account_cookie("compute@example.com", 4).await;
+    let (member, member_cookie) = fixture.account_cookie("compute@example.com", 4).await;
 
-    // A funded Space for the billing assertions.
+    // A funded Account & Space for the billing assertions.
     let funded = fixture
         .patch(
             "/api/host/admin/billing/config",
@@ -699,7 +735,7 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         .unwrap();
     let space_id: Id = space["space"]["id"].as_str().unwrap().parse().unwrap();
 
-    // A second Space without a credit row proves Hosted Compute alone makes a
+    // A second Account without a credit row proves Hosted Compute alone makes a
     // credit summary available without changing the Model-only `None` branch.
     let zeroed = fixture
         .patch(
@@ -710,7 +746,8 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         )
         .await;
     assert_eq!(zeroed.status(), StatusCode::OK);
-    let (_unfunded, unfunded_cookie) = fixture.account_cookie("unfunded@example.com", 4).await;
+    let (unfunded_account, unfunded_cookie) =
+        fixture.account_cookie("unfunded@example.com", 4).await;
     let unfunded = fixture
         .post(
             "/api/host/spaces",
@@ -725,14 +762,22 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
     let unfunded_id: Id = unfunded["space"]["id"].as_str().unwrap().parse().unwrap();
 
     let hosting = Arc::clone(&fixture._running.hosting);
+    let member_subject = hosting.cp.subject(space_id, member.id);
+    let unfunded_subject = hosting.cp.subject(unfunded_id, unfunded_account.id);
 
     // 1. Hosted Compute is Free, and an unpriced Deployment still reports no
-    //    credit summary for a Space that has none.
+    //    credit summary for an Account that has none.
     assert_eq!(
         hosting.compute_policy(space_id).await.unwrap(),
         ComputePolicy::free()
     );
-    assert!(hosting.space_credit(unfunded_id).await.unwrap().is_none());
+    assert!(
+        hosting
+            .account_credit(unfunded_id, Some(unfunded_subject.clone()))
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // 2. Operator prices Hosted Compute and flips the deployment-wide pause.
     let priced = fixture
@@ -765,7 +810,11 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         }
     );
     assert!(
-        hosting.space_credit(unfunded_id).await.unwrap().is_some(),
+        hosting
+            .account_credit(unfunded_id, Some(unfunded_subject.clone()))
+            .await
+            .unwrap()
+            .is_some(),
         "a priced Hosted Compute deployment must surface a zero-credit summary"
     );
 
@@ -795,6 +844,7 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         ComputeUsageDebit {
             idempotency_key: format!("compute:{space_id}:{session}:{slice_index}"),
             space_id,
+            subject: Some(member_subject.clone()),
             computer_id,
             session_id: session.to_owned(),
             slice_index,
@@ -828,11 +878,12 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
     assert_eq!(replay.spent_micro_usd, 30_000);
     assert_eq!(replay.compute_spent_micro_usd, 30_000);
 
-    // 5. A Model debit shares the same pool and the split stays exact.
+    // 5. A Model debit shares the same Account pool and the split stays exact.
     hosting
         .record_debit(DeploymentUsageDebit {
             idempotency_key: format!("{space_id}:{}:chat:1", Id::new()),
             space_id,
+            subject: Some(member_subject.clone()),
             provider_id: Id::new(),
             model_id: None,
             model_name: "hosted-pro".to_owned(),
@@ -849,7 +900,11 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         })
         .await
         .expect("model debit");
-    let credit = hosting.space_credit(space_id).await.unwrap().unwrap();
+    let credit = hosting
+        .account_credit(space_id, Some(member_subject.clone()))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(credit.spent_micro_usd, 3_030_000);
     assert_eq!(credit.compute_spent_micro_usd, 30_000);
     assert_eq!(credit.model_spent_micro_usd, 3_000_000);
@@ -861,7 +916,7 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         .await
         .expect("second compute session");
 
-    // 6. Admin credits expose compute totals and per-Space runtime.
+    // 6. Admin credits expose compute totals and per-Account runtime.
     let overview = fixture
         .get("/api/host/admin/credits", DOMAIN, Some(&root_cookie))
         .await
@@ -875,12 +930,12 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         json!(true),
         "a multi-Space deployment configures Hosted Compute over HTTP"
     );
-    let row = overview["spaces"]
+    let row = overview["accounts"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["space_id"] == json!(space_id))
-        .expect("Space credit row");
+        .find(|row| row["account_id"] == json!(member.id))
+        .expect("Account credit row");
     assert_eq!(row["compute_spent_micro_usd"], json!(60_000));
     assert_eq!(row["compute_seconds"], json!(3600));
     assert_eq!(row["spent_micro_usd"], json!(3_060_000));
@@ -1041,11 +1096,11 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         )
         .await;
     assert_eq!(unpriced.status(), StatusCode::OK);
-    let free_space = Id::new();
     let free_slice = hosting
         .record_compute_debit(ComputeUsageDebit {
-            idempotency_key: format!("compute:{free_space}:free:0"),
-            space_id: free_space,
+            idempotency_key: format!("compute:{unfunded_id}:free:0"),
+            space_id: unfunded_id,
+            subject: Some(unfunded_subject.clone()),
             computer_id: Id::new(),
             session_id: "free".to_owned(),
             slice_index: 0,
@@ -1060,7 +1115,11 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         .expect("a Free slice debits nothing");
     assert_eq!(free_slice.spent_micro_usd, 0);
     assert!(
-        hosting.space_credit(free_space).await.unwrap().is_none(),
+        hosting
+            .account_credit(unfunded_id, Some(unfunded_subject.clone()))
+            .await
+            .unwrap()
+            .is_none(),
         "a $0 slice must leave an absent balance absent"
     );
 
@@ -1075,17 +1134,21 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
     assert!(overdraft.exhausted);
     assert!(!overdraft.low_credit);
 
-    // Suspending the Space keeps the Model-side flags visible on the summary.
+    // Suspending the Account keeps the Model-side flags visible on the summary.
     let suspended = fixture
         .patch(
-            &format!("/api/host/admin/credits/{space_id}"),
+            &format!("/api/host/admin/credits/{}", member.id),
             DOMAIN,
             Some(&root_cookie),
             json!({ "suspended": true }),
         )
         .await;
     assert_eq!(suspended.status(), StatusCode::OK);
-    let suspended = hosting.space_credit(space_id).await.unwrap().unwrap();
+    let suspended = hosting
+        .account_credit(space_id, Some(member_subject.clone()))
+        .await
+        .unwrap()
+        .unwrap();
     assert!(suspended.suspended);
     assert!(suspended.exhausted);
     assert_eq!(suspended.compute_spent_micro_usd, 60_060_000);
@@ -1398,6 +1461,14 @@ async fn billing_policy_pause_and_space_suspend_wake_open_space_workers() {
         .expect("a Space id")
         .parse()
         .expect("a Space key");
+    let owner_account_id = hosting
+        .cp
+        .store
+        .space(space_id)
+        .await
+        .expect("read space")
+        .expect("space exists")
+        .owner_account_id;
     let address = space["address"].as_str().expect("a Space address");
     let runtime = hosting
         .open_runtime(address)
@@ -1408,7 +1479,14 @@ async fn billing_policy_pause_and_space_suspend_wake_open_space_workers() {
     let meter = neha_space::server::test_support::compute_meter(&runtime.server)
         .expect("a worker-backed Space meters Compute");
     let computer = Id::new();
-    let owner = Id::new();
+    let owner = runtime
+        .server
+        .identity
+        .owner_account()
+        .await
+        .expect("owner lookup")
+        .expect("owner exists")
+        .id;
     let _ = meter
         .on_connected(computer, owner, "Desktop".to_owned(), true, || true)
         .await;
@@ -1434,7 +1512,7 @@ async fn billing_policy_pause_and_space_suspend_wake_open_space_workers() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    // Unpause, clear drain, and verify Space-level suspend also wakes the open Space.
+    // Unpause, clear drain, and verify Account-level suspend also wakes the open Space.
     let unpaused = fixture
         .patch(
             "/api/host/admin/billing/config",
@@ -1449,7 +1527,7 @@ async fn billing_policy_pause_and_space_suspend_wake_open_space_workers() {
 
     let suspended = fixture
         .patch(
-            &format!("/api/host/admin/credits/{space_id}"),
+            &format!("/api/host/admin/credits/{owner_account_id}"),
             DOMAIN,
             Some(&root_cookie),
             json!({ "suspended": true }),
@@ -1460,7 +1538,7 @@ async fn billing_policy_pause_and_space_suspend_wake_open_space_workers() {
     while !worker.is_draining(computer) {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "suspending Space credit did not wake the open Space's WorkerRuntime"
+            "suspending Account credit did not wake the open Space's WorkerRuntime"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -1589,4 +1667,236 @@ async fn admin_provider_update_and_test_routes_enforce_operator_and_update_state
     assert!(!failed_json.to_string().contains("sk-rotated-secret-key"));
 
     listing_task.abort();
+}
+
+#[tokio::test]
+async fn shared_space_bills_each_member_independently_and_isolates_space_usage() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+
+    // Configure $5.00 one-time Account initial credit + $0.06/hr Hosted Compute + published Model.
+    assert_eq!(
+        fixture
+            .patch(
+                "/api/host/admin/billing/config",
+                DOMAIN,
+                Some(&root_cookie),
+                json!({
+                    "default_initial_credit_micro_usd": 5_000_000,
+                    "hosted_compute_rate_micro_usd_per_hour": 60_000,
+                }),
+            )
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let added = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Hosted",
+                "protocol": "chat_completions",
+                "base_url": "https://api.example.com/v1",
+                "api_key": "sk-hosted",
+                "models": [{
+                    "name": "hosted-pro",
+                    "tools": true,
+                    "pricing": { "input": 2_000_000, "output": 8_000_000 },
+                    "published": true
+                }]
+            }),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::OK);
+    let added_json: Value = added.json().await.unwrap();
+    let provider_id: Id = added_json["provider"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let model_id: Id = added_json["models"][0]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Create Owner A (direct fixture helper) and Member B via real Account invitation redemption with quota=0.
+    let (owner_a, owner_a_cookie) = fixture.account_cookie("owner-a@example.com", 4).await;
+    let invite_resp = fixture
+        .post(
+            "/api/host/invitations",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "quota": 1 }),
+        )
+        .await;
+    assert_eq!(invite_resp.status(), StatusCode::OK);
+    let invite_json: Value = invite_resp.json().await.unwrap();
+    let account_invite_token = invite_json["url"]
+        .as_str()
+        .unwrap()
+        .split('#')
+        .nth(1)
+        .unwrap();
+    let redeemed = fixture
+        .post(
+            "/api/host/invitations/redeem",
+            DOMAIN,
+            None,
+            json!({
+                "token": account_invite_token,
+                "email": "member-b@example.com",
+                "display_name": "Member B",
+                "password": "member-b-strong-password",
+            }),
+        )
+        .await;
+    assert_eq!(redeemed.status(), StatusCode::OK);
+    let member_b_cookie = session_cookie(&redeemed, "__Host-neha_host");
+    let redeemed_json: Value = redeemed.json().await.unwrap();
+    let member_b_id: Id = redeemed_json["id"].as_str().unwrap().parse().unwrap();
+
+    // Member B received initial credit on Account creation without creating any Space.
+    let member_b_billing = fixture
+        .get(
+            "/api/host/billing?period=30d",
+            DOMAIN,
+            Some(&member_b_cookie),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        member_b_billing["credit"]["granted_micro_usd"],
+        json!(5_000_000),
+        "new verified Account receives initial credit immediately without owning a Space"
+    );
+
+    // Owner A creates a Space and invites Member B.
+    let created = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&owner_a_cookie),
+            json!({ "name": "Shared Team" }),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_id: Id = created["space"]["id"].as_str().unwrap().parse().unwrap();
+    let invitation = fixture
+        .create_space_invitation(&owner_a_cookie, &space_id.to_string())
+        .await;
+    let invite_token = invitation["url"]
+        .as_str()
+        .expect("space invitation URL")
+        .split('#')
+        .nth(1)
+        .expect("space invitation token");
+    let accepted = fixture
+        .post(
+            "/api/host/space-invitations/accept",
+            DOMAIN,
+            Some(&member_b_cookie),
+            json!({ "token": invite_token }),
+        )
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+
+    let hosting = Arc::clone(&fixture._running.hosting);
+    let subject_a = hosting.cp.subject(space_id, owner_a.id);
+    let subject_b = hosting.cp.subject(space_id, member_b_id);
+    let now = neha::time::Timestamp::now();
+
+    // Member B incurs $1.50 Deployment Model spend and $0.03 Hosted Compute spend in Owner A's Space.
+    hosting
+        .record_debit(DeploymentUsageDebit {
+            idempotency_key: format!("{space_id}:member-b:model:1"),
+            space_id,
+            subject: Some(subject_b.clone()),
+            provider_id,
+            model_id: Some(model_id),
+            model_name: "hosted-pro".to_owned(),
+            usage: Usage {
+                uncached_input: 500_000,
+                output: 62_500,
+                ..Usage::default()
+            },
+            cost_micro_usd: 1_500_000,
+            cache_savings_micro_usd: 0,
+            created_at: now.as_microseconds(),
+            month_key: now.utc_month_key(),
+            day_key: now.date(),
+        })
+        .await
+        .unwrap();
+    hosting
+        .record_compute_debit(ComputeUsageDebit {
+            idempotency_key: format!("compute:{space_id}:member-b:0"),
+            space_id,
+            subject: Some(subject_b.clone()),
+            computer_id: Id::new(),
+            session_id: "member-b-session".to_owned(),
+            slice_index: 0,
+            duration_seconds: 1800,
+            rate_micro_usd_per_hour: 60_000,
+            cost_micro_usd: 30_000,
+            created_at: now.as_microseconds(),
+            month_key: now.utc_month_key(),
+            day_key: now.date(),
+        })
+        .await
+        .unwrap();
+
+    // Owner A's Account credit is completely untouched ($5.00 remaining); Member B paid $1.53 ($3.47 remaining).
+    let credit_a = hosting
+        .account_credit(space_id, Some(subject_a))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(credit_a.spent_micro_usd, 0);
+    assert_eq!(credit_a.remaining_micro_usd, 5_000_000);
+
+    let credit_b = hosting
+        .account_credit(space_id, Some(subject_b))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(credit_b.spent_micro_usd, 1_530_000);
+    assert_eq!(credit_b.compute_spent_micro_usd, 30_000);
+    assert_eq!(credit_b.remaining_micro_usd, 3_470_000);
+
+    // Space Usage (`Space` scope) never leaks Account credit and excludes Account-billed spend.
+    let server = fixture
+        ._running
+        .space_server_for_test(space_id)
+        .await
+        .expect("Space is open");
+    let owner_local = server
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("local Owner");
+    let space_usage = execute_test_command(
+        &server,
+        &owner_local,
+        CommandCall::UsageSummary(neha::surface::UsageSummaryRequest {
+            scope: neha::surface::UsageQueryScope::Space,
+            period: neha::surface::UsagePeriod::Month,
+            kind: neha::usage::UsageKindFilter::All,
+            bot: None,
+        }),
+    )
+    .await
+    .expect("space usage");
+    assert_eq!(space_usage["deployment_credit"], json!(null));
+    let space_quota = execute_test_command(&server, &owner_local, CommandCall::SpaceQuotaGet)
+        .await
+        .expect("space quota");
+    assert_eq!(space_quota["deployment_credit"], json!(null));
 }

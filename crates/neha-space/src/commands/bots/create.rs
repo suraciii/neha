@@ -204,7 +204,8 @@ pub(in crate::commands) async fn plan_bot_create(
         model,
         thinking,
     } = input;
-    let deployment = load_deployment_catalog(context.delegated_models()).await;
+    let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
+    let deployment = load_deployment_catalog(context.delegated_models(), subject).await;
     let policy = context.store.quota_policy().await.unwrap_or_default();
     let created_model_name = {
         let state = context

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
 use neha::role::Role;
-use neha::surface::{MemberQuotaMode, SpaceCreditSummary, UsagePeriod, UsageQueryScope};
+use neha::surface::{AccountCreditSummary, MemberQuotaMode, UsagePeriod, UsageQueryScope};
 use neha::time::Timestamp;
 use neha::usage::{
     ComputePolicy, ModelPricing, PricingStatus, ProviderScope, Usage, UsageCallKind,
@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(unique_keys.len(), 4);
         let month = Timestamp::now().utc_month_key();
         let spent = store
-            .member_month_space_spend(user_id, &month)
+            .member_month_space_spend(user_id, &month, true)
             .await
             .expect("month spend");
         assert_eq!(spent, 40_000, "all 4 calls ($0.01 each) must accumulate");
@@ -295,9 +295,9 @@ mod tests {
     }
 
     pub(super) struct StubDelegatedModels {
-        pub(super) credit: Mutex<Result<Option<SpaceCreditSummary>, String>>,
+        pub(super) credit: Mutex<Result<Option<AccountCreditSummary>, String>>,
         /// The credit this seam reports after one Hosted Compute debit lands.
-        pub(super) credit_after_compute_debit: Mutex<Option<SpaceCreditSummary>>,
+        pub(super) credit_after_compute_debit: Mutex<Option<AccountCreditSummary>>,
         pub(super) compute_policy: Mutex<ComputePolicy>,
         pub(super) debit_ok: Mutex<bool>,
         pub(super) catalog: Mutex<neha_space::seam::DeploymentModelCatalog>,
@@ -309,6 +309,7 @@ mod tests {
         fn catalog(
             &self,
             _space_id: Id,
+            _subject: Option<String>,
         ) -> neha_space::seam::BoxFuture<'_, Result<neha_space::seam::DeploymentModelCatalog, String>>
         {
             let catalog = self.catalog.lock().unwrap().clone();
@@ -326,10 +327,11 @@ mod tests {
             Box::pin(async { Ok(None) })
         }
 
-        fn space_credit(
+        fn account_credit(
             &self,
             _space_id: Id,
-        ) -> neha_space::seam::BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
+            _subject: Option<String>,
+        ) -> neha_space::seam::BoxFuture<'_, Result<Option<AccountCreditSummary>, String>> {
             let result = self.credit.lock().unwrap().clone();
             Box::pin(async move { result })
         }
@@ -358,7 +360,7 @@ mod tests {
         fn record_compute_debit(
             &self,
             debit: neha_space::seam::ComputeUsageDebit,
-        ) -> neha_space::seam::BoxFuture<'_, Result<SpaceCreditSummary, String>> {
+        ) -> neha_space::seam::BoxFuture<'_, Result<AccountCreditSummary, String>> {
             self.recorded_compute_debits.lock().unwrap().push(debit);
             let updated = self.credit_after_compute_debit.lock().unwrap().clone();
             match updated {
@@ -456,11 +458,12 @@ mod tests {
             .unwrap();
 
         // Even though Host DB still reports $1.00 remaining, check_quota_allowed subtracts
-        // the unsynced local $1.00 spend and refuses with SpaceCreditExhausted.
+        // the unsynced local $1.00 spend and refuses with AccountCreditExhausted.
         let refusal = check_quota_allowed(QuotaCheckContext {
             store: store.as_ref(),
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
+            subject_resolver: None,
             reservations: None,
             worker_runtime: None,
             scope: ProviderScope::Deployment,
@@ -474,9 +477,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             refusal,
-            QuotaRefusal::SpaceCreditExhausted {
+            QuotaRefusal::AccountCreditExhausted {
                 granted_micro_usd: 1_000_000,
                 spent_micro_usd: 1_000_000,
+                for_owner: true,
             }
         );
 
@@ -486,6 +490,7 @@ mod tests {
             store: store.as_ref(),
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
+            subject_resolver: None,
             reservations: None,
             worker_runtime: None,
             scope: ProviderScope::Deployment,
@@ -502,9 +507,12 @@ mod tests {
         // Once Host DB recovers, reconciliation replays the debit with model_id resolved
         // from the catalog and clears unsynced local spend to zero.
         *stub.debit_ok.lock().unwrap() = true;
-        reconcile_unsynced_deployment_usage(store.as_ref(), &delegated, space_id, None).await;
+        reconcile_unsynced_deployment_usage(store.as_ref(), &delegated, space_id, None, None).await;
         assert_eq!(
-            store.unsynced_deployment_spend_micro_usd().await.unwrap(),
+            store
+                .unsynced_deployment_spend_micro_usd(None)
+                .await
+                .unwrap(),
             0
         );
         let debits = stub.recorded_debits.lock().unwrap();
@@ -512,7 +520,7 @@ mod tests {
         assert_eq!(debits[0].model_id, Some(model_id));
     }
 
-    fn app_credit(granted_micro_usd: u64, spent_micro_usd: u64) -> SpaceCreditSummary {
+    fn app_credit(granted_micro_usd: u64, spent_micro_usd: u64) -> AccountCreditSummary {
         build_credit_summary(granted_micro_usd, spent_micro_usd, false, false)
     }
 
@@ -567,6 +575,7 @@ mod tests {
             store: store.as_ref(),
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
+            subject_resolver: None,
             owner,
             acting_user: owner,
             now,
@@ -577,9 +586,10 @@ mod tests {
         let refusal = check_compute_allowed(compute_ctx()).await.unwrap_err();
         assert_eq!(
             refusal,
-            ComputeRefusal::SpaceCreditExhausted {
+            ComputeRefusal::AccountCreditExhausted {
                 granted_micro_usd: 1_000_000,
                 spent_micro_usd: 1_000_000,
+                for_owner: true,
             },
             "admission must read the credit after the replayed debit lands"
         );
@@ -601,6 +611,7 @@ mod tests {
             store: store.as_ref(),
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
+            subject_resolver: None,
             reservations: None,
             worker_runtime: None,
             scope: ProviderScope::Deployment,
@@ -611,7 +622,7 @@ mod tests {
             now,
         })
         .await
-        .expect("a funded Space admits the Model call");
+        .expect("a funded Account admits the Model call");
         assert!(
             store.unsynced_compute_usage().await.unwrap().is_empty(),
             "evaluate_quota must replay deferred Compute slices"
@@ -645,10 +656,13 @@ mod tests {
         *stub.credit.lock().unwrap() = Ok(Some(app_credit(2_000_000, 0)));
         check_compute_allowed(compute_ctx())
             .await
-            .expect("the funded Space admits the Computer");
+            .expect("the funded Account admits the Computer");
         assert_eq!(stub.recorded_debits.lock().unwrap().len(), 1);
         assert_eq!(
-            store.unsynced_deployment_spend_micro_usd().await.unwrap(),
+            store
+                .unsynced_deployment_spend_micro_usd(None)
+                .await
+                .unwrap(),
             0,
             "check_compute_allowed must replay deferred Model rows"
         );
@@ -720,6 +734,7 @@ mod tests {
             store: store.as_ref(),
             delegated_models: None,
             space_id: None,
+            subject_resolver: None,
             reservations: Some(&reservations),
             worker_runtime: None,
             scope: ProviderScope::Space,
@@ -776,6 +791,7 @@ mod tests {
             store: store.as_ref(),
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
+            subject_resolver: None,
             reservations: Some(&reservations),
             worker_runtime: None,
             scope: ProviderScope::Deployment,
@@ -785,20 +801,21 @@ mod tests {
             skip_when_low_budget: false,
             now,
         };
-        let dep_guard1 = check_and_reserve_quota(dep_ctx(Id::new()), 200_000)
+        let dep_user = Id::new();
+        let dep_guard1 = check_and_reserve_quota(dep_ctx(dep_user), 200_000)
             .await
             .expect("first Deployment call admitted")
             .expect("deployment guard");
-        assert_eq!(reservations.deployment_snapshot(), (200_000, 1));
-        let dep_blocked = check_and_reserve_quota(dep_ctx(Id::new()), 200_000)
+        assert_eq!(reservations.deployment_snapshot(dep_user), (200_000, 1));
+        let dep_blocked = check_and_reserve_quota(dep_ctx(dep_user), 200_000)
             .await
             .unwrap_err();
         assert!(matches!(
             dep_blocked,
-            QuotaRefusal::SpaceCreditExhausted { .. }
+            QuotaRefusal::AccountCreditExhausted { .. }
         ));
         drop(dep_guard1);
-        assert_eq!(reservations.deployment_snapshot(), (0, 0));
+        assert_eq!(reservations.deployment_snapshot(dep_user), (0, 0));
     }
 
     #[tokio::test]
@@ -839,6 +856,7 @@ mod tests {
                     store: store.as_ref(),
                     delegated_models: None,
                     space_id: None,
+                    subject_resolver: None,
                     reservations: None,
                     worker_runtime: None,
                     scope: ProviderScope::Space,
@@ -878,7 +896,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .member_month_space_spend(user_id, &month)
+                .member_month_space_spend(user_id, &month, true)
                 .await
                 .unwrap(),
             LIMIT - LIMIT / 5,
@@ -959,6 +977,7 @@ mod tests {
                     store: store.as_ref(),
                     delegated_models: Some(&delegated),
                     space_id: Some(space_id),
+                    subject_resolver: None,
                     reservations: None,
                     worker_runtime: None,
                     scope,
@@ -992,9 +1011,10 @@ mod tests {
         *stub.credit.lock().unwrap() = Ok(Some(app_credit(0, 0)));
         assert_eq!(
             check(ProviderScope::Deployment, true).await.unwrap_err(),
-            QuotaRefusal::SpaceCreditExhausted {
+            QuotaRefusal::AccountCreditExhausted {
                 granted_micro_usd: 0,
                 spent_micro_usd: 0,
+                for_owner: true,
             },
             "an ungoverned Deployment reports exhaustion, not a skip"
         );
@@ -1021,6 +1041,7 @@ mod tests {
                 store: store.as_ref(),
                 delegated_models: None,
                 space_id: None,
+                subject_resolver: None,
                 reservations: None,
                 worker_runtime: None,
                 scope: ProviderScope::Space,
@@ -1657,12 +1678,18 @@ mod tests {
         )
         .with_billing_notifier(billing_notifier_weak(&worker));
         deployment_meter.record_attempt(0, call_usage, None).await;
-        assert!(take_billing_recheck(&worker).all);
+        assert_eq!(
+            take_billing_recheck(&worker).owners,
+            HashSet::from([user_id])
+        );
 
         // Deferred debits still wake on local persistence, and replay wakes again on sync.
         *stub.debit_ok.lock().unwrap() = false;
         deployment_meter.record_attempt(1, call_usage, None).await;
-        assert!(take_billing_recheck(&worker).all);
+        assert_eq!(
+            take_billing_recheck(&worker).owners,
+            HashSet::from([user_id])
+        );
 
         *stub.debit_ok.lock().unwrap() = true;
         {
@@ -1671,11 +1698,15 @@ mod tests {
                 store.as_ref(),
                 &delegated,
                 space_id,
+                None,
                 Some(notifier.as_ref()),
             )
             .await;
         }
-        assert!(take_billing_recheck(&worker).all);
+        assert_eq!(
+            take_billing_recheck(&worker).owners,
+            HashSet::from([user_id])
+        );
 
         // Dropping the WorkerRuntime leaves the weak handle inert.
         drop(worker);
@@ -1736,6 +1767,7 @@ mod tests {
                                 store: store.as_ref(),
                                 delegated_models: Some(&stub),
                                 space_id: Some(space_id),
+                                subject_resolver: None,
                                 owner,
                                 acting_user: owner,
                                 now,
@@ -1745,29 +1777,36 @@ mod tests {
                             })
                             .await;
                             let case = format!(
-                                "paused={paused} suspended={suspended} free={free_rate} owner_exhausted={owner_exhausted} credit_exhausted={credit_exhausted}"
+                                "multi-space paused={paused} suspended={suspended} free={free_rate} owner_exhausted={owner_exhausted} credit_exhausted={credit_exhausted}"
                             );
                             if paused {
                                 assert_eq!(res, Err(ComputeRefusal::Paused), "{case}");
                             } else if free_rate {
                                 if suspended {
-                                    assert_eq!(res, Err(ComputeRefusal::SpaceSuspended), "{case}");
+                                    assert_eq!(
+                                        res,
+                                        Err(ComputeRefusal::AccountSuspended { for_owner: true }),
+                                        "{case}"
+                                    );
                                 } else {
                                     assert_eq!(res, Ok(()), "{case}");
                                 }
-                            } else if owner_exhausted {
-                                assert!(
-                                    matches!(res, Err(ComputeRefusal::OwnerLimitExceeded { .. })),
-                                    "{case}: {res:?}"
-                                );
                             } else if suspended {
-                                assert_eq!(res, Err(ComputeRefusal::SpaceSuspended), "{case}");
+                                assert_eq!(
+                                    res,
+                                    Err(ComputeRefusal::AccountSuspended { for_owner: true }),
+                                    "{case}"
+                                );
                             } else if credit_exhausted {
                                 assert!(
-                                    matches!(res, Err(ComputeRefusal::SpaceCreditExhausted { .. })),
+                                    matches!(
+                                        res,
+                                        Err(ComputeRefusal::AccountCreditExhausted { .. })
+                                    ),
                                     "{case}: {res:?}"
                                 );
                             } else {
+                                // Multi-Space Hosted Compute bills Account credit, never Space Member monthly limit.
                                 assert_eq!(res, Ok(()), "{case}");
                             }
                         }

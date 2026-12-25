@@ -1943,7 +1943,7 @@ async fn execute_inner(
             )
             .await
         }
-        CommandCall::SpaceSettings => space_settings(context).await,
+        CommandCall::SpaceSettings => space_settings(context, Some(account.id)).await,
         CommandCall::SpaceInfo => space_info::space_info_command(context).await,
         CommandCall::FeatureFlags => feature_flags::feature_flags_command(context, account).await,
         CommandCall::LabsSet(input) => {

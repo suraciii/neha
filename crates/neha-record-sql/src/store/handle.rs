@@ -416,24 +416,26 @@ impl Store {
         self.backend.record_usage(row.clone()).await
     }
 
-    /// Sums one Member's Space-provided (Space + Deployment) spend in `month_key`.
+    /// Sums one Member's Space-shared spend in `month_key`.
     pub async fn member_month_space_spend(
         &self,
         user: Id,
         month_key: &str,
+        include_compute: bool,
     ) -> Result<u64, StoreError> {
         self.backend
-            .member_month_space_spend(user, month_key.to_owned())
+            .member_month_space_spend(user, month_key.to_owned(), include_compute)
             .await
     }
 
-    /// Sums every Member's Space-provided spend in `month_key`.
+    /// Sums every Member's Space-shared spend in `month_key`.
     pub async fn all_members_month_space_spend(
         &self,
         month_key: &str,
+        include_compute: bool,
     ) -> Result<HashMap<Id, u64>, StoreError> {
         self.backend
-            .all_members_month_space_spend(month_key.to_owned())
+            .all_members_month_space_spend(month_key.to_owned(), include_compute)
             .await
     }
 
@@ -1403,14 +1405,18 @@ impl RecordBackend for Store {
         &self,
         user: Id,
         month_key: String,
+        include_compute: bool,
     ) -> BoxFuture<'_, Result<u64, StoreError>> {
-        self.backend.member_month_space_spend(user, month_key)
+        self.backend
+            .member_month_space_spend(user, month_key, include_compute)
     }
     fn all_members_month_space_spend(
         &self,
         month_key: String,
+        include_compute: bool,
     ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>> {
-        self.backend.all_members_month_space_spend(month_key)
+        self.backend
+            .all_members_month_space_spend(month_key, include_compute)
     }
     fn compute_totals_by_member(
         &self,
@@ -1474,8 +1480,11 @@ impl RecordBackend for Store {
     fn unsynced_deployment_pending(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.backend.unsynced_deployment_pending()
     }
-    fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
-        self.backend.unsynced_deployment_spend_micro_usd()
+    fn unsynced_deployment_spend_micro_usd(
+        &self,
+        user: Option<Id>,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        self.backend.unsynced_deployment_spend_micro_usd(user)
     }
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         self.backend.mark_deployment_usage_synced(id)

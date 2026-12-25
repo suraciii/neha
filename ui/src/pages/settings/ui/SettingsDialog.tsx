@@ -1624,6 +1624,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 account={props.state.account}
                 computeSupported={computerComputeSupported(props.state.computersCapability)}
                 isLocalDeployment={localDeployment()}
+                billingUrl={consoleUrl(props.state.deployment, "billing")}
                 busy={props.state.busy}
                 usagePeriod={props.state.usagePeriod ?? "month"}
                 myUsageKind={props.state.myUsageKind ?? "all"}

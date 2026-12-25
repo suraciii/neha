@@ -30,6 +30,7 @@ use super::schema::{
     OLDEST_MIGRATABLE_HOST_VERSION, OLDEST_SUPPORTED_HOST_VERSION, ensure_host_cluster_schema,
     ensure_host_schema, grant_gateway_host_role, host_v15_schema_present, host_v16_schema_present,
     host_v17_schema_present, host_v18_schema_present, host_v19_schema_present,
+    host_v20_schema_present,
 };
 
 /// The rollout phase to run.
@@ -746,9 +747,10 @@ async fn verify_contract_objects_present(
         || !host_v17_schema_present(connection).await?
         || !host_v18_schema_present(connection).await?
         || !host_v19_schema_present(connection).await?
+        || !host_v20_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73 objects and valid clean indexes) and Host schema 15/16/17/18/19/20 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }

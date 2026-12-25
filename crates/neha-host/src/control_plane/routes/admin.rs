@@ -23,8 +23,8 @@ use super::{
 };
 
 use crate::control_plane::{
-    AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminSpaceCreditDetail, ControlPlane,
-    HostingError,
+    AccountBillingOverview, AdminAccountCreditDetail, AdminCreditAdjustmentResponse,
+    AdminCreditsOverview, ControlPlane, HostingError,
 };
 
 use crate::control_plane::mail::MailTestError;
@@ -227,7 +227,40 @@ pub(super) struct AdminUsageQuery {
     #[serde(default)]
     space_id: Option<String>,
     #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
     kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct AccountBillingQuery {
+    #[serde(default)]
+    period: Option<String>,
+}
+
+fn parse_usage_period(raw: Option<&str>) -> Result<neha::surface::UsagePeriod, HostApiError> {
+    match raw {
+        None | Some("") | Some("month") => Ok(neha::surface::UsagePeriod::Month),
+        Some("today") => Ok(neha::surface::UsagePeriod::Today),
+        Some("7d") | Some("days_7") | Some("last_7d") => Ok(neha::surface::UsagePeriod::Days7),
+        Some("30d") | Some("days_30") | Some("last_30d") => Ok(neha::surface::UsagePeriod::Days30),
+        Some("all") => Ok(neha::surface::UsagePeriod::All),
+        Some(other) => Err(HostApiError::invalid(format!(
+            "unknown usage period {other:?}; use today, 7d, month, 30d, or all"
+        ))),
+    }
+}
+
+pub(super) async fn account_billing(
+    State(hosting): State<Arc<ControlPlane>>,
+    authed: HostAuthed,
+    Query(query): Query<AccountBillingQuery>,
+) -> Result<Json<AccountBillingOverview>, HostApiError> {
+    let period = parse_usage_period(query.period.as_deref())?;
+    let overview = hosting
+        .account_billing_overview(&authed.account, period)
+        .await?;
+    Ok(Json(overview))
 }
 
 pub(super) async fn admin_billing_catalog(
@@ -609,29 +642,29 @@ pub(super) async fn admin_reset_oauth_clients(
     Ok(Json(clients))
 }
 
-pub(super) async fn admin_list_space_credits(
+pub(super) async fn admin_list_account_credits(
     State(hosting): State<Arc<ControlPlane>>,
     authed: HostAuthed,
 ) -> Result<Json<AdminCreditsOverview>, HostApiError> {
-    let overview = hosting.admin_list_space_credits(&authed.account).await?;
+    let overview = hosting.admin_list_account_credits(&authed.account).await?;
     Ok(Json(overview))
 }
 
-pub(super) async fn admin_space_credit_detail(
+pub(super) async fn admin_account_credit_detail(
     State(hosting): State<Arc<ControlPlane>>,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<AdminSpaceCreditDetail>, HostApiError> {
+) -> Result<Json<AdminAccountCreditDetail>, HostApiError> {
     let id: Id = id
         .parse()
-        .map_err(|_| HostApiError::not_found("no such Space"))?;
+        .map_err(|_| HostApiError::not_found("no such Account"))?;
     let detail = hosting
-        .admin_space_credit_detail(&authed.account, id)
+        .admin_account_credit_detail(&authed.account, id)
         .await?;
     Ok(Json(detail))
 }
 
-pub(super) async fn admin_grant_space_credit(
+pub(super) async fn admin_grant_account_credit(
     State(hosting): State<Arc<ControlPlane>>,
     headers: HeaderMap,
     authed: HostAuthed,
@@ -641,17 +674,17 @@ pub(super) async fn admin_grant_space_credit(
     require_admin_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
-        .map_err(|_| HostApiError::not_found("no such Space"))?;
+        .map_err(|_| HostApiError::not_found("no such Account"))?;
     let amount = request.resolve_micro_usd()?;
     let credit = hosting
-        .admin_grant_space_credit(&authed.account, id, amount, request.note.as_deref())
+        .admin_grant_account_credit(&authed.account, id, amount, request.note.as_deref())
         .await?;
     Ok(Json(AdminCreditAdjustmentResponse {
         credit: (&credit).into(),
     }))
 }
 
-pub(super) async fn admin_revoke_space_credit(
+pub(super) async fn admin_revoke_account_credit(
     State(hosting): State<Arc<ControlPlane>>,
     headers: HeaderMap,
     authed: HostAuthed,
@@ -661,17 +694,17 @@ pub(super) async fn admin_revoke_space_credit(
     require_admin_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
-        .map_err(|_| HostApiError::not_found("no such Space"))?;
+        .map_err(|_| HostApiError::not_found("no such Account"))?;
     let amount = request.resolve_micro_usd()?;
     let credit = hosting
-        .admin_revoke_space_credit(&authed.account, id, amount, request.note.as_deref())
+        .admin_revoke_account_credit(&authed.account, id, amount, request.note.as_deref())
         .await?;
     Ok(Json(AdminCreditAdjustmentResponse {
         credit: (&credit).into(),
     }))
 }
 
-pub(super) async fn admin_set_space_credit_suspended(
+pub(super) async fn admin_set_account_credit_suspended(
     State(hosting): State<Arc<ControlPlane>>,
     headers: HeaderMap,
     authed: HostAuthed,
@@ -681,9 +714,9 @@ pub(super) async fn admin_set_space_credit_suspended(
     require_admin_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
-        .map_err(|_| HostApiError::not_found("no such Space"))?;
+        .map_err(|_| HostApiError::not_found("no such Account"))?;
     let credit = hosting
-        .admin_set_space_credit_suspended(&authed.account, id, request.suspended)
+        .admin_set_account_credit_suspended(&authed.account, id, request.suspended)
         .await?;
     Ok(Json(AdminCreditAdjustmentResponse {
         credit: (&credit).into(),
@@ -695,22 +728,18 @@ pub(super) async fn admin_deployment_usage(
     authed: HostAuthed,
     Query(query): Query<AdminUsageQuery>,
 ) -> Result<Json<Value>, HostApiError> {
-    let period = match query.period.as_deref() {
-        None | Some("") | Some("month") => neha::surface::UsagePeriod::Month,
-        Some("today") => neha::surface::UsagePeriod::Today,
-        Some("7d") | Some("days_7") | Some("last_7d") => neha::surface::UsagePeriod::Days7,
-        Some("30d") | Some("days_30") | Some("last_30d") => neha::surface::UsagePeriod::Days30,
-        Some("all") => neha::surface::UsagePeriod::All,
-        Some(other) => {
-            return Err(HostApiError::invalid(format!(
-                "unknown usage period {other:?}; use today, 7d, month, 30d, or all"
-            )));
-        }
-    };
+    let period = parse_usage_period(query.period.as_deref())?;
     let space_filter = match query.space_id.as_deref().filter(|s| !s.is_empty()) {
         Some(raw) => Some(
             raw.parse::<Id>()
                 .map_err(|_| HostApiError::invalid("invalid space_id"))?,
+        ),
+        None => None,
+    };
+    let account_filter = match query.account_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(raw) => Some(
+            raw.parse::<Id>()
+                .map_err(|_| HostApiError::invalid("invalid account_id"))?,
         ),
         None => None,
     };
@@ -721,7 +750,7 @@ pub(super) async fn admin_deployment_usage(
         })?,
     };
     let summary = hosting
-        .admin_deployment_usage(&authed.account, period, space_filter, kind)
+        .admin_deployment_usage(&authed.account, period, space_filter, account_filter, kind)
         .await?;
     Ok(Json(json!(summary)))
 }

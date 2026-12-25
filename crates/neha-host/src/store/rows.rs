@@ -15,10 +15,10 @@ use neha_sql::db::DbRow;
 use serde::de::DeserializeOwned;
 
 use crate::store::{
-    HostAccount, HostAuthenticator, HostDeploymentConfig, HostError, HostIdentity, HostInvitation,
-    HostMcpOAuthClientRecord, HostModelRecord, HostPasskey, HostPluginIndex, HostPluginSettings,
-    HostProviderRecord, HostSession, HostSpace, HostSpaceCreditGrant, HostSpaceCreditRecord,
-    HostSpaceInvitation, HostSpaceMember, SpaceInvitationKind,
+    HostAccount, HostAccountCreditGrant, HostAccountCreditRecord, HostAuthenticator,
+    HostDeploymentConfig, HostError, HostIdentity, HostInvitation, HostMcpOAuthClientRecord,
+    HostModelRecord, HostPasskey, HostPluginIndex, HostPluginSettings, HostProviderRecord,
+    HostSession, HostSpace, HostSpaceInvitation, HostSpaceMember, SpaceInvitationKind,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::{HostComputeUsageRow, HostDeploymentUsageRow};
@@ -192,9 +192,9 @@ pub(crate) fn model_from_row(row: &DbRow) -> Result<HostModelRecord, sqlx::Error
     })
 }
 
-pub(crate) fn credit_from_row(row: &DbRow) -> Result<HostSpaceCreditRecord, sqlx::Error> {
-    Ok(HostSpaceCreditRecord {
-        space_id: row.get_id("space_id")?,
+pub(crate) fn credit_from_row(row: &DbRow) -> Result<HostAccountCreditRecord, sqlx::Error> {
+    Ok(HostAccountCreditRecord {
+        account_id: row.get_id("account_id")?,
         granted_micro_usd: u64::try_from(row.get_i64("granted_micro_usd")?).unwrap_or(0),
         spent_micro_usd: u64::try_from(row.get_i64("spent_micro_usd")?).unwrap_or(0),
         compute_spent_micro_usd: u64::try_from(row.get_i64("compute_spent_micro_usd")?)
@@ -204,10 +204,10 @@ pub(crate) fn credit_from_row(row: &DbRow) -> Result<HostSpaceCreditRecord, sqlx
     })
 }
 
-pub(crate) fn grant_from_row(row: &DbRow) -> Result<HostSpaceCreditGrant, sqlx::Error> {
-    Ok(HostSpaceCreditGrant {
+pub(crate) fn grant_from_row(row: &DbRow) -> Result<HostAccountCreditGrant, sqlx::Error> {
+    Ok(HostAccountCreditGrant {
         id: row.get_id("id")?,
-        space_id: row.get_id("space_id")?,
+        account_id: row.get_id("account_id")?,
         kind: row.get_str("kind")?,
         amount_micro_usd: row.get_i64("amount_micro_usd")?,
         note: row.get_opt_str("note")?,
@@ -222,6 +222,7 @@ pub(crate) fn usage_from_row(row: &DbRow) -> Result<HostDeploymentUsageRow, sqlx
         id: row.get_id("id")?,
         idempotency_key: row.get_str("idempotency_key")?,
         space_id: row.get_id("space_id")?,
+        account_id: row.get_opt_id("account_id")?,
         provider_id: row.get_id("provider_id")?,
         model_id: row.get_opt_id("model_id")?,
         model_name: row.get_str("model_name")?,
@@ -249,6 +250,7 @@ pub(crate) fn compute_usage_from_row(row: &DbRow) -> Result<HostComputeUsageRow,
         id: row.get_id("id")?,
         idempotency_key: row.get_str("idempotency_key")?,
         space_id: row.get_id("space_id")?,
+        account_id: row.get_opt_id("account_id")?,
         computer_id: row.get_id("computer_id")?,
         session_id: row.get_str("session_id")?,
         slice_index: u64::try_from(row.get_i64("slice_index")?).unwrap_or(0),

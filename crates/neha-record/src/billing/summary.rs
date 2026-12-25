@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use neha::id::Id;
 use neha::role::Role;
 use neha::surface::{
-    BotUsageRow, DailyUsagePoint, MemberQuotaMode, MemberQuotaStatus, MemberUsageRow,
-    ModelUsageRow, OriginUsageRow, SpaceCreditSummary, UnpricedModelHint, UsagePeriod,
-    UsageQueryScope, UsageSummaryResult,
+    AccountCreditSummary, BotUsageRow, DailyUsagePoint, MemberQuotaMode, MemberQuotaStatus,
+    MemberUsageRow, ModelUsageRow, OriginUsageRow, UnpricedModelHint, UsagePeriod, UsageQueryScope,
+    UsageSummaryResult,
 };
 use neha::time::Timestamp;
 use neha::usage::{
@@ -203,6 +203,8 @@ pub struct UsageSummaryQuery {
     pub since_micros: Option<i64>,
     /// Exclude Personal Provider rows (`Space` scope).
     pub exclude_personal: bool,
+    /// Exclude Account-funded Deployment Provider rows (`Space` scope on multi-Space).
+    pub exclude_deployment: bool,
     /// Restrict Model rows to one Bot (`usage_summary` Bot filter).
     pub bot: Option<Id>,
     /// Include the Model usage family.
@@ -505,7 +507,7 @@ struct UsageSummaryContext<'a> {
     member_overrides: &'a [StoredMemberQuota],
     month_spend_by_member: &'a HashMap<Id, u64>,
     my_quota: Option<MemberQuotaStatus>,
-    deployment_credit: Option<SpaceCreditSummary>,
+    deployment_credit: Option<AccountCreditSummary>,
     compute_policy: ComputePolicy,
     now: Timestamp,
 }
@@ -701,7 +703,7 @@ pub fn aggregate_usage_summary(
     member_overrides: &[StoredMemberQuota],
     month_spend_by_member: &HashMap<Id, u64>,
     my_quota: Option<MemberQuotaStatus>,
-    deployment_credit: Option<SpaceCreditSummary>,
+    deployment_credit: Option<AccountCreditSummary>,
     compute_policy: ComputePolicy,
     now: Timestamp,
 ) -> UsageSummaryResult {
@@ -1091,7 +1093,7 @@ pub fn aggregate_usage_summary_from_sql(
     member_overrides: &[StoredMemberQuota],
     month_spend_by_member: &HashMap<Id, u64>,
     my_quota: Option<MemberQuotaStatus>,
-    deployment_credit: Option<SpaceCreditSummary>,
+    deployment_credit: Option<AccountCreditSummary>,
     compute_policy: ComputePolicy,
     now: Timestamp,
 ) -> UsageSummaryResult {

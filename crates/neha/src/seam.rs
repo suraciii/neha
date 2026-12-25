@@ -42,8 +42,12 @@ pub enum DelegatedCredentialSource {
 pub struct UsageDebit {
     /// Globally unique idempotency key (`{space_id}:{run_id}:{kind}:{seq}`).
     pub idempotency_key: String,
-    /// Space whose Deployment credit balance is debited.
+    /// Space where the call occurred.
     pub space_id: Id,
+    /// Pairwise delegated subject identifying the Acting User's Account on the
+    /// Control Plane. Absent only when an N-1 Space pod reports a debit during
+    /// a rolling upgrade.
+    pub subject: Option<String>,
     /// Control Plane Deployment Provider identifier.
     pub provider_id: Id,
     /// Control Plane Deployment Model identifier, when known.
@@ -72,8 +76,12 @@ pub type DeploymentUsageDebit = UsageDebit;
 pub struct ComputeUsageDebit {
     /// Globally unique idempotency key (`compute:{space_id}:{session_id}:{slice_index}`).
     pub idempotency_key: String,
-    /// Space whose Deployment credit balance is debited.
+    /// Space where the Hosted Computer ran.
     pub space_id: Id,
+    /// Pairwise delegated subject identifying the Computer owner's Account on
+    /// the Control Plane. Absent only when an N-1 Space pod reports a debit
+    /// during a rolling upgrade.
+    pub subject: Option<String>,
     /// Hosted Computer that ran.
     pub computer_id: Id,
     /// One live Worker control-channel session.

@@ -14,8 +14,8 @@ use neha_model_client::{discover_models, discover_models_with_timeout};
 
 use super::seam::{DeploymentCatalog, ResolvedDeploymentModel, ResolvedDeploymentWebSearch};
 use super::store::{
-    HostDefaultModelUpdate, HostDeploymentConfig, HostModelRecord, HostProviderRecord,
-    HostSpaceCreditRecord,
+    HostAccountCreditRecord, HostDefaultModelUpdate, HostDeploymentConfig, HostModelRecord,
+    HostProviderRecord,
 };
 use super::{ControlPlane, HostAccount, HostingError};
 
@@ -130,7 +130,7 @@ fn validate_deployment_provider_url(base_url: &str) -> Result<(), HostingError> 
 /// cross the catalog seam.
 fn build_delegated_catalog(
     config: &HostDeploymentConfig,
-    credit: Option<&HostSpaceCreditRecord>,
+    credit: Option<&HostAccountCreditRecord>,
     providers: Vec<HostProviderRecord>,
     models: Vec<HostModelRecord>,
     sealed_search_key: Option<&[u8]>,
@@ -1380,18 +1380,32 @@ impl ControlPlane {
         }))
     }
 
-    /// Builds the Space-facing Deployment Model catalog for one Space.
-    pub async fn delegated_catalog(&self, space_id: Id) -> Result<DeploymentCatalog, String> {
+    /// Builds the Space-facing Deployment Model catalog for one User in one Space.
+    pub async fn delegated_catalog(
+        &self,
+        space_id: Id,
+        subject: Option<&str>,
+    ) -> Result<DeploymentCatalog, String> {
         let config = self
             .store
             .deployment_config()
             .await
             .map_err(|error| error.to_string())?;
-        let credit = self
-            .store
-            .space_credit(space_id)
-            .await
-            .map_err(|error| error.to_string())?;
+        let account_id = match subject {
+            Some(subj) => self
+                .resolve_active_member_account(space_id, subj)
+                .await
+                .map_err(|error| error.to_string())?,
+            None => None,
+        };
+        let credit = match account_id {
+            Some(id) => self
+                .store
+                .account_credit(id)
+                .await
+                .map_err(|error| error.to_string())?,
+            None => None,
+        };
         let providers = self
             .store
             .list_host_providers()
@@ -1423,14 +1437,15 @@ impl ControlPlane {
     ///
     /// Explicit backends use their saved key (SearXNG uses none); Auto reuses
     /// an enabled official DeepSeek Deployment Provider. A paused Deployment,
-    /// a suspended Space, and a paid backend without remaining credit admit no
-    /// runtime, so a diagnostic Test can never spend the Operator's key for a
-    /// Space that could not use it in a Run. Admission is decided before any
-    /// sealed key is opened. The returned key is transient and never stored in
-    /// Space state.
+    /// a suspended Account, and a paid backend without remaining credit admit
+    /// no runtime, so a diagnostic Test can never spend the Operator's key for
+    /// an Account that could not use it in a Run. Admission is decided before
+    /// any sealed key is opened. The returned key is transient and never stored
+    /// in Space state.
     pub async fn delegated_web_search_runtime(
         &self,
         space_id: Id,
+        subject: Option<&str>,
     ) -> Result<Option<ResolvedDeploymentWebSearch>, String> {
         let config = self
             .store
@@ -1464,14 +1479,14 @@ impl ControlPlane {
                 }
             }
         };
-        let credit = self.delegated_space_credit(space_id).await?;
+        let credit = self.delegated_account_credit(space_id, subject).await?;
         if let Some(credit) = &credit
             && (credit.suspended || credit.global_paused)
         {
             return Ok(None);
         }
-        // A paid hosted search needs a credit row with something left; a Free
-        // (`$0`) hosted search admits a Space with no credit row at all.
+        // A paid hosted search needs an Account credit row with something left;
+        // a Free (`$0`) hosted search admits an Account with no credit row.
         if price > 0
             && credit
                 .as_ref()
@@ -1625,7 +1640,7 @@ mod web_search_tests {
         use proptest::prelude::*;
 
         use super::super::{
-            HostDeploymentConfig, HostModelRecord, HostProviderRecord, HostSpaceCreditRecord,
+            HostAccountCreditRecord, HostDeploymentConfig, HostModelRecord, HostProviderRecord,
             build_delegated_catalog,
         };
 
@@ -1710,14 +1725,15 @@ mod web_search_tests {
                     default_model_id,
                     ..HostDeploymentConfig::default()
                 };
-                let credit = credit_spec.map(|(granted, spent, suspended)| HostSpaceCreditRecord {
-                    space_id: fixed_id(b"cat-space", 0),
-                    granted_micro_usd: granted,
-                    spent_micro_usd: spent,
-                    compute_spent_micro_usd: 0,
-                    suspended,
-                    updated_at: 1,
-                });
+                let credit =
+                    credit_spec.map(|(granted, spent, suspended)| HostAccountCreditRecord {
+                        account_id: fixed_id(b"cat-account", 0),
+                        granted_micro_usd: granted,
+                        spent_micro_usd: spent,
+                        compute_spent_micro_usd: 0,
+                        suspended,
+                        updated_at: 1,
+                    });
                 let search_key = has_search_key.then_some(&b"sealed-search-key"[..]);
 
                 let catalog = build_delegated_catalog(

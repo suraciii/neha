@@ -334,12 +334,14 @@ impl OpeningSpace {
             && let Ok(parsed_space_id) = self.server.space_id.parse::<Id>()
         {
             let store = self.server.store.record().clone();
+            let subjects = self.server.plane.identity.subject_resolver();
             let worker_runtime = self.server.plane.worker_runtime.clone();
             self.tasks.spawn(async move {
                 neha_record::billing::reconcile_unsynced_deployment_usage(
                     store.as_ref(),
                     &delegated,
                     parsed_space_id,
+                    Some(subjects.as_ref()),
                     worker_runtime
                         .as_deref()
                         .map(|worker| worker as &dyn neha_record::billing::BillingNotifier),

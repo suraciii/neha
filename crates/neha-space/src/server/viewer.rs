@@ -2359,9 +2359,10 @@ mod tests {
         for (refusal, code) in [
             (ComputeRefusal::Paused, "compute_paused"),
             (
-                ComputeRefusal::SpaceCreditExhausted {
+                ComputeRefusal::AccountCreditExhausted {
                     granted_micro_usd: 1_000,
                     spent_micro_usd: 1_000,
+                    for_owner: true,
                 },
                 "credit_suspended",
             ),

@@ -31,6 +31,9 @@ describe("consoleRoute", () => {
     at("/console/account");
     expect(readConsoleAddress()).toEqual({ section: "account", adminTab: null, canonical: null });
 
+    at("/console/billing");
+    expect(readConsoleAddress()).toEqual({ section: "billing", adminTab: null, canonical: null });
+
     at("/console/admin/credits");
     expect(readConsoleAddress()).toEqual({
       section: "admin",
@@ -98,6 +101,7 @@ describe("consoleRoute", () => {
 
   it("names one address per section", () => {
     expect(consoleHref("spaces")).toBe("/console/spaces");
+    expect(consoleHref("billing")).toBe("/console/billing");
     expect(consoleHref("admin")).toBe("/console/admin");
     expect(consoleHref("admin", "system")).toBe("/console/admin/system");
   });

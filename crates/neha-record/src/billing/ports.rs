@@ -1,9 +1,9 @@
 //! The narrow Control Plane and Worker manager ports the billing rules
-//! call: the billing notifier, the Deployment Model catalog seam, and the
-//! Hosted Compute pricing seam.
+//! call: the billing notifier, the subject resolver, the Deployment Model
+//! catalog seam, and the Hosted Compute pricing seam.
 
 use neha::id::Id;
-use neha::surface::SpaceCreditSummary;
+use neha::surface::AccountCreditSummary;
 use neha::usage::ComputePolicy;
 
 use super::{ComputeUsageDebit, DeploymentUsageDebit};
@@ -11,6 +11,13 @@ use crate::state::{ModelView, ProviderView};
 
 /// A boxed, sendable future returned by Control Plane seam calls.
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// Resolves a Space-local User identifier to the pairwise delegated subject
+/// that names that User's Account on the Control Plane.
+pub trait SubjectResolver: Send + Sync {
+    /// Returns the delegated pairwise subject for `user_id`, when known.
+    fn subject_for_user(&self, user_id: Id) -> BoxFuture<'_, Option<String>>;
+}
 
 /// The narrow billing port a Space runtime implements so Model debits can
 /// wake running Hosted Computers without coupling the domain to the Worker
@@ -23,21 +30,24 @@ pub trait BillingNotifier: Send + Sync {
     fn notify_owner_billing_change(&self, owner: Id);
 }
 
-/// Read-only Deployment hosted Provider and Model catalog visible to one Space.
+/// Read-only Deployment hosted Provider and Model catalog visible to one User
+/// inside one Space.
 #[derive(Clone, Debug, Default)]
 pub struct DeploymentModelCatalog {
     /// Enabled Deployment Providers with at least one published Model.
     pub providers: Vec<ProviderView>,
-    /// Published Deployment Models available to this Space.
+    /// Published Deployment Models available to this Deployment.
     pub models: Vec<ModelView>,
     /// Operator's recommended default Deployment Model, when configured and usable.
     pub default_model_id: Option<Id>,
-    /// Whether this Space currently has positive, unsuspended, unpaused Deployment credit
-    /// (gates automatic fallback to `default_model_id` when no Space default exists).
+    /// Whether the requesting Account currently has positive, unsuspended,
+    /// unpaused Deployment credit (gates automatic fallback to
+    /// `default_model_id` when no Space default exists).
     pub funded: bool,
-    /// Whether this Space has ever received Deployment credit or been explicitly suspended
-    /// (so an exhausted, suspended, or paused hosted Space still surfaces its quota refusal
-    /// rather than claiming the Space has no default Model).
+    /// Whether the requesting Account has ever received Deployment credit or
+    /// been explicitly suspended (so an exhausted, suspended, or paused
+    /// Account still surfaces its quota refusal rather than claiming the Space
+    /// has no default Model).
     pub ever_funded: bool,
     /// The Deployment's hosted web search configuration.
     ///
@@ -99,10 +109,15 @@ pub trait HostedComputePricing: Send + Sync {
     fn compute_policy(&self, space_id: Id) -> BoxFuture<'_, Result<ComputePolicy, String>>;
 }
 
-/// Control Plane seam for Deployment hosted Models and Space credit balances.
+/// Control Plane seam for Deployment hosted Models and Account credit balances.
 pub trait DelegatedModels: Send + Sync {
-    /// Returns published Deployment Providers, Models, and the recommended default.
-    fn catalog(&self, space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>>;
+    /// Returns published Deployment Providers, Models, and the recommended
+    /// default, plus funding flags for the Account identified by `subject`.
+    fn catalog(
+        &self,
+        space_id: Id,
+        subject: Option<String>,
+    ) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>>;
 
     /// Resolves one published Deployment Model with its unsealed upstream key for a Run.
     fn resolve_runtime(
@@ -112,24 +127,26 @@ pub trait DelegatedModels: Send + Sync {
     ) -> BoxFuture<'_, Result<Option<DeploymentModelRuntime>, String>>;
 
     /// Resolves the Deployment's hosted standalone web search backend, when
-    /// one is configured and usable for this Space.
+    /// one is configured and usable for the Account identified by `subject`.
     ///
     /// The default answers `None` for a seam that predates hosted web search.
     fn resolve_web_search_runtime(
         &self,
         _space_id: Id,
+        _subject: Option<String>,
     ) -> BoxFuture<'_, Result<Option<DeploymentWebSearchRuntime>, String>> {
         Box::pin(async { Ok(None) })
     }
 
-    /// Reads this Space's current Deployment credit balance, or `None` when
-    /// Deployment hosted Models are not configured on this Deployment.
-    fn space_credit(
+    /// Reads the current Deployment credit balance for the Account identified
+    /// by `subject`, or `None` when Deployment hosted billing is inactive.
+    fn account_credit(
         &self,
         space_id: Id,
-    ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>>;
+        subject: Option<String>,
+    ) -> BoxFuture<'_, Result<Option<AccountCreditSummary>, String>>;
 
-    /// Records one Deployment Model call idempotently and debits the Space balance.
+    /// Records one Deployment Model call idempotently and debits the paying Account's balance.
     fn record_debit(&self, debit: DeploymentUsageDebit) -> BoxFuture<'_, Result<(), String>>;
 
     /// Reads this Space's effective Hosted Compute rate and global pause state.
@@ -140,12 +157,12 @@ pub trait DelegatedModels: Send + Sync {
         Box::pin(async { Ok(ComputePolicy::free()) })
     }
 
-    /// Records one Hosted Compute slice idempotently, debits the Space
-    /// balance, and returns the balance after the debit.
+    /// Records one Hosted Compute slice idempotently, debits the Computer
+    /// owner's Account balance, and returns that Account's balance after it.
     fn record_compute_debit(
         &self,
         _debit: ComputeUsageDebit,
-    ) -> BoxFuture<'_, Result<SpaceCreditSummary, String>> {
+    ) -> BoxFuture<'_, Result<AccountCreditSummary, String>> {
         Box::pin(async { Err("this Deployment does not account Hosted Compute".to_owned()) })
     }
 }

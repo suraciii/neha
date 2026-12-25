@@ -87,7 +87,8 @@ impl RedactingRuntime<'_> {
             resolved.provider_name.clone(),
             pricing,
         )
-        .with_reservations(Arc::clone(&plane.quota_reservations));
+        .with_reservations(Arc::clone(&plane.quota_reservations))
+        .with_subject_resolver(plane.identity.subject_resolver());
         if let Some(worker) = plane.worker_runtime.as_ref() {
             meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
         }
@@ -102,9 +103,10 @@ impl RedactingRuntime<'_> {
         let Some(secrets) = self.secrets else {
             return ActionResult::failed("the Space cannot open its sealed search key".to_owned());
         };
+        let subject = crate::model::deployment::subject_for(&plane.identity, self.acting).await;
         let deployment = match plane.delegated_models() {
             Some((space_id, delegated)) => delegated
-                .catalog(space_id)
+                .catalog(space_id, subject.clone())
                 .await
                 .ok()
                 .map(|catalog| catalog.web_search),
@@ -131,6 +133,7 @@ impl RedactingRuntime<'_> {
             &search_scope,
             secrets,
             plane.delegated_models(),
+            subject,
             self.acting,
             solo,
             scope,
@@ -212,9 +215,10 @@ impl RedactingRuntime<'_> {
             Ok(target) => target,
             Err(error) => return ActionResult::failed(error),
         };
+        let subject = crate::model::deployment::subject_for(&plane.identity, self.acting).await;
         let deployment = match plane.delegated_models() {
             Some((space_id, delegated)) => delegated
-                .catalog(space_id)
+                .catalog(space_id, subject)
                 .await
                 .ok()
                 .map(|catalog| catalog.web_search),
