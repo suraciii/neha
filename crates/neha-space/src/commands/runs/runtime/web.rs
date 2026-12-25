@@ -105,14 +105,33 @@ impl RedactingRuntime<'_> {
         let Some(secrets) = self.secrets else {
             return ActionResult::failed("the Space cannot open its sealed search key".to_owned());
         };
-        let subject = crate::model::deployment::subject_for(&plane.identity, self.acting).await;
-        let deployment = match plane.delegated_models() {
-            Some((space_id, delegated)) => delegated
-                .catalog(space_id, subject.clone())
-                .await
-                .ok()
-                .map(|catalog| catalog.web_search),
-            None => None,
+        let (subject, deployment) = match plane.delegated_models() {
+            Some((space_id, delegated)) => {
+                let subject = match plane.identity.delegated_subject(self.acting).await {
+                    Ok(subject) => subject,
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::billing",
+                            event = "billing.subject_lookup_failed",
+                            %space_id,
+                            user_id = %self.acting,
+                            error = %error,
+                            "failing closed because delegated subject could not be resolved for web_search"
+                        );
+                        return ActionResult::failed(
+                            "web_search failed: cannot verify Account identity right now; try again shortly"
+                                .to_owned(),
+                        );
+                    }
+                };
+                let deployment = delegated
+                    .catalog(space_id, subject.clone())
+                    .await
+                    .ok()
+                    .map(|catalog| catalog.web_search);
+                (subject, deployment)
+            }
+            None => (None, None),
         };
         let (solo, effective, scope, search_scope) = {
             let Ok(state) = self.state.read() else {
@@ -217,13 +236,31 @@ impl RedactingRuntime<'_> {
             Ok(target) => target,
             Err(error) => return ActionResult::failed(error),
         };
-        let subject = crate::model::deployment::subject_for(&plane.identity, self.acting).await;
         let deployment = match plane.delegated_models() {
-            Some((space_id, delegated)) => delegated
-                .catalog(space_id, subject)
-                .await
-                .ok()
-                .map(|catalog| catalog.web_search),
+            Some((space_id, delegated)) => {
+                let subject = match plane.identity.delegated_subject(self.acting).await {
+                    Ok(subject) => subject,
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::billing",
+                            event = "billing.subject_lookup_failed",
+                            %space_id,
+                            user_id = %self.acting,
+                            error = %error,
+                            "failing closed because delegated subject could not be resolved for web_fetch"
+                        );
+                        return ActionResult::failed(
+                            "web_fetch failed: cannot verify Account identity right now; try again shortly"
+                                .to_owned(),
+                        );
+                    }
+                };
+                delegated
+                    .catalog(space_id, subject)
+                    .await
+                    .ok()
+                    .map(|catalog| catalog.web_search)
+            }
             None => None,
         };
         let offline = {

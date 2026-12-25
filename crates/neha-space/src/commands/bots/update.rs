@@ -275,8 +275,11 @@ async fn bot_update_inner(
         return Ok(outcome);
     }
     let usage = bot_usage_for_caller(context, account.id, update.bot).await?;
-    let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
-    let deployment = load_deployment_catalog(context.delegated_models(), subject).await;
+    let deployment = load_deployment_catalog(
+        context.delegated_models(),
+        Some((context.identity, account.id)),
+    )
+    .await;
     let policy = context.store.quota_policy().await.unwrap_or_default();
     let plan = {
         let state = context

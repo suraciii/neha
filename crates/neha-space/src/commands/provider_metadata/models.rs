@@ -53,8 +53,11 @@ pub(in crate::commands) async fn model_set_enabled(
         None
     } else {
         let policy = context.store.quota_policy().await.map_err(store_error)?;
-        let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
-        let deployment = try_load_deployment_catalog(context.delegated_models(), subject).await?;
+        let deployment = try_load_deployment_catalog(
+            context.delegated_models(),
+            Some((context.identity, account.id)),
+        )
+        .await?;
         let state = context
             .state
             .read()
@@ -391,8 +394,11 @@ async fn edit_model(
         if personal {
             None
         } else {
-            let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
-            try_load_deployment_catalog(context.delegated_models(), subject).await?
+            try_load_deployment_catalog(
+                context.delegated_models(),
+                Some((context.identity, account.id)),
+            )
+            .await?
         }
     } else {
         None

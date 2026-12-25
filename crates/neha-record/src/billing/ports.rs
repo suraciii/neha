@@ -6,7 +6,7 @@ use neha::id::Id;
 use neha::surface::AccountCreditSummary;
 use neha::usage::ComputePolicy;
 
-use super::{ComputeUsageDebit, DeploymentUsageDebit};
+use super::{ComputeUsageDebit, DeploymentUsageDebit, QuotaRefusal, ReservationGuard};
 use crate::state::{ModelView, ProviderView};
 
 /// A boxed, sendable future returned by Control Plane seam calls.
@@ -16,7 +16,11 @@ pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T
 /// that names that User's Account on the Control Plane.
 pub trait SubjectResolver: Send + Sync {
     /// Returns the delegated pairwise subject for `user_id`, when known.
-    fn subject_for_user(&self, user_id: Id) -> BoxFuture<'_, Option<String>>;
+    ///
+    /// Storage or lookup failures return `Err` so callers fail closed on
+    /// admission and defer debits instead of mistaking an error for an unbound
+    /// local User.
+    fn subject_for_user(&self, user_id: Id) -> BoxFuture<'_, Result<Option<String>, String>>;
 }
 
 /// The narrow billing port a Space runtime implements so Model debits can
@@ -164,5 +168,20 @@ pub trait DelegatedModels: Send + Sync {
         _debit: ComputeUsageDebit,
     ) -> BoxFuture<'_, Result<AccountCreditSummary, String>> {
         Box::pin(async { Err("this Deployment does not account Hosted Compute".to_owned()) })
+    }
+
+    /// Checks or reserves Deployment credit in an Account-wide reservation pool
+    /// shared across Spaces hosted in this process.
+    ///
+    /// Returns `None` when the seam does not manage reservations itself,
+    /// letting the caller fall back to its Space-local `QuotaReservations`.
+    fn check_or_reserve_credit(
+        &self,
+        _space_id: Id,
+        _subject: Option<String>,
+        _budget: neha::billing::DeploymentBudget,
+        _reserve_micro_usd: Option<u64>,
+    ) -> BoxFuture<'_, Option<Result<Option<ReservationGuard>, QuotaRefusal>>> {
+        Box::pin(async { None })
     }
 }

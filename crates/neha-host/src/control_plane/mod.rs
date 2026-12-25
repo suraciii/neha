@@ -150,6 +150,9 @@ pub struct ControlPlane {
     /// The optional Operator contact link for asking for more Deployment
     /// credit, validated once at startup from `NEHA_BILLING_SUPPORT_URL`.
     pub billing_support_url: Option<String>,
+    /// In-process Account-level in-flight Deployment credit reservations shared
+    /// across Spaces hosted by this process.
+    pub account_reservations: Arc<neha::billing::QuotaReservations>,
     /// The client-installer distribution this Deployment offers, resolved once
     /// at startup from `NEHA_CLIENT_DOWNLOADS_*`.
     pub client_downloads: crate::client_downloads::ClientDownloads,

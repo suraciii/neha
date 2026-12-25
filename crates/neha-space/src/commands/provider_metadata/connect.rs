@@ -305,8 +305,11 @@ async fn record_provider(
     // exists: the Admin chooses a new default from the Model list instead.
     // A Deployment default counts even before the first Space Provider.
     let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
-    let deployment = try_load_deployment_catalog(context.delegated_models(), subject).await?;
+    let deployment = try_load_deployment_catalog(
+        context.delegated_models(),
+        Some((context.identity, account.id)),
+    )
+    .await?;
     let has_default = context
         .state
         .read()

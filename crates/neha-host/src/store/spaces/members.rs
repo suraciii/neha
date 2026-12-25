@@ -231,12 +231,12 @@ impl HostStore {
         q.push(
             "SELECT account_id, COUNT(DISTINCT space_id) AS cnt FROM ( \
                  SELECT owner_account_id AS account_id, id AS space_id \
-                 FROM host_spaces WHERE deleted_at IS NULL AND status != 'deleted' \
+                 FROM host_spaces WHERE deleted_at IS NULL AND status = 'active' \
                  UNION \
                  SELECT m.account_id, m.space_id \
                  FROM space_members m \
                  JOIN host_spaces s ON s.id = m.space_id \
-                 WHERE m.left_at IS NULL AND s.deleted_at IS NULL AND s.status != 'deleted' \
+                 WHERE m.left_at IS NULL AND s.deleted_at IS NULL AND s.status = 'active' \
              ) memberships GROUP BY account_id",
         );
         let rows = exec.fetch_all(q).await?;

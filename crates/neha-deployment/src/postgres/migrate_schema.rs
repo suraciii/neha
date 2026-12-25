@@ -27,10 +27,11 @@ use uuid::Uuid;
 use neha_host::HOST_SCHEMA_VERSION;
 
 use super::schema::{
-    OLDEST_MIGRATABLE_HOST_VERSION, OLDEST_SUPPORTED_HOST_VERSION, ensure_host_cluster_schema,
-    ensure_host_schema, grant_gateway_host_role, host_v15_schema_present, host_v16_schema_present,
+    HOST_V20_INITIAL_SEED_LOCKS, OLDEST_MIGRATABLE_HOST_VERSION, OLDEST_SUPPORTED_HOST_VERSION,
+    backfill_account_credits_from_spaces_pg, ensure_host_cluster_schema, ensure_host_schema,
+    grant_gateway_host_role, host_v15_schema_present, host_v16_schema_present,
     host_v17_schema_present, host_v18_schema_present, host_v19_schema_present,
-    host_v20_schema_present,
+    host_v20_schema_present, reconcile_v20_account_credits_delta_pg,
 };
 
 /// The rollout phase to run.
@@ -394,15 +395,19 @@ async fn apply_offline_contract_with_role(
     connection: &mut PgConnection,
     runtime_role: Option<&str>,
 ) -> Result<SchemaMigrationReport, PostgresError> {
-    let (space_version, space_min, _host_version, _host_min) =
+    let (space_version, space_min, host_version, host_min) =
         ensure_offline_preconditions(connection).await?;
     verify_contract_objects_present(connection).await?;
     let effective_space_min = space_min.unwrap_or(space_version).min(space_version);
+    let effective_host_min = host_min.unwrap_or(host_version).min(host_version);
     if effective_space_min < neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION {
         reconcile_workspace_dir_reservations(connection).await?;
     }
     if effective_space_min < neha::schema::BOT_USAGE_TOTALS_SCHEMA_VERSION {
         backfill_usage_totals(connection).await?;
+    }
+    if effective_host_min < 20 {
+        reconcile_v20_account_credits_delta_pg(connection).await?;
     }
     drop_retired_space_tables(connection).await?;
     write_versions(connection, SCHEMA_VERSION, HOST_SCHEMA_VERSION).await?;
@@ -590,6 +595,9 @@ async fn apply_with_role(
                     }) {
                         backfill_usage_totals(connection).await?;
                     }
+                    if host_min.is_none_or(|version| version < 20) {
+                        reconcile_v20_account_credits_delta_pg(connection).await?;
+                    }
                     drop_retired_space_tables(connection).await?;
                     write_versions(connection, SCHEMA_VERSION, HOST_SCHEMA_VERSION).await?;
                     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
@@ -704,9 +712,14 @@ async fn reconcile_workspace_dir_reservations(
 #[cfg(test)]
 pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
     let role = configured_runtime_role()?;
-    expand_with_role(connection, role.as_deref()).await
+    let mut tx = connection.begin().await?;
+    expand_with_role(&mut tx, role.as_deref()).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
+/// Runs transactional expand DDL and backfills inside the caller's active
+/// PostgreSQL transaction (matching `expand_space_in_tx_for`).
 async fn expand_with_role(
     connection: &mut PgConnection,
     runtime_role: Option<&str>,
@@ -719,8 +732,26 @@ async fn expand_with_role(
                 .to_owned(),
         ));
     }
+    let (host_version, host_min) = read_version(connection, "host_schema").await?;
+    let effective_host_min = host_min.unwrap_or(host_version).min(host_version);
+    let needs_v20_reconcile = effective_host_min < 20;
+    let had_v20 = if needs_v20_reconcile {
+        host_v20_schema_present(connection).await?
+    } else {
+        true
+    };
     ensure_host_cluster_schema(connection).await?;
     ensure_host_schema(connection).await?;
+    if needs_v20_reconcile {
+        if !had_v20 {
+            sqlx::raw_sql(HOST_V20_INITIAL_SEED_LOCKS)
+                .execute(&mut *connection)
+                .await?;
+            backfill_account_credits_from_spaces_pg(connection).await?;
+        } else {
+            reconcile_v20_account_credits_delta_pg(connection).await?;
+        }
+    }
     expand_space_in_tx_for(connection, runtime_role).await?;
     reconcile_workspace_dir_reservations(connection).await?;
     grant_gateway_host_role(connection).await?;
@@ -3989,6 +4020,306 @@ mod tests {
         assert_eq!(
             read_version(&mut conn, "neha_schema").await.unwrap(),
             (SCHEMA_VERSION, Some(SCHEMA_VERSION + 1))
+        );
+
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&iso_url, &schema).await.unwrap();
+        isolated.drop_database().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn host_v19_to_v20_expand_reconcile_and_contract_is_exact_and_idempotent() {
+        use super::run_migrate_schema_on_connection_with_role;
+
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
+            .await
+            .unwrap();
+        let iso_url = isolated.url().to_owned();
+        let (runtime, schema) = test_pool(&iso_url).await.unwrap();
+        let admin = test_admin_pool(&iso_url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+
+        // Roll the Host schema back to v19 (no Account-credit tables or account_id columns).
+        for ddl in [
+            "DROP TABLE IF EXISTS host_account_credit_grants",
+            "DROP TABLE IF EXISTS host_account_credits",
+            "ALTER TABLE host_deployment_usage DROP COLUMN IF EXISTS account_id",
+            "ALTER TABLE host_deployment_compute_usage DROP COLUMN IF EXISTS account_id",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(ddl))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE host_schema SET version = 19, min_reader_version = 19")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        // Pre-expand v19 baseline state:
+        // - acct-a owns active space_1 (granted 10_000, spent 2_000, compute_spent 500)
+        //   and deleted space_2 (granted 50_000 -> must be excluded from Account credit).
+        // - acct-b owns active space_3 (suspended = 1, zero grants/spend).
+        let space_1 = neha::id::Id::new().to_string();
+        let space_2 = neha::id::Id::new().to_string();
+        let space_3 = neha::id::Id::new().to_string();
+        let space_4 = neha::id::Id::new().to_string();
+        let space_5 = neha::id::Id::new().to_string();
+        sqlx::query(
+            "INSERT INTO host_spaces (id, address, name, owner_account_id, status, created_at, deleted_at) VALUES \
+             ($1, 'one', 'One', 'acct-a', 'active', 100, NULL), \
+             ($2, 'two', 'Two', 'acct-a', 'deleted', 100, 150), \
+             ($3, 'three', 'Three', 'acct-b', 'active', 100, NULL), \
+             ($4, 'four', 'Four', 'acct-c', 'active', 100, NULL), \
+             ($5, 'five', 'Five', 'acct-d', 'active', 100, NULL)",
+        )
+        .bind(&space_1)
+        .bind(&space_2)
+        .bind(&space_3)
+        .bind(&space_4)
+        .bind(&space_5)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO host_space_credits (space_id, granted_micro_usd, spent_micro_usd, compute_spent_micro_usd, suspended, updated_at) VALUES \
+             ($1, 10000, 2000, 500, 0, 200), \
+             ($2, 50000, 0, 0, 0, 150), \
+             ($3, 0, 0, 0, 1, 210)",
+        )
+        .bind(&space_1)
+        .bind(&space_2)
+        .bind(&space_3)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO host_space_credit_grants (id, space_id, kind, amount_micro_usd, note, created_by, created_at) VALUES \
+             ('g-init-1', $1, 'grant', 10000, 'seed', 'op', 100), \
+             ('g-del-1', $2, 'grant', 50000, 'deleted', 'op', 100)",
+        )
+        .bind(&space_1)
+        .bind(&space_2)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO host_deployment_usage \
+             (id, idempotency_key, space_id, provider_id, model_id, model_name, \
+              uncached_input, cache_read, cache_write, output, reasoning, \
+              cost_micro_usd, cache_savings_micro_usd, created_at, month_key, day_key) \
+             VALUES ('u-pre-1', 'k-pre-1', $1, 'p1', 'm1', 'm', 10, 0, 0, 10, 0, 1500, 0, 180, '2026-12', '2026-12-25')",
+        )
+        .bind(&space_1)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO host_deployment_compute_usage \
+             (id, idempotency_key, space_id, computer_id, session_id, slice_index, \
+              duration_seconds, rate_micro_usd_per_hour, cost_micro_usd, created_at, month_key, day_key) \
+             VALUES ('c-pre-1', 'kc-pre-1', $1, 'comp-1', 'sess-1', 0, 60, 60000, 500, 190, '2026-12', '2026-12-25')",
+        )
+        .bind(&space_1)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        async fn fetch_credit(
+            conn: &mut sqlx::PgConnection,
+            account_id: &str,
+        ) -> (i64, i64, i64, i64) {
+            sqlx::query_as::<_, (i64, i64, i64, i64)>(
+                "SELECT granted_micro_usd, spent_micro_usd, compute_spent_micro_usd, suspended \
+                 FROM host_account_credits WHERE account_id = $1",
+            )
+            .bind(account_id)
+            .fetch_one(conn)
+            .await
+            .unwrap()
+        }
+
+        // 1. First --expand runs the one-time initial snapshot seed.
+        let expand_1 = run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Expand,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(expand_1.host_version, 19);
+        assert_eq!(expand_1.host_min_reader_version, 19);
+        assert_eq!(
+            fetch_credit(&mut conn, "acct-a").await,
+            (10_000, 2_000, 500, 0)
+        );
+        assert_eq!(fetch_credit(&mut conn, "acct-b").await, (0, 0, 0, 1));
+
+        // 2. Rolling window: N-1 Pod writes grants, negative revokes, deleted-space grant,
+        //    model/compute debits with account_id IS NULL, new Account grant+debit,
+        //    and a suspended-only Account; concurrently a v20 Pod writes directly to
+        //    host_account_credits (+2_000 grant and +400 model debit with account_id='acct-a').
+        sqlx::query(
+            "INSERT INTO host_space_credit_grants (id, space_id, kind, amount_micro_usd, note, created_by, created_at) VALUES \
+             ('g-n1-grant', $1, 'grant', 5000, 'n1 grant', 'op', 300), \
+             ('g-n1-revoke', $1, 'revoke', -3000, 'n1 revoke', 'op', 310), \
+             ('g-n1-del', $2, 'grant', 9000, 'n1 deleted', 'op', 315), \
+             ('g-n1-c', $3, 'grant', 4000, 'n1 new acct', 'op', 320)",
+        )
+        .bind(&space_1)
+        .bind(&space_2)
+        .bind(&space_4)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO host_space_credits (space_id, granted_micro_usd, spent_micro_usd, compute_spent_micro_usd, suspended, updated_at) \
+             VALUES ($1, 0, 0, 0, 1, 325)",
+        )
+        .bind(&space_5)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO host_deployment_usage \
+             (id, idempotency_key, space_id, account_id, provider_id, model_id, model_name, \
+              uncached_input, cache_read, cache_write, output, reasoning, \
+              cost_micro_usd, cache_savings_micro_usd, created_at, month_key, day_key) VALUES \
+             ('u-n1-1', 'k-n1-1', $1, NULL, 'p1', 'm1', 'm', 10, 0, 0, 10, 0, 1200, 0, 330, '2026-12', '2026-12-25'), \
+             ('u-n1-c', 'k-n1-c', $2, NULL, 'p1', 'm1', 'm', 10, 0, 0, 10, 0, 300, 0, 335, '2026-12', '2026-12-25'), \
+             ('u-v20-1', 'k-v20-1', $1, 'acct-a', 'p1', 'm1', 'm', 10, 0, 0, 10, 0, 400, 0, 340, '2026-12', '2026-12-25')",
+        )
+        .bind(&space_1)
+        .bind(&space_4)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO host_deployment_compute_usage \
+             (id, idempotency_key, space_id, account_id, computer_id, session_id, slice_index, \
+              duration_seconds, rate_micro_usd_per_hour, cost_micro_usd, created_at, month_key, day_key) \
+             VALUES ('c-n1-1', 'kc-n1-1', $1, NULL, 'comp-1', 'sess-1', 1, 60, 60000, 800, 350, '2026-12', '2026-12-25')",
+        )
+        .bind(&space_1)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        // v20 Pod applied its own +2_000 grant and +400 debit directly.
+        sqlx::query(
+            "UPDATE host_account_credits \
+             SET granted_micro_usd = granted_micro_usd + 2000, \
+                 spent_micro_usd = spent_micro_usd + 400, \
+                 updated_at = 340 \
+             WHERE account_id = 'acct-a'",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO host_account_credit_grants (id, account_id, kind, amount_micro_usd, note, created_by, created_at) \
+             VALUES ('g-v20-1', 'acct-a', 'grant', 2000, 'v20 grant', 'op', 340)",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        // 3. Second --expand runs exact delta reconciliation without touching v20 writes or double counting.
+        run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Expand,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fetch_credit(&mut conn, "acct-a").await,
+            (14_000, 4_400, 1_300, 0),
+            "acct-a: granted=10000+2000+5000-3000, spent=2000+400+1200+800, compute=500+800"
+        );
+        assert_eq!(fetch_credit(&mut conn, "acct-c").await, (4_000, 300, 0, 0));
+        assert_eq!(fetch_credit(&mut conn, "acct-d").await, (0, 0, 0, 1));
+
+        // 4. Final N-1 writes right before --contract: -1_000 revoke and +250 compute debit.
+        sqlx::query(
+            "INSERT INTO host_space_credit_grants (id, space_id, kind, amount_micro_usd, note, created_by, created_at) \
+             VALUES ('g-n1-revoke-2', $1, 'revoke', -1000, 'late revoke', 'op', 400)",
+        )
+        .bind(&space_1)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO host_deployment_compute_usage \
+             (id, idempotency_key, space_id, account_id, computer_id, session_id, slice_index, \
+              duration_seconds, rate_micro_usd_per_hour, cost_micro_usd, created_at, month_key, day_key) \
+             VALUES ('c-n1-2', 'kc-n1-2', $1, NULL, 'comp-1', 'sess-1', 2, 30, 60000, 250, 410, '2026-12', '2026-12-25')",
+        )
+        .bind(&space_1)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        // 5. --contract reconciles final deltas and advances host_schema to 20.
+        let contract = run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Contract,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(contract.host_version, HOST_SCHEMA_VERSION);
+        assert_eq!(contract.host_min_reader_version, HOST_SCHEMA_VERSION);
+        assert_eq!(
+            fetch_credit(&mut conn, "acct-a").await,
+            (13_000, 4_650, 1_550, 0)
+        );
+        let null_model: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM host_deployment_usage WHERE account_id IS NULL",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        let null_compute: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM host_deployment_compute_usage WHERE account_id IS NULL",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!((null_model, null_compute), (0, 0));
+
+        // 6. Once host_min >= 20, repeated --expand / --contract is a strict no-op
+        //    even if a stale legacy row exists in host_space_credit_grants.
+        sqlx::query(
+            "INSERT INTO host_space_credit_grants (id, space_id, kind, amount_micro_usd, note, created_by, created_at) \
+             VALUES ('g-post-contract-ignored', $1, 'grant', 77777, 'stale', 'op', 500)",
+        )
+        .bind(&space_1)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Expand,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Contract,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fetch_credit(&mut conn, "acct-a").await,
+            (13_000, 4_650, 1_550, 0),
+            "post-contract expand/contract must be a strict no-op"
         );
 
         drop(conn);

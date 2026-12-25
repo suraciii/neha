@@ -1010,9 +1010,56 @@ impl ControlPlane {
             .map_err(|error| error.to_string())
     }
 
+    /// Atomically checks or reserves Deployment credit in the Account-wide
+    /// in-process reservation pool for the Account identified by
+    /// `(space_id, subject)`.
+    pub async fn delegated_check_or_reserve_credit(
+        &self,
+        space_id: Id,
+        subject: Option<&str>,
+        budget: neha::billing::DeploymentBudget,
+        reserve_micro_usd: Option<u64>,
+    ) -> Result<Option<neha::billing::ReservationGuard>, neha::billing::QuotaRefusal> {
+        let Some(subject) = subject else {
+            return Err(neha::billing::QuotaRefusal::AccountCreditExhausted {
+                granted_micro_usd: budget.granted_micro_usd,
+                spent_micro_usd: budget.effective_spent_micro_usd,
+                for_owner: true,
+            });
+        };
+        let account_id = self
+            .resolve_active_member_account(space_id, subject)
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.account_reservation_lookup_failed",
+                    %space_id,
+                    error = %error,
+                    "failing closed because Control Plane Account could not be resolved for reservation"
+                );
+                neha::billing::QuotaRefusal::StoreUnavailable
+            })?
+            .ok_or(neha::billing::QuotaRefusal::AccountCreditExhausted {
+                granted_micro_usd: budget.granted_micro_usd,
+                spent_micro_usd: budget.effective_spent_micro_usd,
+                for_owner: true,
+            })?;
+        self.account_reservations.check_or_reserve(
+            Some(neha::billing::DeploymentBudget {
+                user_id: account_id,
+                ..budget
+            }),
+            None,
+            reserve_micro_usd,
+        )
+    }
+
     /// Resolves the paying Account for a delegated debit: prefers the explicit
     /// `(space_id, subject)` Membership (including departed Members), falling
-    /// back to `space.owner_account_id` only when an N-1 Space pod omitted `subject`.
+    /// back to `space.owner_account_id` only when `subject` is `None` (for
+    /// anomalous or imported legacy rows lacking an `account_identities`
+    /// binding, so reconciliation cannot wedge).
     async fn resolve_debit_account(
         &self,
         space_id: Id,
@@ -1024,6 +1071,12 @@ impl ControlPlane {
                 .await
                 .map_err(|error| error.to_string());
         }
+        tracing::warn!(
+            target: "neha::billing",
+            event = "billing.debit_missing_subject_owner_fallback",
+            %space_id,
+            "delegated debit arrived without a subject; falling back to Space Owner Account"
+        );
         Ok(self
             .store
             .space(space_id)

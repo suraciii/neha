@@ -243,6 +243,14 @@ pub(crate) const HOST_V20_SCHEMA: [&str; 7] = [
     "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_account_created ON host_deployment_compute_usage(account_id, created_at DESC)",
 ];
 
+/// Locks the four legacy Space-credit and Deployment-usage tables in `SHARE MODE`
+/// before running the one-time initial Host v20 snapshot seed so concurrent N-1
+/// writes cannot land between copying `host_space_credits` and marking
+/// `account_id` on historical usage rows.
+pub(crate) const HOST_V20_INITIAL_SEED_LOCKS: &str = "\
+LOCK TABLE host_deployment_usage, host_deployment_compute_usage, \
+host_space_credits, host_space_credit_grants IN SHARE MODE;\n";
+
 const HOST_V20_BACKFILL_SQL: &str = "\
 INSERT INTO host_account_credits \
     (account_id, granted_micro_usd, spent_micro_usd, compute_spent_micro_usd, suspended, updated_at) \
@@ -272,6 +280,102 @@ UPDATE host_deployment_compute_usage c \
 SET account_id = s.owner_account_id \
 FROM host_spaces s \
 WHERE c.account_id IS NULL AND s.id = c.space_id;\n";
+
+/// Exact idempotent delta reconciliation for Host v19 -> v20 rolling upgrades.
+///
+/// While `host_schema.min_reader_version < 20`, N-1 Pods continue writing grants
+/// and revokes to `host_space_credit_grants` and usage rows with `account_id IS NULL`.
+/// Each step consumes only previously unmarked deltas (`ON CONFLICT (id) DO NOTHING RETURNING`
+/// or `WHERE account_id IS NULL RETURNING`), so repeated `--expand` and `--contract`
+/// runs never double-count or overwrite concurrent v20 Account credit writes.
+const HOST_V20_DELTA_RECONCILE_SQL: &str = "\
+WITH new_grants AS ( \
+    INSERT INTO host_account_credit_grants \
+        (id, account_id, kind, amount_micro_usd, note, created_by, created_at) \
+    SELECT g.id, s.owner_account_id, g.kind, g.amount_micro_usd, g.note, g.created_by, g.created_at \
+    FROM host_space_credit_grants g \
+    JOIN host_spaces s ON s.id = g.space_id \
+    WHERE s.deleted_at IS NULL AND s.status != 'deleted' \
+    ON CONFLICT (id) DO NOTHING \
+    RETURNING account_id, amount_micro_usd, created_at \
+), \
+agg AS ( \
+    SELECT account_id, \
+           SUM(amount_micro_usd)::BIGINT AS delta, \
+           MAX(created_at)::BIGINT AS max_at \
+    FROM new_grants \
+    GROUP BY account_id \
+), \
+updated AS ( \
+    UPDATE host_account_credits a \
+    SET granted_micro_usd = GREATEST(a.granted_micro_usd + agg.delta, 0), \
+        updated_at = GREATEST(a.updated_at, agg.max_at) \
+    FROM agg \
+    WHERE a.account_id = agg.account_id \
+    RETURNING a.account_id \
+) \
+INSERT INTO host_account_credits \
+    (account_id, granted_micro_usd, spent_micro_usd, compute_spent_micro_usd, suspended, updated_at) \
+SELECT agg.account_id, agg.delta, 0, 0, 0, agg.max_at \
+FROM agg \
+LEFT JOIN updated u ON u.account_id = agg.account_id \
+WHERE u.account_id IS NULL AND agg.delta > 0 \
+ON CONFLICT (account_id) DO UPDATE \
+SET granted_micro_usd = GREATEST(host_account_credits.granted_micro_usd + EXCLUDED.granted_micro_usd, 0), \
+    updated_at = GREATEST(host_account_credits.updated_at, EXCLUDED.updated_at);\n\
+WITH backfilled_model AS ( \
+    UPDATE host_deployment_usage u \
+    SET account_id = s.owner_account_id \
+    FROM host_spaces s \
+    WHERE u.account_id IS NULL AND s.id = u.space_id \
+    RETURNING u.account_id, u.cost_micro_usd, u.created_at \
+), \
+agg AS ( \
+    SELECT account_id, \
+           SUM(cost_micro_usd)::BIGINT AS delta_spent, \
+           MAX(created_at)::BIGINT AS max_at \
+    FROM backfilled_model \
+    WHERE cost_micro_usd > 0 \
+    GROUP BY account_id \
+) \
+INSERT INTO host_account_credits \
+    (account_id, granted_micro_usd, spent_micro_usd, compute_spent_micro_usd, suspended, updated_at) \
+SELECT account_id, 0, delta_spent, 0, 0, max_at \
+FROM agg \
+ON CONFLICT (account_id) DO UPDATE \
+SET spent_micro_usd = host_account_credits.spent_micro_usd + EXCLUDED.spent_micro_usd, \
+    updated_at = GREATEST(host_account_credits.updated_at, EXCLUDED.updated_at);\n\
+WITH backfilled_compute AS ( \
+    UPDATE host_deployment_compute_usage c \
+    SET account_id = s.owner_account_id \
+    FROM host_spaces s \
+    WHERE c.account_id IS NULL AND s.id = c.space_id \
+    RETURNING c.account_id, c.cost_micro_usd, c.created_at \
+), \
+agg AS ( \
+    SELECT account_id, \
+           SUM(cost_micro_usd)::BIGINT AS delta_spent, \
+           MAX(created_at)::BIGINT AS max_at \
+    FROM backfilled_compute \
+    WHERE cost_micro_usd > 0 \
+    GROUP BY account_id \
+) \
+INSERT INTO host_account_credits \
+    (account_id, granted_micro_usd, spent_micro_usd, compute_spent_micro_usd, suspended, updated_at) \
+SELECT account_id, 0, delta_spent, delta_spent, 0, max_at \
+FROM agg \
+ON CONFLICT (account_id) DO UPDATE \
+SET spent_micro_usd = host_account_credits.spent_micro_usd + EXCLUDED.spent_micro_usd, \
+    compute_spent_micro_usd = host_account_credits.compute_spent_micro_usd + EXCLUDED.compute_spent_micro_usd, \
+    updated_at = GREATEST(host_account_credits.updated_at, EXCLUDED.updated_at);\n\
+INSERT INTO host_account_credits \
+    (account_id, granted_micro_usd, spent_micro_usd, compute_spent_micro_usd, suspended, updated_at) \
+SELECT s.owner_account_id, 0, 0, 0, 1, COALESCE(MAX(c.updated_at), 0)::BIGINT \
+FROM host_space_credits c \
+JOIN host_spaces s ON s.id = c.space_id \
+WHERE s.deleted_at IS NULL AND s.status != 'deleted' AND c.suspended != 0 \
+GROUP BY s.owner_account_id \
+ON CONFLICT (account_id) DO NOTHING;\n";
 
 static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::new();
@@ -321,14 +425,26 @@ pub(crate) async fn backfill_account_credits_from_spaces_pg(
     Ok(())
 }
 
-/// Adds the Host schema 15..20 columns, constraints, and tables in place,
-/// and idempotently backfills Account-bound credits from non-deleted Spaces.
+/// Runs the exact idempotent delta reconciliation for Host v19 -> v20 rolling
+/// upgrades, applying only N-1 grants/revokes and `account_id IS NULL` usage
+/// deltas that have not yet been folded into `host_account_credits`.
+pub(crate) async fn reconcile_v20_account_credits_delta_pg(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    sqlx::raw_sql(HOST_V20_DELTA_RECONCILE_SQL)
+        .execute(&mut *connection)
+        .await
+        .map_err(schema_database)?;
+    Ok(())
+}
+
+/// Adds the Host schema 15..20 columns, constraints, and tables in place (pure DDL).
 pub(crate) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(HOST_SCHEMA_UPGRADE_SQL.as_str()))
         .execute(&mut *connection)
         .await
         .map_err(schema_database)?;
-    backfill_account_credits_from_spaces_pg(connection).await
+    Ok(())
 }
 
 /// Grants the separate Gateway role read-only routing access to `host_spaces`.

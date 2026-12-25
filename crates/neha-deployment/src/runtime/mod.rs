@@ -1941,6 +1941,7 @@ impl DeploymentRuntime {
                 env_registration_mode: neha_host::RegistrationMode::InviteOnly,
                 env_default_space_quota,
                 billing_support_url: None,
+                account_reservations: Arc::new(neha::billing::QuotaReservations::default()),
                 client_downloads: neha_host::client_downloads::ClientDownloads::default(),
                 #[cfg(feature = "postgres")]
                 cluster_pool: None,
@@ -2625,6 +2626,7 @@ impl DeploymentRuntime {
                 env_registration_mode,
                 env_default_space_quota,
                 billing_support_url,
+                account_reservations: Arc::new(neha::billing::QuotaReservations::default()),
                 client_downloads,
                 #[cfg(feature = "postgres")]
                 cluster_pool,
@@ -3118,6 +3120,7 @@ impl DeploymentRuntime {
                 env_registration_mode: neha_host::RegistrationMode::InviteOnly,
                 env_default_space_quota,
                 billing_support_url: None,
+                account_reservations: Arc::new(neha::billing::QuotaReservations::default()),
                 client_downloads: neha_host::client_downloads::ClientDownloads::default(),
                 cluster_pool: Some(pool.clone()),
                 space_control: std::sync::Mutex::new(None),

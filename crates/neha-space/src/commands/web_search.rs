@@ -143,13 +143,25 @@ async fn settings_view(
         ),
         None => (None, false),
     };
-    let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
     let deployment = match context.delegated_models() {
-        Some((space_id, models)) => models
-            .catalog(space_id, subject)
-            .await
-            .ok()
-            .map(|catalog| catalog.web_search),
+        Some((space_id, models)) => match context.identity.delegated_subject(account.id).await {
+            Ok(subject) => models
+                .catalog(space_id, subject)
+                .await
+                .ok()
+                .map(|catalog| catalog.web_search),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.subject_lookup_failed",
+                    %space_id,
+                    user_id = %account.id,
+                    error = %error,
+                    "cannot resolve delegated subject for web search settings view"
+                );
+                None
+            }
+        },
         None => None,
     };
     let space = config_view(space_config.as_ref(), space_has_key);
@@ -484,7 +496,27 @@ pub(super) async fn web_search_test(
         );
         (config, effective_scope, search_scope)
     };
-    let subject = crate::model::deployment::subject_for(context.identity, account.id).await;
+    let subject = if let Some((space_id, _)) = context.delegated_models() {
+        context
+            .identity
+            .delegated_subject(account.id)
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.subject_lookup_failed",
+                    %space_id,
+                    user_id = %account.id,
+                    error = %error,
+                    "failing closed because delegated subject could not be resolved for web search test"
+                );
+                ApiError::unavailable(
+                    "cannot verify Account identity for web search right now; try again",
+                )
+            })?
+    } else {
+        None
+    };
     let resolved = resolve_client_search_for_test(
         &search_scope,
         context.secrets,

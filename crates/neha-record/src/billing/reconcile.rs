@@ -100,7 +100,21 @@ pub async fn reconcile_unsynced_deployment_usage(
             cached.clone()
         } else {
             let resolved = match subjects {
-                Some(resolver) => resolver.subject_for_user(row.acting_user_id).await,
+                Some(resolver) => match resolver.subject_for_user(row.acting_user_id).await {
+                    Ok(subject) => subject,
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::billing",
+                            event = "billing.reconcile_subject_lookup_failed",
+                            %space_id,
+                            user_id = %row.acting_user_id,
+                            error = %error,
+                            "deferring Deployment debit replay because delegated subject lookup failed"
+                        );
+                        all_synced = false;
+                        continue;
+                    }
+                },
                 None => None,
             };
             subject_cache.insert(row.acting_user_id, resolved.clone());
@@ -170,7 +184,20 @@ pub async fn reconcile_unsynced_compute_usage(
             cached.clone()
         } else {
             let resolved = match subjects {
-                Some(resolver) => resolver.subject_for_user(row.owner_user_id).await,
+                Some(resolver) => match resolver.subject_for_user(row.owner_user_id).await {
+                    Ok(subject) => subject,
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::billing",
+                            event = "billing.compute_reconcile_subject_lookup_failed",
+                            %space_id,
+                            user_id = %row.owner_user_id,
+                            error = %error,
+                            "deferring Hosted Compute debit replay because delegated subject lookup failed"
+                        );
+                        continue;
+                    }
+                },
                 None => None,
             };
             subject_cache.insert(row.owner_user_id, resolved.clone());

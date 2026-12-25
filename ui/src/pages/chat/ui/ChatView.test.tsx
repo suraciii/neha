@@ -4986,9 +4986,10 @@ describe("ChatView", () => {
     expect(banner).not.toContain("Hosted Computers");
   });
 
-  // A shared Bot's Model spend still counts against the viewer's own monthly
-  // limit, even though the Computer it runs on belongs to another User.
-  it("evaluates the viewer's own limit on another User's billed Computer", async () => {
+  // A shared Bot's Space Model spend still counts against the viewer's own
+  // monthly limit, even though the Computer it runs on belongs to another
+  // User; a Deployment Model draws from Account credit instead.
+  it("evaluates the viewer's own Space limit only for Space Models on another User's billed Computer", async () => {
     const commands = {
       command: vi.fn(async (name: string) => {
         if (name === "quota_status") {
@@ -5022,23 +5023,245 @@ describe("ChatView", () => {
         return {};
       }),
     } as unknown as Commands;
-    for (const scope of ["space", "deployment"] as const) {
-      const screen = view({
-        commands,
-        models: [{ ...chatModel("m1", "GPT-5", true), scope }],
-        computer: { ...computer, kind: "hosted", owner: "u2" },
-      });
-      await waitFor(() =>
-        expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+    const spaceScreen = view({
+      commands,
+      models: [{ ...chatModel("m1", "GPT-5", true), scope: "space" }],
+      computer: { ...computer, kind: "hosted", owner: "u2" },
+    });
+    await waitFor(() =>
+      expect(
+        spaceScreen.getByText(
           t("chat.quotaBanner.memberExhaustedAdmin", {
             spent: "$10.00",
             limit: "$10.00",
           }),
+          { exact: false },
         ),
-      );
-      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "$10.00",
-      );
+      ).toBeTruthy(),
+    );
+    cleanup();
+
+    const depScreen = view({
+      commands,
+      models: [{ ...chatModel("m1", "GPT-5", true), scope: "deployment" }],
+      computer: { ...computer, kind: "hosted", owner: "u2" },
+    });
+    await Promise.resolve();
+    flush();
+    expect(depScreen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    cleanup();
+  });
+
+  it("hides the viewer's own Deployment credit on another User's Hosted Computer and shows owner-safe drain wording", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 10_000_000,
+              spent_micro_usd: 10_000_000,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 10_000_000,
+              remaining_micro_usd: 0,
+              suspended: true,
+              global_paused: false,
+              low_credit: false,
+              exhausted: true,
+            },
+          };
+        }
+        if (name === "computer_capabilities") {
+          return {
+            hosted_computers: true,
+            limit: 3,
+            used: 1,
+            space_limit: 5,
+            space_used: 1,
+            always_on: false,
+            compute_supported: true,
+            compute_rate_micro_usd_per_hour: 60_000,
+            compute_paused: false,
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+
+    // Without a drain on the owner's Computer, a Space Model on another User's
+    // billed Computer must not display the viewer's own exhausted/suspended credit.
+    const healthyOther = view({
+      commands,
+      models: [{ ...chatModel("m1", "GPT-5", true), scope: "space" }],
+      computer: { ...computer, kind: "hosted", owner: "u2" },
+    });
+    await Promise.resolve();
+    flush();
+    expect(healthyOther.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    cleanup();
+
+    // When the owner's Computer drains for exhausted credit, show owner-safe wording.
+    const creditDrained = view({
+      commands,
+      models: [{ ...chatModel("m1", "GPT-5", true), scope: "space" }],
+      computer: {
+        ...computer,
+        kind: "hosted",
+        owner: "u2",
+        draining_reason:
+          "this Bot's Hosted Computer cannot run because its owner's Deployment credit is exhausted; ask the Computer's owner or run on a Local Computer",
+      },
+    });
+    await waitFor(() =>
+      expect(
+        creditDrained.getByText(t("chat.quotaBanner.computeOwnerCredit"), { exact: false }),
+      ).toBeTruthy(),
+    );
+    cleanup();
+
+    // When the owner's free or billed Computer drains for suspension, show owner-safe wording.
+    const suspendedDrained = view({
+      commands,
+      models: [{ ...chatModel("m1", "GPT-5", true), scope: "space" }],
+      computer: {
+        ...computer,
+        kind: "hosted",
+        owner: "u2",
+        draining_reason:
+          "this Bot's Hosted Computer is suspended by the Deployment Operator; ask the Computer's owner or run on a Local Computer",
+      },
+    });
+    await waitFor(() =>
+      expect(
+        suspendedDrained.getByText(t("chat.quotaBanner.computeOwnerSuspended"), { exact: false }),
+      ).toBeTruthy(),
+    );
+    cleanup();
+  });
+
+  it("warns the owner of a free Hosted Computer when their Account is suspended", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 10_000_000,
+              spent_micro_usd: 0,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 0,
+              remaining_micro_usd: 10_000_000,
+              suspended: true,
+              global_paused: false,
+              low_credit: false,
+              exhausted: true,
+            },
+          };
+        }
+        if (name === "computer_capabilities") {
+          return {
+            hosted_computers: true,
+            limit: 3,
+            used: 1,
+            space_limit: 5,
+            space_used: 1,
+            always_on: false,
+            compute_supported: true,
+            compute_rate_micro_usd_per_hour: 0,
+            compute_paused: false,
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+
+    const screen = view({
+      commands,
+      models: [{ ...chatModel("m1", "GPT-5", true), scope: "personal" }],
+      computer: { ...computer, kind: "hosted", owner: "u1" },
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByText(t("chat.quotaBanner.creditSuspendedAdmin"), { exact: false }),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("does not show Space monthly limit exhaustion for Deployment Models or multi-Space billed Compute", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 10_000_000,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: true,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 50_000_000,
+              spent_micro_usd: 1_000_000,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 1_000_000,
+              remaining_micro_usd: 49_000_000,
+              suspended: false,
+              global_paused: false,
+              low_credit: false,
+              exhausted: false,
+            },
+          };
+        }
+        if (name === "computer_capabilities") {
+          return {
+            hosted_computers: true,
+            limit: 3,
+            used: 1,
+            space_limit: 5,
+            space_used: 1,
+            always_on: false,
+            compute_supported: true,
+            compute_rate_micro_usd_per_hour: 60_000,
+            compute_paused: false,
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+
+    for (const scope of ["deployment", "personal"] as const) {
+      const screen = view({
+        commands,
+        models: [{ ...chatModel("m1", "GPT-5", true), scope }],
+        computer: { ...computer, kind: "hosted", owner: "u1" },
+      });
+      await Promise.resolve();
+      flush();
+      expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
       cleanup();
     }
   });

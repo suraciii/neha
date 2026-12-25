@@ -1114,13 +1114,15 @@ export default function ChatView(props: ChatViewProps) {
     const current = quotaStatus();
     if (!current) return null;
     const scope = activeModelScope();
+    const hosted = hostedComputer();
     const billed = billedComputer();
     const owned = ownsBilledComputer();
+    const ownsHosted = hosted && props.computer?.owner === props.account.id;
     const billingUrl = props.billingUrl ?? undefined;
     // A paused Hosted Computer stops whatever Model the Bot runs, and the
     // Deployment's Compute switch reaches free Workers too, so the pause shows
     // without waiting for a rate.
-    if (hostedComputer() && computePaused()) {
+    if (hosted && computePaused()) {
       const supportUrl = current.deployment_credit?.billing_support_url ?? undefined;
       return {
         key: "compute-paused",
@@ -1130,16 +1132,17 @@ export default function ChatView(props: ChatViewProps) {
       };
     }
     // Personal Models bypass Space monthly quotas and Deployment credits. A
-    // billed Hosted Computer does not: its running time spends both.
-    if (scope === "personal" && !billed) return null;
+    // Hosted Computer still obeys Operator suspension and (when billed) its
+    // owner's Account credit or Space monthly limit.
+    if (scope === "personal" && !hosted) return null;
     const credit = current.deployment_credit;
     const creditRelevant =
       credit !== undefined &&
-      (billed ||
+      ((billed && owned) ||
         scope === "deployment" ||
         (scope === null &&
           (credit.granted_micro_usd > 0 || credit.global_paused || credit.suspended)));
-    if (creditRelevant && credit?.suspended) {
+    if (credit?.suspended && (creditRelevant || ownsHosted)) {
       const admin = viewerIsAdmin();
       const personal = personalModelsAllowed() ? ` ${t("chat.quotaBanner.personalModelHint")}` : "";
       const supportUrl = credit.billing_support_url ?? undefined;
@@ -1192,7 +1195,7 @@ export default function ChatView(props: ChatViewProps) {
       if (personalModelsAllowed()) {
         parts.push(t("chat.quotaBanner.personalModelHint"));
       }
-      if (billed) parts.push(t("chat.quotaBanner.computeFilesKept"));
+      if (billed && owned) parts.push(t("chat.quotaBanner.computeFilesKept"));
       return {
         key: "credit-exhausted",
         text: parts.join(" "),
@@ -1201,12 +1204,15 @@ export default function ChatView(props: ChatViewProps) {
       };
     }
     // The viewer's own Space quota governs Space-shared Model spend (and
-    // Hosted Compute on single-Space Hosted Deployments). A Personal Model
-    // spends neither, so a Computer another User owns leaves the viewer's own
-    // limit out.
-    const member = scope === "personal" && (!billed || !owned) ? null : current.member;
+    // Hosted Compute on single-Space Hosted Deployments where no Deployment
+    // credit exists). Deployment Models and multi-Space Hosted Compute draw
+    // exclusively from Account Deployment credit and never from the Space
+    // monthly limit.
+    const memberRelevant = scope === "space" || (credit === undefined && owned);
+    const member = memberRelevant ? current.member : null;
     if (member?.exhausted) {
-      const files = billed && owned ? ` ${t("chat.quotaBanner.computeFilesKept")}` : "";
+      const files =
+        credit === undefined && billed && owned ? ` ${t("chat.quotaBanner.computeFilesKept")}` : "";
       return {
         key: `member-exhausted:${member.month_key}`,
         text:
@@ -1221,13 +1227,22 @@ export default function ChatView(props: ChatViewProps) {
           ) + files,
       };
     }
-    // A Computer this viewer does not own still stops on its owner's limit.
-    // Only that drain reason uses the owner-limit copy; the banner stays
-    // generic and never spends another User's amount.
-    if (billed && !owned && props.computer?.draining_reason) {
+    // A Hosted Computer this viewer does not own still stops on its owner's
+    // limit, Account credit, or Operator suspension. The banner stays generic
+    // and never discloses another User's amounts.
+    if (hosted && !ownsHosted && props.computer?.draining_reason) {
       const drain = quotaFailureOf(undefined, props.computer.draining_reason);
       if (drain === "compute_owner_limit") {
         return { key: "compute-owner-limit", text: t("chat.quotaBanner.computeOwnerLimit") };
+      }
+      if (drain === "compute_credit") {
+        return { key: "compute-owner-credit", text: t("chat.quotaBanner.computeOwnerCredit") };
+      }
+      if (drain === "compute_suspended") {
+        return {
+          key: "compute-owner-suspended",
+          text: t("chat.quotaBanner.computeOwnerSuspended"),
+        };
       }
       if (drain === "compute_unavailable") {
         return { key: "compute-unavailable", text: t("chat.quotaBanner.computeUnavailable") };

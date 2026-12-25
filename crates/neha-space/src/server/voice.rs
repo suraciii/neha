@@ -1046,10 +1046,11 @@ async fn candidates_for(
     account: Id,
     audience: Audience,
 ) -> Result<(Vec<Candidate>, Vec<Candidate>), ApiError> {
-    let subject = crate::model::deployment::subject_for(&server.plane.identity, account).await;
-    let catalog =
-        crate::model::deployment::load_deployment_catalog(server.plane.delegated_models(), subject)
-            .await;
+    let catalog = crate::model::deployment::load_deployment_catalog(
+        server.plane.delegated_models(),
+        Some((&server.plane.identity, account)),
+    )
+    .await;
     let state = server
         .plane
         .state

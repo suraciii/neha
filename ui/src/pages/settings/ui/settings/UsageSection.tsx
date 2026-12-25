@@ -723,22 +723,56 @@ export default function UsageSection(props: {
               </Show>
 
               <Show when={summary().my_quota}>
-                {(quota) => (
-                  <div class="usage-quota">
-                    <div class="usage-quota__head">
-                      <span class="usage-quota__label">{t("settings.usage.quota.limitLabel")}</span>
-                      <span class="usage-quota__meta">
-                        <Show
-                          when={quota().limit_micro_usd != null}
-                          fallback={t(
-                            showModel() && hasCompute()
-                              ? "settings.usage.quota.unlimitedMerged"
-                              : "settings.usage.quota.unlimited",
-                            { spent: formatMicroUsd(quota().spent_micro_usd) },
-                          )}
-                        >
-                          {t(
-                            showModel() && hasCompute()
+                {(quota) => {
+                  // Only single-Space Hosted deployments bill Hosted Compute
+                  // against the Space monthly Member limit; multi-Space Hosted
+                  // deployments bill Hosted Compute against Account credit, and
+                  // Local deployments do not bill Compute.
+                  const merged = () =>
+                    showModel() &&
+                    hasCompute() &&
+                    !props.isLocalDeployment &&
+                    summary().deployment_credit == null &&
+                    props.billingUrl == null;
+                  return (
+                    <div class="usage-quota">
+                      <div class="usage-quota__head">
+                        <span class="usage-quota__label">
+                          {t("settings.usage.quota.limitLabel")}
+                        </span>
+                        <span class="usage-quota__meta">
+                          <Show
+                            when={quota().limit_micro_usd != null}
+                            fallback={t(
+                              merged()
+                                ? "settings.usage.quota.unlimitedMerged"
+                                : "settings.usage.quota.unlimited",
+                              { spent: formatMicroUsd(quota().spent_micro_usd) },
+                            )}
+                          >
+                            {t(
+                              merged()
+                                ? "settings.usage.quota.progressMerged"
+                                : "settings.usage.quota.progress",
+                              {
+                                spent: formatMicroUsd(quota().spent_micro_usd),
+                                limit: formatMicroUsd(quota().limit_micro_usd ?? 0),
+                                resets: dateTimeLabel(quota().resets_at),
+                              },
+                            )}
+                          </Show>
+                        </span>
+                      </div>
+                      <Show when={quota().limit_micro_usd != null}>
+                        <Meter
+                          class="usage-quota__meter"
+                          label={t("settings.usage.quota.limitLabel")}
+                          value={quota().spent_micro_usd}
+                          max={quota().limit_micro_usd ?? 0}
+                          zeroMax="full"
+                          tone={quota().exhausted ? "danger" : "accent"}
+                          valueText={t(
+                            merged()
                               ? "settings.usage.quota.progressMerged"
                               : "settings.usage.quota.progress",
                             {
@@ -747,36 +781,16 @@ export default function UsageSection(props: {
                               resets: dateTimeLabel(quota().resets_at),
                             },
                           )}
-                        </Show>
-                      </span>
+                        />
+                      </Show>
+                      <Show when={quota().exhausted}>
+                        <p class="usage-note usage-note--danger">
+                          {t("settings.usage.quota.exhausted")}
+                        </p>
+                      </Show>
                     </div>
-                    <Show when={quota().limit_micro_usd != null}>
-                      <Meter
-                        class="usage-quota__meter"
-                        label={t("settings.usage.quota.limitLabel")}
-                        value={quota().spent_micro_usd}
-                        max={quota().limit_micro_usd ?? 0}
-                        zeroMax="full"
-                        tone={quota().exhausted ? "danger" : "accent"}
-                        valueText={t(
-                          showModel() && hasCompute()
-                            ? "settings.usage.quota.progressMerged"
-                            : "settings.usage.quota.progress",
-                          {
-                            spent: formatMicroUsd(quota().spent_micro_usd),
-                            limit: formatMicroUsd(quota().limit_micro_usd ?? 0),
-                            resets: dateTimeLabel(quota().resets_at),
-                          },
-                        )}
-                      />
-                    </Show>
-                    <Show when={quota().exhausted}>
-                      <p class="usage-note usage-note--danger">
-                        {t("settings.usage.quota.exhausted")}
-                      </p>
-                    </Show>
-                  </div>
-                )}
+                  );
+                }}
               </Show>
 
               <Show when={summary().deployment_credit}>
