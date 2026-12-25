@@ -38,7 +38,6 @@ function props(overrides: Partial<GetAppsDialogProps> = {}): GetAppsDialogProps 
     downloads: { downloads: { source: "hosted", android_apk: APK }, disabled: false },
     location: HTTPS,
     env: androidEnv(),
-    macArchitecture: null,
     onClose: () => {},
     ...overrides,
   };
@@ -417,7 +416,7 @@ describe("the Android pairing step", () => {
 });
 
 describe("the other-device links", () => {
-  it("offers both Mac architectures to a Windows reader on an intranet deployment", () => {
+  it("offers the Apple Silicon Mac installer to a Windows reader on an intranet deployment", () => {
     renderDialog({
       env: clientEnvironmentFrom({
         userAgent:
@@ -431,16 +430,13 @@ describe("the other-device links", () => {
         downloads: {
           source: "hosted",
           macos_arm64: "https://neha.example.com/downloads/Neha-2026.12.1-mac-arm64.dmg",
-          macos_x64: "https://neha.example.com/downloads/Neha-2026.12.1-mac-x64.dmg",
           windows_x64: "https://neha.example.com/downloads/Neha-Setup-2026.12.1.exe",
         },
         disabled: false,
       },
     });
 
-    // No releases page here: the Intel link is the only way to the other Mac build.
     expect(screen.getByRole("link", { name: "Apple Silicon version" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Intel Mac version" })).toBeTruthy();
   });
 });
 

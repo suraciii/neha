@@ -28,7 +28,7 @@ The browser client also offers the installers: open **Get the app** in a Space's
 - **Stable** (`YYYY.M.N`, such as `2026.12.0`): standard releases tagged `:latest` on container images.
 - **Beta** (`YYYY.M.N-beta.K`, such as `2026.12.0-beta.1`): preview releases tagged `:beta` on container images.
 
-For testing unreleased changes from `main`, the Nightly workflow publishes multi-architecture container images to `ghcr.io/suraciii` under `:nightly` and dated `:nightly-YYYYMMDD-g<sha>` tags, and retains Linux archives, desktop installers, and Android APKs as GitHub Actions artifacts for 5 days.
+For testing unreleased changes from `main`, the Nightly workflow publishes `linux/amd64` container images to `ghcr.io/suraciii` under `:nightly` and dated `:nightly-YYYYMMDD-g<sha>` tags, and retains Linux `x86_64` archives, desktop installers, and Android APKs as GitHub Actions artifacts for 5 days.
 
 The desktop and Android apps include a **Receive Beta previews** toggle. Turning it off stops offering Beta updates without downgrading the installed app; the next Stable release brings the app back to the Stable track. See [Return to the Stable track](upgrading.md#return-to-the-stable-track).
 
@@ -114,7 +114,7 @@ For native push notifications via UnifiedPush (such as ntfy or NextPush), Direct
 
 The macOS desktop app packages the desktop client, a local Space runtime, and the Local Computer daemon. Requires macOS 13 or later.
 
-1. Download `Neha-<version>-mac-arm64.dmg` (Apple Silicon) or `Neha-<version>-mac-x64.dmg` (Intel) from [GitHub Releases](https://github.com/suraciii/neha/releases).
+1. Download `Neha-<version>-mac-arm64.dmg` (Apple Silicon) from [GitHub Releases](https://github.com/suraciii/neha/releases).
 2. Open the `.dmg` and drag **Neha** to **Applications**.
 3. On first launch, choose **Start on this computer** to open a Local Space immediately, or **Connect to Neha remotely** to join an existing Space.
 

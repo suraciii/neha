@@ -16,11 +16,7 @@ import {
   resolveAppGuide,
 } from "@/shared/client-apps";
 import { t } from "@/shared/i18n";
-import {
-  clearPwaShellCache,
-  currentClientEnvironment,
-  detectMacArchitecture,
-} from "@/shared/lib/browser";
+import { clearPwaShellCache, currentClientEnvironment } from "@/shared/lib/browser";
 import { messageFor } from "@/shared/lib/errors";
 import { closeShortcutLayer, watchSystemTheme } from "@/shared/lib/interaction";
 import { browserLocation } from "@/shared/lib/navigation";
@@ -140,7 +136,6 @@ export default function ConsoleApp() {
   // pure function of the browser, the page's own address, and the Deployment's
   // download plan, so it is resolved before it is drawn.
   const [appsOpen, setAppsOpen] = createSignal(false);
-  const [macArchitecture, setMacArchitecture] = createSignal<"arm64" | "x64" | null>(null);
   const clientEnv = currentClientEnvironment();
   const pageLocation = {
     origin: window.location.origin,
@@ -162,9 +157,6 @@ export default function ConsoleApp() {
   const appEntry = createMemo(() => {
     const guide = appGuide();
     return guide === null ? null : getAppsEntry(clientEnv, guide);
-  });
-  onSettled(() => {
-    void detectMacArchitecture(clientEnv.userAgentData).then(setMacArchitecture);
   });
   const account = () => config()?.account ?? null;
   // A browser sent to the root to sign in for one Space names it in `?space=`.
@@ -1768,7 +1760,6 @@ export default function ConsoleApp() {
               downloads={appDownloads()}
               location={pageLocation}
               env={clientEnv}
-              macArchitecture={macArchitecture()}
               onClose={() => setAppsOpen(false)}
             />
           </Loading>

@@ -661,7 +661,6 @@ mod tests {
             b"dmg-bytes",
         );
         write_asset(directory.path(), "Neha-2026.12.10-mac-arm64.dmg", b"newer");
-        write_asset(directory.path(), "Neha-2026.12.2-mac-x64.dmg", b"x64");
         write_asset(directory.path(), "Neha-Setup-2026.12.2.exe", b"setup");
         write_asset(directory.path(), "Neha-2026.12.2-release.apk", b"apk");
         write_asset(directory.path(), "manifest.json", b"{}");
@@ -691,7 +690,6 @@ mod tests {
         );
         assert_eq!(config.macos_arm64, None);
         assert_eq!(config.windows_x64, None);
-        assert_eq!(config.macos_x64, None);
         assert_eq!(
             config.releases_url, None,
             "an air-gapped directory never links the official releases page"
@@ -713,10 +711,6 @@ mod tests {
             config.macos_arm64.as_deref(),
             Some("https://neha.example.com/downloads/Neha-2026.12.10-mac-arm64.dmg"),
             "the decimal-newest arm64 build is the offered one"
-        );
-        assert_eq!(
-            config.macos_x64.as_deref(),
-            Some("https://neha.example.com/downloads/Neha-2026.12.2-mac-x64.dmg")
         );
         assert_eq!(
             config.windows_x64.as_deref(),
@@ -819,13 +813,13 @@ mod tests {
         {
             assert!(config.macos_arm64.is_some());
         }
-        std::fs::create_dir(directory.path().join("Neha-2026.12.1-mac-x64.dmg"))
+        std::fs::create_dir(directory.path().join("Neha-Setup-2026.12.1.exe"))
             .expect("a directory named like an asset");
         assert_eq!(
             distribution
                 .config_for("https://neha.example.com", None)
                 .expect("a hosted config")
-                .macos_x64,
+                .windows_x64,
             None,
             "a directory is not an installer"
         );

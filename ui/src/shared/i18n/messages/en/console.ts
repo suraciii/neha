@@ -266,11 +266,9 @@ const console = {
   "console.admin.system.clientApps.none": "Not set up yet",
   "console.admin.system.clientApps.unknown": "Not reported",
   "console.admin.system.clientApps.platform.macosArm": "macOS (Apple Silicon)",
-  "console.admin.system.clientApps.platform.macosIntel": "macOS (Intel)",
   "console.admin.system.clientApps.platform.windows": "Windows",
   "console.admin.system.clientApps.platform.android": "Android",
-  "console.admin.system.clientApps.platforms":
-    "macOS (Apple Silicon), macOS (Intel), Windows, Android",
+  "console.admin.system.clientApps.platforms": "macOS (Apple Silicon), Windows, Android",
   "console.admin.system.egress": "Outbound network",
   "console.admin.system.egress.direct": "Direct",
   "console.admin.system.egress.privateAllowed": "Private endpoints allowed",

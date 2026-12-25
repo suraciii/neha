@@ -7,7 +7,7 @@ import {
   getAppsEntry,
   hasDesktopOffer,
   loginPlatformEntries,
-  macDownloadLinks,
+  macDownloadLink,
   releasesLink,
   resolveAppGuide,
   windowsDownloadLink,
@@ -18,7 +18,6 @@ const FULL: ClientDownloadsView = {
   version: "2026.12.1",
   releases_url: "https://neha.example.com/downloads/",
   macos_arm64: "https://neha.example.com/downloads/Neha-2026.12.1-mac-arm64.dmg",
-  macos_x64: "https://neha.example.com/downloads/Neha-2026.12.1-mac-x64.dmg",
   windows_x64: "https://neha.example.com/downloads/Neha-Setup-2026.12.1.exe",
   android_apk: "https://neha.example.com/downloads/Neha-2026.12.1-release.apk",
   android_qr_url: "https://neha.example.com/downloads/android",
@@ -281,22 +280,12 @@ describe("the other devices under the primary block", () => {
 });
 
 describe("the download links", () => {
-  it("puts the reader's Mac architecture first and keeps the other one beside it", () => {
-    expect(macDownloadLinks(FULL, null)).toMatchObject({
-      primary: { label: "apple-silicon", href: FULL.macos_arm64 },
-      secondary: { label: "intel", href: FULL.macos_x64 },
+  it("returns the Apple Silicon Mac installer when published", () => {
+    expect(macDownloadLink(FULL)).toEqual({
+      label: "apple-silicon",
+      href: FULL.macos_arm64,
     });
-    expect(macDownloadLinks(FULL, "x64")).toMatchObject({
-      primary: { label: "intel", href: FULL.macos_x64 },
-      secondary: { label: "apple-silicon", href: FULL.macos_arm64 },
-    });
-    // Only one package published: it is the primary whatever the architecture says.
-    const armOnly = { ...FULL, macos_x64: undefined };
-    expect(macDownloadLinks(armOnly, "x64")).toEqual({
-      primary: { label: "apple-silicon", href: FULL.macos_arm64 },
-      secondary: null,
-    });
-    expect(macDownloadLinks(APK_ONLY, null)).toBeNull();
+    expect(macDownloadLink(APK_ONLY)).toBeNull();
   });
 
   it("falls back to the compact redirect for an Android download and names the releases page", () => {

@@ -8,7 +8,7 @@ Neha 桌面端将 Neha 以本地优先的应用形式带到 macOS 与 Windows。
 
 在浏览器中打开 Space 账号菜单里的「获取应用」，选择本机对应的安装包即可。安装完成后，同一个对话框可以把该 Space 直接在应用中打开。你也可以从 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载对应平台的安装包：
 
-- **macOS**：`Neha-<version>-mac-arm64.dmg`（Apple Silicon）或 `Neha-<version>-mac-x64.dmg`（Intel），需要 macOS 13 或更高版本。打开磁盘镜像后将 **Neha** 拖入 **Applications（应用程序）**。
+- **macOS**：`Neha-<version>-mac-arm64.dmg`（Apple Silicon），需要 macOS 13 或更高版本。打开磁盘镜像后将 **Neha** 拖入 **Applications（应用程序）**。
 - **Windows**：`Neha-Setup-<version>.exe`。运行安装程序即可为当前用户安装 Neha。
 
 若实验性预览安装包未做代码签名，macOS Gatekeeper 或 Windows SmartScreen 可能会在首次打开时要求确认。请仅从官方 Releases 页面下载，并按[校验下载包](install.md#校验下载包)中的步骤验证构建来源。

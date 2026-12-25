@@ -64,7 +64,7 @@ export interface ClientDownloadsFixture {
   source: "hosted" | "mirror" | "official" | "unknown";
   disabled: boolean;
   version?: string;
-  platforms: ("macos_arm64" | "macos_x64" | "windows_x64" | "android")[];
+  platforms: ("macos_arm64" | "windows_x64" | "android")[];
 }
 
 export interface HostMockState {
@@ -916,7 +916,7 @@ export function hostAdminRoutes(options: HostAdminOptions = {}): HostRouteHandle
               client_downloads: options.clientDownloads ?? {
                 source: "official",
                 disabled: false,
-                platforms: ["macos_arm64", "macos_x64", "windows_x64", "android"],
+                platforms: ["macos_arm64", "windows_x64", "android"],
               },
             }),
       });

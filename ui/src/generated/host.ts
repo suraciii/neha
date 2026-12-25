@@ -649,7 +649,7 @@ interval: number, };
  * in the distribution is simply absent from [`ClientDownloadsConfig`], so the
  * browser client never offers a download that cannot complete.
  */
-export type ClientDownloadPlatform = "macos_arm64" | "macos_x64" | "windows_x64" | "android";
+export type ClientDownloadPlatform = "macos_arm64" | "windows_x64" | "android";
 
 /**
  * Where a Deployment's client installers come from.
@@ -679,10 +679,6 @@ releases_url?: string,
  * The Apple Silicon macOS installer.
  */
 macos_arm64?: string,
-/**
- * The Intel macOS installer.
- */
-macos_x64?: string,
 /**
  * The x86-64 Windows installer.
  */

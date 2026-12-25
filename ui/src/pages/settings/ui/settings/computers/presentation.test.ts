@@ -9,7 +9,6 @@ const FULL: ClientDownloadsView = {
   version: "2026.12.1",
   releases_url: "https://neha.example.com/downloads/releases",
   macos_arm64: "https://neha.example.com/downloads/Neha-2026.12.1-mac-arm64.dmg",
-  macos_x64: "https://neha.example.com/downloads/Neha-2026.12.1-mac-x64.dmg",
   windows_x64: "https://neha.example.com/downloads/Neha-Setup-2026.12.1.exe",
   android_apk: "https://neha.example.com/downloads/Neha-2026.12.1-release.apk",
 };
@@ -47,33 +46,13 @@ const SHELL =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Neha/2026.12.1 Chrome/126.0.0.0 Electron/31.0.0 Safari/537.36";
 
 describe("the desktop installer the Add Computer page offers", () => {
-  it("hands a Mac the package for its architecture with the other one beside it", () => {
-    expect(
-      desktopInstallOffer({ env: browser(MAC), downloads: downloads(FULL), macArchitecture: null }),
-    ).toEqual({
+  it("hands a Mac the Apple Silicon installer", () => {
+    expect(desktopInstallOffer({ env: browser(MAC), downloads: downloads(FULL) })).toEqual({
       package: {
         platform: "macos",
         primary: { label: "apple-silicon", href: FULL.macos_arm64 },
-        secondary: { label: "intel", href: FULL.macos_x64 },
       },
       releases: FULL.releases_url,
-    });
-    expect(
-      desktopInstallOffer({ env: browser(MAC), downloads: downloads(FULL), macArchitecture: "x64" })
-        .package,
-    ).toMatchObject({ primary: { label: "intel" }, secondary: { label: "apple-silicon" } });
-    // Safari names no architecture and publishes one package: it is the primary.
-    const armOnly = { ...FULL, macos_x64: undefined };
-    expect(
-      desktopInstallOffer({
-        env: browser(MAC),
-        downloads: downloads(armOnly),
-        macArchitecture: "x64",
-      }).package,
-    ).toEqual({
-      platform: "macos",
-      primary: { label: "apple-silicon", href: FULL.macos_arm64 },
-      secondary: null,
     });
   });
 
@@ -82,18 +61,15 @@ describe("the desktop installer the Add Computer page offers", () => {
       desktopInstallOffer({
         env: browser(WINDOWS),
         downloads: downloads(FULL),
-        macArchitecture: null,
       }).package,
     ).toEqual({
       platform: "windows",
       primary: { label: "windows", href: FULL.windows_x64 },
-      secondary: null,
     });
     expect(
       desktopInstallOffer({
         env: browser(LINUX),
         downloads: downloads(FULL),
-        macArchitecture: null,
       }).package,
     ).toBeNull();
   });
@@ -102,7 +78,6 @@ describe("the desktop installer the Add Computer page offers", () => {
     const offer = desktopInstallOffer({
       env: browser(SHELL),
       downloads: downloads(FULL),
-      macArchitecture: null,
     });
     expect(offer.package).toBeNull();
     // Nor a releases page that would only repeat the app the reader is in.
@@ -111,25 +86,20 @@ describe("the desktop installer the Add Computer page offers", () => {
 
   it("falls back to the releases page, and to nothing at all once downloads are off", () => {
     const linux = browser(LINUX);
-    expect(
-      desktopInstallOffer({ env: linux, downloads: downloads(PAGE_ONLY), macArchitecture: null }),
-    ).toEqual({
+    expect(desktopInstallOffer({ env: linux, downloads: downloads(PAGE_ONLY) })).toEqual({
       package: null,
       releases: PAGE_ONLY.releases_url,
     });
     // An N-1 server sends nothing: the official page remains.
-    expect(
-      desktopInstallOffer({ env: linux, downloads: downloads(null), macArchitecture: null })
-        .releases,
-    ).toBe("https://github.com/suraciii/neha/releases");
+    expect(desktopInstallOffer({ env: linux, downloads: downloads(null) }).releases).toBe(
+      "https://github.com/suraciii/neha/releases",
+    );
     const off = downloads(FULL, true);
-    expect(desktopInstallOffer({ env: linux, downloads: off, macArchitecture: null })).toEqual({
+    expect(desktopInstallOffer({ env: linux, downloads: off })).toEqual({
       package: null,
       releases: null,
     });
-    expect(
-      desktopInstallOffer({ env: browser(MAC), downloads: off, macArchitecture: null }),
-    ).toEqual({
+    expect(desktopInstallOffer({ env: browser(MAC), downloads: off })).toEqual({
       package: null,
       releases: null,
     });
@@ -143,7 +113,6 @@ describe("the desktop installer the Add Computer page offers", () => {
 
   it("labels each installer link in the reader's words", () => {
     expect(downloadLabel({ label: "apple-silicon", href: "" })).toBe("clientApps.macos.silicon");
-    expect(downloadLabel({ label: "intel", href: "" })).toBe("clientApps.macos.intel");
     expect(downloadLabel({ label: "windows", href: "" })).toBe("clientApps.windows.download");
     expect(downloadLabel({ label: "releases", href: "" })).toBe("clientApps.releases");
   });

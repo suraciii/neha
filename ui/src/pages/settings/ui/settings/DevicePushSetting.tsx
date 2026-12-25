@@ -280,7 +280,6 @@ export default function DevicePushSetting(props: {
               downloads={appDownloadStateFrom(deployment())}
               location={pageLocation}
               env={clientEnv}
-              macArchitecture={null}
               onClose={() => setAppsOpen(false)}
             />
           </Loading>

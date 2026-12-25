@@ -16,7 +16,7 @@ Keep the CLI, browser client, and Space built from the same commit or release. `
 - Docker, for the local S3 test store and the PostgreSQL suite.
 - `cargo nextest`, for the tests the gate runs; `just test` also runs the doc tests.
 - `bubblewrap` on Linux, for the sandbox that runs a process-local Hosted Computer's shell commands.
-- Xcode with the macOS 14 SDK or later for the ScreenCaptureKit Swift bridge. The CLI deployment target is macOS 12.3 on Intel and Apple Silicon. Local Watch requires macOS 14.
+- Xcode with the macOS 14 SDK or later for the ScreenCaptureKit Swift bridge. The CLI deployment target is macOS 12.3 on Apple Silicon. Local Watch requires macOS 14.
 
 SQLite and aws-lc-sys compile C code that ships inside the crates, so a build needs a C compiler. aws-lc-sys also uses cmake for some targets and build configurations. The browser client's dependencies are installed from its committed lockfile.
 
@@ -48,7 +48,7 @@ just ci                   # the full gate, including the browser client
 just verify ../neha-evidence   # run the gate and retain its evidence outside the repository
 ```
 
-`just ci-changed` reuses `scripts/ci_changes.py` so local incremental checks match pull-request CI domain rules. `just ci` remains the required full gate before handoff; Nightly packaging (multi-architecture `:nightly` container images, Linux binary archives, desktop installers, and the Android APK) runs in `.github/workflows/nightly.yml`.
+`just ci-changed` reuses `scripts/ci_changes.py` so local incremental checks match pull-request CI domain rules. `just ci` remains the required full gate before handoff; Nightly packaging (`linux/amd64` `:nightly` container images, Linux `x86_64` binary archives, desktop installers, and the Android APK) runs in `.github/workflows/nightly.yml`.
 
 Underlying toolchain commands when running outside `just`:
 
@@ -113,11 +113,10 @@ pnpm --dir ../../ui install --frozen-lockfile
 pnpm package:mac -- --arch arm64
 ```
 
-The script builds the release sidecar (`aarch64-apple-darwin`), builds the UI,
-stages both as resources, and runs electron-builder for `dmg` and `zip`. Use
-`--arch x64` for `x86_64-apple-darwin`; run `rustup target add
-x86_64-apple-darwin` first on Apple Silicon. Use `--version YYYY.M.N` for a Stable
-version. The result is `dist/Neha-<version>-mac-<arch>.dmg` and `.zip`.
+The script builds the Apple Silicon release sidecar (`aarch64-apple-darwin`),
+builds the UI, stages both as resources, and runs electron-builder for `dmg` and
+`zip`. Use `--version YYYY.M.N` for a Stable version. The result is
+`dist/Neha-<version>-mac-arm64.dmg`, `.zip`, and `latest-mac.yml`.
 
 The build uses no Developer ID unless `CSC_LINK` and `CSC_KEY_PASSWORD` provide
 a certificate. Notarization adds `APPLE_API_KEY`, `APPLE_API_KEY_ID`, and
@@ -128,9 +127,8 @@ non-nightly default version so the updater treats it as a test build, and writes
 an ad-hoc-signed preview. `--publish always` requires a Stable `YYYY.M.N` version
 plus signing and notarization credentials. After the app and sidecar pass the architecture,
 hardened-runtime signature, `spctl`, and stapled notarization checks, the script
-uploads the architecture-specific `.dmg`, `.zip`, and `.zip.blockmap` files to
-the existing draft release `v<version>` with `gh` (the merged dual-architecture
-`latest-mac.yml` belongs to the release workflow).
+uploads the Apple Silicon `.dmg`, `.zip`, `.zip.blockmap`, and `latest-mac.yml`
+files to the existing draft release `v<version>` with `gh`.
 
 ## S3 test store
 

@@ -243,7 +243,7 @@ fn platform_list(list: &str) -> Result<Vec<ClientDownloadPlatform>> {
     parse_platforms(list).map_err(|_| {
         anyhow::anyhow!(
             "--platforms {list:?} is invalid; use a comma-separated list of \
-             macos-arm64, macos-x64, windows-x64, android"
+             macos-arm64, windows-x64, android"
         )
     })
 }
@@ -1216,10 +1216,9 @@ mod tests {
     const UPSTREAM: &str = "https://github.com/suraciii/neha/releases";
     const VERSION: &str = "2026.12.1";
     const DMG: &str = "Neha-2026.12.1-mac-arm64.dmg";
-    const DMG_X64: &str = "Neha-2026.12.1-mac-x64.dmg";
     const EXE: &str = "Neha-Setup-2026.12.1.exe";
     const APK: &str = "Neha-2026.12.1-release.apk";
-    const ALL: [&str; 4] = [DMG, DMG_X64, EXE, APK];
+    const ALL: [&str; 3] = [DMG, EXE, APK];
 
     const FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en-US">
@@ -1596,9 +1595,9 @@ mod tests {
     #[test]
     fn platforms_and_upstream_are_validated_before_any_request() {
         assert_eq!(
-            platform_list("android, macos-x64").expect("a platform list"),
+            platform_list("android, macos-arm64").expect("a platform list"),
             vec![
-                ClientDownloadPlatform::MacosX64,
+                ClientDownloadPlatform::MacosArm64,
                 ClientDownloadPlatform::Android
             ]
         );
@@ -1826,7 +1825,10 @@ mod tests {
             message.starts_with("1 earlier installer(s) could not be removed;"),
             "{message}"
         );
-        assert!(!message.contains("0 of 4 platforms"), "{message}");
+        assert!(
+            !message.contains(&format!("0 of {platforms} platforms")),
+            "{message}"
+        );
 
         // A skipped platform alone, then both problems in one summary.
         let mut report = Report::default();
@@ -1835,7 +1837,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .starts_with("1 of 4 platforms could not be synced;"),
+                .starts_with(&format!("1 of {platforms} platforms could not be synced;")),
             "{error}"
         );
         report
@@ -1843,10 +1845,10 @@ mod tests {
             .push("cannot read /srv/downloads: denied".to_owned());
         let error = finish(&report, platforms).expect_err("both problems fail the command");
         assert!(
-            error.to_string().starts_with(
-                "1 of 4 platforms could not be synced and 1 earlier installer(s) could not be \
-                 removed;"
-            ),
+            error.to_string().starts_with(&format!(
+                "1 of {platforms} platforms could not be synced and 1 earlier installer(s) could \
+                 not be removed;"
+            )),
             "{error}"
         );
     }

@@ -383,7 +383,6 @@ const core: Record<CoreKey, string> = {
   "clientApps.linux.body":
     "暂不提供 Linux 桌面应用。可用命令行运行服务，或直接在浏览器中使用该 Space。",
   "clientApps.linux.title": "Linux",
-  "clientApps.macos.intel": "Intel 处理器版",
   "clientApps.macos.silicon": "Apple 处理器版",
   "clientApps.other.android": "Android",
   "clientApps.other.androidHint": "支持多 Space 切换与局域网直连。",

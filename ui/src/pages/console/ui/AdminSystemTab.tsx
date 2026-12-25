@@ -33,16 +33,16 @@ function deploymentModeLabel(mode: AdminSystemView["deployment_mode"]): string {
 
 type ClientPlatform = NonNullable<AdminSystemView["client_downloads"]>["platforms"][number];
 
-function platformLabel(slot: ClientPlatform): string {
+function platformLabel(slot: ClientPlatform): string | null {
   switch (slot) {
     case "macos_arm64":
       return t("console.admin.system.clientApps.platform.macosArm");
-    case "macos_x64":
-      return t("console.admin.system.clientApps.platform.macosIntel");
     case "windows_x64":
       return t("console.admin.system.clientApps.platform.windows");
-    default:
+    case "android":
       return t("console.admin.system.clientApps.platform.android");
+    default:
+      return null;
   }
 }
 
@@ -121,12 +121,15 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
     if (status.version) parts.push(`v${status.version}`);
     // Name the ready slots. Every slot means the whole set, so it reads as one
     // phrase rather than a list that repeats every platform.
-    if (status.platforms.length === 0) {
+    const labels = status.platforms
+      .map((slot) => platformLabel(slot))
+      .filter((label): label is string => label !== null);
+    if (labels.length === 0) {
       parts.push(t("console.admin.system.clientApps.none"));
-    } else if (status.platforms.length === 4) {
+    } else if (labels.length === 3) {
       parts.push(t("console.admin.system.clientApps.platforms"));
     } else {
-      parts.push(status.platforms.map((slot) => platformLabel(slot)).join(" · "));
+      parts.push(labels.join(" · "));
     }
     return parts.join(" · ");
   };

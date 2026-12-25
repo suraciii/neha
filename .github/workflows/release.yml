@@ -608,6 +608,7 @@ jobs:
             "apps/desktop/dist/Neha-${VERSION}-mac-arm64.dmg" \
             "apps/desktop/dist/Neha-${VERSION}-mac-arm64.zip" \
             "apps/desktop/dist/Neha-${VERSION}-mac-arm64.zip.blockmap" \
+            "apps/desktop/dist/latest-mac.yml" \
             --repo "$GH_REPO" \
             --clobber
 
@@ -641,218 +642,6 @@ jobs:
             "dist/neha-v${VERSION}-darwin-arm64.tar.gz.sha256" \
             --repo "$GH_REPO" \
             --clobber
-
-      - name: Upload the macOS arm64 updater manifest
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: neha-macos-manifest-arm64
-          path: apps/desktop/dist/latest-mac.yml
-          retention-days: 1
-          if-no-files-found: error
-
-      - name: Remove the notarization key
-        if: always()
-        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
-
-  macos-x64:
-    name: macOS Intel installer
-    needs: validate
-    runs-on: macos-latest
-    timeout-minutes: 90
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
-      NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
-      NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
-      VERSION: ${{ needs.validate.outputs.version }}
-      TAG: ${{ needs.validate.outputs.tag }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate.outputs.commit_sha }}
-          persist-credentials: false
-
-      - name: Install the Intel Rust target
-        run: rustup target add x86_64-apple-darwin
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 11.21.0
-
-      - name: Install Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-
-      - name: Install the UI
-        run: pnpm --dir ui install --frozen-lockfile
-
-      - name: Install the desktop shell
-        run: pnpm --dir apps/desktop install --frozen-lockfile
-
-      - name: Test the desktop shell
-        run: pnpm --dir apps/desktop test
-
-      - name: Prepare macOS signing and notarization credentials
-        id: mac_signing
-        env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          NOTARY_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          REQUIRE_MAC_SIGNING: ${{ vars.REQUIRE_MAC_SIGNING }}
-        run: |
-          set -euo pipefail
-          if { [ -n "$CSC_LINK" ] && [ -z "$CSC_KEY_PASSWORD" ]; } || { [ -z "$CSC_LINK" ] && [ -n "$CSC_KEY_PASSWORD" ]; }; then
-            echo "::error::Set CSC_LINK and CSC_KEY_PASSWORD together for macOS signing."
-            exit 1
-          fi
-          notary_count=0
-          if [ -n "$NOTARY_KEY" ]; then notary_count=$((notary_count + 1)); fi
-          if [ -n "$APPLE_API_KEY_ID" ]; then notary_count=$((notary_count + 1)); fi
-          if [ -n "$APPLE_API_ISSUER" ]; then notary_count=$((notary_count + 1)); fi
-          if [ "$notary_count" -gt 0 ] && [ "$notary_count" -lt 3 ]; then
-            echo "::error::Set APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER together."
-            exit 1
-          fi
-          if [ "$notary_count" -eq 3 ] && [ -z "$CSC_LINK" ]; then
-            echo "::error::macOS notarization requires CSC_LINK and CSC_KEY_PASSWORD."
-            exit 1
-          fi
-          if [ -z "$CSC_LINK" ] && [ "$notary_count" -eq 0 ]; then
-            if [ "$REQUIRE_MAC_SIGNING" = "true" ]; then
-              echo "::error::REQUIRE_MAC_SIGNING=true requires CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER."
-              exit 1
-            fi
-            echo "::warning::No Apple signing/notarization secrets configured; building an unsigned macOS x64 release package."
-            echo "notarized=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$REQUIRE_MAC_SIGNING" = "true" ] && [ "$notary_count" -ne 3 ]; then
-            echo "::error::REQUIRE_MAC_SIGNING=true requires complete notarization credentials."
-            exit 1
-          fi
-          if [ "$notary_count" -eq 3 ]; then
-            key="$RUNNER_TEMP/AuthKey.p8"
-            umask 077
-            printf '%s' "$NOTARY_KEY" | tr -d '\r' > "$key"
-            test -s "$key"
-            {
-              echo "APPLE_API_KEY=$key"
-              echo "APPLE_API_KEY_ID=$APPLE_API_KEY_ID"
-              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
-            } >> "$GITHUB_ENV"
-            echo "notarized=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "notarized=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build the macOS x64 installer
-        env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          REQUIRE_MAC_SIGNING: ${{ vars.REQUIRE_MAC_SIGNING }}
-          NEHA_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
-        run: pnpm --dir apps/desktop package:mac -- --arch x64 --version "$VERSION"
-
-      - name: Verify the macOS x64 release assets
-        env:
-          NOTARIZED: ${{ steps.mac_signing.outputs.notarized }}
-        run: |
-          set -euo pipefail
-          dmg="apps/desktop/dist/Neha-${VERSION}-mac-x64.dmg"
-          zip="apps/desktop/dist/Neha-${VERSION}-mac-x64.zip"
-          test -f "$dmg"
-          test -f "$zip"
-          test -f "${zip}.blockmap"
-          test -f apps/desktop/dist/latest-mac.yml
-          mountpoint="$RUNNER_TEMP/neha-dmg-x64"
-          app="$RUNNER_TEMP/Neha-x64.app"
-          rm -rf "$mountpoint" "$app"
-          mkdir -p "$mountpoint"
-          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mountpoint"
-          cleanup_mount() {
-            hdiutil detach "$mountpoint" >/dev/null 2>&1 || true
-          }
-          trap cleanup_mount EXIT
-          cp -R "$mountpoint/Neha.app" "$app"
-          hdiutil detach "$mountpoint"
-          trap - EXIT
-          codesign --verify --deep --strict "$app"
-          if [ "$NOTARIZED" = "true" ]; then
-            spctl --assess --type execute --verbose=4 "$app"
-            xcrun stapler validate "$app"
-          fi
-
-      - name: Attest macOS x64 release DMG provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: apps/desktop/dist/Neha-${{ needs.validate.outputs.version }}-mac-x64.dmg
-
-      - name: Attest macOS x64 release ZIP provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: apps/desktop/dist/Neha-${{ needs.validate.outputs.version }}-mac-x64.zip
-
-      - name: Upload the macOS x64 release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          gh release upload "$TAG" \
-            "apps/desktop/dist/Neha-${VERSION}-mac-x64.dmg" \
-            "apps/desktop/dist/Neha-${VERSION}-mac-x64.zip" \
-            "apps/desktop/dist/Neha-${VERSION}-mac-x64.zip.blockmap" \
-            --repo "$GH_REPO" \
-            --clobber
-
-      - name: Package the macOS x64 CLI archive
-        run: |
-          set -euo pipefail
-          cargo build --locked --release --target x86_64-apple-darwin -p neha-app --bin neha
-          directory="neha-${VERSION}-darwin-x64"
-          artifact="neha-v${VERSION}-darwin-x64.tar.gz"
-          mkdir -p "dist/${directory}"
-          install -m 0755 target/x86_64-apple-darwin/release/neha "dist/${directory}/neha"
-          cp -R ui/dist "dist/${directory}/ui"
-          tar -C dist -czf "dist/${artifact}" "${directory}"
-          (cd dist && shasum -a 256 "${artifact}" > "${artifact}.sha256")
-          test -s "dist/${artifact}"
-          test -s "dist/${artifact}.sha256"
-
-      - name: Attest the macOS x64 CLI tarball provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/neha-v${{ needs.validate.outputs.version }}-darwin-x64.tar.gz
-
-      - name: Upload the macOS x64 CLI release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          gh release upload "$TAG" \
-            "dist/neha-v${VERSION}-darwin-x64.tar.gz" \
-            "dist/neha-v${VERSION}-darwin-x64.tar.gz.sha256" \
-            --repo "$GH_REPO" \
-            --clobber
-
-      - name: Upload the macOS x64 updater manifest
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: neha-macos-manifest-x64
-          path: apps/desktop/dist/latest-mac.yml
-          retention-days: 1
-          if-no-files-found: error
 
       - name: Remove the notarization key
         if: always()
@@ -1362,16 +1151,13 @@ jobs:
       - name: Test the Android shell
         run: pnpm --dir apps/android test
 
-      - name: Install just for the Android P2P build
+      - name: Install just and cargo-ndk for the Android P2P build
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: just
+          tool: just,cargo-ndk@4.1.2
 
-      - name: Install the Android P2P Rust targets and cargo-ndk
-        run: |
-          set -euo pipefail
-          rustup target add aarch64-linux-android x86_64-linux-android
-          cargo install cargo-ndk --locked --version 4.1.2
+      - name: Install the Android P2P Rust targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
 
       - name: Build the Android P2P native library
         env:
@@ -1450,12 +1236,11 @@ jobs:
 
   publish:
     name: Publish the complete release
-    needs: [validate, windows, macos-arm64, macos-x64, linux, linux-arm64, android, containers]
+    needs: [validate, windows, macos-arm64, linux, linux-arm64, android, containers]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
-      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -1468,30 +1253,6 @@ jobs:
         with:
           ref: ${{ needs.validate.outputs.commit_sha }}
           persist-credentials: false
-
-      - name: Install Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-
-      - name: Merge and upload the dual-architecture macOS updater manifest
-        env:
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          rm -rf "$RUNNER_TEMP/mac-manifests"
-          mkdir -p "$RUNNER_TEMP/mac-manifests/arm64" "$RUNNER_TEMP/mac-manifests/x64"
-          gh run download "$RUN_ID" --repo "$GH_REPO" \
-            -n neha-macos-manifest-arm64 -D "$RUNNER_TEMP/mac-manifests/arm64"
-          gh run download "$RUN_ID" --repo "$GH_REPO" \
-            -n neha-macos-manifest-x64 -D "$RUNNER_TEMP/mac-manifests/x64"
-          node apps/desktop/scripts/merge-mac-manifest.mjs \
-            --arm64 "$RUNNER_TEMP/mac-manifests/arm64/latest-mac.yml" \
-            --x64 "$RUNNER_TEMP/mac-manifests/x64/latest-mac.yml" \
-            --version "$VERSION" \
-            --output "$RUNNER_TEMP/latest-mac.yml"
-          gh release upload "$TAG" "$RUNNER_TEMP/latest-mac.yml" --repo "$GH_REPO" --clobber
 
       - name: Build the release manifest tool
         run: cargo build --locked --release -p neha-crypto --bin neha-release-manifest
@@ -1506,7 +1267,6 @@ jobs:
             "neha-v${VERSION}-linux-x86_64.tar.gz" \
             "neha-v${VERSION}-linux-aarch64.tar.gz" \
             "neha-v${VERSION}-darwin-arm64.tar.gz" \
-            "neha-v${VERSION}-darwin-x64.tar.gz" \
             "neha-v${VERSION}-windows-x86_64.tar.gz" \
             "latest.yml" \
             "Neha-Setup-${VERSION}.exe" \
@@ -1514,10 +1274,7 @@ jobs:
             "latest-mac.yml" \
             "Neha-${VERSION}-mac-arm64.zip" \
             "Neha-${VERSION}-mac-arm64.zip.blockmap" \
-            "Neha-${VERSION}-mac-x64.zip" \
-            "Neha-${VERSION}-mac-x64.zip.blockmap" \
             "Neha-${VERSION}-mac-arm64.dmg" \
-            "Neha-${VERSION}-mac-x64.dmg" \
             "Neha-${VERSION}-release.apk"; do
             gh release download "$TAG" --repo "$GH_REPO" --pattern "$name" --dir "$assets"
           done
@@ -1530,7 +1287,6 @@ jobs:
             --artifact "x86_64-unknown-linux-gnu/cli=$assets/neha-v${VERSION}-linux-x86_64.tar.gz" \
             --artifact "aarch64-unknown-linux-gnu/cli=$assets/neha-v${VERSION}-linux-aarch64.tar.gz" \
             --artifact "aarch64-apple-darwin/cli=$assets/neha-v${VERSION}-darwin-arm64.tar.gz" \
-            --artifact "x86_64-apple-darwin/cli=$assets/neha-v${VERSION}-darwin-x64.tar.gz" \
             --artifact "x86_64-pc-windows-msvc/cli=$assets/neha-v${VERSION}-windows-x86_64.tar.gz" \
             --artifact "desktop/latest.yml=$assets/latest.yml" \
             --artifact "desktop/Neha-Setup-${VERSION}.exe=$assets/Neha-Setup-${VERSION}.exe" \
@@ -1538,10 +1294,7 @@ jobs:
             --artifact "desktop/latest-mac.yml=$assets/latest-mac.yml" \
             --artifact "desktop/Neha-${VERSION}-mac-arm64.zip=$assets/Neha-${VERSION}-mac-arm64.zip" \
             --artifact "desktop/Neha-${VERSION}-mac-arm64.zip.blockmap=$assets/Neha-${VERSION}-mac-arm64.zip.blockmap" \
-            --artifact "desktop/Neha-${VERSION}-mac-x64.zip=$assets/Neha-${VERSION}-mac-x64.zip" \
-            --artifact "desktop/Neha-${VERSION}-mac-x64.zip.blockmap=$assets/Neha-${VERSION}-mac-x64.zip.blockmap" \
             --artifact "client/macos-arm64=$assets/Neha-${VERSION}-mac-arm64.dmg" \
-            --artifact "client/macos-x64=$assets/Neha-${VERSION}-mac-x64.dmg" \
             --artifact "client/android=$assets/Neha-${VERSION}-release.apk"
           test -s "$RUNNER_TEMP/manifest.json"
 
@@ -1593,9 +1346,6 @@ jobs:
               f"Neha-{version}-mac-arm64.dmg",
               f"Neha-{version}-mac-arm64.zip",
               f"Neha-{version}-mac-arm64.zip.blockmap",
-              f"Neha-{version}-mac-x64.dmg",
-              f"Neha-{version}-mac-x64.zip",
-              f"Neha-{version}-mac-x64.zip.blockmap",
               "latest-mac.yml",
               f"Neha-{version}-release.apk",
               "android-latest.json",
@@ -1605,8 +1355,6 @@ jobs:
               f"neha-v{version}-linux-aarch64.tar.gz.sha256",
               f"neha-v{version}-darwin-arm64.tar.gz",
               f"neha-v{version}-darwin-arm64.tar.gz.sha256",
-              f"neha-v{version}-darwin-x64.tar.gz",
-              f"neha-v{version}-darwin-x64.tar.gz.sha256",
               f"neha-v{version}-windows-x86_64.tar.gz",
               f"neha-v{version}-windows-x86_64.tar.gz.sha256",
               f"neha-relay-v{version}-linux-x86_64.tar.gz",
@@ -1636,7 +1384,6 @@ jobs:
               "x86_64-unknown-linux-gnu/cli",
               "aarch64-unknown-linux-gnu/cli",
               "aarch64-apple-darwin/cli",
-              "x86_64-apple-darwin/cli",
               "x86_64-pc-windows-msvc/cli",
               "desktop/latest.yml",
               f"desktop/Neha-Setup-{version}.exe",
@@ -1644,13 +1391,10 @@ jobs:
               "desktop/latest-mac.yml",
               f"desktop/Neha-{version}-mac-arm64.zip",
               f"desktop/Neha-{version}-mac-arm64.zip.blockmap",
-              f"desktop/Neha-{version}-mac-x64.zip",
-              f"desktop/Neha-{version}-mac-x64.zip.blockmap",
               # The installers a browser or a phone downloads directly. The
-              # `.dmg` files carry no other checksum, so the signed manifest is
-              # the one place an Operator or `neha downloads sync` verifies them.
+              # `.dmg` file carries no other checksum, so the signed manifest is
+              # the one place an Operator or `neha downloads sync` verifies it.
               "client/macos-arm64",
-              "client/macos-x64",
               "client/android",
           ):
               if key not in manifest.get("artifacts", {}):

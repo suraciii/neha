@@ -1691,7 +1691,6 @@ describe("ComputersSection confirmations", () => {
             source: "hosted",
             releases_url: "https://neha.test/downloads/releases",
             macos_arm64: "https://neha.test/downloads/Neha-2026.12.1-mac-arm64.dmg",
-            macos_x64: "https://neha.test/downloads/Neha-2026.12.1-mac-x64.dmg",
           },
         }),
       });
@@ -1703,9 +1702,6 @@ describe("ComputersSection confirmations", () => {
       );
       // An installer is a plain link: no second, empty tab is left behind.
       expect(silicon.getAttribute("target")).toBeNull();
-      expect(view.getByRole("link", { name: "Intel Mac version" }).getAttribute("href")).toBe(
-        "https://neha.test/downloads/Neha-2026.12.1-mac-x64.dmg",
-      );
       const open = view.getByRole("link", { name: "Open in the desktop app" });
       expect(open.getAttribute("href")).toBe(
         "neha://open?origin=https%3A%2F%2Fhome.example.test&action=add-computer",

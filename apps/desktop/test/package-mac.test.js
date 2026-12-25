@@ -14,37 +14,35 @@ before(async () => {
   ]);
 });
 
-test("defaults to the host architecture and never publishes", () => {
+test("defaults to arm64 and never publishes", () => {
   assert.deepEqual(mac.parseArgs([], "arm64"), { arch: "arm64", publish: "never" });
-  assert.deepEqual(mac.parseArgs([], "x64"), { arch: "x64", publish: "never" });
-  assert.deepEqual(mac.parseArgs([], "ia32"), { arch: "x64", publish: "never" });
+  assert.deepEqual(mac.parseArgs([], "x64"), { arch: "arm64", publish: "never" });
 });
 
 test("parses architecture, version, and publish overrides", () => {
   assert.deepEqual(
-    mac.parseArgs(["--arch", "x64", "--version", "2026.12.2", "--publish", "always"], "arm64"),
+    mac.parseArgs(["--arch", "arm64", "--version", "2026.12.2", "--publish", "always"], "arm64"),
     {
-      arch: "x64",
+      arch: "arm64",
       version: "2026.12.2",
       publish: "always",
     },
   );
   // pnpm forwards the separator from `pnpm package:mac -- --arch arm64`.
-  assert.deepEqual(mac.parseArgs(["--", "--arch", "arm64"], "x64"), {
+  assert.deepEqual(mac.parseArgs(["--", "--arch", "arm64"], "arm64"), {
     arch: "arm64",
     publish: "never",
   });
 });
 
-test("maps each package architecture to its Rust target and Mach-O architecture", () => {
+test("maps Apple Silicon package architecture to its Rust target and Mach-O architecture", () => {
   assert.equal(mac.rustTarget("arm64"), "aarch64-apple-darwin");
-  assert.equal(mac.rustTarget("x64"), "x86_64-apple-darwin");
   assert.equal(mac.binaryArchitecture("arm64"), "arm64");
-  assert.equal(mac.binaryArchitecture("x64"), "x86_64");
 });
 
 test("rejects malformed or unsupported package arguments", () => {
   for (const argv of [
+    ["--arch", "x64"],
     ["--arch", "universal"],
     ["--version", "1.2"],
     ["--version", "01.2.3"],
@@ -60,14 +58,16 @@ test("rejects malformed or unsupported package arguments", () => {
   ]) {
     assert.throws(() => mac.parseArgs(argv), undefined, argv.join(" "));
   }
+  assert.throws(() => mac.rustTarget("x64"));
   assert.throws(() => mac.rustTarget("universal"));
+  assert.throws(() => mac.binaryArchitecture("x64"));
+  assert.throws(() => mac.appDirectoryCandidates("x64"));
   assert.throws(() => mac.appDirectoryCandidates("universal"));
   assert.equal(mac.parseArgs(["--version", "2026.12.0-beta.1"]).version, "2026.12.0-beta.1");
 });
 
 test("accepts only the matching single-architecture sidecar", () => {
   assert.deepEqual(mac.assertBinaryArchitecture("arm64\n", "arm64"), ["arm64"]);
-  assert.deepEqual(mac.assertBinaryArchitecture("x86_64\n", "x64"), ["x86_64"]);
   assert.throws(() => mac.assertBinaryArchitecture("x86_64\n", "arm64"));
   assert.throws(() => mac.assertBinaryArchitecture("arm64 x86_64\n", "arm64"));
   assert.throws(() => mac.assertBinaryArchitecture("", "arm64"));
@@ -75,11 +75,10 @@ test("accepts only the matching single-architecture sidecar", () => {
 
 test("checks both electron-builder output directory conventions", () => {
   assert.deepEqual(mac.appDirectoryCandidates("arm64"), ["mac", "mac-arm64"]);
-  assert.deepEqual(mac.appDirectoryCandidates("x64"), ["mac-x64", "mac"]);
 });
 
 test("cleans every app output directory and stale artifacts for the target architecture", (t) => {
-  assert.deepEqual(mac.appOutputDirectories(), ["mac", "mac-arm64", "mac-x64"]);
+  assert.deepEqual(mac.appOutputDirectories(), ["mac", "mac-arm64"]);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "neha-mac-dist-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, "mac-arm64"));
@@ -88,14 +87,15 @@ test("cleans every app output directory and stale artifacts for the target archi
     "Neha-0.1.0-preview-mac-arm64.dmg.blockmap",
     "Neha-0.1.0-preview-mac-arm64.zip",
     "Neha-0.1.0-preview-mac-arm64.zip.blockmap",
-    "Neha-0.1.0-preview-mac-x64.dmg",
+    "README.txt",
     "latest-mac.yml",
   ]) {
     fs.writeFileSync(path.join(dir, name), "stale");
   }
   mac.cleanAppDirectories(dir, "arm64");
   assert.equal(fs.existsSync(path.join(dir, "mac-arm64")), false);
-  assert.deepEqual(fs.readdirSync(dir), ["Neha-0.1.0-preview-mac-x64.dmg"]);
+  assert.deepEqual(fs.readdirSync(dir), ["README.txt"]);
+  assert.throws(() => mac.cleanAppDirectories(dir, "x64"));
   assert.throws(() => mac.cleanAppDirectories(dir, "universal"));
   assert.throws(() => mac.cleanAppDirectories(dir, "arm64|x64"));
 });

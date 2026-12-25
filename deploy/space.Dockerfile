@@ -10,6 +10,7 @@
 FROM rust:1.100.1-bookworm AS rust-build-supervisor
 ARG TARGETARCH
 ARG CARGO_PROFILE=release
+ARG CARGO_INCREMENTAL=""
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -18,6 +19,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     --mount=type=cache,id=neha-cargo-git-${TARGETARCH},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=neha-target-${TARGETARCH},target=/src/target,sharing=locked \
     set -eu; \
+    if [ -z "${CARGO_INCREMENTAL}" ]; then unset CARGO_INCREMENTAL; fi; \
     cargo build --locked --profile "${CARGO_PROFILE}" -p neha-supervisor-docker --bin neha-supervisor-docker --features bin; \
     profile_dir="${CARGO_PROFILE}"; \
     if [ "${profile_dir}" = "dev" ]; then profile_dir="debug"; fi; \
@@ -27,6 +29,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
 FROM rust:1.100.1-bookworm AS rust-build-worker
 ARG TARGETARCH
 ARG CARGO_PROFILE=release
+ARG CARGO_INCREMENTAL=""
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -36,6 +39,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     --mount=type=cache,id=neha-cargo-git-${TARGETARCH},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=neha-target-${TARGETARCH},target=/src/target,sharing=locked \
     set -eu; \
+    if [ -z "${CARGO_INCREMENTAL}" ]; then unset CARGO_INCREMENTAL; fi; \
     cargo build --locked --profile "${CARGO_PROFILE}" -p neha-computer --bin neha-worker --features daemon; \
     profile_dir="${CARGO_PROFILE}"; \
     if [ "${profile_dir}" = "dev" ]; then profile_dir="debug"; fi; \
@@ -45,6 +49,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
 FROM rust:1.100.1-bookworm AS rust-build-space
 ARG TARGETARCH
 ARG CARGO_PROFILE=release
+ARG CARGO_INCREMENTAL=""
 ARG NEHA_BUILD_ID=""
 ARG NEHA_RELEASE_CHANNEL=stable
 WORKDIR /src
@@ -58,6 +63,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     --mount=type=cache,id=neha-cargo-git-${TARGETARCH},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=neha-target-${TARGETARCH},target=/src/target,sharing=locked \
     set -eu; \
+    if [ -z "${CARGO_INCREMENTAL}" ]; then unset CARGO_INCREMENTAL; fi; \
     NEHA_BUILD_ID="${NEHA_BUILD_ID}" \
     NEHA_RELEASE_CHANNEL="${NEHA_RELEASE_CHANNEL}" \
     cargo build --locked --profile "${CARGO_PROFILE}" -p neha-app --bin neha --features postgres; \
@@ -69,6 +75,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
 FROM rust:1.100.1-bookworm AS rust-build-relay
 ARG TARGETARCH
 ARG CARGO_PROFILE=release
+ARG CARGO_INCREMENTAL=""
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -78,6 +85,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     --mount=type=cache,id=neha-cargo-git-${TARGETARCH},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=neha-target-${TARGETARCH},target=/src/target,sharing=locked \
     set -eu; \
+    if [ -z "${CARGO_INCREMENTAL}" ]; then unset CARGO_INCREMENTAL; fi; \
     cargo build --locked --profile "${CARGO_PROFILE}" -p neha-relay --bin neha-relay --no-default-features --features server; \
     profile_dir="${CARGO_PROFILE}"; \
     if [ "${profile_dir}" = "dev" ]; then profile_dir="debug"; fi; \

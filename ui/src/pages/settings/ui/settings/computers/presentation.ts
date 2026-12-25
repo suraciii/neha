@@ -14,12 +14,12 @@ import {
   type AppDownloadState,
   type DownloadLink,
   effectiveClientDownloads,
-  macDownloadLinks,
+  macDownloadLink,
   releasesLink,
   windowsDownloadLink,
 } from "@/shared/client-apps";
 import { type MessageKey, permissionKind, permissionState, t } from "@/shared/i18n";
-import type { ClientEnvironment, MacArchitecture } from "@/shared/lib/browser";
+import type { ClientEnvironment } from "@/shared/lib/browser";
 import {
   computerUpdateStatusLabel,
   hostedWorkerState,
@@ -37,7 +37,6 @@ export interface DesktopInstallOffer {
   package: {
     platform: "macos" | "windows";
     primary: DownloadLink;
-    secondary: DownloadLink | null;
   } | null;
   /** The releases page, when no package fits and the Deployment names one. */
   releases: string | null;
@@ -46,7 +45,6 @@ export interface DesktopInstallOffer {
 export function desktopInstallOffer(input: {
   env: ClientEnvironment;
   downloads: AppDownloadState;
-  macArchitecture: MacArchitecture | null;
 }): DesktopInstallOffer {
   const view = effectiveClientDownloads(input.downloads);
   const releases = releasesLink(view)?.href ?? null;
@@ -55,16 +53,16 @@ export function desktopInstallOffer(input: {
   if (input.env.inNehaDesktopApp) return { package: null, releases: null };
   if (view === null) return { package: null, releases };
   if (input.env.platform === "macos") {
-    const links = macDownloadLinks(view, input.macArchitecture);
+    const mac = macDownloadLink(view);
     return {
-      package: links === null ? null : { platform: "macos", ...links },
+      package: mac === null ? null : { platform: "macos", primary: mac },
       releases,
     };
   }
   if (input.env.platform === "windows") {
     const windows = windowsDownloadLink(view);
     return {
-      package: windows === null ? null : { platform: "windows", primary: windows, secondary: null },
+      package: windows === null ? null : { platform: "windows", primary: windows },
       releases,
     };
   }
@@ -81,8 +79,6 @@ export function downloadLabel(link: DownloadLink): MessageKey {
   switch (link.label) {
     case "apple-silicon":
       return "clientApps.macos.silicon";
-    case "intel":
-      return "clientApps.macos.intel";
     case "windows":
       return "clientApps.windows.download";
     default:

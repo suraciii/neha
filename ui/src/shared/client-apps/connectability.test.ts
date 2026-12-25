@@ -8,7 +8,6 @@ const HOSTED: ClientDownloadsView = {
   version: "2026.12.1",
   releases_url: "https://neha.example.com/downloads/",
   macos_arm64: "https://neha.example.com/downloads/Neha-2026.12.1-mac-arm64.dmg",
-  macos_x64: "https://neha.example.com/downloads/Neha-2026.12.1-mac-x64.dmg",
   windows_x64: "https://neha.example.com/downloads/Neha-Setup-2026.12.1.exe",
   android_apk: "https://neha.example.com/downloads/Neha-2026.12.1-release.apk",
   android_qr_url: "https://neha.example.com/downloads/android",

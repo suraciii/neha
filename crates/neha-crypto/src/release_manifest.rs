@@ -436,7 +436,6 @@ mod tests {
         let mut manifest = manifest();
         for (key, filename) in [
             ("client/macos-arm64", "Neha-2026.12.1-mac-arm64.dmg"),
-            ("client/macos-x64", "Neha-2026.12.1-mac-x64.dmg"),
             ("client/android", "Neha-2026.12.1-release.apk"),
         ] {
             manifest.artifacts.insert(
@@ -454,7 +453,7 @@ mod tests {
         let parsed = parse_manifest(&canonical_manifest_bytes(&manifest).expect("bytes"))
             .expect("the manifest round trips");
         verify_manifest(&parsed, &signature, &key.verifying_key()).expect("the signature holds");
-        for slot in ["client/macos-arm64", "client/macos-x64", "client/android"] {
+        for slot in ["client/macos-arm64", "client/android"] {
             assert!(
                 parsed.artifacts.contains_key(slot),
                 "the manifest must name {slot}"

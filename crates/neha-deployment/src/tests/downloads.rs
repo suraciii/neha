@@ -732,10 +732,6 @@ fn a_distribution_platform_slot_names_its_media_type() {
         "application/octet-stream"
     );
     assert_eq!(
-        ClientDownloadPlatform::MacosX64.content_type(),
-        "application/octet-stream"
-    );
-    assert_eq!(
         ClientDownloadPlatform::WindowsX64.content_type(),
         "application/octet-stream"
     );

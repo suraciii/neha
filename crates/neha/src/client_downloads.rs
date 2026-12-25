@@ -44,8 +44,6 @@ const MAX_RELEASE: u32 = 999;
 pub enum ClientDownloadPlatform {
     /// The Apple Silicon macOS installer.
     MacosArm64,
-    /// The Intel macOS installer.
-    MacosX64,
     /// The x86-64 Windows installer.
     WindowsX64,
     /// The Android package.
@@ -54,12 +52,7 @@ pub enum ClientDownloadPlatform {
 
 impl ClientDownloadPlatform {
     /// Every slot in the stable order the distribution reports them.
-    pub const ALL: [Self; 4] = [
-        Self::MacosArm64,
-        Self::MacosX64,
-        Self::WindowsX64,
-        Self::Android,
-    ];
+    pub const ALL: [Self; 3] = [Self::MacosArm64, Self::WindowsX64, Self::Android];
 
     /// Returns the short slug the stable redirect route and the Operator's
     /// platform filter use.
@@ -67,7 +60,6 @@ impl ClientDownloadPlatform {
     pub const fn slug(self) -> &'static str {
         match self {
             Self::MacosArm64 => "macos-arm64",
-            Self::MacosX64 => "macos-x64",
             Self::WindowsX64 => "windows-x64",
             Self::Android => "android",
         }
@@ -84,7 +76,6 @@ impl ClientDownloadPlatform {
     pub fn filename(self, version: &str) -> String {
         match self {
             Self::MacosArm64 => format!("Neha-{version}-mac-arm64.dmg"),
-            Self::MacosX64 => format!("Neha-{version}-mac-x64.dmg"),
             Self::WindowsX64 => format!("Neha-Setup-{version}.exe"),
             Self::Android => format!("Neha-{version}-release.apk"),
         }
@@ -116,7 +107,6 @@ impl ClientDownloadPlatform {
     const fn filename_parts(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::MacosArm64 => Some(("Neha-", "-mac-arm64.dmg")),
-            Self::MacosX64 => Some(("Neha-", "-mac-x64.dmg")),
             Self::WindowsX64 => Some(("Neha-Setup-", ".exe")),
             Self::Android => Some(("Neha-", "-release.apk")),
         }
@@ -127,7 +117,7 @@ impl ClientDownloadPlatform {
     pub const fn content_type(self) -> &'static str {
         match self {
             Self::Android => "application/vnd.android.package-archive",
-            Self::MacosArm64 | Self::MacosX64 | Self::WindowsX64 => "application/octet-stream",
+            Self::MacosArm64 | Self::WindowsX64 => "application/octet-stream",
         }
     }
 }
@@ -190,10 +180,6 @@ pub struct ClientDownloadsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub macos_arm64: Option<String>,
-    /// The Intel macOS installer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub macos_x64: Option<String>,
     /// The x86-64 Windows installer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -214,7 +200,6 @@ impl ClientDownloadsConfig {
     pub fn set_platform(&mut self, slot: ClientDownloadPlatform, url: String) {
         match slot {
             ClientDownloadPlatform::MacosArm64 => self.macos_arm64 = Some(url),
-            ClientDownloadPlatform::MacosX64 => self.macos_x64 = Some(url),
             ClientDownloadPlatform::WindowsX64 => self.windows_x64 = Some(url),
             ClientDownloadPlatform::Android => self.android_apk = Some(url),
         }
@@ -225,7 +210,6 @@ impl ClientDownloadsConfig {
     pub fn platform(&self, slot: ClientDownloadPlatform) -> Option<&str> {
         let slot = match slot {
             ClientDownloadPlatform::MacosArm64 => &self.macos_arm64,
-            ClientDownloadPlatform::MacosX64 => &self.macos_x64,
             ClientDownloadPlatform::WindowsX64 => &self.windows_x64,
             ClientDownloadPlatform::Android => &self.android_apk,
         };
@@ -674,7 +658,7 @@ pub fn parse_platforms(list: &str) -> Result<Vec<ClientDownloadPlatform>, Config
         let Some(slot) = ClientDownloadPlatform::from_slug(slug) else {
             return Err(ConfigError::Invalid(format!(
                 "NEHA_CLIENT_DOWNLOADS_PLATFORMS names an unknown platform {slug:?}; \
-                 use macos-arm64, macos-x64, windows-x64, or android"
+                 use macos-arm64, windows-x64, or android"
             )));
         };
         if platforms.contains(&slot) {
@@ -1224,9 +1208,9 @@ mod tests {
     #[test]
     fn the_official_links_name_one_immutable_versioned_asset() {
         assert_eq!(
-            ClientDownloadsConfig::official_link("2026.12.1", ClientDownloadPlatform::MacosX64),
+            ClientDownloadsConfig::official_link("2026.12.1", ClientDownloadPlatform::MacosArm64),
             "https://github.com/suraciii/neha/releases/download/v2026.12.1/\
-             Neha-2026.12.1-mac-x64.dmg"
+             Neha-2026.12.1-mac-arm64.dmg"
         );
         assert_eq!(
             ClientDownloadsConfig::official_release_url("2026.12.0-beta.2"),

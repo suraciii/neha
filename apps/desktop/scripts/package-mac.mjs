@@ -21,8 +21,8 @@ const resources = path.join(desktop, "resources");
 const uiEntries = ["index.html", "desktop.html", "spaces.html"];
 const notarizationVariables = ["APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER"];
 
-export function defaultArch(hostArch) {
-  return hostArch === "arm64" ? "arm64" : "x64";
+export function defaultArch(_hostArch = "arm64") {
+  return "arm64";
 }
 
 export function parseArgs(argv, hostArch = process.arch) {
@@ -40,7 +40,7 @@ export function parseArgs(argv, hostArch = process.arch) {
     }
     index += 1;
     if (flag === "--arch") {
-      if (!["arm64", "x64"].includes(value)) {
+      if (value !== "arm64") {
         throw new Error(`unsupported architecture: ${value}`);
       }
       options.arch = value;
@@ -61,13 +61,11 @@ export function parseArgs(argv, hostArch = process.arch) {
 
 export function rustTarget(arch) {
   if (arch === "arm64") return "aarch64-apple-darwin";
-  if (arch === "x64") return "x86_64-apple-darwin";
   throw new Error(`unsupported architecture: ${arch}`);
 }
 
 export function binaryArchitecture(arch) {
   if (arch === "arm64") return "arm64";
-  if (arch === "x64") return "x86_64";
   throw new Error(`unsupported architecture: ${arch}`);
 }
 
@@ -191,7 +189,6 @@ export function hasRuntimeCodeSign(output) {
 
 export function appDirectoryCandidates(arch) {
   if (arch === "arm64") return ["mac", "mac-arm64"];
-  if (arch === "x64") return ["mac-x64", "mac"];
   throw new Error(`unsupported architecture: ${arch}`);
 }
 
@@ -327,7 +324,7 @@ export function expectedMacResources(flavor = "stable") {
 }
 
 export function appOutputDirectories() {
-  return ["mac", "mac-arm64", "mac-x64"];
+  return ["mac", "mac-arm64"];
 }
 
 export function cleanAppDirectories(outputDir, arch = null, flavor = "stable") {
@@ -471,13 +468,12 @@ function verifyPackage(arch, version, signing, flavor = "stable") {
 }
 
 /**
- * Uploads the verified architecture-specific release files to the existing
- * draft release. `latest-mac.yml` is intentionally excluded because a
- * dual-architecture release merges arm64 and x64 entries in one manifest.
+ * Uploads the verified Apple Silicon release files and `latest-mac.yml` to the
+ * existing draft release.
  */
 function publishRelease(version, arch) {
   const output = path.join(desktop, "dist");
-  const assets = releaseAssetNames(version, arch).map((name) => path.join(output, name));
+  const assets = packageAssetNames(version, arch).map((name) => path.join(output, name));
   for (const asset of assets) requireFile(asset);
   run("gh", ["release", "upload", `v${version}`, ...assets, "--clobber"]);
 }
