@@ -583,6 +583,14 @@ macro_rules! common_record_backend_methods {
         })
     }
 
+    fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { crate::store::unified_group_task_writable(&mut exec).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
     fn insert_background_process( &self, row: background::BackgroundProcessRow, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             self.fenced_aux_write_op(move |mut exec| Box::pin(async move { background::insert_background_process(&mut exec, &row).await }))

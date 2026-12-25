@@ -354,6 +354,7 @@ impl TaskRow {
             group: id(self.group_id)?,
             root_message: id(self.root_message_id)?,
             thread: id(self.thread_id)?,
+            title: self.title,
             owner: id(self.owner_id)?,
             assignee: optional_id(self.assignee_id)?,
             tags: json(&self.tags_json)?,

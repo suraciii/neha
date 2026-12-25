@@ -173,6 +173,11 @@ async fn load_managed_task(
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     if state.boards.contains_key(&view.group) || !state.groups.contains_key(&view.group) {
         group_post(&state, view.group, account.id)?;
+    } else if state.container_archived(view.group) {
+        if !state.reads_container(view.group, account.id) {
+            return Err(ApiError::not_found("no such Group or Board"));
+        }
+        return Err(ApiError::conflict("the Group is archived"));
     }
     if !can_manage(&state, &view, account.id) {
         return Err(ApiError::forbidden(
@@ -186,6 +191,117 @@ fn task_result(task: &neha_record::state::TaskView) -> serde_json::Value {
     json!(task)
 }
 
+/// Optional schema-73 parameters for creating a Task.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TaskCreateOptions {
+    /// Optional concise readable title (1..=120 chars, no bare `@mention`).
+    pub(crate) title: Option<String>,
+    /// Optional explicit initial state (`draft` or `ready`).
+    pub(crate) state: Option<TaskState>,
+    /// When `state == Some(TaskState::Draft)`, queue an immediate alignment Run
+    /// on the new Thread without claiming the Task.
+    pub(crate) start_run: bool,
+}
+
+/// Refuses schema-73 writes (`TaskState::Draft`, `Task.title`, `GroupArchived`)
+/// while a PostgreSQL rolling upgrade still has N-1 Pods (`min_reader_version < 73`).
+pub(crate) async fn require_unified_group_task_writable(
+    store: &neha_record_sql::store::ProjectedStore,
+) -> Result<(), ApiError> {
+    if !store
+        .unified_group_task_writable()
+        .await
+        .map_err(store_error)?
+    {
+        return Err(ApiError::unavailable(
+            "this Space is mid-upgrade; finish migrate-schema --contract before using Draft Tasks, Task titles, or Group archive",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn normalize_optional_title(title: Option<String>) -> Result<Option<String>, ApiError> {
+    let Some(raw) = title else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim().to_owned();
+    neha::record::validate_task_title(Some(&trimmed), false)
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    Ok(Some(trimmed))
+}
+
+pub(super) fn check_backlog_state(state: Option<TaskState>) -> Result<Option<TaskState>, ApiError> {
+    match state {
+        None | Some(TaskState::Draft | TaskState::Ready) => Ok(state),
+        Some(_) => Err(ApiError::invalid_argument(
+            "Task state must be \"draft\" or \"ready\"",
+        )),
+    }
+}
+
+pub(super) fn task_created_event_draft(
+    author: Author,
+    acting: Option<Id>,
+    data: TaskCreated,
+) -> Result<EventDraft, ApiError> {
+    let version = if data.state == TaskState::Draft || data.title.is_some() {
+        2
+    } else {
+        1
+    };
+    let draft = EventDraft::new(
+        EventKind::TaskCreated,
+        author,
+        serde_json::to_value(data).map_err(json_error)?,
+    )
+    .at_version(version);
+    Ok(match acting {
+        Some(acting) => draft.acting(acting),
+        None => draft,
+    })
+}
+
+pub(super) fn task_updated_event_draft(
+    author: Author,
+    acting: Option<Id>,
+    data: TaskUpdated,
+) -> Result<EventDraft, ApiError> {
+    let version = if data.title.is_some() || data.clear_title.is_some() {
+        2
+    } else {
+        1
+    };
+    let draft = EventDraft::new(
+        EventKind::TaskUpdated,
+        author,
+        serde_json::to_value(data).map_err(json_error)?,
+    )
+    .at_version(version);
+    Ok(match acting {
+        Some(acting) => draft.acting(acting),
+        None => draft,
+    })
+}
+
+pub(super) fn task_state_changed_event_draft(
+    author: Author,
+    acting: Option<Id>,
+    data: TaskStateChanged,
+) -> Result<EventDraft, ApiError> {
+    let version = if data.state == TaskState::Draft { 2 } else { 1 };
+    let draft = EventDraft::new(
+        EventKind::TaskStateChanged,
+        author,
+        serde_json::to_value(data).map_err(json_error)?,
+    )
+    .at_version(version);
+    Ok(match acting {
+        Some(acting) => draft.acting(acting),
+        None => draft,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn task_create(
     command: CommandEnvelope<'_>,
     group: Id,
@@ -193,12 +309,16 @@ pub(crate) async fn task_create(
     assignee: Option<Id>,
     tags: Vec<String>,
     needs: Vec<Id>,
+    options: TaskCreateOptions,
 ) -> Result<Outcome, ApiError> {
     create_task(
         command,
         CreateTaskInput {
             group,
+            title: options.title,
             text,
+            initial_state: options.state,
+            start_run: options.start_run,
             assignee,
             tags,
             needs,
@@ -211,6 +331,7 @@ pub(crate) async fn task_create(
 
 /// Creates a Task from a Bot Run, recording the Bot as its author and carrying
 /// the Run's external taint and verified source Message.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn task_create_from_bot(
     command: CommandEnvelope<'_>,
     group: Id,
@@ -218,13 +339,17 @@ pub(crate) async fn task_create_from_bot(
     assignee: Option<Id>,
     tags: Vec<String>,
     needs: Vec<Id>,
+    options: TaskCreateOptions,
     origin: BotTaskOrigin,
 ) -> Result<Outcome, ApiError> {
     create_task(
         command,
         CreateTaskInput {
             group,
+            title: options.title,
             text,
+            initial_state: options.state,
+            start_run: options.start_run,
             assignee,
             tags,
             needs,
@@ -239,8 +364,14 @@ pub(crate) async fn task_create_from_bot(
 struct CreateTaskInput {
     /// The Group or Board the Task belongs to.
     group: Id,
+    /// Optional concise readable title.
+    title: Option<String>,
     /// The Task's text, or the Message a promotion takes it from.
     text: String,
+    /// Optional explicit initial state (`draft` or `ready`).
+    initial_state: Option<TaskState>,
+    /// When `initial_state == Some(Draft)`, start an immediate alignment Run.
+    start_run: bool,
     /// The Bot the Task is assigned to, when one is named.
     assignee: Option<Id>,
     tags: Vec<String>,
@@ -257,7 +388,10 @@ async fn create_task(
 ) -> Result<Outcome, ApiError> {
     let CreateTaskInput {
         group,
+        title,
         text,
+        initial_state,
+        start_run,
         assignee,
         tags,
         needs,
@@ -270,6 +404,16 @@ async fn create_task(
         command_id,
         fingerprint,
     } = command;
+    let title = normalize_optional_title(title)?;
+    let initial_state = check_backlog_state(initial_state)?;
+    if start_run && initial_state != Some(TaskState::Draft) {
+        return Err(ApiError::invalid_argument(
+            "start_run is only valid when state is \"draft\"",
+        ));
+    }
+    if title.is_some() || initial_state == Some(TaskState::Draft) {
+        require_unified_group_task_writable(context.store).await?;
+    }
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -318,7 +462,9 @@ async fn create_task(
         }
         let task = Id::new();
         let message = Id::new();
-        let state = if needs.iter().all(|need| {
+        let state = if initial_state == Some(TaskState::Draft) {
+            TaskState::Draft
+        } else if needs.iter().all(|need| {
             need_views
                 .get(need)
                 .is_some_and(|task| task.state == TaskState::Completed)
@@ -375,22 +521,25 @@ async fn create_task(
     let author = bot_origin
         .map(|origin| Author::Bot(origin.bot))
         .unwrap_or(Author::User(account.id));
+    let acting = bot_origin.map(|_| account.id);
     let draft = |kind: EventKind, data: Value| {
         let draft = EventDraft::new(kind, author, data);
-        if bot_origin.is_some() {
-            draft.acting(account.id)
+        if let Some(acting) = acting {
+            draft.acting(acting)
         } else {
             draft
         }
     };
     let mut drafts = vec![
         draft(EventKind::MessageAdded, seed),
-        draft(
-            EventKind::TaskCreated,
-            serde_json::to_value(TaskCreated {
+        task_created_event_draft(
+            author,
+            acting,
+            TaskCreated {
                 task,
                 group,
                 root_message: message,
+                title,
                 owner: account.id,
                 assignee,
                 tags,
@@ -400,9 +549,8 @@ async fn create_task(
                 source_message: source.map(|(_, message)| message),
                 origin_message,
                 external_taint,
-            })
-            .map_err(json_error)?,
-        ),
+            },
+        )?,
     ];
     if let Some(assignee) = assignee {
         drafts.push(draft(
@@ -436,15 +584,36 @@ async fn create_task(
         queued: Vec::new(),
         events: appended.events,
     };
-    let queued = schedule_ready(context, group).await?;
-    outcome.queued = queued;
+    if state == TaskState::Draft {
+        if start_run
+            && let Some(bot) = assignee
+            && let Some(queued_bot) = queue_draft_alignment_run(
+                context.store,
+                context.state,
+                context.runs,
+                group,
+                message,
+                bot,
+                account.id,
+                external_taint.unwrap_or(false),
+            )
+            .await?
+        {
+            outcome.queued.push(queued_bot);
+        }
+    } else {
+        outcome.queued = schedule_ready(context, group).await?;
+    }
     Ok(outcome)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::commands) async fn task_promote(
     command: CommandEnvelope<'_>,
     message: Id,
     board: Option<Id>,
+    title: Option<String>,
+    initial_state: Option<TaskState>,
     assignee: Option<Id>,
     tags: Vec<String>,
     needs: Vec<Id>,
@@ -455,6 +624,11 @@ pub(in crate::commands) async fn task_promote(
         command_id,
         fingerprint,
     } = command;
+    let title = normalize_optional_title(title)?;
+    let initial_state = check_backlog_state(initial_state)?;
+    if title.is_some() || initial_state == Some(TaskState::Draft) {
+        require_unified_group_task_writable(context.store).await?;
+    }
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -499,7 +673,10 @@ pub(in crate::commands) async fn task_promote(
             },
             CreateTaskInput {
                 group: board,
+                title,
                 text: projected_message.text,
+                initial_state,
+                start_run: false,
                 assignee,
                 tags,
                 needs,
@@ -569,7 +746,9 @@ pub(in crate::commands) async fn task_promote(
             });
         }
         let task_id = Id::new();
-        let state = if needs.iter().all(|need| {
+        let state = if initial_state == Some(TaskState::Draft) {
+            TaskState::Draft
+        } else if needs.iter().all(|need| {
             projected_tasks
                 .iter()
                 .find(|task| task.task == *need)
@@ -583,6 +762,7 @@ pub(in crate::commands) async fn task_promote(
             task: task_id,
             group,
             root_message: message,
+            title,
             owner: account.id,
             assignee,
             tags,
@@ -597,11 +777,11 @@ pub(in crate::commands) async fn task_promote(
         (task_id, state, data)
     };
     let result = json!({"task": task_id, "message": message, "state": state});
-    let mut drafts = vec![EventDraft::new(
-        EventKind::TaskCreated,
+    let mut drafts = vec![task_created_event_draft(
         Author::User(account.id),
-        serde_json::to_value(data).map_err(json_error)?,
-    )];
+        None,
+        data,
+    )?];
     if let Some(assignee) = assignee {
         drafts.push(EventDraft::new(
             EventKind::MessageAdded,
@@ -634,21 +814,26 @@ pub(in crate::commands) async fn task_promote(
         queued: Vec::new(),
         events: appended.events,
     };
-    outcome.queued = schedule_container_locked(
-        context.store,
-        context.state,
-        context.runs,
-        group,
-        context.config.limits.max_concurrent_runs_per_bot,
-    )
-    .await?;
+    if state != TaskState::Draft {
+        outcome.queued = schedule_container_locked(
+            context.store,
+            context.state,
+            context.runs,
+            group,
+            context.config.limits.max_concurrent_runs_per_bot,
+        )
+        .await?;
+    }
     drop(_group_lock);
     Ok(outcome)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::commands) async fn task_update(
     command: CommandEnvelope<'_>,
     task_id: Id,
+    title: Option<String>,
+    clear_title: bool,
     clear_assignee: bool,
     assignee: Option<Id>,
     tags: Option<Vec<String>>,
@@ -660,6 +845,15 @@ pub(in crate::commands) async fn task_update(
         command_id,
         fingerprint,
     } = command;
+    if clear_title && title.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a Task can name or clear its title, not both",
+        ));
+    }
+    let title = normalize_optional_title(title)?;
+    if title.is_some() || clear_title {
+        require_unified_group_task_writable(context.store).await?;
+    }
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -785,17 +979,19 @@ pub(in crate::commands) async fn task_update(
     };
     let data = TaskUpdated {
         task: task_id,
+        title,
+        clear_title: clear_title.then_some(true),
         clear_assignee: clear_assignee.then_some(true),
         assignee,
         tags,
         needs,
     };
     let result = json!({"task": task_id});
-    let mut drafts = vec![EventDraft::new(
-        EventKind::TaskUpdated,
+    let mut drafts = vec![task_updated_event_draft(
         Author::User(account.id),
-        serde_json::to_value(data).map_err(json_error)?,
-    )];
+        None,
+        data,
+    )?];
     if let Some((owner, state)) = transition {
         drafts.push(EventDraft::new(
             EventKind::TaskStateChanged,
@@ -1210,4 +1406,306 @@ pub(in crate::commands) async fn task_reopen(
     .await?;
     outcome.queued = schedule_ready(context, group).await?;
     Ok(outcome)
+}
+
+/// Moves a Task between `draft` (Backlog shaping/alignment) and `ready`
+/// (released for autonomous execution), optionally updating its readable title.
+pub(in crate::commands) async fn task_set_state(
+    command: CommandEnvelope<'_>,
+    task_id: Id,
+    target: TaskState,
+    title: Option<String>,
+) -> Result<Outcome, ApiError> {
+    let CommandEnvelope {
+        context,
+        account,
+        command_id,
+        fingerprint,
+    } = command;
+    check_backlog_state(Some(target))?;
+    let title = normalize_optional_title(title)?;
+    if target == TaskState::Draft || title.is_some() {
+        require_unified_group_task_writable(context.store).await?;
+    }
+    if let Some(mut outcome) =
+        replay_owned(context.store, command_id, &fingerprint, account).await?
+    {
+        if target == TaskState::Ready
+            && let Ok(view) = load_task(context.store, task_id).await
+        {
+            outcome.queued = schedule_ready(context, view.group).await?;
+        }
+        return Ok(outcome);
+    }
+    let group = load_managed_task(context.store, context.state, task_id, account)
+        .await?
+        .group;
+    let _group_lock = context.locks.groups().lock_many(&[group]).await;
+    if let Some(mut outcome) =
+        replay_owned(context.store, command_id, &fingerprint, account).await?
+    {
+        drop(_group_lock);
+        if target == TaskState::Ready {
+            outcome.queued = schedule_ready(context, group).await?;
+        }
+        return Ok(outcome);
+    }
+    loop {
+        let view = load_managed_task(context.store, context.state, task_id, account).await?;
+        if target == TaskState::Ready {
+            if matches!(
+                view.state,
+                TaskState::Claimed | TaskState::Blocked | TaskState::Canceled
+            ) {
+                return Err(ApiError::invalid_argument(
+                    "only a draft, waiting, ready, completed, or failed Task can be set to ready",
+                ));
+            }
+            let need_views = context
+                .store
+                .reader()
+                .tasks_by_ids(&view.needs)
+                .await
+                .map_err(store_error)?;
+            let effective = if view.needs.iter().all(|need| {
+                need_views
+                    .get(need)
+                    .is_some_and(|need| need.state == TaskState::Completed)
+            }) {
+                TaskState::Ready
+            } else {
+                TaskState::Waiting
+            };
+            let result = json!({"task": task_id, "state": effective});
+            let mut drafts = Vec::new();
+            if let Some(title) = title.clone() {
+                drafts.push(task_updated_event_draft(
+                    Author::User(account.id),
+                    None,
+                    TaskUpdated {
+                        task: task_id,
+                        title: Some(title),
+                        clear_title: None,
+                        clear_assignee: None,
+                        assignee: None,
+                        tags: None,
+                        needs: None,
+                    },
+                )?);
+            }
+            drafts.push(task_state_changed_event_draft(
+                Author::User(account.id),
+                None,
+                TaskStateChanged {
+                    task: task_id,
+                    state: effective,
+                    run: None,
+                    bot: None,
+                    by: account.id,
+                    reason: None,
+                },
+            )?);
+            let appended = append(
+                context.store,
+                command_id,
+                fingerprint,
+                drafts,
+                Some(result.clone()),
+                None,
+            )
+            .await?;
+            if appended.existing {
+                drop(_group_lock);
+                let mut outcome = recorded_outcome(context.store, command_id).await?;
+                outcome.queued = schedule_ready(context, group).await?;
+                return Ok(outcome);
+            }
+            drop(_group_lock);
+            let queued = schedule_ready(context, group).await?;
+            return Ok(Outcome {
+                committed: appended.events.last().map(|event| event.seq),
+                result,
+                queued,
+                events: appended.events,
+            });
+        }
+
+        // target == TaskState::Draft
+        if view.state == TaskState::Canceled {
+            return Err(ApiError::invalid_argument(
+                "a canceled Task cannot move back to draft",
+            ));
+        }
+        let (run_id, bot) = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let bot = view.claimed_by.or_else(|| {
+                view.active_run
+                    .and_then(|run| state.runs.get(&run).map(|run| run.bot))
+            });
+            (view.active_run, bot)
+        };
+        let (Some(run_id), Some(bot)) = (run_id, bot) else {
+            let result = json!({"task": task_id, "state": TaskState::Draft});
+            let mut drafts = Vec::new();
+            if let Some(title) = title.clone() {
+                drafts.push(task_updated_event_draft(
+                    Author::User(account.id),
+                    None,
+                    TaskUpdated {
+                        task: task_id,
+                        title: Some(title),
+                        clear_title: None,
+                        clear_assignee: None,
+                        assignee: None,
+                        tags: None,
+                        needs: None,
+                    },
+                )?);
+            }
+            drafts.push(task_state_changed_event_draft(
+                Author::User(account.id),
+                None,
+                TaskStateChanged {
+                    task: task_id,
+                    state: TaskState::Draft,
+                    run: None,
+                    bot: None,
+                    by: account.id,
+                    reason: None,
+                },
+            )?);
+            let appended = append(
+                context.store,
+                command_id,
+                fingerprint,
+                drafts,
+                Some(result.clone()),
+                None,
+            )
+            .await?;
+            if appended.existing {
+                return recorded_outcome(context.store, command_id).await;
+            }
+            return Ok(Outcome {
+                committed: appended.events.last().map(|event| event.seq),
+                result,
+                queued: Vec::new(),
+                events: appended.events,
+            });
+        };
+
+        let _gate = context.runs.gate(bot).await;
+        let binding_task =
+            load_managed_task(context.store, context.state, task_id, account).await?;
+        let (still_bound, active) = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let active = state
+                .runs
+                .get(&run_id)
+                .filter(|run| run.status.is_active())
+                .cloned();
+            (binding_task.active_run == Some(run_id), active)
+        };
+        if !still_bound {
+            continue;
+        }
+        let chain = resolve_claim(context.store, context.state, &binding_task).await?;
+        let result = json!({"task": task_id, "state": TaskState::Draft});
+        let mut drafts = if let Some(run) = &active {
+            crate::commands::runs::stop_end_events(context, run).await?
+        } else {
+            Vec::new()
+        };
+        let ended = active
+            .iter()
+            .map(|run| run.id)
+            .collect::<std::collections::HashSet<_>>();
+        let cascade_ids: Vec<Id> = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            chain
+                .ending_runs(&state)
+                .into_iter()
+                .filter(|id| !ended.contains(id))
+                .collect()
+        };
+        let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+            &context.store.reader(),
+            context.state,
+            &cascade_ids,
+        )
+        .await
+        .map_err(store_error)?;
+        {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            drafts.extend(claim_cascade_drafts_except(
+                &state,
+                &chain,
+                &ended,
+                &pending_approvals,
+            ));
+        }
+        let mut prefix = Vec::new();
+        if let Some(title) = title.clone() {
+            prefix.push(task_updated_event_draft(
+                Author::User(account.id),
+                None,
+                TaskUpdated {
+                    task: task_id,
+                    title: Some(title),
+                    clear_title: None,
+                    clear_assignee: None,
+                    assignee: None,
+                    tags: None,
+                    needs: None,
+                },
+            )?);
+        }
+        prefix.push(task_state_changed_event_draft(
+            Author::User(account.id),
+            None,
+            TaskStateChanged {
+                task: task_id,
+                state: TaskState::Draft,
+                run: None,
+                bot: None,
+                by: account.id,
+                reason: None,
+            },
+        )?);
+        prefix.extend(drafts);
+        let appended = append(
+            context.store,
+            command_id,
+            fingerprint,
+            prefix,
+            Some(result.clone()),
+            None,
+        )
+        .await?;
+        if appended.existing {
+            return recorded_outcome(context.store, command_id).await;
+        }
+        crate::commands::runs::release_ended_executions(context, &appended.events);
+        if let Some(worker) = context.worker {
+            worker.clear_deferred_wakes_for_thread(binding_task.group, binding_task.thread);
+        }
+        return Ok(Outcome {
+            committed: appended.events.last().map(|event| event.seq),
+            result,
+            queued: vec![bot],
+            events: appended.events,
+        });
+    }
 }

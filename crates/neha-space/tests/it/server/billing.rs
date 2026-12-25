@@ -878,7 +878,10 @@ async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not
         Id::new(),
         CommandCall::TaskCreate {
             group: group_id,
+            title: None,
             text: "Blocked task".to_owned(),
+            state: None,
+            start_run: None,
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),

@@ -1823,6 +1823,7 @@ impl BoardHarness {
             origin_message: None,
             external_taint: None,
             thread: self.thread,
+            title: None,
             owner: self.owner,
             assignee: Some(self.bot),
             tags: Vec::new(),

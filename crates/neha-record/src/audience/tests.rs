@@ -625,7 +625,8 @@ fn reference_rule(kind: EventKind) -> Kind {
         EventKind::GroupBotSubscriptionSet
         | EventKind::GroupBoardSet
         | EventKind::GroupCanvasSaved
-        | EventKind::GroupUpdated => Kind::GroupReaders,
+        | EventKind::GroupUpdated
+        | EventKind::GroupArchived => Kind::GroupReaders,
         EventKind::GroupDeleted => Kind::GroupDeletion,
         EventKind::GroupGrantSet | EventKind::GroupGrantRevoked => Kind::GroupGrant,
         EventKind::TaskCreated | EventKind::TaskUpdated | EventKind::TaskStateChanged => {
@@ -729,7 +730,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 133);
+    assert_eq!(EventKind::ALL.len(), 134);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }

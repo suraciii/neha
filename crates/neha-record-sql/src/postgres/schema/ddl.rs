@@ -719,6 +719,16 @@ pub(crate) const V71_SCHEMA: &[&str] = &[
 pub(crate) const V72_SCHEMA: &[&str] =
     &["ALTER TABLE messages ADD COLUMN IF NOT EXISTS source_channel TEXT"];
 
+/// The additive schema 73 `tasks.title` and `groups.archived` columns, also
+/// used by `--expand` and convergence.
+///
+/// Both columns are additive with safe defaults (`NULL` and `0`), so a schema
+/// 72 reader keeps its explicit column lists during a rolling rollout.
+pub(crate) const V73_SCHEMA: &[&str] = &[
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS title TEXT",
+    "ALTER TABLE groups ADD COLUMN IF NOT EXISTS archived INTEGER NOT NULL DEFAULT 0",
+];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -894,6 +904,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V72_SCHEMA {
+        push(statement);
+    }
+    for statement in V73_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

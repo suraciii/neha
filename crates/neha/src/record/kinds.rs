@@ -147,6 +147,8 @@ event_kinds! {
         GroupMemberAdded(super::GroupMemberAdded) => "neha.group.member_added",
         /// A User or Bot left a Group.
         GroupMemberRemoved(super::GroupMemberRemoved) => "neha.group.member_removed",
+        /// A Group was archived or restored.
+        GroupArchived(super::GroupArchived) => "neha.group.archived",
         /// A Group was deleted.
         GroupDeleted(super::GroupDeleted) => "neha.group.deleted",
         /// A Group's role for a User, Bot, or everyone was set.

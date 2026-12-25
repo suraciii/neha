@@ -427,14 +427,15 @@ async fn board_grant_inner(
     Ok(outcome)
 }
 
-/// The caller holds the Board lock. Fence each Bot before re-reading its
+/// The caller holds the container lock. Fence each Bot before re-reading its
 /// active Runs and bound Tasks so neither an active child nor a deferred
 /// delivery can escape its parent's archive or deletion.
-async fn stop_board_and_append(
+pub(crate) async fn stop_container_and_append(
     command: CommandEnvelope<'_>,
-    board: Id,
+    container: Id,
     task_state: TaskState,
     changes: Vec<EventDraft>,
+    result: Value,
 ) -> Result<(Outcome, Vec<Id>), ApiError> {
     let CommandEnvelope {
         context,
@@ -449,7 +450,7 @@ async fn stop_board_and_append(
         .store
         .reader()
         .subagent_runs(neha_record_sql::store::read::SubagentQuery {
-            chat: Some(board),
+            chat: Some(container),
             ..Default::default()
         })
         .await
@@ -462,7 +463,7 @@ async fn stop_board_and_append(
         let initial_bound = context
             .store
             .reader()
-            .bound_tasks(Some(board), None)
+            .bound_tasks(Some(container), None)
             .await
             .map_err(store_error)?;
         let state = context
@@ -470,7 +471,7 @@ async fn stop_board_and_append(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut bots = state
-            .chat_all_active_runs(board)
+            .chat_all_active_runs(container)
             .into_iter()
             .map(|run| run.bot)
             .collect::<std::collections::BTreeSet<_>>();
@@ -479,7 +480,7 @@ async fn stop_board_and_append(
             state
                 .runs
                 .values()
-                .filter(|run| run.chat == board && run.subagent.is_some() && !run.delivered)
+                .filter(|run| run.chat == container && run.subagent.is_some() && !run.delivered)
                 .map(|run| run.bot),
         );
         for task in &initial_bound {
@@ -493,12 +494,18 @@ async fn stop_board_and_append(
                 bots.insert(bot);
             }
         }
-        if let Some(view) = state.boards.get(&board).filter(|view| view.standalone) {
+        if let Some(view) = state.boards.get(&container).filter(|view| view.standalone) {
             bots.extend(view.members.iter().filter_map(|grant| match grant.member {
                 GroupMemberRef::Bot { id } => Some(id),
                 GroupMemberRef::User { .. } => None,
             }));
             bots.extend(view.claimants.iter().copied());
+        }
+        if let Some(view) = state.groups.get(&container) {
+            bots.extend(view.members.iter().filter_map(|grant| match grant.member {
+                GroupMemberRef::Bot { id } => Some(id),
+                GroupMemberRef::User { .. } => None,
+            }));
         }
         bots.retain(|bot| state.bots.contains_key(bot));
         bots
@@ -514,7 +521,7 @@ async fn stop_board_and_append(
     let mut bound_tasks: Vec<Id> = context
         .store
         .reader()
-        .bound_tasks(Some(board), None)
+        .bound_tasks(Some(container), None)
         .await
         .map_err(store_error)?
         .into_iter()
@@ -527,7 +534,7 @@ async fn stop_board_and_append(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut runs = state
-            .chat_all_active_runs(board)
+            .chat_all_active_runs(container)
             .into_iter()
             .cloned()
             .collect::<Vec<_>>();
@@ -557,7 +564,6 @@ async fn stop_board_and_append(
         drafts.extend(crate::commands::stop_end_events(context, run).await?);
     }
     drafts.extend(changes);
-    let result = json!({"board": board, "user": account.id});
     let appended = crate::commands::append(
         context.store,
         command_id,
@@ -574,16 +580,16 @@ async fn stop_board_and_append(
         ));
     }
     crate::commands::runs::release_ended_executions(context, &appended.events);
-    // An archived or deleted Board keeps no background process: its Thread is
+    // An archived or deleted container keeps no background process: its Thread is
     // no longer addressable, so a surviving process could never wake anyone.
     if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
-        cleanup.chat(board).await;
+        cleanup.chat(container).await;
     }
     if let Some(worker) = context.worker {
-        worker.clear_deferred_wakes_for_chat(board);
+        worker.clear_deferred_wakes_for_chat(container);
     }
     // Cancelling Queued Main Runs frees concurrency slots for those Bots on
-    // other Boards. Running Runs wake via their pump's `Finished::Cancelled`
+    // other containers. Running Runs wake via their pump's `Finished::Cancelled`
     // settlement, while Queued Runs have no live pump settlement.
     let mut freed_bots: Vec<Id> = runs
         .iter()
@@ -601,6 +607,16 @@ async fn stop_board_and_append(
         },
         freed_bots,
     ))
+}
+
+async fn stop_board_and_append(
+    command: CommandEnvelope<'_>,
+    board: Id,
+    task_state: TaskState,
+    changes: Vec<EventDraft>,
+) -> Result<(Outcome, Vec<Id>), ApiError> {
+    let result = json!({"board": board, "user": command.account.id});
+    stop_container_and_append(command, board, task_state, changes, result).await
 }
 
 pub(crate) async fn board_archive(

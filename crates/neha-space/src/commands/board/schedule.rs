@@ -226,8 +226,9 @@ pub(crate) async fn schedule_ready_containers(
 fn open_containers(state: &State, keep: impl Fn(Id) -> bool) -> Vec<Id> {
     state
         .groups
-        .keys()
-        .copied()
+        .values()
+        .filter(|group| !group.archived)
+        .map(|group| group.id)
         .chain(
             state
                 .boards
@@ -251,6 +252,66 @@ fn container_board(state: &State, container: Id) -> Option<&BoardView> {
             .and_then(|board| state.boards.get(&board)),
         neha_record::state::ContainerKind::Chat => None,
     }
+}
+
+/// Queues one immediate User-origin alignment Run on a newly created Draft
+/// Task's Thread without claiming the Task.
+///
+/// Because the Task stays in `TaskState::Draft` with `active_run = None`,
+/// `continuation` leaves the Task in `Draft` when the alignment Run finishes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn queue_draft_alignment_run(
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    runs: &neha_bot::run::RunQueue,
+    group: Id,
+    root_message: Id,
+    bot: Id,
+    acting: Id,
+    external_taint: bool,
+) -> Result<Option<Id>, ApiError> {
+    let _admit = runs.admit(bot).await;
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        if !state.is_threaded_container(group)
+            || state.container_archived(group)
+            || !state.can_act_in_conversation(group, bot, acting)
+            || !state.bots.contains_key(&bot)
+        {
+            return Ok(None);
+        }
+    }
+    let (lane_active, _) = bot_main_load(store, bot, group, Some(root_message)).await?;
+    let position = lane_active
+        .checked_add(1)
+        .and_then(|position| u32::try_from(position).ok())
+        .ok_or_else(|| ApiError::internal("too many runs are active"))?;
+    let run = Id::new();
+    let command = Id::new();
+    let mut queued_event = json!({
+        "run": run,
+        "chat": group,
+        "bot": bot,
+        "message": root_message,
+        "command": command,
+        "settles_command": false,
+        "allow_silent": false,
+        "origin": "user",
+    });
+    if external_taint {
+        queued_event["external_taint"] = json!(true);
+    }
+    let result = json!({"run": run, "bot": bot, "position": position});
+    let appended = append(
+        store,
+        command,
+        format!("board.draft.start:{root_message}:{bot}:{run}"),
+        vec![EventDraft::new(EventKind::RunQueued, Author::Bot(bot), queued_event).acting(acting)],
+        Some(result),
+        None,
+    )
+    .await?;
+    Ok((!appended.existing).then_some(bot))
 }
 
 /// The one Board whose next scheduling pass a test makes fail.
@@ -313,7 +374,7 @@ pub(super) async fn schedule_container_locked(
                 Some(neha_record::state::ContainerKind::Board) => (state.boards.get(&group), true),
                 Some(neha_record::state::ContainerKind::Chat) | None => break,
             };
-            if board.is_some_and(|view| view.archived) {
+            if state.container_archived(group) || board.is_some_and(|view| view.archived) {
                 break;
             }
             let mut candidate = None;

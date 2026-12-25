@@ -184,6 +184,7 @@ mod tests {
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
                 board_id: None,
+                archived: false,
                 background: None,
                 canvas: None,
                 canvas_present: None,

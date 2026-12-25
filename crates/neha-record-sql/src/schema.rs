@@ -409,6 +409,8 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
         "background_processes",
         &["agent_tool", "agent_session_id", "conversation_snapshot"],
     ),
+    ("tasks", &["title"]),
+    ("groups", &["archived"]),
 ];
 
 /// Every static index in the folded schema 65 baseline plus the additive
@@ -994,6 +996,16 @@ pub const VERSION_SEVENTY_ONE_STATEMENTS: &[&str] = &[
 pub const VERSION_SEVENTY_TWO_STATEMENTS: &[&str] =
     &["ALTER TABLE messages ADD COLUMN source_channel TEXT"];
 
+/// Version 73 adds `tasks.title` and `groups.archived`.
+///
+/// Both columns are additive with safe defaults (`NULL` and `0`), so a schema
+/// 72 reader keeps its explicit column lists during rolling rollout until
+/// `--contract` advances `min_reader_version` to 73.
+pub const VERSION_SEVENTY_THREE_STATEMENTS: &[&str] = &[
+    "ALTER TABLE tasks ADD COLUMN title TEXT",
+    "ALTER TABLE groups ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+];
+
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SchemaError::Database(format!(
@@ -1422,6 +1434,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_SEVENTY_STATEMENTS,
     VERSION_SEVENTY_ONE_STATEMENTS,
     VERSION_SEVENTY_TWO_STATEMENTS,
+    VERSION_SEVENTY_THREE_STATEMENTS,
 ];
 
 async fn read_version_and_gate(

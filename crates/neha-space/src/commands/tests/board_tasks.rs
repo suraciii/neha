@@ -183,7 +183,10 @@ impl TaskSpace {
             self.write(),
             self.board_run(run),
             container,
+            None,
             "Draft the copy".to_owned(),
+            None,
+            false,
             Vec::new(),
             Vec::new(),
             assignee,
@@ -238,7 +241,9 @@ impl TaskSpace {
 fn planned(key: &str, needs: &[&str], assignee: Option<Id>) -> PlannedTask {
     PlannedTask {
         key: Some(key.to_owned()),
+        title: None,
         text: format!("Do {key}"),
+        state: None,
         tags: Vec::new(),
         needs: needs.iter().map(|need| (*need).to_owned()).collect(),
         assignee,
@@ -261,6 +266,8 @@ async fn a_user_cannot_leave_a_plain_group_task_without_an_assignee() {
     let promote = |assignee| CommandCall::TaskPromote {
         message: root,
         board: None,
+        title: None,
+        state: None,
         assignee,
         tags: Vec::new(),
         needs: Vec::new(),
@@ -270,7 +277,10 @@ async fn a_user_cannot_leave_a_plain_group_task_without_an_assignee() {
         &scope
             .user(CommandCall::TaskCreate {
                 group: scope.group,
+                title: None,
                 text: "Write the brief".to_owned(),
+                state: None,
+                start_run: None,
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
@@ -285,7 +295,10 @@ async fn a_user_cannot_leave_a_plain_group_task_without_an_assignee() {
     scope
         .user(CommandCall::TaskCreate {
             group: scope.board,
+            title: None,
             text: "Pick me up".to_owned(),
+            state: None,
+            start_run: None,
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
@@ -301,7 +314,10 @@ async fn clearing_the_assignee_of_a_plain_group_task_is_refused() {
         let created = scope
             .user(CommandCall::TaskCreate {
                 group: container,
+                title: None,
                 text: "Write the brief".to_owned(),
+                state: None,
+                start_run: None,
                 assignee: Some(scope.helper),
                 tags: Vec::new(),
                 needs: Vec::new(),
@@ -311,6 +327,8 @@ async fn clearing_the_assignee_of_a_plain_group_task_is_refused() {
         let cleared = scope
             .user(CommandCall::TaskUpdate {
                 task: serde_json::from_value(created["task"].clone()).unwrap(),
+                title: None,
+                clear_title: None,
                 clear_assignee: Some(true),
                 assignee: None,
                 tags: None,
@@ -569,6 +587,8 @@ async fn a_board_with_claimants_and_a_legacy_attached_board_accept_unassigned_ta
         .user(CommandCall::TaskPromote {
             message: legacy_root,
             board: None,
+            title: None,
+            state: None,
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
@@ -614,7 +634,10 @@ async fn a_plan_enforces_limits_keys_and_existing_needs_and_historical_tasks_rep
     let other_board_task = scope
         .user(CommandCall::TaskCreate {
             group: scope.board,
+            title: None,
             text: "Elsewhere".to_owned(),
+            state: None,
+            start_run: None,
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
@@ -636,7 +659,10 @@ async fn a_plan_enforces_limits_keys_and_existing_needs_and_historical_tasks_rep
     let canceled_task = scope
         .user(CommandCall::TaskCreate {
             group: scope.group,
+            title: None,
             text: "Drop me".to_owned(),
+            state: None,
+            start_run: None,
             assignee: helper,
             tags: Vec::new(),
             needs: Vec::new(),
@@ -910,7 +936,10 @@ async fn archiving_a_board_schedules_queued_bots_other_ready_boards() {
     let created_b = scope
         .user(CommandCall::TaskCreate {
             group: board_b,
+            title: None,
             text: "waiting for freed slot".to_owned(),
+            state: None,
+            start_run: None,
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
@@ -954,6 +983,317 @@ async fn archiving_a_board_schedules_queued_bots_other_ready_boards() {
         scope.task(&created_b["task"]).await.state,
         neha::record::TaskState::Claimed,
         "Board B's Ready Task must be claimed once Board A's Queued Run is cancelled"
+    );
+}
+
+#[tokio::test]
+async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and_group_archive() {
+    let scope = TaskSpace::open().await;
+
+    // 1. Parked Draft Task: never auto-claimed, preserves readable title.
+    let parked = scope
+        .user(CommandCall::TaskCreate {
+            group: scope.group,
+            title: Some("Design unified Group/Board".to_owned()),
+            text: "Explore the unified Group + on-demand Board model.".to_owned(),
+            state: Some(neha::record::TaskState::Draft),
+            start_run: None,
+            assignee: Some(scope.helper),
+            tags: vec!["design".to_owned()],
+            needs: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let parked_view = scope.task(&parked["task"]).await;
+    assert_eq!(parked_view.state, neha::record::TaskState::Draft);
+    assert_eq!(
+        parked_view.title.as_deref(),
+        Some("Design unified Group/Board")
+    );
+    assert_eq!(parked_view.active_run, None);
+
+    // 2. Active Draft Task with start_run=true: queues User-origin alignment Run
+    //    on the Thread WITHOUT claiming the Task.
+    let aligning = scope
+        .user(CommandCall::TaskCreate {
+            group: scope.group,
+            title: Some("Align API surface".to_owned()),
+            text: "Let's align on the API surface before coding.".to_owned(),
+            state: Some(neha::record::TaskState::Draft),
+            start_run: Some(true),
+            assignee: Some(scope.helper),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let aligning_view = scope.task(&aligning["task"]).await;
+    assert_eq!(aligning_view.state, neha::record::TaskState::Draft);
+    assert_eq!(aligning_view.active_run, None);
+    {
+        let state = scope.space.plane.state.read().unwrap();
+        assert!(
+            state.runs.values().any(|run| {
+                run.chat == scope.group
+                    && run.thread_id == Some(aligning_view.thread)
+                    && run.bot == scope.helper
+                    && run.origin == neha::record::RunOrigin::User
+            }),
+            "start_run=true on a Draft Task queues a User-origin alignment Run"
+        );
+    }
+
+    // 3. TaskSetState Draft -> Ready releases the parked Task and claims it;
+    //    TaskSetState Claimed -> Draft stops its claim and updates title.
+    scope
+        .user(CommandCall::TaskSetState {
+            task: parked_view.task,
+            state: neha::record::TaskState::Ready,
+            title: Some("Implement unified Group/Board".to_owned()),
+        })
+        .await
+        .unwrap();
+    let promoted = scope.task(&parked["task"]).await;
+    assert_eq!(promoted.state, neha::record::TaskState::Claimed);
+    assert_eq!(
+        promoted.title.as_deref(),
+        Some("Implement unified Group/Board")
+    );
+    scope
+        .user(CommandCall::TaskSetState {
+            task: parked_view.task,
+            state: neha::record::TaskState::Draft,
+            title: None,
+        })
+        .await
+        .unwrap();
+    let stepped_back = scope.task(&parked["task"]).await;
+    assert_eq!(stepped_back.state, neha::record::TaskState::Draft);
+    assert_eq!(stepped_back.active_run, None);
+
+    // 4. Bot task_attach attaches a Draft Task in place on the current Group
+    //    Thread without copying into a new Thread, and is idempotent.
+    let existing_root = Id::new();
+    let run_id = Id::new();
+    scope
+        .space
+        .record(
+            Id::new(),
+            "seed-group-thread-for-attach",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(scope.owner.id),
+                    json!({
+                        "message": existing_root,
+                        "chat": scope.group,
+                        "text": "Let's discuss caching",
+                        "mentions": [scope.scout],
+                        "all_bots": false,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(scope.scout),
+                    json!({
+                        "run": run_id,
+                        "chat": scope.group,
+                        "bot": scope.scout,
+                        "message": existing_root,
+                        "command": Id::new(),
+                    }),
+                )
+                .acting(scope.owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let (attached, queued) = crate::commands::attach_from_bot(
+        scope.write(),
+        scope.board_run(run_id),
+        scope.group,
+        Some("Caching strategy".to_owned()),
+        None,
+        vec!["perf".to_owned()],
+        Vec::new(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(queued.is_empty(), "default Draft attach does not schedule");
+    let attached_view = scope.task(&attached["task"]).await;
+    assert_eq!(attached_view.root_message, existing_root);
+    assert_eq!(attached_view.thread, existing_root);
+    assert_eq!(attached_view.state, neha::record::TaskState::Draft);
+    assert_eq!(attached_view.title.as_deref(), Some("Caching strategy"));
+    let (repeat, _) = crate::commands::attach_from_bot(
+        scope.write(),
+        scope.board_run(run_id),
+        scope.group,
+        Some("Duplicate".to_owned()),
+        None,
+        Vec::new(),
+        Vec::new(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(repeat["task"], attached["task"]);
+    assert_eq!(repeat["existing"], json!(true));
+
+    // 4b. Bot set_state_from_bot moves a Draft Task to Ready (scheduling it),
+    //     and a claiming Run can step its own Claimed Task back to Draft.
+    let (bot_ready, bot_ready_queued) = crate::commands::set_state_from_bot(
+        scope.write(),
+        scope.board_run(run_id),
+        scope.group,
+        attached_view.task,
+        neha::record::TaskState::Ready,
+        Some("Caching rollout".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bot_ready["state"], json!("ready"));
+    assert_eq!(bot_ready["title"], json!("Caching rollout"));
+    let claimed_attached = scope.task(&attached["task"]).await;
+    // `scout` is already running `run_id`, so when max_concurrent_runs_per_bot
+    // allows it `scout` claims the Task; either way it is Ready or Claimed.
+    assert!(matches!(
+        claimed_attached.state,
+        neha::record::TaskState::Ready | neha::record::TaskState::Claimed
+    ));
+    let _ = bot_ready_queued;
+    if let Some(claiming_run) = claimed_attached.active_run {
+        let (back_draft, _) = crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(claiming_run),
+            scope.group,
+            attached_view.task,
+            neha::record::TaskState::Draft,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(back_draft["state"], json!("draft"));
+        let back_view = scope.task(&attached["task"]).await;
+        assert_eq!(back_view.state, neha::record::TaskState::Draft);
+        assert_eq!(back_view.active_run, None);
+    }
+
+    // 5. GroupArchive makes the Group read-only and blocks new Tasks, Task
+    //    mutations, Group updates/grants, landing targets, and solo-owner trust;
+    //    restoring re-enables them.
+    scope
+        .user(CommandCall::GroupArchive {
+            group: scope.group,
+            archived: true,
+        })
+        .await
+        .unwrap();
+    {
+        let state = scope.space.plane.state.read().unwrap();
+        assert!(state.groups.get(&scope.group).unwrap().archived);
+        assert!(!neha_record::state::is_solo_owner_container(
+            &*state,
+            scope.group,
+            scope.owner.id
+        ));
+    }
+    assert!(
+        scope
+            .user(CommandCall::TaskCreate {
+                group: scope.group,
+                title: None,
+                text: "Blocked by archive".to_owned(),
+                state: None,
+                start_run: None,
+                assignee: Some(scope.helper),
+                tags: Vec::new(),
+                needs: Vec::new(),
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        scope
+            .user(CommandCall::TaskUpdate {
+                task: parked_view.task,
+                title: Some("Blocked rename".to_owned()),
+                clear_title: None,
+                assignee: None,
+                clear_assignee: None,
+                tags: None,
+                needs: None,
+            })
+            .await
+            .is_err(),
+        "archived Group must block TaskUpdate"
+    );
+    assert!(
+        scope
+            .user(CommandCall::TaskSetState {
+                task: parked_view.task,
+                state: neha::record::TaskState::Ready,
+                title: None,
+            })
+            .await
+            .is_err(),
+        "archived Group must block TaskSetState"
+    );
+    assert!(
+        scope
+            .user(CommandCall::GroupUpdate(neha::surface::GroupUpdate {
+                group: scope.group,
+                name: Some("Blocked rename".to_owned()),
+                description: None,
+                clear_description: false,
+            }))
+            .await
+            .is_err(),
+        "archived Group must block GroupUpdate"
+    );
+    assert!(
+        scope
+            .user(CommandCall::GroupGrantSet {
+                group: scope.group,
+                principal: neha::record::GroupPrincipal::Everyone,
+                role: neha::record::GroupRole::Read,
+            })
+            .await
+            .is_err(),
+        "archived Group must block GroupGrantSet"
+    );
+    {
+        let state = scope.space.plane.state.read().unwrap();
+        assert!(
+            crate::commands::landing::validate_landing_target(
+                &state,
+                scope.owner.id,
+                "group",
+                scope.group,
+            )
+            .is_err(),
+            "archived Group must not be accepted as an invitation landing target"
+        );
+    }
+    scope
+        .user(CommandCall::GroupArchive {
+            group: scope.group,
+            archived: false,
+        })
+        .await
+        .unwrap();
+    assert!(
+        !scope
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .groups
+            .get(&scope.group)
+            .unwrap()
+            .archived
     );
 }
 

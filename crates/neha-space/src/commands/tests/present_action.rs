@@ -447,6 +447,7 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
                 neha_loop::tools::SelfCreateGroupArguments {
                     name: "unattended".to_owned(),
                     description: None,
+                    canvas: None,
                 },
             ),
         )
@@ -501,6 +502,7 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
             neha_loop::tools::SelfCreateGroupArguments {
                 name: "neha-dev".to_owned(),
                 description: Some("Dev threads".to_owned()),
+                canvas: None,
             },
         ),
     )
@@ -542,6 +544,7 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
             neha_loop::tools::SelfCreateGroupArguments {
                 name: "nope".to_owned(),
                 description: None,
+                canvas: None,
             },
         ),
     )
@@ -571,6 +574,7 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
                 neha_loop::tools::SelfCreateGroupArguments {
                     name: "from-group".to_owned(),
                     description: None,
+                    canvas: None,
                 },
             ),
         )
@@ -636,6 +640,7 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
                 neha_loop::tools::SelfCreateGroupArguments {
                     name: "from-other".to_owned(),
                     description: None,
+                    canvas: None,
                 },
             ),
         )
@@ -643,4 +648,163 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
         .is_err(),
         "non-owner cannot create containers"
     );
+
+    // 4. Eligible non-Primary Bot creates a Group with Canvas, lists its active
+    //    Groups, and creates a Draft Task in that Group posting a task_ref Card
+    //    back into the 1:1 Chat.
+    let project_group = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::CreateGroup(
+            neha_loop::tools::SelfCreateGroupArguments {
+                name: "neha-product".to_owned(),
+                description: Some("Unified Group/Board project".to_owned()),
+                canvas: Some("# Goals\n- Ship unified Group/Board".to_owned()),
+            },
+        ),
+    )
+    .await
+    .expect("create_group with canvas succeeds");
+    assert_eq!(project_group["canvas_saved"], json!(true));
+    let project_group_id: Id = project_group["group"].as_str().unwrap().parse().unwrap();
+
+    let listed = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::ListMyGroups,
+    )
+    .await
+    .expect("list_my_groups succeeds");
+    assert!(
+        listed["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["group"] == project_group["group"] && g["task_count"] == json!(0))
+    );
+
+    let created = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::CreateTask(
+            neha_loop::tools::SelfCreateTaskArguments {
+                group: project_group_id,
+                title: Some("Design onboarding".to_owned()),
+                text: "Let's align on the onboarding flow.".to_owned(),
+                state: Some(neha::record::TaskState::Draft),
+                start_run: false,
+                assignee: None,
+                tags: vec!["ux".to_owned()],
+                needs: Vec::new(),
+            },
+        ),
+    )
+    .await
+    .expect("create_task from 1:1 Chat succeeds");
+    assert_eq!(created["state"], json!("draft"));
+    assert_eq!(created["title"], json!("Design onboarding"));
+    let card_msg_id: Id = created["card_message"].as_str().unwrap().parse().unwrap();
+    let card_msg = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(card_msg_id)
+        .await
+        .unwrap()
+        .expect("task_ref Card Message exists in 1:1 Chat");
+    assert_eq!(card_msg.chat, specialist_chat);
+    let card = card_msg.card.expect("Message carries a task_ref Card");
+    assert_eq!(card.kind, neha::record::TASK_CARD_KIND);
+    let card_ref = neha::record::TaskCardReference::from_json_value(card.input.as_ref().unwrap())
+        .expect("task_ref Card input decodes cleanly");
+    assert_eq!(card_ref.group, project_group_id);
+    assert_eq!(card_ref.title, "Design onboarding");
+    assert_eq!(card_ref.state, neha::record::TaskState::Draft);
+
+    // 5. Fallback title skips bare @mention lines and retries with the same
+    //    action id return the original task and card_message without duplicates.
+    let retry_action = Id::new();
+    let mention_args = || {
+        neha_loop::tools::SelfContainerCall::CreateTask(neha_loop::tools::SelfCreateTaskArguments {
+            group: project_group_id,
+            title: None,
+            text: "@neha-dev\nImplement dark mode".to_owned(),
+            state: Some(neha::record::TaskState::Draft),
+            start_run: false,
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        })
+    };
+    let first = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &log,
+        retry_action,
+        mention_args(),
+    )
+    .await
+    .expect("bare-mention fallback succeeds");
+    let second = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &log,
+        retry_action,
+        mention_args(),
+    )
+    .await
+    .expect("idempotent retry succeeds");
+    assert_eq!(first["task"], second["task"]);
+    assert_eq!(first["card_message"], second["card_message"]);
+    let fallback_card_id: Id = first["card_message"].as_str().unwrap().parse().unwrap();
+    let fallback_card = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(fallback_card_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .card
+        .unwrap();
+    let fallback_ref =
+        neha::record::TaskCardReference::from_json_value(fallback_card.input.as_ref().unwrap())
+            .unwrap();
+    assert_eq!(fallback_ref.title, "Implement dark mode");
+
+    let bare_only = crate::commands::runs::self_containers::execute(
+        &space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SelfContainerCall::CreateTask(
+            neha_loop::tools::SelfCreateTaskArguments {
+                group: project_group_id,
+                title: None,
+                text: "@neha-dev".to_owned(),
+                state: Some(neha::record::TaskState::Draft),
+                start_run: false,
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+            },
+        ),
+    )
+    .await
+    .expect("all-mention fallback uses default title");
+    let bare_card_id: Id = bare_only["card_message"].as_str().unwrap().parse().unwrap();
+    let bare_card = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(bare_card_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .card
+        .unwrap();
+    let bare_ref =
+        neha::record::TaskCardReference::from_json_value(bare_card.input.as_ref().unwrap())
+            .unwrap();
+    assert_eq!(bare_ref.title, "Task");
 }

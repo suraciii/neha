@@ -3,7 +3,7 @@ import type { ProcessSessionStatus } from "./ProcessSessionStatus";
 import type { ProcessSessionView } from "./ProcessSessionView";
 import type { ErrorCode } from "./error";
 import type { Role } from "./identity";
-import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, ComputerUpdatePolicy, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionFieldAnswer, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingTrigger, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate, WebActivityRecord } from "./record";
+import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, ComputerUpdatePolicy, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionFieldAnswer, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingTrigger, StandingWorkUpdate, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, WebActivityRecord } from "./record";
 import type { ComputerMcpServerConfigInput } from "./state";
 import type { ModelPricing, ProviderScope, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, Usage, UsageSummaryRequest } from "./usage";
 
@@ -769,7 +769,15 @@ member: GroupMemberRef, } } | { "name": "group_leave", "args": {
 /**
  * The Group.
  */
-group: string, } } | { "name": "group_delete", "args": {
+group: string, } } | { "name": "group_archive", "args": {
+/**
+ * The Group.
+ */
+group: string,
+/**
+ * True to archive, false to restore.
+ */
+archived: boolean, } } | { "name": "group_delete", "args": {
 /**
  * The Group.
  */
@@ -782,6 +790,18 @@ group: string,
  * The Task's first Message.
  */
 text: string,
+/**
+ * An optional short human-readable title.
+ */
+title?: string,
+/**
+ * Optional initial state: `draft` (Backlog alignment) or `ready` (default).
+ */
+state?: TaskState,
+/**
+ * When creating a `draft` Task with an assignee, start one initial alignment Run.
+ */
+start_run?: boolean,
 /**
  * A named Bot, when the Task names one.
  */
@@ -798,6 +818,14 @@ needs: Array<string>, } } | { "name": "task_promote", "args": {
  * The root Message.
  */
 message: string,
+/**
+ * An optional short human-readable title.
+ */
+title?: string,
+/**
+ * Optional initial state: `draft` (Backlog alignment) or `ready` (default).
+ */
+state?: TaskState,
 /**
  * A named Bot, when the Task names one.
  */
@@ -819,6 +847,14 @@ board?: string | null, } } | { "name": "task_update", "args": {
  */
 task: string,
 /**
+ * The new human-readable title, when the change sets one.
+ */
+title?: string,
+/**
+ * Whether to clear the explicit title.
+ */
+clear_title?: boolean,
+/**
  * Whether to remove the current assignee.
  */
 clear_assignee?: boolean | null,
@@ -833,7 +869,19 @@ tags?: Array<string> | null,
 /**
  * The new dependencies, when the change replaces them.
  */
-needs?: Array<string> | null, } } | { "name": "task_list", "args": {
+needs?: Array<string> | null, } } | { "name": "task_set_state", "args": {
+/**
+ * The Task.
+ */
+task: string,
+/**
+ * Target state (`draft` or `ready`).
+ */
+state: TaskState,
+/**
+ * Optional updated title applied alongside the transition.
+ */
+title?: string, } } | { "name": "task_list", "args": {
 /**
  * A threaded container, when listing its own Tasks.
  */

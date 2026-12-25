@@ -472,12 +472,15 @@ async fn load_hot_runtime_entities(
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
+    let has_group_archived = groups_have_archived_column(exec).await?;
     let mut groups_q = exec.sql();
     groups_q
         .push(
             "SELECT group_id, owner_id, name, description, created, everyone_role, status, \
-             active_runs_json, deleted_bots_json, board_id, canvas_json, failed FROM groups",
+             active_runs_json, deleted_bots_json, board_id, canvas_json, failed",
         )
+        .push(if has_group_archived { ", archived" } else { "" })
+        .push(" FROM groups")
         .where_space_only()
         .push(" ORDER BY group_id ASC");
     let groups = exec
@@ -496,6 +499,11 @@ async fn load_hot_runtime_entities(
                 active_runs_json: row.get_str("active_runs_json")?,
                 deleted_bots_json: row.get_str("deleted_bots_json")?,
                 board_id: row.get_opt_str("board_id")?,
+                archived: if has_group_archived {
+                    row.get_int("archived")?
+                } else {
+                    0
+                },
                 canvas_json: row.get_opt_str("canvas_json")?,
                 failed: row.get_int("failed")?,
             })
@@ -1284,6 +1292,25 @@ async fn computers_have_update_policy_column(exec: &mut DbExec<'_>) -> Result<bo
         q.push(
             "SELECT EXISTS (SELECT 1 FROM pragma_table_info('computers') \
              WHERE name = 'update_policy')",
+        );
+    }
+    Ok(exec.fetch_bool(q).await?)
+}
+
+async fn groups_have_archived_column(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    if exec.dialect().is_postgres() {
+        q.push(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a \
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relname = 'groups' \
+             AND a.attname = 'archived' AND NOT a.attisdropped)",
+        );
+    } else {
+        q.push(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('groups') \
+             WHERE name = 'archived')",
         );
     }
     Ok(exec.fetch_bool(q).await?)

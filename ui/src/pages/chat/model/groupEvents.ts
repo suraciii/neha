@@ -22,6 +22,7 @@ function isGroupFoldEvent(kind: string): boolean {
     kind === "neha.group.grant_revoked" ||
     kind === "neha.group.bot_subscription_set" ||
     kind === "neha.group.canvas_saved" ||
+    kind === "neha.group.archived" ||
     kind === "neha.group.deleted"
   );
 }
@@ -48,6 +49,21 @@ function applyGroupEvent(host: GroupEventHost, event: RecordEvent): boolean {
       // Grants and subscriptions are authority events: re-read the roster and
       // the active Group so a lost Read closes it and a new Grant appears.
       host.refreshGroups();
+      return true;
+    }
+    case "neha.group.archived": {
+      const data = event.data;
+      const id = data.group;
+      const current = host.read().groups.find((group) => group.id === id);
+      if (!current) {
+        host.refreshGroups();
+        return true;
+      }
+      const group = { ...current, archived: data.archived };
+      host.write(
+        host.read().groups.map((known) => (known.id === id ? group : known)),
+        host.read().activeGroup?.id === id ? group : undefined,
+      );
       return true;
     }
     case "neha.group.deleted": {

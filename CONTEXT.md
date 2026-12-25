@@ -408,7 +408,7 @@ A delivery layer that carries one User's Chat and answerable waiting requests to
 _Avoid_: IM integration, WeChat bridge, connector
 
 **Group**:
-A conversation among Users and Bots in one Space. Group Grants decide who reads and posts; a public Group is visible to every Space User. A Group works without a Board by default, and Handoffs and Approvals happen in the open there.
+A conversation among Users and Bots in one Space. Group Grants decide who reads and posts; a public Group is visible to every Space User. A Group keeps an active or archived lifecycle, works as pure group conversation with no Board overhead when it has no Tasks, surfaces its Board view on demand once it tracks Tasks, and runs Handoffs and Approvals in the open there.
 _Avoid_: channel, room, chat (unqualified), thread (as a container)
 
 **Group Owner**:
@@ -488,7 +488,7 @@ A Card a Bot shows with `present_action`: one action bar whose button only opens
 _Avoid_: deep link, button card, navigation card
 
 **Task**:
-Work state bound to a Board or Group Thread Root: a state, an owner, an optional assignee Bot, and optional tags and dependencies. The Thread is the work log. Promoting a Group Thread Root either moves the work to a Board as a Task seeded from that Root or makes the Root a Task in place in the Group; a Task in place must name an assignee Bot. A Task tracks work that runs in parallel, hands off, or waits.
+Work state bound 1:1 to a Board or Group Thread Root: a state (`draft`, `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`, or `canceled`), an optional readable title, an owner, an optional assignee Bot, and optional tags and dependencies. The Thread is the work log. A `draft` Task sits in Backlog for parked ideas or interactive shaping and is never auto-claimed or auto-completed until moved to `ready`. Promoting or attaching a Group Thread Root makes that Root a Task in place (preserving its replies and Files) or seeds a linked Task on a standalone Board; a Task in place must name an assignee Bot. A Task tracks work that runs in parallel, hands off, or waits.
 _Avoid_: ticket, issue, work item, job
 
 **Handoff**:

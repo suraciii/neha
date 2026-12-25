@@ -521,7 +521,7 @@ impl SpaceBackend for SqliteSpaceBackend {
         Box::pin(async move {
             let sql = match kind.as_str() {
                 "board" => "SELECT name FROM boards WHERE board_id = ? AND archived = 0",
-                "group" => "SELECT name FROM groups WHERE group_id = ?",
+                "group" => "SELECT name FROM groups WHERE group_id = ? AND archived = 0",
                 _ => return Ok(None),
             };
             let mut connection = match Self::open_read_only_db(&path).await {
@@ -865,7 +865,8 @@ pub(crate) fn departure_orphan_task_containers(state: &State, account: Id) -> Ha
 pub(crate) fn departure_task_is_open(state: neha::record::TaskState) -> bool {
     matches!(
         state,
-        neha::record::TaskState::Waiting
+        neha::record::TaskState::Draft
+            | neha::record::TaskState::Waiting
             | neha::record::TaskState::Ready
             | neha::record::TaskState::Claimed
             | neha::record::TaskState::Blocked
@@ -892,7 +893,9 @@ pub(crate) fn departure_task_is_pending_orphan(
     task.owner == account
         && matches!(
             task.state,
-            neha::record::TaskState::Waiting | neha::record::TaskState::Ready
+            neha::record::TaskState::Draft
+                | neha::record::TaskState::Waiting
+                | neha::record::TaskState::Ready
         )
         && containers.contains(&task.group)
 }

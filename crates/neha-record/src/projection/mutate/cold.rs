@@ -1139,6 +1139,7 @@ fn task_row(task: &TaskView) -> Result<TaskRow, ProjectionMaterializeError> {
         changed_seq: task.changed_seq.as_i64(),
         tags_json: text(&task.tags)?,
         needs_json: text(&task.needs)?,
+        title: task.title.clone(),
     })
 }
 

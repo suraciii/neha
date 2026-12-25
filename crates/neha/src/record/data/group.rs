@@ -250,6 +250,17 @@ pub struct GroupBotSubscriptionSet {
     pub subscription: GroupBotSubscription,
 }
 
+/// The data of `neha.group.archived`.
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupArchived {
+    /// The Group.
+    pub group: Id,
+    /// True for archival and false for restoration.
+    pub archived: bool,
+}
+
 /// The data of `neha.group.deleted`.
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]

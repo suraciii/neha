@@ -333,6 +333,7 @@ pub fn of(kind: EventKind) -> Kind {
         EventKind::GroupBotSubscriptionSet
         | EventKind::GroupBoardSet
         | EventKind::GroupCanvasSaved
+        | EventKind::GroupArchived
         | EventKind::GroupUpdated => Kind::GroupReaders,
         EventKind::GroupDeleted => Kind::GroupDeletion,
         EventKind::GroupGrantSet | EventKind::GroupGrantRevoked => Kind::GroupGrant,
@@ -996,14 +997,15 @@ impl Visibility {
                         view.board_bots.insert((conversation, *bot));
                     }
                 }
-            } else if state.groups.contains_key(&conversation) {
+            } else if let Some(group) = state.groups.get(&conversation) {
                 view.known_groups.insert(conversation);
                 if state.user_in_group(conversation, account) {
                     view.readable_groups.insert(conversation);
                 }
-                if state
-                    .group_role(conversation, account)
-                    .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+                if !group.archived
+                    && state
+                        .group_role(conversation, account)
+                        .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
                 {
                     view.posting_groups.insert(conversation);
                 }

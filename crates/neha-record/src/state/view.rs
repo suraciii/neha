@@ -859,6 +859,9 @@ pub struct GroupView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub board_id: Option<Id>,
+    /// Whether the Group is archived (read-only, scheduling paused).
+    #[serde(default)]
+    pub archived: bool,
     /// Subagents working in any Thread of this Group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -925,6 +928,10 @@ pub struct TaskView {
     pub external_taint: Option<bool>,
     /// The Thread it belongs to.
     pub thread: Id,
+    /// An optional short human-readable title; absent falls back to Thread preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
     /// The User it belongs to.
     pub owner: Id,
     /// A named Bot, when it names one.

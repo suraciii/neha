@@ -697,6 +697,8 @@ fn cancel_task_drafts(account: Id, task: Id, owner: Id) -> Result<Vec<EventDraft
             Author::User(account),
             serde_json::to_value(TaskUpdated {
                 task,
+                title: None,
+                clear_title: None,
                 assignee: None,
                 clear_assignee: Some(true),
                 tags: None,

@@ -1411,11 +1411,10 @@ impl State {
 /// Returns whether `container` is a private conversation whose only human
 /// member is `acting`.
 ///
-/// A 1:1 Chat carries one User's trust. A non-public Group or a standalone,
-/// unarchived Board carries the same trust for its owner only while no second
-/// User has joined: a `everyone` role or another `User` member makes it a
-/// shared container again. Bot members never change the answer. A Group has
-/// no archive state, so only a Board checks it.
+/// A 1:1 Chat carries one User's trust. A non-public, unarchived Group or a
+/// standalone, unarchived Board carries the same trust for its owner only while
+/// no second User has joined: a `everyone` role or another `User` member makes
+/// it a shared container again. Bot members never change the answer.
 ///
 /// The answer is recomputed from the projection on every call, never cached,
 /// so a roster or visibility change tightens (or widens) trust immediately.
@@ -1425,7 +1424,7 @@ pub fn is_solo_owner_container<S: StateCollections>(state: &S, container: Id, ac
         return chat.owner == acting;
     }
     if let Some(group) = state.group(&container) {
-        return group.owner == acting && !group.grants().is_shared();
+        return !group.archived && group.owner == acting && !group.grants().is_shared();
     }
     state.board(&container).is_some_and(|board| {
         board.standalone && !board.archived && board.owner == acting && !board.grants().is_shared()
@@ -1856,6 +1855,7 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::GroupBotSubscriptionSet(data) => {
                 groups::apply_subscription_set(state, event, data)?
             }
+            EventData::GroupArchived(data) => groups::apply_archived(state, event, data)?,
             EventData::GroupDeleted(data) => groups::apply_deleted(state, cold, event, data)?,
             EventData::GroupStateChanged(_) => {}
             EventData::GroupBoardSet(data) => board::apply_group_board_set(state, event, data)?,
@@ -3470,6 +3470,7 @@ mod cold_state_tests {
             origin_message: None,
             external_taint: None,
             thread: chat,
+            title: None,
             owner,
             assignee: None,
             tags: vec!["ops".to_owned()],

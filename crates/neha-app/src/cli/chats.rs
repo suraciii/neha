@@ -21,9 +21,9 @@ use neha::surface::{
 use neha_record::state::{ChatListEntry, GroupView, MessageView, ThreadSummary, UserView};
 use neha_space::commands::responses::BotListEntry;
 use neha_space::commands::responses::{
-    ChatOpenResult, GroupBotSubscribeResult, GroupCanvasSaveResult, GroupCreateResult,
-    GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult, GroupLeaveResult,
-    GroupMemberResult, GroupUpdateResult, MessagePage, RunShowResult,
+    ChatOpenResult, GroupArchiveResult, GroupBotSubscribeResult, GroupCanvasSaveResult,
+    GroupCreateResult, GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult,
+    GroupLeaveResult, GroupMemberResult, GroupUpdateResult, MessagePage, RunShowResult,
 };
 
 use super::resolve::confirm_destructive;
@@ -382,6 +382,16 @@ pub(super) enum GroupCommand {
     },
     /// Leave a Group you do not own.
     Leave {
+        /// The Group identifier.
+        group: Id,
+    },
+    /// Stop active work and make a Group read-only.
+    Archive {
+        /// The Group identifier.
+        group: Id,
+    },
+    /// Restore an archived Group and resume Ready Tasks.
+    Restore {
         /// The Group identifier.
         group: Id,
     },
@@ -1298,6 +1308,28 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
             let _: GroupLeaveResult =
                 client::command_typed(&credential, CommandCall::GroupLeave { group }).await?;
             println!("Left Group {group}.");
+        }
+        GroupCommand::Archive { group } => {
+            let _: GroupArchiveResult = client::command_typed(
+                &credential,
+                CommandCall::GroupArchive {
+                    group,
+                    archived: true,
+                },
+            )
+            .await?;
+            println!("Archived Group {group}.");
+        }
+        GroupCommand::Restore { group } => {
+            let _: GroupArchiveResult = client::command_typed(
+                &credential,
+                CommandCall::GroupArchive {
+                    group,
+                    archived: false,
+                },
+            )
+            .await?;
+            println!("Restored Group {group}.");
         }
         GroupCommand::Delete { group, yes } => {
             confirm_destructive(yes, &format!("Delete Group {group}?"))?;

@@ -14,8 +14,20 @@ use ts_rs::TS;
 
 use crate::file::is_sha256;
 use crate::id::Id;
-use crate::record::{EventDataError, SkillAdded, SkillLibrary, valid_script_name};
+use crate::record::{
+    EventDataError, MAX_TASK_TITLE_CHARS, SkillAdded, SkillLibrary, TaskState, valid_script_name,
+    validate_task_title,
+};
 use crate::template::{BotTemplateSummary, validate_template_file_reference};
+
+/// The kind of Card that anchors a tracked Task (in a Group or Board) inside a
+/// Chat or Group Message stream so the User can open its Thread directly.
+///
+/// Historical records used `"task"` for a retired pre-Thread Task Card shape
+/// with no `input` object; `"task_ref"` keeps those historical records
+/// replaying as unknown-kind placeholders while giving live cross-conversation
+/// Task references a strict validated schema.
+pub const TASK_CARD_KIND: &str = "task_ref";
 
 /// The kind of Card that shows one Space invitation.
 pub const INVITATION_CARD_KIND: &str = "invitation";
@@ -1080,6 +1092,67 @@ impl TryFrom<Value> for ActionCardInput {
         };
         input.validate()?;
         Ok(input)
+    }
+}
+
+/// The input of a `task` Card.
+///
+/// Anchors a Task and its Thread inside a Chat or Group stream (for example,
+/// when a Bot creates a Task in a Group from a 1:1 Chat) so a reader can jump
+/// directly to that Task's Thread. Carries only metadata and never secrets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Value")]
+pub struct TaskCardReference {
+    /// The Task identifier.
+    pub task: Id,
+    /// The Group or Board owning the Task.
+    pub group: Id,
+    /// The Thread identifier bound 1:1 to this Task.
+    pub thread: Id,
+    /// The readable Task title shown on the Card.
+    pub title: String,
+    /// The Task's state when the Card was written (clients overlay live state).
+    pub state: TaskState,
+}
+
+impl TaskCardReference {
+    /// Parses the strict JSON input of a `task` Card.
+    pub fn from_json_value(value: &Value) -> Result<Self, EventDataError> {
+        Self::try_from(value.clone())
+    }
+
+    /// Checks the values a `task` Card carries.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        check_card_text(&self.title, MAX_TASK_TITLE_CHARS, "a task Card title")?;
+        validate_task_title(Some(&self.title), false)
+    }
+}
+
+impl TryFrom<Value> for TaskCardReference {
+    type Error = EventDataError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            task: Id,
+            group: Id,
+            thread: Id,
+            title: String,
+            state: TaskState,
+        }
+        reject_card_nulls(&value, "a task Card")?;
+        let raw: Raw = serde_json::from_value(value)
+            .map_err(|error| EventDataError::Data(format!("invalid task Card: {error}")))?;
+        let card = Self {
+            task: raw.task,
+            group: raw.group,
+            thread: raw.thread,
+            title: raw.title,
+            state: raw.state,
+        };
+        card.validate()?;
+        Ok(card)
     }
 }
 

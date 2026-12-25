@@ -158,9 +158,17 @@ where
         "a Task belongs to a root Message of its Group",
     )?;
     let thread = message.thread_id.unwrap_or(message.id);
-    if data.state != TaskState::Waiting && data.state != TaskState::Ready {
-        return Err("a Task starts waiting or ready".to_owned());
+    if !matches!(
+        data.state,
+        TaskState::Draft | TaskState::Waiting | TaskState::Ready
+    ) {
+        return Err("a Task starts draft, waiting, or ready".to_owned());
     }
+    let initial_state = if data.state == TaskState::Draft {
+        TaskState::Draft
+    } else {
+        TaskState::Waiting
+    };
     let task = TaskView {
         task: data.task,
         group: data.group,
@@ -168,11 +176,12 @@ where
         origin_message: data.origin_message,
         external_taint: data.external_taint,
         thread,
+        title: data.title,
         owner: data.owner,
         assignee: data.assignee,
         tags: data.tags,
         needs: data.needs,
-        state: TaskState::Waiting,
+        state: initial_state,
         active_run: None,
         claimed_by: None,
         created: event.at,
@@ -220,6 +229,11 @@ where
             optional(cold.task(need))?.is_some_and(|need| need.state == TaskState::Completed);
     }
     let task = required(cold.task_mut(&data.task), "an updated Task must exist")?;
+    if data.clear_title.unwrap_or(false) {
+        task.title = None;
+    } else if let Some(title) = data.title {
+        task.title = Some(title);
+    }
     if data.clear_assignee.unwrap_or(false) {
         task.assignee = None;
     } else if let Some(assignee) = data.assignee {
@@ -280,28 +294,37 @@ where
     }
     let allowed = matches!(
         (task.state, data.state),
-        (TaskState::Waiting, TaskState::Ready | TaskState::Canceled)
-            | (
-                TaskState::Ready,
-                TaskState::Waiting | TaskState::Claimed | TaskState::Canceled
-            )
-            | (
-                TaskState::Claimed,
-                TaskState::Blocked
-                    | TaskState::Completed
-                    | TaskState::Failed
-                    | TaskState::Ready
-                    | TaskState::Canceled
-            )
-            | (
-                TaskState::Blocked,
-                TaskState::Claimed | TaskState::Ready | TaskState::Failed | TaskState::Canceled
-            )
-            | (TaskState::Completed, TaskState::Ready | TaskState::Waiting)
-            | (
-                TaskState::Failed,
-                TaskState::Ready | TaskState::Waiting | TaskState::Canceled
-            )
+        (
+            TaskState::Draft,
+            TaskState::Ready | TaskState::Waiting | TaskState::Canceled
+        ) | (
+            TaskState::Waiting,
+            TaskState::Draft | TaskState::Ready | TaskState::Canceled
+        ) | (
+            TaskState::Ready,
+            TaskState::Draft | TaskState::Waiting | TaskState::Claimed | TaskState::Canceled
+        ) | (
+            TaskState::Claimed,
+            TaskState::Draft
+                | TaskState::Blocked
+                | TaskState::Completed
+                | TaskState::Failed
+                | TaskState::Ready
+                | TaskState::Canceled
+        ) | (
+            TaskState::Blocked,
+            TaskState::Draft
+                | TaskState::Claimed
+                | TaskState::Ready
+                | TaskState::Failed
+                | TaskState::Canceled
+        ) | (
+            TaskState::Completed,
+            TaskState::Draft | TaskState::Ready | TaskState::Waiting
+        ) | (
+            TaskState::Failed,
+            TaskState::Draft | TaskState::Ready | TaskState::Waiting | TaskState::Canceled
+        )
     );
     let allowed = allowed || task.state == TaskState::Ready && data.state == TaskState::Waiting;
     if !allowed {
@@ -1132,6 +1155,7 @@ mod tests {
             origin_message: None,
             external_taint: None,
             thread: Id::new(),
+            title: None,
             owner: Id::new(),
             assignee: None,
             tags: Vec::new(),
@@ -1304,6 +1328,245 @@ mod tests {
                 .expect("the changed Task")
                 .state,
             TaskState::Canceled
+        );
+    }
+
+    #[test]
+    fn draft_tasks_stay_draft_through_unlock_and_support_titles_and_state_transitions() {
+        let mut state = ReplayState::default();
+        let (owner, group, root, task, need_root, need_task) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        a_user(&mut state, owner, 1);
+        let bot = a_bot(&mut state, owner, 2);
+        let author = Author::User(owner);
+        state
+            .apply(&event(
+                EventKind::GroupCreated,
+                author,
+                json!({"group": group, "owner": owner, "name": "Product"}),
+                3,
+            ))
+            .unwrap();
+        for (seq, message, text) in [(4, need_root, "Prereq"), (5, root, "Design spec")] {
+            state
+                .apply(&event(
+                    EventKind::MessageAdded,
+                    author,
+                    json!({"message": message, "chat": group, "text": text}),
+                    seq,
+                ))
+                .unwrap();
+        }
+        state
+            .apply(&event(
+                EventKind::TaskCreated,
+                author,
+                json!({
+                    "task": need_task,
+                    "group": group,
+                    "root_message": need_root,
+                    "owner": owner,
+                    "state": "ready",
+                    "title": "Prerequisite task",
+                }),
+                6,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::TaskCreated,
+                author,
+                json!({
+                    "task": task,
+                    "group": group,
+                    "root_message": root,
+                    "owner": owner,
+                    "state": "draft",
+                    "title": "Draft onboarding flow",
+                    "needs": [need_task],
+                }),
+                7,
+            ))
+            .unwrap();
+
+        let created = state.cold().task(&task).loaded().unwrap().clone();
+        assert_eq!(created.state, TaskState::Draft);
+        assert_eq!(created.title.as_deref(), Some("Draft onboarding flow"));
+
+        // Completing a dependency never auto-promotes a Draft Task.
+        let run = Id::new();
+        state
+            .apply(&event(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                json!({"task": need_task, "state": "claimed", "by": bot, "run": run, "bot": bot}),
+                8,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                json!({"task": need_task, "state": "completed", "by": bot}),
+                9,
+            ))
+            .unwrap();
+        assert_eq!(
+            state.cold().task(&task).loaded().unwrap().state,
+            TaskState::Draft,
+            "completing dependencies must not promote Draft Tasks"
+        );
+
+        // Updating and clearing title works while keeping Draft intact.
+        state
+            .apply(&event(
+                EventKind::TaskUpdated,
+                author,
+                json!({"task": task, "title": "Onboarding flow v2"}),
+                10,
+            ))
+            .unwrap();
+        assert_eq!(
+            state.cold().task(&task).loaded().unwrap().title.as_deref(),
+            Some("Onboarding flow v2")
+        );
+        state
+            .apply(&event(
+                EventKind::TaskUpdated,
+                author,
+                json!({"task": task, "clear_title": true}),
+                11,
+            ))
+            .unwrap();
+        assert_eq!(state.cold().task(&task).loaded().unwrap().title, None);
+
+        // Draft -> Ready -> Claimed -> Draft clears active_run and claimed_by.
+        state
+            .apply(&event(
+                EventKind::TaskStateChanged,
+                author,
+                json!({"task": task, "state": "ready", "by": owner}),
+                12,
+            ))
+            .unwrap();
+        assert_eq!(
+            state.cold().task(&task).loaded().unwrap().state,
+            TaskState::Ready
+        );
+        let run2 = Id::new();
+        state
+            .apply(&event(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                json!({"task": task, "state": "claimed", "by": bot, "run": run2, "bot": bot}),
+                13,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::TaskStateChanged,
+                author,
+                json!({"task": task, "state": "draft", "by": owner}),
+                14,
+            ))
+            .unwrap();
+        let stepped_back = state.cold().task(&task).loaded().unwrap();
+        assert_eq!(stepped_back.state, TaskState::Draft);
+        assert_eq!(stepped_back.active_run, None);
+        assert_eq!(stepped_back.claimed_by, None);
+    }
+
+    #[test]
+    fn group_archived_toggles_read_only_access_and_blocks_canvas_saves() {
+        let mut state = ReplayState::default();
+        let (owner, member, group) = (Id::new(), Id::new(), Id::new());
+        a_user(&mut state, owner, 1);
+        a_user(&mut state, member, 2);
+        let bot = a_bot(&mut state, owner, 3);
+        let author = Author::User(owner);
+        state
+            .apply(&event(
+                EventKind::GroupCreated,
+                author,
+                json!({"group": group, "owner": owner, "name": "Ops"}),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::GroupGrantSet,
+                author,
+                json!({"group": group, "principal": {"kind": "bot", "id": bot}, "role": "post"}),
+                5,
+            ))
+            .unwrap();
+        assert!(!state.groups[&group].archived);
+        assert!(state.can_act_in_conversation(group, bot, owner));
+
+        // Non-manager cannot archive.
+        assert!(
+            state
+                .apply(&event(
+                    EventKind::GroupArchived,
+                    Author::User(member),
+                    json!({"group": group, "archived": true}),
+                    6,
+                ))
+                .is_err()
+        );
+
+        // Manager archives: blocks runs and canvas saves, preserves read access.
+        state
+            .apply(&event(
+                EventKind::GroupArchived,
+                author,
+                json!({"group": group, "archived": true}),
+                6,
+            ))
+            .unwrap();
+        assert!(state.groups[&group].archived);
+        assert!(state.container_archived(group));
+        assert!(!state.can_act_in_conversation(group, bot, owner));
+        assert!(state.reads_container(group, owner));
+        assert!(
+            state
+                .apply(&event(
+                    EventKind::GroupCanvasSaved,
+                    author,
+                    json!({"group": group, "revision": 1, "content": "locked"}),
+                    7,
+                ))
+                .is_err()
+        );
+
+        // Restoring re-enables runs and canvas saves.
+        state
+            .apply(&event(
+                EventKind::GroupArchived,
+                author,
+                json!({"group": group, "archived": false}),
+                7,
+            ))
+            .unwrap();
+        assert!(!state.groups[&group].archived);
+        assert!(state.can_act_in_conversation(group, bot, owner));
+        state
+            .apply(&event(
+                EventKind::GroupCanvasSaved,
+                author,
+                json!({"group": group, "revision": 1, "content": "open"}),
+                8,
+            ))
+            .unwrap();
+        assert_eq!(
+            state.groups[&group].canvas.as_ref().unwrap().content,
+            "open"
         );
     }
 }

@@ -240,6 +240,7 @@ pub struct GroupRow {
     pub board_id: Option<String>,
     pub canvas_json: Option<String>,
     pub failed: i64,
+    pub archived: i64,
 }
 projection_row!(
     GroupRow,
@@ -257,7 +258,8 @@ projection_row!(
         deleted_bots_json,
         board_id,
         canvas_json,
-        failed
+        failed,
+        archived
     ]
 );
 
@@ -279,6 +281,7 @@ impl GroupRow {
             board_id: view.board_id.map(|id| id.to_string()),
             canvas_json: view.canvas.as_ref().map(encode_json).transpose()?,
             failed: i64::from(failed),
+            archived: i64::from(view.archived),
         })
     }
 }

@@ -551,7 +551,10 @@ export type Chat = ChatView & {
   bot_picture?: BotPicture | null;
   bot_usable?: boolean;
 };
-export type Group = Omit<GroupView, "deleted_bots"> & { deleted_bots?: BotTombstone[] };
+export type Group = Omit<GroupView, "deleted_bots" | "archived"> & {
+  deleted_bots?: BotTombstone[];
+  archived?: boolean;
+};
 // Older records and fixtures predate the routing fields. The runtime treats
 // their absence as no address, while new Group Messages carry resolved ids.
 export type Message = Omit<MessageView, "runs" | "mentions" | "all_bots" | "handoff"> & {

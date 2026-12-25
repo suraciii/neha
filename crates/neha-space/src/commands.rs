@@ -66,10 +66,11 @@ pub(crate) use crate::commit::{
     append_confirming, append_request, append_with_secrets, append_with_vault, store_error,
 };
 pub(crate) use board::{
-    BoardCreateInput, BoardRun, BoardWrite, board_archive, board_canvas_save, board_create,
-    board_delete, board_grant, board_grant_landing, board_update, create_from_bot, list_from_bot,
-    plan_from_bot, schedule_container, schedule_for_bot, schedule_ready_containers,
-    settle_from_bot,
+    BoardCreateInput, BoardRun, BoardWrite, BotTaskOrigin, TaskCreateOptions, attach_from_bot,
+    board_archive, board_canvas_save, board_create, board_delete, board_grant, board_grant_landing,
+    board_update, create_from_bot, list_from_bot, plan_from_bot, schedule_container,
+    schedule_for_bot, schedule_ready_containers, set_state_from_bot, settle_from_bot,
+    task_create_from_bot,
 };
 pub(crate) use page::{board_library, read_library_pages};
 
@@ -130,8 +131,8 @@ pub(crate) use plugins::sync_builtin_plugins;
 // The Bot command handlers use these Group and Computer helpers too; each
 // name stays owned by its private module.
 pub(crate) use chats::{
-    group_bot_subscribe, group_create, group_grant_revoke, group_grant_set, group_member_add,
-    group_member_remove, group_update,
+    group_archive, group_bot_subscribe, group_canvas_save, group_create, group_grant_revoke,
+    group_grant_set, group_member_add, group_member_remove, group_update,
 };
 pub(crate) use computers::{
     computer_grant_add, computer_grant_remove, computer_reset, computer_users,
@@ -1015,9 +1016,15 @@ async fn execute_inner(
         CommandCall::GroupDelete { group } => {
             group_delete(context, account, command_id, fingerprint, group).await
         }
+        CommandCall::GroupArchive { group, archived } => {
+            group_archive(context, account, command_id, fingerprint, group, archived).await
+        }
         CommandCall::TaskCreate {
             group,
+            title,
             text,
+            state,
+            start_run,
             assignee,
             tags,
             needs,
@@ -1034,12 +1041,19 @@ async fn execute_inner(
                 assignee,
                 tags,
                 needs,
+                TaskCreateOptions {
+                    title,
+                    state,
+                    start_run: start_run.unwrap_or(false),
+                },
             )
             .await
         }
         CommandCall::TaskPromote {
             message,
             board,
+            title,
+            state,
             assignee,
             tags,
             needs,
@@ -1053,6 +1067,8 @@ async fn execute_inner(
                 },
                 message,
                 board,
+                title,
+                state,
                 assignee,
                 tags,
                 needs,
@@ -1061,6 +1077,8 @@ async fn execute_inner(
         }
         CommandCall::TaskUpdate {
             task,
+            title,
+            clear_title,
             clear_assignee,
             assignee,
             tags,
@@ -1074,10 +1092,26 @@ async fn execute_inner(
                     fingerprint,
                 },
                 task,
+                title,
+                clear_title.unwrap_or(false),
                 clear_assignee.unwrap_or(false),
                 assignee,
                 tags,
                 needs,
+            )
+            .await
+        }
+        CommandCall::TaskSetState { task, state, title } => {
+            board::task_set_state(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                task,
+                state,
+                title,
             )
             .await
         }
@@ -3032,6 +3066,7 @@ mod prompt_tests {
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
                 board_id: None,
+                archived: false,
                 background: None,
                 canvas: None,
                 canvas_present: None,
@@ -3139,6 +3174,7 @@ mod prompt_tests {
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
                 board_id: None,
+                archived: false,
                 background: None,
                 canvas: None,
                 canvas_present: None,
@@ -3231,6 +3267,7 @@ mod prompt_tests {
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
                 board_id: None,
+                archived: false,
                 background: None,
                 canvas: None,
                 canvas_present: None,
@@ -3348,6 +3385,7 @@ mod prompt_tests {
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
                 board_id: None,
+                archived: false,
                 background: None,
                 canvas: None,
                 canvas_present: None,

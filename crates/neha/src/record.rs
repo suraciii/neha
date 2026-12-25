@@ -36,14 +36,14 @@ mod data {
     };
     pub use board::{
         BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
-        BoardGrantSet, BoardUpdated, MAX_BOARD_CANVAS_BYTES, TaskCreated, TaskState,
-        TaskStateChanged, TaskUpdated,
+        BoardGrantSet, BoardUpdated, MAX_BOARD_CANVAS_BYTES, MAX_TASK_TITLE_CHARS, TaskCreated,
+        TaskState, TaskStateChanged, TaskUpdated, validate_task_title,
     };
     pub use group::{
-        GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved,
-        GroupCreated, GroupDeleted, GroupGrantRevoked, GroupGrantSet, GroupMemberAdded,
-        GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole, GroupStateChanged,
-        GroupUpdated, MAX_GROUP_CANVAS_BYTES,
+        GroupArchived, GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet,
+        GroupCanvasSaved, GroupCreated, GroupDeleted, GroupGrantRevoked, GroupGrantSet,
+        GroupMemberAdded, GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole,
+        GroupStateChanged, GroupUpdated, MAX_GROUP_CANVAS_BYTES,
     };
     pub use question::{
         QuestionAnswer, QuestionDecided, QuestionDecision, QuestionExpired, QuestionField,
@@ -74,20 +74,20 @@ use data::decode_approval_requested;
 pub use data::{
     ActionFinished, ActionStarted, ActionStatus, ApprovalDecided, ApprovalExpired, ApprovalReason,
     ApprovalRequested, ApprovalScope, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted,
-    BoardGrantRevoked, BoardGrantSet, BoardUpdated, Caution, CredentialExpired, GroupBoardSet,
-    GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated, GroupDeleted,
-    GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved,
-    GroupPrincipal, GroupRole, GroupStateChanged, GroupUpdated, MAX_BOARD_CANVAS_BYTES,
-    MAX_GROUP_CANVAS_BYTES, MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES,
-    MAX_OUTGOING_DRAFT_SUBJECT_BYTES, MAX_OUTGOING_DRAFT_TO_BYTES, MAX_PLAN_ENTRIES,
-    MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES,
-    MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS,
-    OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind,
-    OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, PlanEntry, PlanState,
-    QuestionAnswer, QuestionDecided, QuestionDecision, QuestionExpired, QuestionField,
-    QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested, RecordedCall,
-    RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued,
-    RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
+    BoardGrantRevoked, BoardGrantSet, BoardUpdated, Caution, CredentialExpired, GroupArchived,
+    GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated,
+    GroupDeleted, GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef,
+    GroupMemberRemoved, GroupPrincipal, GroupRole, GroupStateChanged, GroupUpdated,
+    MAX_BOARD_CANVAS_BYTES, MAX_GROUP_CANVAS_BYTES, MAX_OUTGOING_DRAFT_BODY_BYTES,
+    MAX_OUTGOING_DRAFT_LINK_BYTES, MAX_OUTGOING_DRAFT_SUBJECT_BYTES, MAX_OUTGOING_DRAFT_TO_BYTES,
+    MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES,
+    MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES, MAX_TASK_TITLE_CHARS,
+    MIN_STANDING_INTERVAL_SECONDS, OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding,
+    OutgoingDraftKind, OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS,
+    PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision, QuestionExpired,
+    QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested,
+    RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
+    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
     RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
     StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
     StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
@@ -95,7 +95,7 @@ pub use data::{
     StandingWorkStopped, StandingWorkUpdate, StandingWorkdays, SubagentAnswered, TakeoverAnswer,
     TaskCreated, TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined,
     VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
-    apply_outgoing_draft_override, parse_standing_time,
+    apply_outgoing_draft_override, parse_standing_time, validate_task_title,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -129,7 +129,8 @@ pub use card::{
     MAX_ACTION_PLUGIN_CHARS, MAX_INVITATION_LABEL_CHARS, MAX_LANDING_TITLE_CHARS,
     MAX_SKILL_SAVE_DESCRIPTION_CHARS, MAX_SKILL_SAVE_SCRIPT_NAMES, MAX_SKILL_SAVE_STEP_CHARS,
     MAX_SKILL_SAVE_SUMMARY_STEPS, MAX_SKILL_SAVE_TITLE_CHARS, PluginsTab, SKILL_SAVE_CARD_KIND,
-    SettingsSection, SkillSaveCardReference, SkillSaveCardState, SkillSaveReason,
+    SettingsSection, SkillSaveCardReference, SkillSaveCardState, SkillSaveReason, TASK_CARD_KIND,
+    TaskCardReference,
 };
 
 #[path = "record/data/bot_template.rs"]
@@ -308,6 +309,7 @@ impl EventKind {
             | Self::GroupCreated
             | Self::GroupMemberAdded
             | Self::GroupMemberRemoved
+            | Self::GroupArchived
             | Self::GroupDeleted
             | Self::GroupGrantSet
             | Self::GroupGrantRevoked
@@ -502,6 +504,10 @@ impl EventKind {
             // A reader that predates it refuses the event instead of failing
             // to decode its payload.
             Self::StandingWorkAdded | Self::StandingWorkUpdated => 2,
+            // Version 2 adds `TaskState::Draft` and readable Task `title` /
+            // `clear_title`. Writers stay on version 1 until
+            // `UNIFIED_GROUP_TASK_SCHEMA_VERSION` contracts.
+            Self::TaskCreated | Self::TaskUpdated | Self::TaskStateChanged => 2,
             _ => KIND_VERSION,
         }
     }
@@ -628,6 +634,39 @@ impl EventKind {
                 "a Standing Work with workdays requires version 2".to_owned(),
             ));
         }
+        if self == Self::TaskCreated
+            && version < 2
+            && data.as_object().is_some_and(|created| {
+                created.contains_key("title")
+                    || created.get("state").and_then(serde_json::Value::as_str) == Some("draft")
+            })
+        {
+            return Err(EventDataError::Data(
+                "a Task created as draft or with a title requires version 2".to_owned(),
+            ));
+        }
+        if self == Self::TaskUpdated
+            && version < 2
+            && data.as_object().is_some_and(|updated| {
+                updated.contains_key("title") || updated.contains_key("clear_title")
+            })
+        {
+            return Err(EventDataError::Data(
+                "a Task update with title or clear_title requires version 2".to_owned(),
+            ));
+        }
+        if self == Self::TaskStateChanged
+            && version < 2
+            && data
+                .as_object()
+                .and_then(|changed| changed.get("state"))
+                .and_then(serde_json::Value::as_str)
+                == Some("draft")
+        {
+            return Err(EventDataError::Data(
+                "a Task state change to draft requires version 2".to_owned(),
+            ));
+        }
         if self == Self::MessageAdded {
             let message = data.as_object();
             if version < 6 && message.is_some_and(|event| event.contains_key("source_channel")) {
@@ -745,6 +784,7 @@ impl EventKind {
             }
             Self::GroupMemberAdded => EventData::GroupMemberAdded(decode(data)?),
             Self::GroupMemberRemoved => EventData::GroupMemberRemoved(decode(data)?),
+            Self::GroupArchived => EventData::GroupArchived(decode(data)?),
             Self::GroupDeleted => EventData::GroupDeleted(decode(data)?),
             Self::GroupUpdated => {
                 let data: GroupUpdated = decode(data)?;
@@ -769,8 +809,16 @@ impl EventKind {
                 data.validate()?;
                 EventData::GroupCanvasSaved(data)
             }
-            Self::TaskCreated => EventData::TaskCreated(decode(data)?),
-            Self::TaskUpdated => EventData::TaskUpdated(decode(data)?),
+            Self::TaskCreated => {
+                let data: TaskCreated = decode(data)?;
+                data.validate()?;
+                EventData::TaskCreated(data)
+            }
+            Self::TaskUpdated => {
+                let data: TaskUpdated = decode(data)?;
+                data.validate()?;
+                EventData::TaskUpdated(data)
+            }
             Self::TaskStateChanged => EventData::TaskStateChanged(decode(data)?),
             Self::BoardCreated => {
                 let data: BoardCreated = decode(data)?;
@@ -1110,6 +1158,7 @@ impl EventKind {
             | Self::GroupCreated
             | Self::GroupMemberAdded
             | Self::GroupMemberRemoved
+            | Self::GroupArchived
             | Self::GroupDeleted
             | Self::GroupGrantSet
             | Self::GroupGrantRevoked
@@ -3311,6 +3360,22 @@ impl CardData {
                 ));
             };
             SkillSaveCardReference::from_json_value(input)?;
+        } else if self.kind == TASK_CARD_KIND {
+            if self.file.is_some()
+                || self.result.is_some()
+                || self.csp.is_some()
+                || self.question.is_some()
+            {
+                return Err(EventDataError::Data(
+                    "a task Card carries only its input".to_owned(),
+                ));
+            }
+            let Some(input) = &self.input else {
+                return Err(EventDataError::Data(
+                    "a task Card must carry its input".to_owned(),
+                ));
+            };
+            TaskCardReference::from_json_value(input)?;
         } else if self.kind == PAGE_CARD_KIND {
             if self.file.is_some() || self.result.is_some() || self.csp.is_some() {
                 return Err(EventDataError::Data(

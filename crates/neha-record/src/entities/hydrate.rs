@@ -1175,6 +1175,7 @@ fn hydrate_hot_projections(
             })
             .transpose()?;
         let failed = parse_bool("groups", &row.group_id, "failed", row.failed)?;
+        let archived = parse_bool("groups", &row.group_id, "archived", row.archived)?;
         let mut members = group_members.remove(&id).unwrap_or_default();
         members.sort_by_key(|(ordinal, _)| *ordinal);
         let view = GroupView {
@@ -1190,6 +1191,7 @@ fn hydrate_hot_projections(
             deleted_bots,
             background: None,
             board_id,
+            archived,
             canvas_present: None,
             canvas,
             last_message_preview: None,

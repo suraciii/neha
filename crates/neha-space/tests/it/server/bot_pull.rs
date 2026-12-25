@@ -124,7 +124,10 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
             Id::new(),
             CommandCall::TaskCreate {
                 group,
+                title: None,
                 text: "the task".to_owned(),
+                state: None,
+                start_run: None,
                 assignee: Some(bot),
                 tags: vec!["ops".to_owned()],
                 needs: Vec::new(),
@@ -170,7 +173,10 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
             Id::new(),
             CommandCall::TaskCreate {
                 group: other_board,
+                title: None,
                 text: "other work".to_owned(),
+                state: None,
+                start_run: None,
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
@@ -557,7 +563,10 @@ async fn a_board_bot_token_reads_its_board_and_its_tasks() {
             Id::new(),
             CommandCall::TaskCreate {
                 group: board,
+                title: None,
                 text: "the board task".to_owned(),
+                state: None,
+                start_run: None,
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
@@ -630,7 +639,10 @@ async fn a_bot_task_list_skips_a_task_without_its_hot_row() {
                 Id::new(),
                 CommandCall::TaskCreate {
                     group: board,
+                    title: None,
                     text: text.to_owned(),
+                    state: None,
+                    start_run: None,
                     assignee: None,
                     tags: Vec::new(),
                     needs: Vec::new(),

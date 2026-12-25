@@ -1267,7 +1267,9 @@ impl McpCatalog {
             );
         }
         if self.has_containers_group() {
-            groups.push("for the built-in `containers` group: \"board\", \"group\", or \"action\"");
+            groups.push(
+                "for the built-in `containers` group: \"group\", \"task\", \"board\", or \"action\"",
+            );
         }
         let narrowing = if groups.is_empty() {
             "more specific terms".to_owned()

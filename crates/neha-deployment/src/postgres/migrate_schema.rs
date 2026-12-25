@@ -16,7 +16,8 @@ use neha_record_sql::postgres::schema::{
     preserve_finalized_event_delete_guard_for, quote_pg_identifier, release_schema_session_lock,
     space_tables_present, table_exists, v63_schema_present, v64_schema_present, v65_schema_present,
     v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
-    v70_schema_present, v71_schema_present, v72_schema_present, validate_runtime_role,
+    v70_schema_present, v71_schema_present, v72_schema_present, v73_schema_present,
+    validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -738,6 +739,7 @@ async fn verify_contract_objects_present(
         || !v70_schema_present(connection).await?
         || !v71_schema_present(connection).await?
         || !v72_schema_present(connection).await?
+        || !v73_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
@@ -746,7 +748,7 @@ async fn verify_contract_objects_present(
         || !host_v19_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -3018,7 +3020,7 @@ mod tests {
             }
         }
 
-        // Rollout objects stay expandable: missing schema 65/66/67/68/71/72
+        // Rollout objects stay expandable: missing schema 65/66/67/68/71/72/73
         // objects refuse contract with the expand guidance, and expand installs
         // them again.
         for statement in [
@@ -3033,6 +3035,8 @@ mod tests {
             "ALTER TABLE background_processes DROP COLUMN agent_session_id",
             "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
             "ALTER TABLE messages DROP COLUMN source_channel",
+            "ALTER TABLE tasks DROP COLUMN title",
+            "ALTER TABLE groups DROP COLUMN archived",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -3043,7 +3047,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66/67/68/69/70/71/72 objects")
+                    .contains("schema 63/64/65/66/67/68/69/70/71/72/73 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),
@@ -3060,6 +3064,7 @@ mod tests {
         assert!(super::v68_schema_present(&mut conn).await.unwrap());
         assert!(super::v71_schema_present(&mut conn).await.unwrap());
         assert!(super::v72_schema_present(&mut conn).await.unwrap());
+        assert!(super::v73_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         drop(conn);
         admin.close().await;
@@ -3113,10 +3118,10 @@ mod tests {
             "Phase 3 concurrent index repair must create runs_started_at"
         );
 
-        // 2. While `min_reader_version == 70`, `--contract` advances to the
+        // 2. While `min_reader_version == 71`, `--contract` advances to the
         //    current schema and keeps the authoritative schema 70 reservation
         //    table rows untouched.
-        sqlx::query("UPDATE neha_schema SET version = 70, min_reader_version = 70")
+        sqlx::query("UPDATE neha_schema SET version = 71, min_reader_version = 71")
             .execute(&mut *conn)
             .await
             .unwrap();

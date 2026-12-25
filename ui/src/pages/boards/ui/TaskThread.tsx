@@ -921,6 +921,7 @@ export default function TaskThread(props: TaskThreadProps) {
 
   function stateIcon(state: TaskView["state"]): "clock" | "play" | "alert" | "check" | "x" {
     switch (state) {
+      case "draft":
       case "ready":
       case "waiting":
         return "clock";

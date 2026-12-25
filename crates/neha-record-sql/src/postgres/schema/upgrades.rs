@@ -15,7 +15,7 @@ use super::catalog::{
 use super::ddl::{
     BASELINE_SPACE_DDL, FRESH_BASELINE_INDEX_NAMES, FRESH_BASELINE_SQL,
     OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V68_SCHEMA,
-    V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA,
+    V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA, V73_SCHEMA,
 };
 use super::indexes::{
     BASELINE_SPACE_INDEXES, CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX,
@@ -130,12 +130,13 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v70_schema_present(connection).await?
         || !v71_schema_present(connection).await?
         || !v72_schema_present(connection).await?
+        || !v73_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
             sqlx::Error::Configuration(
                 format!(
-                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, or valid clean indexes; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, or valid clean indexes; run migrate-schema --expand before startup"
                 )
                 .into(),
             )
@@ -159,6 +160,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v70_schema(connection).await?;
     ensure_v71_schema(connection).await?;
     ensure_v72_schema(connection).await?;
+    ensure_v73_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -199,6 +201,7 @@ pub async fn expand_space_in_tx_for(
     ensure_v70_schema(connection).await?;
     ensure_v71_schema(connection).await?;
     ensure_v72_schema(connection).await?;
+    ensure_v73_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -228,6 +231,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v70_schema(connection).await?;
     ensure_v71_schema(connection).await?;
     ensure_v72_schema(connection).await?;
+    ensure_v73_schema(connection).await?;
     for statement in BASELINE_SPACE_INDEXES {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -919,4 +923,28 @@ pub(crate) async fn ensure_v72_schema(connection: &mut PgConnection) -> Result<(
 /// and accessible to the active role.
 pub async fn v72_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     Ok(existing_column_count(connection, "messages", &["source_channel"]).await? == 1)
+}
+
+/// Creates the additive schema 73 `tasks.title` and `groups.archived` columns
+/// without changing the physical baseline version.
+pub(crate) async fn ensure_v73_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "tasks").await? || !table_exists(connection, "groups").await? {
+        return Ok(());
+    }
+    for statement in V73_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 73 `tasks.title` and `groups.archived` columns
+/// are present and accessible to the active role.
+pub async fn v73_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    Ok(
+        existing_column_count(connection, "tasks", &["title"]).await? == 1
+            && existing_column_count(connection, "groups", &["archived"]).await? == 1,
+    )
 }

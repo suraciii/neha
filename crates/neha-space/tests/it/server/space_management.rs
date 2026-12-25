@@ -1161,7 +1161,10 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
         Id::new(),
         CommandCall::TaskCreate {
             group: board,
+            title: None,
             text: "wait for the build".to_owned(),
+            state: None,
+            start_run: None,
             assignee: None,
             tags: Vec::new(),
             needs: vec![ready_task],
@@ -1190,7 +1193,10 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
         Id::new(),
         CommandCall::TaskCreate {
             group: board,
+            title: None,
             text: "blocked task body".to_owned(),
+            state: None,
+            start_run: None,
             assignee: Some(worker),
             tags: Vec::new(),
             needs: Vec::new(),
@@ -2373,7 +2379,10 @@ async fn a_later_step_failure_reports_and_wakes_what_committed() {
         Id::new(),
         CommandCall::TaskCreate {
             group: board,
+            title: None,
             text: "ready work".to_owned(),
+            state: None,
+            start_run: None,
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),

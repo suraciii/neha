@@ -29,10 +29,10 @@ pub use bots::{
 pub use collaboration::{
     BoardFileDeleteResult, BoardLibraryResult, BoardResult, BotBoardReadResult, BotCanvas,
     BotContainerKind, BotTaskListResult, BotTaskReadResult, BotTaskView, BotThreadReadResult,
-    ChatOpenResult, GroupBotSubscribeResult, GroupCanvasSaveResult, GroupCreateResult,
-    GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult, GroupLeaveResult,
-    GroupMemberResult, GroupUpdateResult, LibraryPinSetResult, PageDeleteResult, PageWriteResult,
-    TaskCreateResult, TaskPromoteResult, TaskStateResult, TaskUpdateResult,
+    ChatOpenResult, GroupArchiveResult, GroupBotSubscribeResult, GroupCanvasSaveResult,
+    GroupCreateResult, GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult,
+    GroupLeaveResult, GroupMemberResult, GroupUpdateResult, LibraryPinSetResult, PageDeleteResult,
+    PageWriteResult, TaskCreateResult, TaskPromoteResult, TaskStateResult, TaskUpdateResult,
 };
 pub use mcp::{
     BotMcpResult, McpAddResult, McpAppAuthStatus, McpAppCallResult, McpAppConfirmationStatus,
@@ -189,10 +189,12 @@ macro_rules! with_command_results {
             "group_member_add" => $crate::responses::GroupMemberResult,
             "group_member_remove" => $crate::responses::GroupMemberResult,
             "group_leave" => $crate::responses::GroupLeaveResult,
+            "group_archive" => $crate::responses::GroupArchiveResult,
             "group_delete" => $crate::responses::GroupDeleteResult,
             "task_create" => $crate::responses::TaskCreateResult,
             "task_promote" => $crate::responses::TaskPromoteResult,
             "task_update" => $crate::responses::TaskUpdateResult,
+            "task_set_state" => $crate::responses::TaskStateResult,
             "task_list" => ::std::vec::Vec<$crate::state::TaskView>,
             "task_show" => $crate::state::TaskView,
             "task_cancel" => $crate::responses::TaskStateResult,

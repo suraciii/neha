@@ -42,6 +42,7 @@ async fn write_bot_tasks(
     group: Id,
     mode: BotTaskWriteMode<'_>,
     tasks: Vec<neha_loop::tools::PlannedTask>,
+    start_run: bool,
 ) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
     let BoardWrite {
         store,
@@ -51,6 +52,12 @@ async fn write_bot_tasks(
         plane,
     } = write;
     let BoardRun { bot, run, acting } = run;
+    if tasks
+        .iter()
+        .any(|item| item.title.is_some() || item.state == Some(TaskState::Draft))
+    {
+        tasks::require_unified_group_task_writable(store).await?;
+    }
     let gate = runs.gate(bot).await;
     {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
@@ -205,6 +212,7 @@ async fn write_bot_tasks(
 
     struct PreparedTask {
         key: Option<String>,
+        title: Option<String>,
         task: Id,
         message: Id,
         text: String,
@@ -283,7 +291,9 @@ async fn write_bot_tasks(
             // A plan-internal dependency is brand new and therefore not yet
             // Completed; only existing Completed Tasks satisfy a need at
             // creation time.
-            let initial = if resolved_needs.iter().all(|need| {
+            let initial = if item.state == Some(TaskState::Draft) {
+                TaskState::Draft
+            } else if resolved_needs.iter().all(|need| {
                 existing_need_views
                     .get(need)
                     .is_some_and(|task| task.state == TaskState::Completed)
@@ -293,8 +303,13 @@ async fn write_bot_tasks(
                 TaskState::Waiting
             };
 
+            let title = tasks::normalize_optional_title(item.title.clone()).map_err(|err| {
+                plan_item_error(&mode, index, item.key.as_deref(), "title", err.to_string())
+            })?;
+
             prepared.push(PreparedTask {
                 key: item.key.as_deref().map(|key| key.trim().to_owned()),
+                title,
                 task: task_id,
                 message: message_id,
                 text: item.text.clone(),
@@ -322,6 +337,7 @@ async fn write_bot_tasks(
                         origin_message,
                         external_taint: external_taint.then_some(true),
                         thread: item.message,
+                        title: item.title.clone(),
                         owner: acting,
                         assignee: item.assignee,
                         tags: Vec::new(),
@@ -365,33 +381,33 @@ async fn write_bot_tasks(
             )
             .acting(acting),
         );
-        drafts.push(
-            EventDraft::new(
-                EventKind::TaskCreated,
-                Author::Bot(bot),
-                serde_json::to_value(TaskCreated {
-                    task: item.task,
-                    group,
-                    root_message: item.message,
-                    owner: acting,
-                    assignee: item.assignee,
-                    tags: item.tags.clone(),
-                    needs: item.needs.clone(),
-                    state: item.initial,
-                    source_group: None,
-                    source_message: None,
-                    origin_message,
-                    external_taint: external_taint.then_some(true),
-                })
-                .map_err(json_error)?,
-            )
-            .acting(acting),
-        );
+        drafts.push(tasks::task_created_event_draft(
+            Author::Bot(bot),
+            Some(acting),
+            TaskCreated {
+                task: item.task,
+                group,
+                root_message: item.message,
+                title: item.title.clone(),
+                owner: acting,
+                assignee: item.assignee,
+                tags: item.tags.clone(),
+                needs: item.needs.clone(),
+                state: item.initial,
+                source_group: None,
+                source_message: None,
+                origin_message,
+                external_taint: external_taint.then_some(true),
+            },
+        )?);
         let mut entry = json!({
             "task": item.task,
             "message": item.message,
             "state": item.initial,
         });
+        if let Some(title) = &item.title {
+            entry["title"] = json!(title);
+        }
         if let Some(key) = &item.key {
             entry["key"] = json!(key);
         }
@@ -401,7 +417,15 @@ async fn write_bot_tasks(
     let result = match mode {
         BotTaskWriteMode::Single => {
             let item = &prepared[0];
-            json!({"task": item.task, "message": item.message})
+            let mut single = json!({
+                "task": item.task,
+                "message": item.message,
+                "state": item.initial,
+            });
+            if let Some(title) = &item.title {
+                single["title"] = json!(title);
+            }
+            single
         }
         BotTaskWriteMode::Plan { .. } => json!({"tasks": plan_results}),
     };
@@ -435,24 +459,50 @@ async fn write_bot_tasks(
         return Ok((stored, queued));
     }
     drop(gate);
-    let queued = schedule_container(
-        store,
-        state,
-        groups,
-        runs,
-        group,
-        plane.standing.limits.max_concurrent_runs_per_bot,
-    )
-    .await?;
+    let mut queued = Vec::new();
+    if matches!(mode, BotTaskWriteMode::Single)
+        && prepared[0].initial == TaskState::Draft
+        && start_run
+    {
+        if let Some(assignee) = prepared[0].assignee
+            && let Some(queued_bot) = queue_draft_alignment_run(
+                store,
+                state,
+                runs,
+                group,
+                prepared[0].message,
+                assignee,
+                acting,
+                external_taint,
+            )
+            .await?
+        {
+            queued.push(queued_bot);
+        }
+    } else if prepared.iter().any(|item| item.initial != TaskState::Draft) {
+        queued = schedule_container(
+            store,
+            state,
+            groups,
+            runs,
+            group,
+            plane.standing.limits.max_concurrent_runs_per_bot,
+        )
+        .await?;
+    }
     Ok((result, queued))
 }
 
 /// Creates a Task from inside a Bot Run.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_from_bot(
     write: BoardWrite<'_>,
     run: BoardRun,
     group: Id,
+    title: Option<String>,
     text: String,
+    initial_state: Option<TaskState>,
+    start_run: bool,
     tags: Vec<String>,
     needs: Vec<Id>,
     assignee: Option<Id>,
@@ -464,13 +514,400 @@ pub(crate) async fn create_from_bot(
         BotTaskWriteMode::Single,
         vec![neha_loop::tools::PlannedTask {
             key: None,
+            title,
             text,
+            state: initial_state,
             tags,
             needs: needs.into_iter().map(|id| id.to_string()).collect(),
             assignee,
         }],
+        start_run,
     )
     .await
+}
+
+/// Attaches a Task in place to the current Group Thread from inside a Bot Run.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn attach_from_bot(
+    write: BoardWrite<'_>,
+    run: BoardRun,
+    group: Id,
+    title: Option<String>,
+    initial_state: Option<TaskState>,
+    tags: Vec<String>,
+    needs: Vec<Id>,
+    assignee: Option<Id>,
+) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
+    let BoardWrite {
+        store,
+        state,
+        groups,
+        runs,
+        plane,
+    } = write;
+    let BoardRun { bot, run, acting } = run;
+    let title = tasks::normalize_optional_title(title)?;
+    let initial_state = tasks::check_backlog_state(initial_state)?.unwrap_or(TaskState::Draft);
+    if title.is_some() || initial_state == TaskState::Draft {
+        tasks::require_unified_group_task_writable(store).await?;
+    }
+    let _group_lock = groups.lock_many(&[group]).await;
+    let gate = runs.gate(bot).await;
+    let (thread_root, run_message, run_chat, external_taint) = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .runs
+            .get(&run)
+            .filter(|run| run.status.is_active())
+            .ok_or_else(|| ApiError::conflict("the Run already ended"))?;
+        if !state.is_threaded_container(group) || state.container_archived(group) {
+            return Err(ApiError::not_found("no such Group"));
+        }
+        if !state
+            .container_role(group, acting)
+            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        {
+            return Err(ApiError::forbidden("the User cannot post in the Group"));
+        }
+        let thread_root = view.thread_id.ok_or_else(|| {
+            ApiError::invalid_argument(
+                "task_attach can only be called inside a Group or Board Thread",
+            )
+        })?;
+        (
+            thread_root,
+            view.message,
+            view.chat,
+            neha_record::state::taint::run_external_tainted_hot(&state, run),
+        )
+    };
+    let projected_tasks = store
+        .reader()
+        .tasks_for_groups(&[group], false)
+        .await
+        .map_err(store_error)?;
+    if let Some(existing) = projected_tasks
+        .iter()
+        .find(|task| task.root_message == thread_root)
+    {
+        drop(gate);
+        drop(_group_lock);
+        return Ok((
+            json!({
+                "task": existing.task,
+                "message": existing.root_message,
+                "state": existing.state,
+                "title": existing.title,
+                "existing": true,
+            }),
+            Vec::new(),
+        ));
+    }
+    let root_msg = store
+        .reader()
+        .message_by_id(thread_root)
+        .await
+        .map_err(store_error)?
+        .filter(|message| message.chat == group)
+        .ok_or_else(|| ApiError::not_found("no such Thread root Message"))?;
+    let origin_message = if root_msg.author == Author::User(acting) {
+        Some(thread_root)
+    } else {
+        store
+            .reader()
+            .message_by_id(run_message)
+            .await
+            .map_err(store_error)?
+            .filter(|message| message.chat == run_chat && message.author == Author::User(acting))
+            .map(|_| run_message)
+    };
+    let (effective_assignee, effective_state) = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        if !state.is_threaded_container(group) || state.container_archived(group) {
+            return Err(ApiError::not_found("no such Group"));
+        }
+        if !state
+            .container_role(group, acting)
+            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        {
+            return Err(ApiError::forbidden("the User cannot post in the Group"));
+        }
+        let default_assignee = if assignee.is_none()
+            && state
+                .groups
+                .get(&group)
+                .is_some_and(|group| group.board_id.is_none())
+        {
+            Some(bot)
+        } else {
+            assignee
+        };
+        validate_task_assignee_reason(&state, group, acting, default_assignee, TaskWriter::Bot)
+            .map_err(ApiError::invalid_argument)?;
+        for need in &needs {
+            let need_view = projected_tasks
+                .iter()
+                .find(|task| task.task == *need && task.group == group)
+                .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
+            if need_view.state == TaskState::Canceled {
+                return Err(ApiError::invalid_argument(
+                    "a canceled Task cannot be a need",
+                ));
+            }
+        }
+        let effective_state = if initial_state == TaskState::Draft {
+            TaskState::Draft
+        } else if needs.iter().all(|need| {
+            projected_tasks
+                .iter()
+                .find(|task| task.task == *need)
+                .is_some_and(|task| task.state == TaskState::Completed)
+        }) {
+            TaskState::Ready
+        } else {
+            TaskState::Waiting
+        };
+        (default_assignee, effective_state)
+    };
+    let task_id = Id::new();
+    let command = Id::new();
+    let mut result = json!({
+        "task": task_id,
+        "message": thread_root,
+        "state": effective_state,
+    });
+    if let Some(title) = &title {
+        result["title"] = json!(title);
+    }
+    let draft = tasks::task_created_event_draft(
+        Author::Bot(bot),
+        Some(acting),
+        TaskCreated {
+            task: task_id,
+            group,
+            root_message: thread_root,
+            title,
+            owner: acting,
+            assignee: effective_assignee,
+            tags,
+            needs,
+            state: effective_state,
+            source_group: None,
+            source_message: None,
+            origin_message,
+            external_taint: external_taint.then_some(true),
+        },
+    )?;
+    let _ = append(
+        store,
+        command,
+        format!("board.tool.attach:{command}"),
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    drop(gate);
+    drop(_group_lock);
+    let queued = if effective_state != TaskState::Draft {
+        schedule_container(
+            store,
+            state,
+            groups,
+            runs,
+            group,
+            plane.standing.limits.max_concurrent_runs_per_bot,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
+    Ok((result, queued))
+}
+
+/// Moves a Task in the current Group or Board between `draft` and `ready`
+/// (optionally updating its readable title) from inside a Bot Run.
+pub(crate) async fn set_state_from_bot(
+    write: BoardWrite<'_>,
+    run: BoardRun,
+    group: Id,
+    task_id: Id,
+    target: TaskState,
+    title: Option<String>,
+) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
+    let BoardWrite {
+        store,
+        state,
+        groups,
+        runs,
+        plane,
+    } = write;
+    let BoardRun { bot, run, acting } = run;
+    tasks::check_backlog_state(Some(target))?;
+    let title = tasks::normalize_optional_title(title)?;
+    if target == TaskState::Draft || title.is_some() {
+        tasks::require_unified_group_task_writable(store).await?;
+    }
+    let _group_lock = groups.lock_many(&[group]).await;
+    let gate = runs.gate(bot).await;
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let live = state
+            .runs
+            .get(&run)
+            .is_some_and(|run| run.status.is_active());
+        if !live {
+            return Err(ApiError::conflict("the Run already ended"));
+        }
+        if !state.is_threaded_container(group) || state.container_archived(group) {
+            return Err(ApiError::not_found("no such Group"));
+        }
+        if !state
+            .container_role(group, acting)
+            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        {
+            return Err(ApiError::forbidden("the User cannot post in the Group"));
+        }
+    }
+    let view = load_task(store, task_id).await?;
+    if view.group != group {
+        return Err(ApiError::not_found("no such Task in this Group or Board"));
+    }
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let allowed = view.owner == acting
+            || state
+                .container_role(group, acting)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Manage));
+        if !allowed {
+            return Err(ApiError::forbidden(
+                "only the Task owner or a Group manager changes its state",
+            ));
+        }
+    }
+    if view.state == TaskState::Canceled {
+        return Err(ApiError::invalid_argument(
+            "a canceled Task cannot change state",
+        ));
+    }
+    if view.active_run.is_some() && view.active_run != Some(run) {
+        return Err(ApiError::conflict("another active Run owns this Task"));
+    }
+    let effective = if target == TaskState::Draft {
+        TaskState::Draft
+    } else {
+        if matches!(view.state, TaskState::Claimed | TaskState::Blocked) {
+            return Err(ApiError::invalid_argument(
+                "use task_release to return an active claimed Task to ready",
+            ));
+        }
+        let need_views = store
+            .reader()
+            .tasks_by_ids(&view.needs)
+            .await
+            .map_err(store_error)?;
+        if view.needs.iter().all(|need| {
+            need_views
+                .get(need)
+                .is_some_and(|need| need.state == TaskState::Completed)
+        }) {
+            TaskState::Ready
+        } else {
+            TaskState::Waiting
+        }
+    };
+    let mut drafts = Vec::new();
+    if let Some(title_value) = title.clone() {
+        drafts.push(tasks::task_updated_event_draft(
+            Author::Bot(bot),
+            Some(acting),
+            TaskUpdated {
+                task: task_id,
+                title: Some(title_value),
+                clear_title: None,
+                clear_assignee: None,
+                assignee: None,
+                tags: None,
+                needs: None,
+            },
+        )?);
+    }
+    drafts.push(tasks::task_state_changed_event_draft(
+        Author::Bot(bot),
+        Some(acting),
+        TaskStateChanged {
+            task: task_id,
+            state: effective,
+            run: None,
+            bot: None,
+            by: acting,
+            reason: None,
+        },
+    )?);
+    let owns_claim = view.active_run == Some(run) && view.claimed_by == Some(bot);
+    if owns_claim && effective == TaskState::Draft {
+        let chain = resolve_claim(store, state, &view).await?;
+        let caller = std::collections::HashSet::from([run]);
+        let cascade_ids: Vec<Id> = {
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+            chain
+                .ending_runs(&state)
+                .into_iter()
+                .filter(|id| !caller.contains(id))
+                .collect()
+        };
+        let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+            &store.reader(),
+            state,
+            &cascade_ids,
+        )
+        .await
+        .map_err(store_error)?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        drafts.extend(claim_cascade_drafts_except(
+            &state,
+            &chain,
+            &caller,
+            &pending_approvals,
+        ));
+    }
+    let mut result = json!({"task": task_id, "state": effective});
+    if let Some(title) = title {
+        result["title"] = json!(title);
+    }
+    let command = Id::new();
+    let context = plane.context(Id::new());
+    let appended = append(
+        store,
+        command,
+        format!("board.tool.set_state:{command}"),
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if !appended.existing && owns_claim && effective == TaskState::Draft {
+        crate::commands::runs::release_ended_executions(&context, &appended.events);
+        if let Some(worker) = context.worker {
+            worker.clear_deferred_wakes_for_thread(view.group, view.thread);
+        }
+    }
+    drop(gate);
+    drop(_group_lock);
+    let queued = if effective == TaskState::Ready {
+        schedule_container(
+            store,
+            state,
+            groups,
+            runs,
+            group,
+            plane.standing.limits.max_concurrent_runs_per_bot,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
+    Ok((result, queued))
 }
 
 /// Creates a Bot's plan of dependent Tasks in one write.
@@ -481,7 +918,15 @@ pub(crate) async fn plan_from_bot(
     call: &str,
     tasks: Vec<neha_loop::tools::PlannedTask>,
 ) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
-    write_bot_tasks(write, run, group, BotTaskWriteMode::Plan { call }, tasks).await
+    write_bot_tasks(
+        write,
+        run,
+        group,
+        BotTaskWriteMode::Plan { call },
+        tasks,
+        false,
+    )
+    .await
 }
 
 /// Returns the Tasks a Group Bot may read.

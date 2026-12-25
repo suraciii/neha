@@ -2,6 +2,7 @@
 //! with, their strict schemas, and the calls they parse into.
 
 use neha::id::Id;
+use neha::record::{MAX_TASK_TITLE_CHARS, TaskState, validate_task_title};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -9,6 +10,10 @@ use crate::model::ToolSpec;
 use neha::tool::TASK_LIST;
 
 pub const TASK_CREATE: &str = "task_create";
+/// The Board tool that attaches a Task in place to the current Group Thread.
+pub const TASK_ATTACH: &str = "task_attach";
+/// The Board tool that moves a Task between Draft (Backlog) and Ready.
+pub const TASK_SET_STATE: &str = "task_set_state";
 /// The Board tool that creates several dependent Tasks at once.
 pub const TASK_PLAN: &str = "task_plan";
 /// The Board tool that returns its Task to ready.
@@ -27,20 +32,63 @@ fn task_assignee_schema() -> serde_json::Value {
     })
 }
 
+/// The optional `title` property of the Task tools.
+pub(super) fn task_title_schema() -> serde_json::Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAX_TASK_TITLE_CHARS,
+        "description": "Short readable Task title (1-120 chars, no bare @mention handle)."
+    })
+}
+
+/// The optional `state` property (`draft` or `ready`) of the Task tools.
+pub(super) fn task_backlog_state_schema() -> serde_json::Value {
+    json!({
+        "type": "string",
+        "enum": ["draft", "ready"],
+        "description": "Use \"draft\" while shaping/aligning in Backlog (never auto-claimed or auto-completed); use \"ready\" to release for autonomous execution."
+    })
+}
+
+/// Validates and trims an optional Task title.
+pub(super) fn normalize_task_title(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim().to_owned();
+    validate_task_title(Some(&trimmed), false).map_err(|error| error.to_string())?;
+    Ok(Some(trimmed))
+}
+
+/// Ensures an explicit initial/target state is `draft` or `ready`.
+pub(super) fn check_draft_or_ready(state: TaskState) -> Result<TaskState, String> {
+    match state {
+        TaskState::Draft | TaskState::Ready => Ok(state),
+        _ => Err("state must be \"draft\" or \"ready\"".to_owned()),
+    }
+}
+
 /// Returns the Board Task tool schemas.
 pub(super) fn task_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: TASK_CREATE.to_owned(),
-            description: "Create a Task in the current Group or Board. Its Thread is the work \
-                          log. In a Group, name the Bot that works it as assignee. On a Board, \
-                          leave assignee out to let the Board's claimants pick it up. To create \
-                          several dependent Tasks, use task_plan."
+            description: "Create a Task in the current Group or Board. Set state=\"draft\" to \
+                          shape in Backlog without auto-claiming (optional start_run=true), or \
+                          \"ready\" (default) to delegate. Name assignee in a Group; use \
+                          task_plan for dependent Tasks."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "title": task_title_schema(),
                     "text": {"type": "string"},
+                    "state": task_backlog_state_schema(),
+                    "start_run": {
+                        "type": "boolean",
+                        "description": "When state=\"draft\" and an assignee is set, queue an immediate alignment Run on the new Thread without claiming."
+                    },
                     "tags": {"type": "array", "items": {"type": "string"}},
                     "needs": {"type": "array", "items": {"type": "string"}},
                     "assignee": task_assignee_schema()
@@ -50,12 +98,45 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
+            name: TASK_ATTACH.to_owned(),
+            description: "Track the current Group Thread in place as a Task without creating a \
+                          new Thread. Preserves all replies and files. Defaults to state=\"draft\" \
+                          so ongoing discussion stays un-claimed until moved to \"ready\"."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "title": task_title_schema(),
+                    "state": task_backlog_state_schema(),
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "needs": {"type": "array", "items": {"type": "string"}},
+                    "assignee": task_assignee_schema()
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: TASK_SET_STATE.to_owned(),
+            description: "Move a Task between \"draft\" (Backlog shaping/alignment, never \
+                          auto-claimed or auto-completed) and \"ready\" (released for autonomous \
+                          execution). Optionally refine its readable title at the same time."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string"},
+                    "state": task_backlog_state_schema(),
+                    "title": task_title_schema()
+                },
+                "required": ["task", "state"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
             name: TASK_PLAN.to_owned(),
             description: format!(
-                "Create 1 to {MAX_TASK_PLAN_TASKS} Tasks with their dependencies in the \
-                 current Group or Board in one step: either every Task is created or none is. \
-                 A Task whose needs are all complete starts ready; the others wait. Each Task \
-                 follows the task_create rules for assignee."
+                "Create 1 to {MAX_TASK_PLAN_TASKS} dependent Tasks in the current Group or Board \
+                 in one step. Tasks with met needs start ready (or draft if set); others wait."
             ),
             parameters: json!({
                 "type": "object",
@@ -71,7 +152,9 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
                                     "type": "string",
                                     "description": "A short name other Tasks in this plan use in needs."
                                 },
+                                "title": task_title_schema(),
                                 "text": {"type": "string"},
+                                "state": task_backlog_state_schema(),
                                 "tags": {"type": "array", "items": {"type": "string"}},
                                 "needs": {
                                     "type": "array",
@@ -130,14 +213,42 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
 pub enum TaskCall {
     /// Creates a Task in the current Group or Board.
     Create {
+        /// Optional concise readable title.
+        title: Option<String>,
         /// The Task's first Message.
         text: String,
+        /// Initial state (`draft` or `ready`), defaulting to `ready`.
+        state: Option<TaskState>,
+        /// Whether to queue an immediate alignment Run when `state == Draft`.
+        start_run: bool,
         /// Its labels.
         tags: Vec<String>,
         /// Tasks that must complete first.
         needs: Vec<Id>,
         /// The Bot that works it, when the call names one.
         assignee: Option<Id>,
+    },
+    /// Attaches a Task in place to the current Group Thread.
+    Attach {
+        /// Optional concise readable title.
+        title: Option<String>,
+        /// Initial state (`draft` or `ready`), defaulting to `draft`.
+        state: Option<TaskState>,
+        /// Its labels.
+        tags: Vec<String>,
+        /// Tasks that must complete first.
+        needs: Vec<Id>,
+        /// The Bot that works it, defaulting to the calling Bot.
+        assignee: Option<Id>,
+    },
+    /// Moves a Task between `draft` and `ready` (optionally refining its title).
+    SetState {
+        /// The Task to update.
+        task: Id,
+        /// Target state (`draft` or `ready`).
+        state: TaskState,
+        /// Optional updated title.
+        title: Option<String>,
     },
     /// Creates several dependent Tasks in the current Group or Board at once.
     Plan {
@@ -169,13 +280,45 @@ pub enum TaskCall {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TaskCreateArguments {
+    #[serde(default)]
+    pub(super) title: Option<String>,
     pub(super) text: String,
+    #[serde(default)]
+    pub(super) state: Option<TaskState>,
+    #[serde(default)]
+    pub(super) start_run: bool,
     #[serde(default)]
     pub(super) tags: Vec<String>,
     #[serde(default)]
     pub(super) needs: Vec<Id>,
     #[serde(default)]
     pub(super) assignee: Option<Id>,
+}
+
+/// Parses the arguments of a `task_attach` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TaskAttachArguments {
+    #[serde(default)]
+    pub(super) title: Option<String>,
+    #[serde(default)]
+    pub(super) state: Option<TaskState>,
+    #[serde(default)]
+    pub(super) tags: Vec<String>,
+    #[serde(default)]
+    pub(super) needs: Vec<Id>,
+    #[serde(default)]
+    pub(super) assignee: Option<Id>,
+}
+
+/// Parses the arguments of a `task_set_state` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TaskSetStateArguments {
+    pub(super) task: Id,
+    pub(super) state: TaskState,
+    #[serde(default)]
+    pub(super) title: Option<String>,
 }
 
 /// One Task of a `task_plan` call, as the Model wrote it.
@@ -188,8 +331,14 @@ pub struct PlannedTask {
     /// The name other Tasks of the same plan use to need this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Optional concise readable title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The Task's first Message.
     pub text: String,
+    /// Optional initial state (`draft` or `ready`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<TaskState>,
     /// Its labels.
     #[serde(default)]
     pub tags: Vec<String>,

@@ -447,7 +447,7 @@ impl ProjectionTable {
             Self::Bots => matches!(column, "manage_bots" | "created" | "full_access"),
             Self::Computers => matches!(column, "is_space"),
             Self::Chats => matches!(column, "failed"),
-            Self::Groups => matches!(column, "created" | "failed"),
+            Self::Groups => matches!(column, "created" | "failed" | "archived"),
             Self::GroupMembers | Self::BoardGrants => matches!(column, "ordinal"),
             Self::Boards => matches!(column, "created" | "standalone" | "archived" | "failed"),
             Self::StandingWorks => matches!(

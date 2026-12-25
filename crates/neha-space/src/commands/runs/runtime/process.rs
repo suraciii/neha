@@ -788,17 +788,14 @@ impl RedactingRuntime<'_> {
                 "the background process's owner can no longer act in this Conversation".to_owned(),
             );
         }
-        if state
-            .container_kind(row.chat_id)
-            .is_some_and(|kind| kind == neha_record::state::ContainerKind::Board)
-            && state
-                .boards
-                .get(&row.chat_id)
-                .is_some_and(|board| board.archived)
-        {
-            return Some(
-                "this Board is archived, so its background processes are not reachable".to_owned(),
-            );
+        if state.container_archived(row.chat_id) {
+            let label = match state.container_kind(row.chat_id) {
+                Some(neha_record::state::ContainerKind::Group) => {
+                    "this Group is archived, so its background processes are not reachable"
+                }
+                _ => "this Board is archived, so its background processes are not reachable",
+            };
+            return Some(label.to_owned());
         }
         None
     }
