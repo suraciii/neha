@@ -22,6 +22,7 @@ import BotAvatar from "./BotAvatar";
 import ColourPicker from "./ColourPicker";
 import type { BotPictureEngine } from "./engine";
 import {
+  ALL_AVATAR_ENGINES,
   AVATAR_ENGINES,
   CAT_COATS_IDS,
   CAT_EARS_IDS,
@@ -35,6 +36,10 @@ import {
   PIXEL_GUILD_COMPANIONS,
   PIXEL_GUILD_VARIANTS,
   resolvePicture,
+  VERMILION_CUE_LABEL_KEYS,
+  VERMILION_CUES,
+  type VermilionChatCue,
+  type VermilionCue,
 } from "./engines";
 import {
   CAT_COATS_LABEL_KEYS,
@@ -87,6 +92,7 @@ interface PanelSpec {
 // shows its name as a plain label; two or more become selectable tabs. Gaze
 // (Grok Bot) and outfit (Pixel Guild) both live in the `variant` panel.
 const STYLE_PANELS: Record<BotPictureEngine, readonly PanelSpec[]> = {
+  vermilion: [{ id: "looks", labelKey: "bot.picture.vermilion.motion" }],
   gummy: [{ id: "looks", labelKey: "bot.picture.gummy.material" }],
   dice: [{ id: "colour", labelKey: "bot.picture.colour" }],
   grokbot: [
@@ -133,6 +139,7 @@ interface PictureOption {
 }
 
 const LOOK_OPTIONS: Record<BotPictureEngine, readonly PictureOption[]> = {
+  vermilion: [],
   gummy: GUMMY_MATERIALS.map((material) => ({
     value: material,
     attribute: "data-gummy-material-option",
@@ -153,6 +160,7 @@ const LOOK_OPTIONS: Record<BotPictureEngine, readonly PictureOption[]> = {
 // Gaze and outfit options are real thumbnails of the style with that variant
 // applied; the name is only the accessible name.
 const VARIANT_OPTIONS: Record<BotPictureEngine, readonly PictureOption[]> = {
+  vermilion: [],
   gummy: [],
   dice: [],
   grokbot: GROKBOT_GAZES.map((gaze) => ({ value: gaze, attribute: "data-grokbot-gaze-option" })),
@@ -228,6 +236,8 @@ function optionLabel(picture: BotPicture, option: PictureOption, name: string): 
 // and it keeps the colour the User already chose.
 function randomPicture(picture: BotPicture): BotPicture {
   switch (picture.engine) {
+    case "vermilion":
+      return picture;
     case "gummy":
       return { engine: "gummy", material: nextGummyMaterial(picture.material) };
     case "dice":
@@ -249,6 +259,10 @@ function randomPicture(picture: BotPicture): BotPicture {
 
 function isCatEngine(engine: BotPictureEngine): boolean {
   return engine === "cat_ears" || engine === "cat_coats";
+}
+
+function hasMotionPreview(engine: BotPictureEngine): boolean {
+  return isCatEngine(engine) || engine === "vermilion";
 }
 
 // A picture option is a pure thumbnail: the button carries the option's
@@ -282,7 +296,7 @@ function seedState(
   name: string,
   draft: NewBotPictureDraft | undefined,
 ): EditorState {
-  const resolved = resolvePicture(current, name);
+  const resolved = resolvePicture(current, name, ALL_AVATAR_ENGINES);
   const trimmed = name.trim();
   const picked = {} as EditorPicked;
   const pictures = {} as EditorPictures;
@@ -304,6 +318,11 @@ function seedState(
   // style; the draft only fills the other five styles in. The form already
   // re-derives an unpicked colour from the name before it opens this subpage.
   pictures[resolved.engine.id] = resolved.picture;
+  if (!(resolved.engine.id in picked)) {
+    picked[resolved.engine.id] =
+      draft?.pickedColours?.includes(resolved.engine.id) === true &&
+      pictureColour(resolved.picture) !== null;
+  }
   return {
     id: resolved.engine.id,
     pictures,
@@ -318,6 +337,8 @@ export function NewBotPictureDialog(props: NewBotPictureDialogProps) {
   const [history, setHistory] = createSignal<EditorState[]>([]);
   const [announcement, setAnnouncement] = createSignal<string>();
   const [motion, setMotion] = createSignal(-1);
+  const [vermilionCue, setVermilionCue] = createSignal<VermilionChatCue | null>(null);
+  let vermilionCueSeq = 0;
   const narrow = createNarrowViewport();
   const seriesRefs = new Map<BotPictureEngine, HTMLButtonElement>();
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -333,14 +354,21 @@ export function NewBotPictureDialog(props: NewBotPictureDialogProps) {
     const active = activePanel();
     return panels().find((panel) => panel.id === active)?.labelKey ?? "bot.picture.adjust";
   };
-  const showsRandom = () => state().id === "dice" || activePanel() === "looks";
+  const showsRandom = () =>
+    state().id === "dice" || (state().id !== "vermilion" && activePanel() === "looks");
   const canUndo = () => history().length > 0;
 
   const playing = () => motion() >= 0;
-  const motionEntry = () => (playing() ? CAT_MOTION[motion()] : undefined);
+  const motionEntry = () =>
+    playing() && isCatEngine(state().id) ? CAT_MOTION[motion()] : undefined;
+  const vermilionEntry = (): VermilionCue | undefined =>
+    playing() && state().id === "vermilion" ? VERMILION_CUES[motion()] : undefined;
   const motionLabel = () => {
-    const entry = motionEntry();
-    return entry === undefined ? t("bot.picture.previewMotion") : t(entry.labelKey);
+    const cat = motionEntry();
+    if (cat !== undefined) return t(cat.labelKey);
+    const cue = vermilionEntry();
+    if (cue !== undefined) return t(VERMILION_CUE_LABEL_KEYS[cue]);
+    return t("bot.picture.previewMotion");
   };
 
   function clearTimer() {
@@ -353,15 +381,45 @@ export function NewBotPictureDialog(props: NewBotPictureDialogProps) {
   function stopMotion() {
     clearTimer();
     setMotion(-1);
+    setVermilionCue(null);
+  }
+
+  function playSingleVermilionCue(cue: VermilionCue) {
+    clearTimer();
+    setMotion(-1);
+    vermilionCueSeq += 1;
+    setVermilionCue({ cue, seq: vermilionCueSeq });
   }
 
   function toggleMotion() {
-    if (!isCatEngine(state().id)) return;
+    const engineId = state().id;
+    if (!hasMotionPreview(engineId)) return;
     if (playing()) {
       stopMotion();
       return;
     }
     setMotion(0);
+    if (engineId === "vermilion") {
+      const first = VERMILION_CUES[0];
+      if (first) {
+        vermilionCueSeq += 1;
+        setVermilionCue({ cue: first, seq: vermilionCueSeq });
+      }
+      timer = setInterval(() => {
+        const next = motion() + 1;
+        if (next >= VERMILION_CUES.length) {
+          stopMotion();
+          return;
+        }
+        setMotion(next);
+        const cue = VERMILION_CUES[next];
+        if (cue) {
+          vermilionCueSeq += 1;
+          setVermilionCue({ cue, seq: vermilionCueSeq });
+        }
+      }, MOTION_INTERVAL);
+      return;
+    }
     timer = setInterval(() => {
       const next = motion() + 1;
       if (next >= CAT_MOTION.length) stopMotion();
@@ -505,10 +563,11 @@ export function NewBotPictureDialog(props: NewBotPictureDialogProps) {
             name={props.name}
             picture={current()}
             state={isCatEngine(state().id) ? (motionEntry()?.state ?? "idle") : "idle"}
+            chatCue={state().id === "vermilion" ? vermilionCue() : null}
             size="xl"
             pose="front"
           />
-          <Show when={isCatEngine(state().id)}>
+          <Show when={hasMotionPreview(state().id)}>
             <button
               type="button"
               class="nbp__motion"
@@ -630,24 +689,51 @@ export function NewBotPictureDialog(props: NewBotPictureDialogProps) {
                 <Show
                   when={activePanel() === "variant"}
                   fallback={
-                    <div class="nbp__grid">
-                      <For each={LOOK_OPTIONS[state().id]}>
-                        {(option) => (
-                          <Show when={optionPicture(current(), option)}>
-                            {(picture) => (
-                              <OptionButton
-                                option={option}
-                                label={optionLabel(current(), option, props.name)}
-                                selected={sameJson(picture(), current())}
-                                onPick={() => commit(picture())}
-                              >
-                                <BotAvatar name={props.name} picture={picture()} size="lg" />
-                              </OptionButton>
+                    <Show
+                      when={state().id === "vermilion"}
+                      fallback={
+                        <div class="nbp__grid">
+                          <For each={LOOK_OPTIONS[state().id]}>
+                            {(option) => (
+                              <Show when={optionPicture(current(), option)}>
+                                {(picture) => (
+                                  <OptionButton
+                                    option={option}
+                                    label={optionLabel(current(), option, props.name)}
+                                    selected={sameJson(picture(), current())}
+                                    onPick={() => commit(picture())}
+                                  >
+                                    <BotAvatar name={props.name} picture={picture()} size="lg" />
+                                  </OptionButton>
+                                )}
+                              </Show>
                             )}
-                          </Show>
-                        )}
-                      </For>
-                    </div>
+                          </For>
+                        </div>
+                      }
+                    >
+                      <div class="nbp__vermilion">
+                        <p class="bpe__vermilion-note">{t("bot.picture.vermilion.note")}</p>
+                        <div class="bpe__cat-state-list">
+                          <For each={VERMILION_CUES}>
+                            {(cue) => {
+                              const selected = () => vermilionCue()?.cue === cue;
+                              return (
+                                <button
+                                  type="button"
+                                  class={`bpe__gaze-option${selected() ? " is-selected" : ""}`}
+                                  data-vermilion-preview={cue}
+                                  aria-pressed={selected() ? "true" : "false"}
+                                  onClick={() => playSingleVermilionCue(cue)}
+                                >
+                                  {t(VERMILION_CUE_LABEL_KEYS[cue])}
+                                </button>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      </div>
+                    </Show>
                   }
                 >
                   <fieldset class="nbp__variants">

@@ -109,9 +109,10 @@ describe("BotPictureEditor", () => {
 
   it("shows all built-in series by default and switches between them with colour adaptation", () => {
     const [picture, setPicture] = createSignal<BotPicture>({
-      engine: "dice",
+      engine: "grokbot",
+      shape: "blob",
+      gaze: "up",
       colour: "orange",
-      value: 7,
     });
     const view = render(() => (
       <BotPictureEditor
@@ -125,7 +126,7 @@ describe("BotPictureEditor", () => {
     const series = view.container.querySelectorAll<HTMLButtonElement>("[data-avatar-series]");
     expect(Array.from(series).map((b) => b.getAttribute("data-avatar-series"))).toEqual([
       "gummy",
-      "dice",
+      "vermilion",
       "grokbot",
       "cat_ears",
       "cat_coats",
@@ -158,11 +159,13 @@ describe("BotPictureEditor", () => {
     flush(() => fireEvent.click(gummyShuffle));
     expect(picture()).not.toEqual({ engine: "gummy", material: "sea_salt" });
 
-    // Switch back to Dice (restores draft orange, 7) and continue through the remaining built-in series.
-    const diceSeries = series[1];
-    if (!diceSeries) throw new Error("missing dice series button");
-    flush(() => fireEvent.click(diceSeries));
-    expect(picture()).toEqual({ engine: "dice", colour: "orange", value: 7 });
+    // Switch to Neha Die (vermilion): replaces legacy dice, shows 5 cue preview buttons, no colour swatches.
+    const vermilionSeries = series[1];
+    if (!vermilionSeries) throw new Error("missing vermilion series button");
+    flush(() => fireEvent.click(vermilionSeries));
+    expect(picture()).toEqual({ engine: "vermilion" });
+    expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
+    expect(view.container.querySelectorAll("[data-vermilion-preview]")).toHaveLength(5);
 
     const grokbotSeries = series[2];
     if (!grokbotSeries) throw new Error("missing grokbot series button");

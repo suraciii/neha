@@ -561,7 +561,8 @@ where
     };
     // A future Neha may add an avatar engine this build does not know: the
     // template still imports with the generated default picture.
-    const KNOWN_ENGINES: [&str; 6] = [
+    const KNOWN_ENGINES: [&str; 7] = [
+        "vermilion",
         "gummy",
         "dice",
         "grokbot",
@@ -1953,6 +1954,11 @@ mod tests {
 
     #[test]
     fn a_picture_tolerates_unknown_engines_and_refuses_invalid_known_ones() {
+        let mut value = serde_json::to_value(minimal()).unwrap();
+        value["picture"] = serde_json::json!({"engine":"vermilion"});
+        let parsed = parse_bot_template_value(value).unwrap();
+        assert_eq!(parsed.picture, Some(BotPicture::Vermilion));
+
         let mut value = serde_json::to_value(minimal()).unwrap();
         value["picture"] = serde_json::json!({"engine":"gummy","material":"lime"});
         let parsed = parse_bot_template_value(value).unwrap();

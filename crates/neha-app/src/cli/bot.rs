@@ -96,7 +96,7 @@ pub(super) enum BotCommand {
         /// How the Bot answers in Groups: `mentions` (only when addressed) or `all`.
         #[arg(long, value_name = "mentions|all", value_parser = parse_response_mode)]
         response_mode: Option<BotResponseMode>,
-        /// Avatar picture spec (e.g. `gummy:amber`, `dice:blue:20`, `cat-coats:b1`, `cat-ears:a1:orange`, `grokbot:round:left:cyan`, `pixel-guild:c1:a`, or JSON).
+        /// Avatar picture spec (e.g. `vermilion`, `gummy:amber`, `dice:blue:20`, `cat-coats:b1`, `cat-ears:a1:orange`, `grokbot:round:left:cyan`, `pixel-guild:c1:a`, or JSON).
         #[arg(long, value_name = "SPEC", value_parser = parse_bot_picture)]
         picture: Option<BotPicture>,
     },
@@ -1011,6 +1011,7 @@ fn response_mode_label(mode: BotResponseMode) -> &'static str {
 }
 
 /// Parses `--picture <SPEC>` from either JSON (`{"engine":...}`) or colon shorthand:
+/// - `vermilion`
 /// - `gummy:<material>`
 /// - `dice:<colour>:<1..=20>`
 /// - `grokbot:<shape>:<gaze>:<colour>`
@@ -1032,6 +1033,9 @@ pub(super) fn parse_bot_picture(raw: &str) -> Result<BotPicture> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     let json_val = match (engine.as_str(), parts.as_slice()) {
+        ("vermilion", [_]) => serde_json::json!({
+            "engine": "vermilion",
+        }),
         ("gummy", [_, material]) => serde_json::json!({
             "engine": "gummy",
             "material": material.to_ascii_lowercase(),
@@ -1067,7 +1071,7 @@ pub(super) fn parse_bot_picture(raw: &str) -> Result<BotPicture> {
             "variant": variant.to_ascii_lowercase(),
         }),
         _ => bail!(
-            "invalid --picture {raw:?}; use gummy:<material>, dice:<colour>:<1-20>, \
+            "invalid --picture {raw:?}; use vermilion, gummy:<material>, dice:<colour>:<1-20>, \
              grokbot:<shape>:<gaze>:<colour>, cat-ears:<cat>:<colour>, cat-coats:<cat>, \
              pixel-guild:<companion>:<a|b>, or JSON"
         ),
@@ -1155,5 +1159,27 @@ mod tests {
                 "another User's redacted view must not print the Bot folder as a Workspace"
             );
         }
+    }
+
+    #[test]
+    fn parse_bot_picture_accepts_vermilion_and_legacy_engines() {
+        use super::{BotPicture, parse_bot_picture};
+
+        assert_eq!(
+            parse_bot_picture("vermilion").unwrap(),
+            BotPicture::Vermilion
+        );
+        assert_eq!(
+            parse_bot_picture("{\"engine\":\"vermilion\"}").unwrap(),
+            BotPicture::Vermilion
+        );
+        assert!(parse_bot_picture("vermilion:extra").is_err());
+        assert_eq!(
+            parse_bot_picture("dice:blue:20").unwrap(),
+            BotPicture::Dice {
+                colour: neha::surface::BotPictureColour::Blue,
+                value: 20,
+            }
+        );
     }
 }

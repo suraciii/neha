@@ -100,7 +100,7 @@ fn every_bot_picture_engine_enumerates_its_catalogue_and_enforces_d20_bounds() {
     );
     assert_catalogue(&PixelGuildVariant::ALL, &["a", "b"]);
 
-    let mut pictures = Vec::new();
+    let mut pictures = vec![BotPicture::Vermilion];
     for material in GummyMaterial::ALL {
         pictures.push(BotPicture::Gummy { material });
     }
@@ -171,6 +171,7 @@ fn every_bot_picture_engine_enumerates_its_catalogue_and_enforces_d20_bounds() {
     assert_eq!(
         engines,
         BTreeSet::from([
+            "vermilion".to_owned(),
             "gummy".to_owned(),
             "dice".to_owned(),
             "grokbot".to_owned(),

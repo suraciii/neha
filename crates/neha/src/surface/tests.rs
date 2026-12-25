@@ -678,6 +678,15 @@ fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
         bad_material.is_err(),
         "an unknown gummy material is refused"
     );
+
+    let vermilion = BotPicture::Vermilion;
+    let vermilion_json = serde_json::to_string(&vermilion).unwrap();
+    assert_eq!(vermilion_json, "{\"engine\":\"vermilion\"}");
+    assert_eq!(
+        serde_json::from_str::<BotPicture>(&vermilion_json).unwrap(),
+        vermilion
+    );
+    assert!(vermilion.validate().is_ok());
 }
 
 #[test]

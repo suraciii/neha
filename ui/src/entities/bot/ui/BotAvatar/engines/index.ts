@@ -12,6 +12,7 @@ import { diceEngine } from "./dice";
 import { grokbotEngine } from "./grokbot";
 import { gummyEngine } from "./gummy";
 import { pixelGuildEngine } from "./pixelGuild";
+import { vermilionEngine } from "./vermilion";
 
 export type {
   CatCoatsPicture,
@@ -70,12 +71,35 @@ export {
   pixelGuildEngine,
   pixelGuildVariantForName,
 } from "./pixelGuild";
+export type {
+  VermilionChatCue,
+  VermilionClipSpec,
+  VermilionCue,
+  VermilionPicture,
+  VermilionPlaybackMode,
+} from "./vermilion";
+export {
+  resetVermilionAtlasCacheForTests,
+  VERMILION_ASSETS,
+  VERMILION_ATLAS_SCALE,
+  VERMILION_CLIPS,
+  VERMILION_CUE_LABEL_KEYS,
+  VERMILION_CUES,
+  VERMILION_FRAME_MS,
+  VERMILION_STATIC_SCALE,
+  VERMILION_STILL_SRC,
+  vermilionCellRect,
+  vermilionEngine,
+  vermilionFrameIndex,
+  vermilionPlaybackMode,
+} from "./vermilion";
 
 // Exhaustive static registry of built-in avatar engines. Adding a new variant
 // to Rust's BotPicture and regenerating wire types causes TypeScript to require
 // its engine entry here while keeping each engine strictly typed against its
 // own variant.
 export const ENGINE_REGISTRY = {
+  vermilion: vermilionEngine,
   gummy: gummyEngine,
   dice: diceEngine,
   grokbot: grokbotEngine,
@@ -88,20 +112,31 @@ export const ENGINE_REGISTRY = {
 
 const DEFAULT_ERASED_ENGINE: AnyAvatarEngine = eraseAvatarEngine(ENGINE_REGISTRY.gummy);
 
+/**
+ * Active avatar engines offered in picture pickers. The official vermilion
+ * brand die replaces the legacy `dice` series for new choices while persisted
+ * legacy `dice` pictures remain readable through `ALL_AVATAR_ENGINES`.
+ */
 export const AVATAR_ENGINES: readonly AnyAvatarEngine[] = [
   DEFAULT_ERASED_ENGINE,
-  eraseAvatarEngine(ENGINE_REGISTRY.dice),
+  eraseAvatarEngine(ENGINE_REGISTRY.vermilion),
   eraseAvatarEngine(ENGINE_REGISTRY.grokbot),
   eraseAvatarEngine(ENGINE_REGISTRY.cat_ears),
   eraseAvatarEngine(ENGINE_REGISTRY.cat_coats),
   eraseAvatarEngine(ENGINE_REGISTRY.pixel_guild),
 ];
 
+/** Complete built-in engine table including legacy `dice` for lossless rendering. */
+export const ALL_AVATAR_ENGINES: readonly AnyAvatarEngine[] = [
+  ...AVATAR_ENGINES,
+  eraseAvatarEngine(ENGINE_REGISTRY.dice),
+];
+
 const LAST_ENGINE_STORAGE_KEY = "neha.avatarEngine";
 
 function findEngine(
   id: string | undefined,
-  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
+  engines: readonly AnyAvatarEngine[] = ALL_AVATAR_ENGINES,
 ): AnyAvatarEngine | undefined {
   if (id === undefined) return undefined;
   return engines.find((engine) => engine.id === id);
@@ -115,7 +150,7 @@ export function defaultEngine(
 
 export function resolveEngine(
   id: string | undefined,
-  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
+  engines: readonly AnyAvatarEngine[] = ALL_AVATAR_ENGINES,
 ): AnyAvatarEngine {
   return findEngine(id, engines) ?? defaultEngine(engines);
 }
@@ -127,7 +162,7 @@ export function resolveEngine(
 export function resolvePicture(
   picture: BotPicture | null | undefined,
   name: string,
-  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
+  engines: readonly AnyAvatarEngine[] = ALL_AVATAR_ENGINES,
 ): { engine: AnyAvatarEngine; picture: BotPicture } {
   if (picture != null && typeof picture === "object") {
     const matched = findEngine(picture.engine, engines);
@@ -158,7 +193,7 @@ export function randomPicture(
 export function describePicture(
   picture: BotPicture | null | undefined,
   name: string,
-  engines: readonly AnyAvatarEngine[] = AVATAR_ENGINES,
+  engines: readonly AnyAvatarEngine[] = ALL_AVATAR_ENGINES,
 ): string {
   const resolved = resolvePicture(picture, name, engines);
   return resolved.engine.describe(resolved.picture);

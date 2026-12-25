@@ -51,6 +51,7 @@ export default function BotAvatar(props: BotAvatarProps) {
         state={state()}
         size={size()}
         live={props.pose === "front"}
+        chatCue={props.chatCue ?? null}
         reducedMotion={reducedMotion()}
       />
       <Show when={showDot()}>

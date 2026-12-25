@@ -661,9 +661,7 @@ pub async fn ensure_primary_bot(
     let bot = Id::new();
     let chat = Id::new();
     let name = "Neha".to_owned();
-    let picture = BotPicture::Gummy {
-        material: GummyMaterial::Raspberry,
-    };
+    let picture = BotPicture::Vermilion;
     let (computer, created_computer) = offer_computer(context, account)?;
     let assigned_hosted = computer.kind == "hosted";
     let assigned_non_default_hosted = assigned_hosted && !computer.space;

@@ -1,11 +1,14 @@
 import type { BotPicture } from "@/shared/api";
 import type { AnyAvatarEngine } from "./engine";
+import type { VermilionChatCue } from "./engines/vermilion/vermilionMotion";
 
 export type BotState = "idle" | "working" | "waiting" | "blocked" | "thinking" | "done" | "unread";
 
 export type BotSize = "sm" | "md" | "lg" | "xl";
 
 export type BotAvatarSurface = "app" | "desktop-orb";
+
+export type BotAvatarChatCue = VermilionChatCue;
 
 export interface BotAvatarProps {
   name: string;
@@ -17,6 +20,8 @@ export interface BotAvatarProps {
   surface?: BotAvatarSurface;
   /** The exact still by default; `front` runs the live layer in create/edit previews. */
   pose?: "still" | "front";
+  /** Optional one-shot vermilion chat motion cue; omitted on static identity surfaces. */
+  chatCue?: BotAvatarChatCue | null;
   /** Whether to draw the corner status dot on compact sizes; XL previews never show a dot. */
   showDot?: boolean;
   /** Optional engine table override; defaults to the built-in registry. */
