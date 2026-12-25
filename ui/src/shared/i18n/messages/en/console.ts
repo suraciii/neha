@@ -254,6 +254,10 @@ const console = {
   "console.admin.system.auth": "Sign-in methods",
   "console.admin.system.auth.passkeys": "Passkeys",
   "console.admin.system.auth.password": "Password",
+  "console.admin.system.auth.usernameOnly": "Usernames (no email)",
+  "console.admin.system.initialCreditPolicy": "Initial credit",
+  "console.admin.system.initialCreditPolicy.invitedOnly": "Invited accounts only",
+  "console.admin.system.oauthCallbacks": "OAuth callback URLs",
   "console.admin.system.customDomains": "Custom Space domains",
   "console.admin.system.database": "Database",
   "console.admin.system.disabled": "Disabled",
@@ -442,6 +446,7 @@ const console = {
   "console.join.creating": "Creating account…",
   "console.join.current": "Signed in as {email}",
   "console.join.email_divider": "or continue with email",
+  "console.join.username_divider": "or continue with username",
   "console.join.external_hint":
     "This Deployment signs people in with an identity provider. Choose yours to accept this invitation.",
   "console.join.hint": "This invitation can add Spaces to an Account on this deployment.",

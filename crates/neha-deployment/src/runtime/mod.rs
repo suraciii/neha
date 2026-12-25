@@ -2480,6 +2480,7 @@ impl DeploymentRuntime {
         };
         auth.validate_for(deployment)
             .map_err(|error| HostingError::Message(error.to_string()))?;
+        let policy = policy.with_require_email(deployment, auth.require_email);
         // The Deployment's plugin directory seeds and OAuth clients are read
         // once at start; a Space sees the effective values through the seam.
         let plugin_seed = neha_space::config::deployment_plugin_seed(&config.root)

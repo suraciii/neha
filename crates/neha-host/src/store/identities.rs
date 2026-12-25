@@ -6,7 +6,10 @@ use neha_sql::db::{LockKey, is_unique_violation};
 
 use super::accounts::{SELECT_ACCOUNTS, lock_account};
 use super::rows::{account_from_row, identity_from_row, inserted_session};
-use super::{HostAccount, HostError, HostIdentity, HostSession, HostStore, normalize_email};
+use super::{
+    HostAccount, HostError, HostIdentity, HostSession, HostStore, normalize_email,
+    normalize_username,
+};
 
 impl HostStore {
     /// Returns the Account one external identity signs in.
@@ -316,8 +319,45 @@ impl HostStore {
         client_name: &str,
         token_hash: &[u8; 32],
     ) -> Result<(HostAccount, HostSession), HostError> {
-        let email = normalize_email(email)?;
-        Self::validate_signup(&email, display_name)?;
+        self.create_identity_account_with_identifier(
+            provider_id,
+            subject,
+            Some(email),
+            None,
+            true,
+            display_name,
+            space_quota,
+            client_kind,
+            client_name,
+            token_hash,
+        )
+        .await
+    }
+
+    /// Creates a passwordless Account backed by one external identity, using
+    /// an email address and/or a username.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_identity_account_with_identifier(
+        &self,
+        provider_id: &str,
+        subject: &str,
+        email: Option<&str>,
+        username: Option<&str>,
+        email_verified: bool,
+        display_name: &str,
+        space_quota: u32,
+        client_kind: &str,
+        client_name: &str,
+        token_hash: &[u8; 32],
+    ) -> Result<(HostAccount, HostSession), HostError> {
+        let email = email.map(normalize_email).transpose()?;
+        let username = username.map(normalize_username).transpose()?;
+        if let Some(email) = email.as_deref() {
+            Self::validate_signup(email, display_name)?;
+        } else {
+            Self::validate_local_signup(username.as_deref().unwrap_or_default(), display_name)?;
+        }
+        let email_verified = email.is_some() && email_verified;
         let display_name = display_name.trim();
         let id = Id::new();
         let session_id = Id::new();
@@ -325,34 +365,52 @@ impl HostStore {
         let mut tx = self.begin_write().await?;
         {
             let mut exec = tx.exec();
-            // Two sign-ins competing for one address take this lock in the same
-            // order, so the loser reaches the unique index and reports a
-            // conflict instead of failing a concurrent write.
-            exec.lock(LockKey::HostEmail(&email)).await?;
-            let mut existing_q = exec.sql();
-            existing_q
-                .push("SELECT 1 FROM host_accounts WHERE email = ")
-                .bind(&email);
-            if exec.fetch_optional(existing_q).await?.is_some() {
-                return Err(HostError::EmailTaken);
+            if let Some(email) = &email {
+                // Two sign-ins competing for one address take this lock in the same
+                // order, so the loser reaches the unique index and reports a
+                // conflict instead of failing a concurrent write.
+                exec.lock(LockKey::HostEmail(email)).await?;
+                let mut existing_q = exec.sql();
+                existing_q
+                    .push("SELECT 1 FROM host_accounts WHERE email = ")
+                    .bind(email);
+                if exec.fetch_optional(existing_q).await?.is_some() {
+                    return Err(HostError::EmailTaken);
+                }
+            }
+            if let Some(username) = &username {
+                let mut existing_q = exec.sql();
+                existing_q
+                    .push("SELECT 1 FROM host_accounts WHERE ")
+                    .lower_username("username")
+                    .push(" = ")
+                    .bind(username);
+                if exec.fetch_optional(existing_q).await?.is_some() {
+                    return Err(HostError::UsernameTaken);
+                }
             }
             let mut insert_account = exec.sql();
             insert_account
                 .insert_unscoped("host_accounts")
                 .col("id", id)
-                .col("email", &email)
+                .col("email", email.as_deref())
+                .col("username", username.as_deref())
                 .col("display_name", display_name)
                 // An external sign-in stores no password, and an empty hash
                 // never matches the verifier.
                 .col("password_hash", "")
                 .col("is_operator", 0_i64)
                 .col("space_quota", i64::from(space_quota))
-                .col_flag("email_verified", true)
+                .col_flag("email_verified", email_verified)
                 .col("created_at", now)
                 .finish();
             exec.execute(insert_account).await.map_err(|error| {
                 if is_unique_violation(&error) {
-                    HostError::EmailTaken
+                    if email.is_some() && username.is_none() {
+                        HostError::EmailTaken
+                    } else {
+                        HostError::UsernameTaken
+                    }
                 } else {
                     error.into()
                 }
@@ -363,7 +421,7 @@ impl HostStore {
                 .col("account_id", id)
                 .col("provider_id", provider_id)
                 .col("subject", subject)
-                .col("email", email.as_str())
+                .col("email", email.as_deref())
                 .col("created_at", now)
                 .finish();
             exec.execute(link).await.map_err(|error| {
@@ -390,9 +448,9 @@ impl HostStore {
         Ok((
             HostAccount {
                 id,
-                email: Some(email),
-                username: None,
-                email_verified: true,
+                email,
+                username,
+                email_verified,
                 display_name: display_name.to_owned(),
                 is_operator: false,
                 space_quota,

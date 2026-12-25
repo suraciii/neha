@@ -122,13 +122,30 @@
     }
   }
 
-  /* External sign-in is one quiet group under the form's primary action: each
-     provider is a full-width row with its mark at the start, and a long custom
-     display name wraps inside the 440px card instead of overflowing it. */
+  /* External sign-in sits above the password/passkey form as one quiet group:
+     each provider is a full-width row with its mark at the start, and a long
+     custom display name wraps inside the 440px card instead of overflowing it. */
   .auth__providers {
     display: grid;
     gap: var(--sp-2);
     margin-top: var(--sp-1);
+  }
+
+  .auth__divider {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    margin: var(--sp-4) 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .auth__divider::before,
+  .auth__divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--line);
   }
 
   /* The callback's reason can land above a page that has no form yet (an

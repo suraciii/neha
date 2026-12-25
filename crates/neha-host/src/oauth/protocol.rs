@@ -401,6 +401,8 @@ pub struct Identity {
     pub email_verified: Option<bool>,
     /// The display name the provider asserts, when it asserts one.
     pub name: Option<String>,
+    /// The provider's login or `preferred_username`, when it asserts one.
+    pub username: Option<String>,
 }
 
 /// Prints whether the provider proved an address, never the person.
@@ -416,6 +418,7 @@ impl std::fmt::Debug for Identity {
             .field("email", &self.email.as_ref().map(|_| "<redacted>"))
             .field("email_verified", &self.email_verified)
             .field("name", &self.name.as_ref().map(|_| "<redacted>"))
+            .field("username", &self.username.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -559,6 +562,7 @@ pub async fn verify_id_token(
         email: claims.email,
         email_verified: claims.email_verified,
         name: claims.name,
+        username: claims.preferred_username,
     };
     complete_from_userinfo(client, endpoints, &mut identity, access_token, egress).await?;
     // The provider's own way of proving an address is applied once, after every
@@ -610,6 +614,9 @@ struct IdClaims {
     /// The asserted display name.
     #[serde(default)]
     name: Option<String>,
+    /// The asserted preferred username, when published.
+    #[serde(default)]
+    preferred_username: Option<String>,
 }
 
 /// Prints the token's protocol facts, never the person's claims.
@@ -653,6 +660,9 @@ struct UserInfoClaims {
     /// The asserted display name.
     #[serde(default)]
     name: Option<String>,
+    /// The asserted preferred username, when published.
+    #[serde(default)]
+    preferred_username: Option<String>,
 }
 
 /// Prints the protocol facts of one UserInfo answer, never the person's.
@@ -735,6 +745,9 @@ async fn complete_from_userinfo(
         identity.email_verified = claims.email_verified;
         if identity.name.is_none() {
             identity.name = claims.name;
+        }
+        if identity.username.is_none() {
+            identity.username = claims.preferred_username;
         }
         identity.email = claims.email;
 
@@ -2643,6 +2656,7 @@ mod tests {
                 email: Some("person@example.com".to_owned()),
                 email_verified: Some(true),
                 name: Some("Person Example".to_owned()),
+                username: None,
             }
         );
         assert_eq!(idp.jwks_fetches(), 1);
@@ -3075,6 +3089,7 @@ mod tests {
                 email: Some("verified@example.com".to_owned()),
                 email_verified: Some(true),
                 name: Some("User Info Name".to_owned()),
+                username: None,
             }
         );
         let requests = idp.requests_to("/userinfo");
@@ -3579,6 +3594,7 @@ mod tests {
                 email: Some("person@example.com".to_owned()),
                 email_verified: Some(true),
                 name: Some("Person Example".to_owned()),
+                username: None,
             }
         );
     }
@@ -3741,6 +3757,7 @@ mod tests {
             email: Some(EMAIL.to_owned()),
             email_verified: Some(true),
             name: Some(NAME.to_owned()),
+            username: None,
         };
         let claims: IdClaims = serde_json::from_value(json!({
             "iss": "https://login.microsoftonline.com/common/v2.0",

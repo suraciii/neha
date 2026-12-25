@@ -2345,21 +2345,27 @@ pub async fn verify_invitation(url: &str, token: &str, email: &str) -> Result<bo
 pub async fn redeem_invitation(
     url: &str,
     token: &str,
-    email: &str,
+    email: Option<&str>,
+    username: Option<&str>,
     display_name: &str,
     password: &str,
     code: Option<&str>,
 ) -> Result<HostCredential> {
     let mut body = serde_json::json!({
         "token": token,
-        "email": email,
         "display_name": display_name,
         "password": password,
     });
-    if let Some(code) = code
-        && let Some(object) = body.as_object_mut()
-    {
-        object.insert("code".to_owned(), serde_json::json!(code));
+    if let Some(object) = body.as_object_mut() {
+        if let Some(email) = email {
+            object.insert("email".to_owned(), serde_json::json!(email));
+        }
+        if let Some(username) = username {
+            object.insert("username".to_owned(), serde_json::json!(username));
+        }
+        if let Some(code) = code {
+            object.insert("code".to_owned(), serde_json::json!(code));
+        }
     }
     let response = client()
         .post(format!("{url}/api/host/invitations/redeem"))

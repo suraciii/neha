@@ -159,7 +159,7 @@ An Account's sign-in settings—email, password, passkeys, external sign-in, Aut
 
 Where passkey sign-in is available, open **Account & security** → **Manage passkeys**, then choose **Add a passkey**. Let your fingerprint, face, or security key make one. The Space never receives the private key. A multi-member loopback-only Local Space hides these sign-in options until Remote Access is on; a personal Local Space keeps them in **Password & sign-in**.
 
-To sign in, type your username in a Local Deployment or email in a Hosted Deployment and choose Use a passkey, then confirm with the same authenticator. **Account & security** lists your passkeys, and Remove ends one and the sessions it signed in.
+To sign in, choose **Use a passkey** directly to pick a passkey stored on your device, or type your username or email first, then confirm with the same authenticator. **Account & security** lists your passkeys, and Remove ends one and the sessions it signed in.
 
 A client that signed in with your password first is its own session, so removing the passkey leaves it signed in. Sign out everywhere ends it. If someone signed in with this passkey before your Space started recording which passkey each session used, removing it leaves that session signed in. Use Sign out everywhere to end it.
 

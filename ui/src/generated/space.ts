@@ -19,6 +19,12 @@ address_mode: AddressMode,
  */
 deployment_mode: DeploymentMode,
 /**
+ * Whether this Deployment requires an email address for Accounts.
+ * Absent from a Space built before the field existed; clients fall back
+ * to `deployment_mode !== "local"`.
+ */
+require_email?: boolean,
+/**
  * The Control Plane's authentication origin for this request.
  */
 root_origin: string,

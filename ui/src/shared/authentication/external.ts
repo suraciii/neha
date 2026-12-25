@@ -67,6 +67,7 @@ const OAUTH_ERROR_KEYS: Record<string, MessageKey> = {
   unavailable: "auth.external.unavailable",
   unverified: "auth.external.unverified",
   verify_first: "auth.external.verifyFirst",
+  link_in_account: "auth.external.linkInAccount",
   domain: "auth.external.domain",
   taken: "auth.external.taken",
   invitation: "auth.external.invitation",
@@ -80,7 +81,10 @@ const OAUTH_ERROR_KEYS: Record<string, MessageKey> = {
  * not know still reads as a failed sign-in with a next step, never as a bare
  * error name.
  */
-export function oauthErrorText(code: string): string {
+export function oauthErrorText(code: string, emailDelivery?: boolean): string {
+  if (code === "verify_first" && emailDelivery === false) {
+    return t("auth.external.linkInAccount");
+  }
   return t(OAUTH_ERROR_KEYS[code] ?? "auth.external.failed");
 }
 

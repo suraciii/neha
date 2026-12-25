@@ -302,7 +302,6 @@ describe("JoinView external sign-in", () => {
       missingSingleOrigin.getByRole("link", { name: "Back to Your Spaces" }).getAttribute("href"),
     ).toBe("/");
   });
-
   it("shows the in-app browser notice above the invite form in WeChat and hides it in standard browsers", () => {
     const originalUserAgent = Object.getOwnPropertyDescriptor(navigator, "userAgent");
     const setUA = (value: string) =>
@@ -325,5 +324,42 @@ describe("JoinView external sign-in", () => {
     } finally {
       if (originalUserAgent) Object.defineProperty(navigator, "userAgent", originalUserAgent);
     }
+  });
+
+  it("renders username fields without email verification when require_email is false", () => {
+    const view = render(() => (
+      <JoinView
+        {...joinProps()}
+        inviteQuota={2}
+        inviteLookupStatus="ready"
+        config={{
+          require_email: false,
+          email_delivery: false,
+          password_login: true,
+          external_providers: [{ id: "github", kind: "github", display_name: "GitHub" }],
+        }}
+      />
+    ));
+    expect(view.getByLabelText("Username")).toBeTruthy();
+    expect(view.queryByLabelText("Email")).toBeNull();
+    expect(view.queryByRole("button", { name: "Send code" })).toBeNull();
+    expect(view.getByText("or continue with username")).toBeTruthy();
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Create account" }).disabled).toBe(
+      false,
+    );
+    cleanup();
+
+    const signedIn = render(() => (
+      <JoinView
+        {...joinProps()}
+        account={{ email: null, username: "ada", space_quota: 0 }}
+        inviteQuota={2}
+        inviteQuotaTarget={2}
+        inviteQuotaEnough={false}
+        inviteLookupStatus="ready"
+        config={{ require_email: false }}
+      />
+    ));
+    expect(signedIn.getByText("Signed in as ada")).toBeTruthy();
   });
 });

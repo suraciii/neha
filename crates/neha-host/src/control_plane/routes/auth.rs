@@ -60,7 +60,8 @@ impl From<LoginClient> for SessionClient {
 
 #[derive(Deserialize)]
 pub(super) struct PasskeyLoginStart {
-    identifier: String,
+    #[serde(default)]
+    identifier: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -280,7 +281,8 @@ pub(super) async fn config(
                 }),
                 account: ConsoleAccountCapability {
                     credentials: true,
-                    email: hosting.policy.security.require_email,
+                    email: hosting.policy.security.require_email
+                        || account.as_ref().is_some_and(|a| a.email.is_some()),
                     external_identities: !hosting.external_providers().is_empty(),
                     sessions: true,
                     devices: true,
@@ -306,6 +308,15 @@ pub(super) async fn config(
         .config_for_async(&request_origin, hosting.external_origin())
         .await;
     let root_origin = request_origin;
+    let initial_credit_enabled =
+        if hosting.config.multi_space && billing.default_initial_credit_micro_usd > 0 {
+            match &account {
+                Some(account) => hosting.initial_credit_eligible(account).await,
+                None => !hosting.auth.initial_credit_invited_only,
+            }
+        } else {
+            false
+        };
     Ok(Json(DeploymentConfig {
         initialized,
         ux_mode,
@@ -316,9 +327,7 @@ pub(super) async fn config(
         direct_invitations: Some(direct_invitations),
         registration_mode: admission.registration_mode,
         default_space_quota: admission.default_space_quota,
-        initial_credit_enabled: Some(
-            hosting.config.multi_space && billing.default_initial_credit_micro_usd > 0,
-        ),
+        initial_credit_enabled: Some(initial_credit_enabled),
         passkey_enabled: passkey_enabled(&root_origin),
         root_origin,
         default_space_id,
@@ -491,11 +500,24 @@ pub(super) async fn start_passkey_login(
 ) -> Result<Json<PasskeyOptions<webauthn_rs::prelude::RequestChallengeResponse>>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
-    hosting
-        .start_passkey_login(&headers, source, &request.identifier)
-        .await?
-        .map(|(challenge, options)| Json(PasskeyOptions { challenge, options }))
-        .ok_or_else(|| HostApiError::unauthorized("the sign-in was refused"))
+    let identifier = request
+        .identifier
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match identifier {
+        Some(identifier) => hosting
+            .start_passkey_login(&headers, source, identifier)
+            .await?
+            .map(|(challenge, options)| Json(PasskeyOptions { challenge, options }))
+            .ok_or_else(|| HostApiError::unauthorized("the sign-in was refused")),
+        None => {
+            let (challenge, options) = hosting
+                .start_discoverable_passkey_login(&headers, source)
+                .await?;
+            Ok(Json(PasskeyOptions { challenge, options }))
+        }
+    }
 }
 
 pub(super) async fn finish_passkey_login(

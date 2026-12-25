@@ -19,9 +19,15 @@ import PasswordInput from "@/shared/ui/PasswordInput";
 
 export interface JoinViewProps {
   inviteToken: string;
-  account: { email: string | null; display_name?: string; space_quota?: number } | null;
+  account: {
+    email: string | null;
+    username?: string | null;
+    display_name?: string;
+    space_quota?: number;
+  } | null;
   config: {
     address_mode?: string;
+    require_email?: boolean;
     email_delivery?: boolean;
     password_login?: boolean;
     external_providers?: ExternalProviderView[];
@@ -55,6 +61,8 @@ export default function JoinView(props: JoinViewProps) {
   // A Deployment that turned password sign-in off admits this invitation only
   // through the identity providers it configured.
   const passwordLogin = () => props.config?.password_login !== false;
+  const requireEmail = () => props.config?.require_email !== false;
+  const emailCodeRequired = () => requireEmail() && props.config?.email_delivery === true;
   // The callback returns to this page when a provider sign-in failed; show the
   // reason once, then drop it from the address bar so a reload stays quiet.
   const initialOAuthError = oauthErrorCode();
@@ -91,7 +99,7 @@ export default function JoinView(props: JoinViewProps) {
           <Show when={oauthError()}>
             {(code) => (
               <Banner tone="error" class="host__error">
-                {oauthErrorText(code())}
+                {oauthErrorText(code(), props.config?.email_delivery)}
               </Banner>
             )}
           </Show>
@@ -111,7 +119,7 @@ export default function JoinView(props: JoinViewProps) {
         <Show when={oauthError()}>
           {(code) => (
             <Banner tone="error" class="host__error">
-              {oauthErrorText(code())}
+              {oauthErrorText(code(), props.config?.email_delivery)}
             </Banner>
           )}
         </Show>
@@ -179,24 +187,34 @@ export default function JoinView(props: JoinViewProps) {
                   fallback={<p class="host__muted">{t("console.join.external_hint")}</p>}
                 >
                   <Show when={(props.config?.external_providers?.length ?? 0) > 0}>
-                    <div class="host__join-divider">{t("console.join.email_divider")}</div>
+                    <div class="host__join-divider">
+                      {t(
+                        requireEmail()
+                          ? "console.join.email_divider"
+                          : "console.join.username_divider",
+                      )}
+                    </div>
                   </Show>
                   <form
                     onSubmit={(event) => props.redeemInvitation(event)}
                     aria-busy={props.busy ? "true" : "false"}
                   >
                     <div class="host__email-field">
-                      <Field label={t("console.email")}>
+                      <Field
+                        label={t(requireEmail() ? "console.email" : "auth.identifier.username")}
+                      >
                         <Input
-                          type="email"
+                          type={requireEmail() ? "email" : "text"}
                           value={props.email}
                           onInput={(event) => props.updateInviteEmail(event.currentTarget.value)}
-                          autocomplete="email"
+                          autocomplete={requireEmail() ? "email" : "username"}
+                          autocapitalize="none"
+                          spellcheck={false}
                           disabled={props.busy}
                           required
                         />
                       </Field>
-                      <Show when={props.config?.email_delivery === true}>
+                      <Show when={emailCodeRequired()}>
                         <Button
                           variant="quiet"
                           class="host__send-code"
@@ -208,7 +226,7 @@ export default function JoinView(props: JoinViewProps) {
                         </Button>
                       </Show>
                     </div>
-                    <Show when={props.config?.email_delivery === true && props.inviteCodeSent}>
+                    <Show when={emailCodeRequired() && props.inviteCodeSent}>
                       <Field
                         label={t("console.join.code")}
                         forId="host-invite-code"
@@ -237,13 +255,17 @@ export default function JoinView(props: JoinViewProps) {
                         />
                       </Field>
                     </Show>
-                    <Field label={t("console.display_name")}>
+                    <Field
+                      label={t(
+                        requireEmail() ? "console.display_name" : "auth.register.displayName",
+                      )}
+                    >
                       <Input
                         value={props.displayName}
                         onInput={(event) => props.setDisplayName(event.currentTarget.value)}
                         autocomplete="name"
                         disabled={props.busy}
-                        required
+                        required={requireEmail()}
                       />
                     </Field>
                     <Field label={t("console.password")}>
@@ -261,10 +283,7 @@ export default function JoinView(props: JoinViewProps) {
                     <Button
                       variant="primary"
                       type="submit"
-                      disabled={
-                        props.busy ||
-                        (props.config?.email_delivery === true && !props.inviteCodeSent)
-                      }
+                      disabled={props.busy || (emailCodeRequired() && !props.inviteCodeSent)}
                     >
                       {props.busy ? t("console.join.creating") : t("console.join.create")}
                     </Button>
@@ -287,7 +306,9 @@ export default function JoinView(props: JoinViewProps) {
               aria-busy={props.busy ? "true" : "false"}
             >
               <p class="host__join-account">
-                {t("console.join.current", { email: props.account?.email ?? "" })}
+                {t("console.join.current", {
+                  email: props.account?.email ?? props.account?.username ?? "",
+                })}
               </p>
               <Show when={props.inviteQuota !== null}>
                 <p class="host__join-account" role="status">

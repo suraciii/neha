@@ -1313,7 +1313,7 @@ impl HostStore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn register_space_account_with_identity(
+    pub async fn register_space_account_with_identity(
         &self,
         token: &str,
         email: Option<&str>,
@@ -1334,9 +1334,9 @@ impl HostStore {
         }
         let display_name = display_name.trim();
         let token_hash = hash_token(token);
-        // The address is verified when an Email code proved it or when an
-        // identity provider did; the row and the answer share one value.
-        let email_verified_row = require_code || identity.is_some();
+        // Only a present address can be verified: an email-less Account starts
+        // unverified even when created through an identity provider.
+        let email_verified_row = email.is_some() && (require_code || identity.is_some());
         let id = Id::new();
         let session_id = Id::new();
         let mut tx = self.begin_write().await?;

@@ -86,6 +86,62 @@ impl ControlPlane {
         service.ok_or_else(|| HostingError::NotFound("this deployment offers no passkey"))
     }
 
+    /// Normalizes a login identifier and reports whether it should look up an
+    /// email address first. Hosted deployments with mixed email/username
+    /// Accounts (for example `require_email = false` alongside GitHub OAuth)
+    /// accept either identifier cleanly while preserving strict validation on
+    /// email-only deployments when no `@` is given.
+    pub(crate) fn normalize_login_identifier(
+        &self,
+        identifier: &str,
+    ) -> Result<(String, bool), HostingError> {
+        let trimmed = identifier.trim();
+        let hosted = self.proxy.deployment() != neha::deployment::DeploymentMode::Local;
+        if self.policy.security.require_email {
+            if trimmed.contains('@') {
+                return Ok((super::store::normalize_email(trimmed)?, true));
+            }
+            // A Hosted deployment with email-less external providers can hold
+            // username-only Accounts alongside email Accounts.
+            if hosted
+                && self
+                    .auth
+                    .providers
+                    .iter()
+                    .any(|provider| !provider.requires_email(true))
+            {
+                return Ok((super::store::normalize_username(trimmed)?, false));
+            }
+            return Ok((super::store::normalize_email(trimmed)?, true));
+        }
+        if hosted
+            && trimmed.contains('@')
+            && let Ok(email) = super::store::normalize_email(trimmed)
+        {
+            return Ok((email, true));
+        }
+        Ok((super::store::normalize_username(trimmed)?, false))
+    }
+
+    /// Resolves an Account by normalized login identifier, falling back cleanly
+    /// between email and username on Hosted deployments that hold mixed rows.
+    pub(crate) async fn find_account_by_login_identifier(
+        &self,
+        identifier: &str,
+        prefer_email: bool,
+    ) -> Result<Option<(HostAccount, String)>, HostingError> {
+        if prefer_email {
+            if let Some(found) = self.store.account_by_email(identifier).await? {
+                return Ok(Some(found));
+            }
+            if !self.policy.security.require_email {
+                return Ok(self.store.account_by_username(identifier).await?);
+            }
+            return Ok(None);
+        }
+        Ok(self.store.account_by_username(identifier).await?)
+    }
+
     /// Normalizes the identifier selected by deployment policy.
     pub fn normalize_identifier(&self, identifier: &str) -> Result<String, HostingError> {
         if self.policy.security.require_email {
@@ -331,14 +387,12 @@ impl ControlPlane {
         source: IpAddr,
         identifier: &str,
     ) -> Result<Option<(String, RequestChallengeResponse)>, HostingError> {
-        let identifier = self.normalize_identifier(identifier)?;
+        let (identifier, prefer_email) = self.normalize_login_identifier(identifier)?;
         let _budget = self.reserve_login_attempt(source, &identifier).await?;
         let ceremonies = self.passkeys(headers)?;
-        let found = if self.policy.security.require_email {
-            self.store.account_by_email(&identifier).await?
-        } else {
-            self.store.account_by_username(&identifier).await?
-        };
+        let found = self
+            .find_account_by_login_identifier(&identifier, prefer_email)
+            .await?;
         let Some((account, _)) = found.filter(|(account, _)| account.status == "active") else {
             return Ok(None);
         };
@@ -375,7 +429,43 @@ impl ControlPlane {
         }
     }
 
-    /// Finishes passkey sign-in and creates an ordinary Host Session.
+    /// Starts a usernameless (discoverable) passkey sign-in under a dedicated
+    /// per-IP budget and isolated ceremony bucket so anonymous traffic cannot
+    /// starve signed-in registrations or identifier-addressed sign-ins.
+    pub async fn start_discoverable_passkey_login(
+        &self,
+        headers: &axum::http::HeaderMap,
+        source: IpAddr,
+    ) -> Result<(String, RequestChallengeResponse), HostingError> {
+        let ceremonies = self.passkeys(headers)?;
+        let source_key = format!("ip:{source}");
+        let reserved = self
+            .auth_state
+            .reserve_rate(
+                "hosting-passkey-discoverable",
+                &source_key,
+                15 * 60,
+                30,
+                10_000,
+                auth_state::unix_micros_now(),
+            )
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        if !reserved.allowed {
+            return Err(HostingError::RateLimited);
+        }
+        let client = SessionClient::new("browser", "");
+        ceremonies
+            .start_discoverable_authentication(&client)
+            .await
+            .map_err(|error| match error {
+                PasskeyError::Busy => HostingError::RateLimited,
+                other => other.into(),
+            })
+    }
+
+    /// Finishes passkey sign-in (identifier-addressed or discoverable) and
+    /// creates an ordinary Host Session.
     pub async fn finish_passkey_login(
         &self,
         headers: &axum::http::HeaderMap,
@@ -383,23 +473,95 @@ impl ControlPlane {
         challenge: &str,
         credential: &PublicKeyCredential,
     ) -> Result<Option<(HostAccount, String)>, HostingError> {
-        let Some(principal) = self.passkeys(headers)?.peek(challenge).await else {
+        let ceremonies = self.passkeys(headers)?;
+        let client = SessionClient::new("browser", "");
+        if let Some(discoverable_state) = ceremonies
+            .take_discoverable_authentication(challenge, &client)
+            .await
+        {
+            // The discoverable ceremony is already atomically consumed above so
+            // no failed assertion can replay it. Rate-limit uniformly per IP
+            // before touching the store, and match a stored passkey before
+            // charging the Account's login budget so forged (uuid, bogus_cred)
+            // assertions cannot lock out arbitrary Accounts or probe UUIDs.
+            let source_key = format!("ip:{source}");
+            let reserved = self
+                .auth_state
+                .reserve_rate(
+                    "hosting-passkey-discoverable-finish",
+                    &source_key,
+                    15 * 60,
+                    30,
+                    10_000,
+                    auth_state::unix_micros_now(),
+                )
+                .await
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+            if !reserved.allowed {
+                return Err(HostingError::RateLimited);
+            }
+            let Ok((account_id, cred_id)) =
+                ceremonies.identify_discoverable_authentication(credential)
+            else {
+                return Ok(None);
+            };
+            let Some(account) = self.store.account(account_id).await? else {
+                return Ok(None);
+            };
+            if account.status != "active" {
+                return Ok(None);
+            }
+            let Some(row) = self
+                .store
+                .passkey_for_credential(account.id, cred_id)
+                .await?
+            else {
+                return Ok(None);
+            };
+            let stored_passkey = serde_json::from_str(&row.passkey_json)
+                .map_err(|_| HostingError::Message("a stored passkey cannot be read".to_owned()))?;
+            let identifier = self.account_identifier(&account);
+            let budget = self.reserve_login_attempt(source, &identifier).await?;
+            let Ok(result) = ceremonies.verify_discoverable_authentication(
+                *discoverable_state,
+                credential,
+                stored_passkey,
+            ) else {
+                return Ok(None);
+            };
+            return self
+                .commit_passkey_login_session(account, &client, result, &budget)
+                .await;
+        }
+        let Some(principal) = ceremonies.peek(challenge).await else {
             return Ok(None);
         };
         let Some(account) = self.store.account(principal.id).await? else {
             return Ok(None);
         };
-        let identifier = self.account_identifier(&account)?;
+        if account.status != "active" {
+            return Ok(None);
+        }
+        let identifier = self.account_identifier(&account);
         let budget = self.reserve_login_attempt(source, &identifier).await?;
-        let client = SessionClient::new("browser", "");
-        let result = self
-            .passkeys(headers)?
+        let result = ceremonies
             .finish_authentication(challenge, account.id, &client, credential)
             .await;
         let result = match result {
             Ok(result) => result,
             Err(_) => return Ok(None),
         };
+        self.commit_passkey_login_session(account, &client, result, &budget)
+            .await
+    }
+
+    async fn commit_passkey_login_session(
+        &self,
+        account: HostAccount,
+        client: &SessionClient,
+        result: webauthn_rs::prelude::AuthenticationResult,
+        budget: &LoginBudget,
+    ) -> Result<Option<(HostAccount, String)>, HostingError> {
         let credential_id = result.cred_id().to_vec();
         let token = super::store::random_token();
         let token_hash = super::store::hash_token(&token);
@@ -416,7 +578,7 @@ impl ControlPlane {
             .await;
         match session {
             Ok(_) => {
-                self.settle_login_success(&budget).await?;
+                self.settle_login_success(budget).await?;
                 Ok(Some((account, token)))
             }
             Err(
@@ -554,18 +716,21 @@ impl ControlPlane {
         let Some(waiting) = self.authenticators.peek(challenge).await else {
             return Ok(None);
         };
-        // A Hosted challenge is bound to the address it was issued for; a
-        // challenge without one predates that rule and must not settle.
-        if self.policy.security.require_email && waiting.identifier.is_none() {
-            self.authenticators.remove(challenge).await;
-            return Ok(None);
-        }
         let account = waiting.account;
         let current =
             self.store.account(account.id).await?.ok_or_else(|| {
                 HostingError::Message("the sign-in changed; start again".to_owned())
             })?;
-        let identifier = self.account_identifier(&current)?;
+        // A Hosted email challenge is bound to the address it was issued for;
+        // a challenge without one predates that rule and must not settle.
+        if self.policy.security.require_email
+            && current.email.is_some()
+            && waiting.identifier.is_none()
+        {
+            self.authenticators.remove(challenge).await;
+            return Ok(None);
+        }
+        let identifier = self.account_identifier(&current);
         let budget = self.reserve_login_attempt(source, &identifier).await?;
         let seed = self.open_authenticator(account.id, &waiting.sealed)?;
         let step = authenticator::matches(&seed, code, authenticator::unix_now());
@@ -954,20 +1119,23 @@ impl ControlPlane {
             .await;
     }
 
-    /// Returns the policy-selected identifier of an Account.
-    fn account_identifier(&self, account: &HostAccount) -> Result<String, HostingError> {
+    /// Returns the best rate-limit identifier for an Account across email,
+    /// username, and Account id so mixed Hosted Accounts never fail sign-in.
+    fn account_identifier(&self, account: &HostAccount) -> String {
         if self.policy.security.require_email {
             account
                 .email
                 .as_deref()
+                .or(account.username.as_deref())
                 .map(str::to_owned)
-                .ok_or_else(|| HostingError::Message("the Account has no email".to_owned()))
+                .unwrap_or_else(|| account.id.to_string())
         } else {
             account
                 .username
                 .as_deref()
+                .or(account.email.as_deref())
                 .map(str::to_owned)
-                .ok_or_else(|| HostingError::Message("the Account has no username".to_owned()))
+                .unwrap_or_else(|| account.id.to_string())
         }
     }
 

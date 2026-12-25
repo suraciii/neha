@@ -315,7 +315,11 @@ fn env_bool(
     let Some(value) = utf8_env(lookup, name)? else {
         return Ok(None);
     };
-    match value.trim().to_ascii_lowercase().as_str() {
+    parse_env_bool_str(name, &value)
+}
+
+fn parse_env_bool_str(name: &str, raw: &str) -> Result<Option<bool>, ConfigError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
         "" => Ok(None),
         "1" | "true" => Ok(Some(true)),
         "0" | "false" => Ok(Some(false)),
@@ -662,6 +666,13 @@ impl DeploymentPlan {
         let private_endpoints_override = private_endpoints_override_from_lookup(&mut lookup)?;
         let allow_custom_space_domains =
             env_bool(&mut lookup, "NEHA_ALLOW_CUSTOM_SPACE_DOMAINS")?.unwrap_or(false);
+        let require_email_override = env_bool(&mut lookup, "NEHA_AUTH_REQUIRE_EMAIL")?;
+        if deployment == DeploymentMode::Local && require_email_override.is_some() {
+            return Err(ConfigError::Invalid(
+                "NEHA_AUTH_REQUIRE_EMAIL belongs to a Hosted deployment; a Local deployment always uses usernames"
+                    .to_owned(),
+            ));
+        }
         let outbound_proxy = outbound_proxy_from_lookup(&mut lookup)?;
         let outbound_allowlist = outbound_allowlist_from_lookup(&mut lookup)?;
         let policy = DeploymentPolicy::resolve(
@@ -672,6 +683,7 @@ impl DeploymentPlan {
             containerized,
             max_spaces,
         )?
+        .with_require_email(deployment, require_email_override)
         .with_outbound_allowlist(outbound_allowlist)
         .with_private_endpoints(private_endpoints_override)
         .with_outbound_proxy(outbound_proxy)
@@ -1172,14 +1184,33 @@ fn deployment_auth_lookup_with(
     root: &Path,
     from_env: impl Fn(&str) -> Result<Option<String>, ConfigError>,
 ) -> Result<AuthConfig, ConfigError> {
-    if let Some(auth) = host_config_document(root)?.and_then(|document| document.auth) {
-        return auth.into_auth(from_env);
+    let mut auth =
+        if let Some(auth) = host_config_document(root)?.and_then(|document| document.auth) {
+            auth.into_auth(&from_env)?
+        } else if let Some(auth) = root_config_document(root)?.and_then(|document| document.auth) {
+            auth.into_auth(&from_env)?
+        } else {
+            AuthConfig::default()
+        };
+    if let Some(value) = parse_env_bool_from_lookup(&from_env, "NEHA_AUTH_REQUIRE_EMAIL")? {
+        auth.require_email = Some(value);
     }
-    if let Some(auth) = root_config_document(root)?.and_then(|document| document.auth) {
-        return auth.into_auth(from_env);
+    if let Some(value) = parse_env_bool_from_lookup(&from_env, "NEHA_INITIAL_CREDIT_INVITED_ONLY")?
+    {
+        auth.initial_credit_invited_only = value;
     }
 
-    Ok(AuthConfig::default())
+    Ok(auth)
+}
+
+fn parse_env_bool_from_lookup(
+    from_env: &impl Fn(&str) -> Result<Option<String>, ConfigError>,
+    name: &str,
+) -> Result<Option<bool>, ConfigError> {
+    let Some(raw) = from_env(name)? else {
+        return Ok(None);
+    };
+    parse_env_bool_str(name, &raw)
 }
 
 /// Reads the deployment-wide plugin seed for one deployment root.
@@ -1616,6 +1647,10 @@ struct AuthSettings {
     #[serde(default)]
     password_login: Option<bool>,
     #[serde(default)]
+    require_email: Option<bool>,
+    #[serde(default)]
+    initial_credit_invited_only: Option<bool>,
+    #[serde(default)]
     providers: Vec<ExternalProviderSettings>,
 }
 
@@ -1636,6 +1671,8 @@ struct ExternalProviderSettings {
     allow_sign_up: Option<bool>,
     #[serde(default)]
     trust_unverified_email: bool,
+    #[serde(default)]
+    require_email: Option<bool>,
 }
 
 impl AuthSettings {
@@ -1667,6 +1704,8 @@ impl AuthSettings {
 
         Ok(AuthConfig {
             password_login,
+            require_email: self.require_email,
+            initial_credit_invited_only: self.initial_credit_invited_only.unwrap_or(false),
             providers,
         })
     }
@@ -1703,6 +1742,11 @@ impl ExternalProviderSettings {
         let client_secret = provider_secret(index, self.client_secret_env.as_deref(), from_env)?;
         let scopes = provider_scopes(index, kind, self.scopes)?;
         let allowed_email_domains = provider_email_domains(index, &self.allowed_email_domains)?;
+        if !allowed_email_domains.is_empty() && self.require_email == Some(false) {
+            return Err(ConfigError::Invalid(format!(
+                "auth.providers[{index}].require_email cannot be false when allowed_email_domains is set"
+            )));
+        }
 
         Ok(ExternalProvider {
             id,
@@ -1716,6 +1760,7 @@ impl ExternalProviderSettings {
             allowed_email_domains,
             allow_sign_up: self.allow_sign_up,
             trust_unverified_email,
+            require_email: self.require_email,
         })
     }
 }

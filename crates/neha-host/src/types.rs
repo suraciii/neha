@@ -101,7 +101,7 @@ pub const DIRECTORY_DRIFT_SCAN_LIMIT: usize = 128;
 /// Maximum drifted Spaces reconciled per directory drift recovery round.
 pub const DIRECTORY_DRIFT_SYNC_LIMIT: usize = 16;
 /// How long one email verification or password-reset code lives.
-pub(crate) const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
+pub(crate) const EMAIL_CODE_TTL: Duration = Duration::from_secs(10 * 60);
 /// The shared `email_codes` purpose for passwordless sign-in and open sign-up codes.
 pub(crate) const EMAIL_OTP_PURPOSE: &str = "email_otp";
 /// The self-test mode's answer to a password-reset request.

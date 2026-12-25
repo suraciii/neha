@@ -180,6 +180,7 @@ fn provider(idp: &MockIdp) -> ExternalProvider {
         allowed_email_domains: Vec::new(),
         allow_sign_up: None,
         trust_unverified_email: false,
+        require_email: None,
     }
 }
 
@@ -188,6 +189,7 @@ fn auth(provider: ExternalProvider) -> AuthConfig {
     AuthConfig {
         password_login: true,
         providers: vec![provider],
+        ..AuthConfig::default()
     }
 }
 
@@ -593,7 +595,17 @@ impl MockIdp {
     /// An absent email leaves the claim out of the identity token, so the
     /// deployment must read the UserInfo endpoint instead.
     fn issue_identity(&self, nonce: &str, email: Option<&str>, email_verified: Option<bool>) {
-        let id_token = identity_token(&self.issuer(), nonce, email, email_verified);
+        self.issue_identity_for(SUBJECT, nonce, email, email_verified);
+    }
+
+    fn issue_identity_for(
+        &self,
+        subject: &str,
+        nonce: &str,
+        email: Option<&str>,
+        email_verified: Option<bool>,
+    ) {
+        let id_token = identity_token_for(&self.issuer(), subject, nonce, email, email_verified);
         self.state.lock().expect("the fake provider state").token = json!({
             "id_token": id_token,
             "access_token": "test-access-token",
@@ -720,9 +732,9 @@ fn test_key() -> &'static TestKey {
     })
 }
 
-/// One signed identity token for this test's provider.
-fn identity_token(
+fn identity_token_for(
     issuer: &str,
+    subject: &str,
     nonce: &str,
     email: Option<&str>,
     email_verified: Option<bool>,
@@ -730,7 +742,7 @@ fn identity_token(
     let mut claims = json!({
         "iss": issuer,
         "aud": CLIENT_ID,
-        "sub": SUBJECT,
+        "sub": subject,
         "exp": neha::time::Timestamp::now().as_microseconds() / 1_000_000 + 300,
         "nonce": nonce,
     });
@@ -1416,6 +1428,7 @@ async fn a_deployment_without_password_sign_in_refuses_every_password_route() {
     let fixture = fixture_with(AuthConfig {
         password_login: false,
         providers: vec![provider],
+        ..AuthConfig::default()
     })
     .await;
     set_registration_mode(&fixture, neha_host::RegistrationMode::InviteOnly).await;
@@ -1504,10 +1517,12 @@ async fn the_configuration_names_the_providers_in_display_order() {
         allowed_email_domains: Vec::new(),
         allow_sign_up: None,
         trust_unverified_email: false,
+        require_email: None,
     };
     let fixture = fixture_with(AuthConfig {
         password_login: false,
         providers: vec![provider(&idp), second],
+        ..AuthConfig::default()
     })
     .await;
     let config = fixture
@@ -2601,4 +2616,251 @@ async fn multi_space_external_sign_in_defaults_to_console_and_preserves_return_t
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(location(&response), "/device?code=ABCD-2345");
     let _ = signed_in_cookie(&response);
+}
+
+#[tokio::test]
+async fn email_less_external_sign_in_creates_and_reuses_username_account() {
+    let idp = MockIdp::start().await;
+    let mut external = provider(&idp);
+    external.allow_sign_up = Some(true);
+    external.require_email = Some(false);
+    let fixture = fixture_with(AuthConfig {
+        password_login: true,
+        require_email: Some(true),
+        providers: vec![external],
+        ..AuthConfig::default()
+    })
+    .await;
+
+    let first = begin(&fixture, &idp).await;
+    idp.issue_identity(&first.nonce, None, None);
+    idp.set_userinfo(json!({
+        "sub": SUBJECT,
+        "preferred_username": "octocat",
+        "name": "Octo Cat",
+    }));
+    let response = callback(
+        &fixture,
+        &first,
+        Some(TEST_CODE),
+        None,
+        Some(&first.binding),
+    )
+    .await;
+    let cookie = assert_signed_in(&response);
+    let me = fixture
+        .get("/api/host/me", DOMAIN, Some(&cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("me");
+    assert_eq!(me["email"], json!(null));
+    assert_eq!(me["email_verified"], json!(false));
+    assert_eq!(me["username"], json!("octocat"));
+
+    // Subsequent sign-in with the same subject reuses the email-less Account.
+    let second = begin(&fixture, &idp).await;
+    idp.issue_identity(&second.nonce, None, None);
+    let response = callback(
+        &fixture,
+        &second,
+        Some(TEST_CODE),
+        None,
+        Some(&second.binding),
+    )
+    .await;
+    let second_cookie = assert_signed_in_at_root(&response);
+    let me_again = fixture
+        .get("/api/host/me", DOMAIN, Some(&second_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("me again");
+    assert_eq!(me_again["id"], me["id"]);
+
+    // A different subject claiming the same preferred_username gets a unique
+    // derived username instead of colliding.
+    let third = begin(&fixture, &idp).await;
+    idp.issue_identity_for("other-subject", &third.nonce, None, None);
+    idp.set_userinfo(json!({
+        "sub": "other-subject",
+        "preferred_username": "octocat",
+    }));
+    let response = callback(
+        &fixture,
+        &third,
+        Some(TEST_CODE),
+        None,
+        Some(&third.binding),
+    )
+    .await;
+    let third_cookie = assert_signed_in(&response);
+    let me_third = fixture
+        .get("/api/host/me", DOMAIN, Some(&third_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("me third");
+    assert_ne!(me_third["id"], me["id"]);
+    assert!(
+        me_third["username"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("octocat-") && u != "octocat"),
+        "expected a suffixed username on collision: {me_third}"
+    );
+}
+
+#[tokio::test]
+async fn hosted_without_email_supports_invitations_and_invited_only_initial_credit() {
+    let fixture = uninitialized_fixture_with_mode(
+        AuthConfig {
+            password_login: true,
+            require_email: Some(false),
+            initial_credit_invited_only: true,
+            providers: Vec::new(),
+        },
+        true,
+    )
+    .await;
+    let config = fixture
+        .get("/api/host/config", DOMAIN, None)
+        .await
+        .json::<Value>()
+        .await
+        .expect("config");
+    assert_eq!(config["require_email"], json!(false));
+
+    // 1. Operator initializes Hosted multi-Space deployment with username only.
+    let token = std::fs::read_to_string(fixture._directory.path().join("host/operator-token"))
+        .expect("operator token")
+        .trim()
+        .to_owned();
+    let setup = fixture
+        .post(
+            "/api/host/setup",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "username": "operator",
+                "display_name": "Operator",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), StatusCode::OK);
+    let operator_cookie = signed_in_cookie(&setup);
+
+    // Enable open registration with default_space_quota = 1 and $5 initial credit.
+    let store = &fixture._running.hosting.cp.store;
+    let mut dep_cfg = store.deployment_config().await.expect("deployment config");
+    dep_cfg.registration_mode = Some(neha_host::RegistrationMode::Open);
+    dep_cfg.default_space_quota = Some(1);
+    dep_cfg.default_initial_credit_micro_usd = 5_000_000;
+    dep_cfg.updated_at = neha::time::Timestamp::now().as_microseconds();
+    store
+        .set_deployment_config(&dep_cfg)
+        .await
+        .expect("save deployment config");
+
+    // 2. Open registration with username receives ZERO automatic free credit
+    //    (both at sign-up and after creating its first Space) because
+    //    `initial_credit_invited_only = true`.
+    let open_reg = fixture
+        .post(
+            "/api/host/register",
+            DOMAIN,
+            None,
+            json!({
+                "username": "openuser",
+                "display_name": "Open User",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(open_reg.status(), StatusCode::CREATED);
+    let open_cookie = signed_in_cookie(&open_reg);
+    let open_account: Value = open_reg.json().await.expect("open account");
+    let open_id: Id = open_account["id"].as_str().unwrap().parse().unwrap();
+    let open_space = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&open_cookie),
+            json!({ "name": "Open Home", "address": "open-home" }),
+        )
+        .await;
+    assert_eq!(open_space.status(), StatusCode::OK);
+    let open_credit = store.account_credit(open_id).await.unwrap();
+    assert_eq!(
+        open_credit
+            .map(|credit| credit.granted_micro_usd)
+            .unwrap_or(0),
+        0,
+        "open sign-up must receive no free credit when initial_credit_invited_only is true"
+    );
+
+    // 3. Account invitation redeemed with username receives the $5 initial
+    //    Deployment credit.
+    let invite_resp = fixture
+        .post(
+            "/api/host/invitations",
+            DOMAIN,
+            Some(&operator_cookie),
+            json!({ "quota": 2 }),
+        )
+        .await;
+    assert_eq!(invite_resp.status(), StatusCode::OK);
+    let invite_json: Value = invite_resp.json().await.expect("invite");
+    let invite_url = invite_json["url"].as_str().unwrap();
+    let invite_token = invite_url.rsplit_once('#').unwrap().1;
+
+    let redeemed = fixture
+        .post(
+            "/api/host/invitations/redeem",
+            DOMAIN,
+            None,
+            json!({
+                "token": invite_token,
+                "username": "inviteduser",
+                "display_name": "Invited User",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(redeemed.status(), StatusCode::OK);
+    let invited_cookie = signed_in_cookie(&redeemed);
+    let invited_account: Value = redeemed.json().await.expect("invited account");
+    let invited_id: Id = invited_account["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(invited_account["username"], json!("inviteduser"));
+    assert_eq!(invited_account["email"], json!(null));
+
+    let created_space = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&invited_cookie),
+            json!({ "name": "Invited Home", "address": "invited-home" }),
+        )
+        .await;
+    assert_eq!(created_space.status(), StatusCode::OK);
+    let invited_credit = store
+        .account_credit(invited_id)
+        .await
+        .unwrap()
+        .expect("invited account should have a credit record");
+    assert_eq!(
+        invited_credit.granted_micro_usd, 5_000_000,
+        "invited account must receive the initial Deployment credit"
+    );
+
+    // 4. Operator system snapshot reports both settings accurately.
+    let sys = fixture
+        .get("/api/host/admin/system", DOMAIN, Some(&operator_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("admin system");
+    assert_eq!(sys["require_email"], json!(false));
+    assert_eq!(sys["initial_credit_invited_only"], json!(true));
 }

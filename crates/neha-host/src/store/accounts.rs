@@ -460,6 +460,7 @@ impl HostStore {
     ) -> Result<(HostAccount, HostSession), HostError> {
         let email = email.map(normalize_email).transpose()?;
         let username = username.map(normalize_username).transpose()?;
+        let email_verified = email.is_some() && email_verified;
         if let Some(email) = email.as_deref() {
             Self::validate_signup(email, display_name)?;
         } else {
@@ -519,10 +520,10 @@ impl HostStore {
                 .finish();
             exec.execute(insert_account).await.map_err(|error| {
                 if is_unique_violation(&error) {
-                    if username.is_some() {
-                        HostError::UsernameTaken
-                    } else {
+                    if email.is_some() && username.is_none() {
                         HostError::EmailTaken
+                    } else {
+                        HostError::UsernameTaken
                     }
                 } else {
                     error.into()
@@ -1361,13 +1362,47 @@ impl HostStore {
         require_code: bool,
         identity: Option<(&str, &str)>,
     ) -> Result<HostAccount, HostError> {
-        Self::validate_signup(email, display_name)?;
-        let email = normalize_email(email)?;
+        self.redeem_account_invitation_with_identifier(
+            token,
+            Some(email),
+            None,
+            display_name,
+            password_hash,
+            session_hash,
+            email_code,
+            require_code,
+            identity,
+        )
+        .await
+    }
+
+    /// Creates an Account (identified by email and/or username) from one
+    /// Account invitation and consumes it atomically.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn redeem_account_invitation_with_identifier(
+        &self,
+        token: &str,
+        email: Option<&str>,
+        username: Option<&str>,
+        display_name: &str,
+        password_hash: &str,
+        session_hash: &[u8; 32],
+        email_code: Option<&str>,
+        require_code: bool,
+        identity: Option<(&str, &str)>,
+    ) -> Result<HostAccount, HostError> {
+        let email = email.map(normalize_email).transpose()?;
+        let username = username.map(normalize_username).transpose()?;
+        if let Some(email) = email.as_deref() {
+            Self::validate_signup(email, display_name)?;
+        } else {
+            Self::validate_local_signup(username.as_deref().unwrap_or_default(), display_name)?;
+        }
         let display_name = display_name.trim();
         let token_hash = hash_token(token);
-        // The address is verified when an Email code proved it or when an
-        // identity provider did; the row and the answer share one value.
-        let email_verified_row = require_code || identity.is_some();
+        // Only a present address can be verified: an email-less Account starts
+        // unverified even when created through an identity provider.
+        let email_verified_row = email.is_some() && (require_code || identity.is_some());
         let id = Id::new();
         let mut tx = self.begin_write().await?;
         let now = Timestamp::now().as_microseconds();
@@ -1388,43 +1423,71 @@ impl HostStore {
                 ))?;
             let quota = u32::try_from(quota)
                 .map_err(|_| HostError::Invitation("the invitation quota is invalid"))?;
-            if require_code
-                && !verify_code_tx(
+            if require_code {
+                let Some(email) = email.as_deref() else {
+                    return Err(HostError::Invalid(
+                        "the email code is not valid or has expired".to_owned(),
+                    ));
+                };
+                if !verify_code_tx(
                     &mut exec,
                     "invite",
-                    &email,
+                    email,
                     email_code.unwrap_or_default(),
                     now,
                 )
                 .await?
-            {
-                return Err(HostError::Invalid(
-                    "the email code is not valid or has expired".to_owned(),
-                ));
+                {
+                    return Err(HostError::Invalid(
+                        "the email code is not valid or has expired".to_owned(),
+                    ));
+                }
+            }
+            if let Some(email) = &email {
+                let mut existing = exec.sql();
+                existing
+                    .push("SELECT 1 FROM host_accounts WHERE email = ")
+                    .bind(email);
+                if exec.fetch_optional(existing).await?.is_some() {
+                    return Err(HostError::EmailTaken);
+                }
+            }
+            if let Some(username) = &username {
+                let mut existing = exec.sql();
+                existing
+                    .push("SELECT 1 FROM host_accounts WHERE ")
+                    .lower_username("username")
+                    .push(" = ")
+                    .bind(username);
+                if exec.fetch_optional(existing).await?.is_some() {
+                    return Err(HostError::UsernameTaken);
+                }
             }
             let mut insert_account = exec.sql();
             insert_account
                 .insert_unscoped("host_accounts")
                 .col("id", id)
-                .col("email", &email)
+                .col("email", email.as_deref())
+                .col("username", username.as_deref())
                 .col("display_name", display_name)
                 .col("password_hash", password_hash)
                 .col("is_operator", 0_i64)
                 .col("space_quota", i64::from(quota))
-                // An identity provider proved this address, so the Account that
-                // joins through one starts verified even though no Email code was
-                // mailed.
                 .col_flag("email_verified", email_verified_row)
                 .col("created_at", now)
                 .finish();
             exec.execute(insert_account).await.map_err(|error| {
                 if is_unique_violation(&error) {
-                    HostError::EmailTaken
+                    if email.is_some() && username.is_none() {
+                        HostError::EmailTaken
+                    } else {
+                        HostError::UsernameTaken
+                    }
                 } else {
                     error.into()
                 }
             })?;
-            link_registered_identity(&mut exec, id, identity, Some(&email), now).await?;
+            link_registered_identity(&mut exec, id, identity, email.as_deref(), now).await?;
             let mut consume = exec.sql();
             consume
                 .push("UPDATE account_invitations SET used_at = ")
@@ -1457,8 +1520,8 @@ impl HostStore {
         tx.commit().await?;
         Ok(HostAccount {
             id,
-            email: Some(email),
-            username: None,
+            email,
+            username,
             email_verified: email_verified_row,
             display_name: display_name.to_owned(),
             is_operator: false,

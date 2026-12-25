@@ -176,6 +176,7 @@ mod tests {
             allowed_email_domains: Vec::new(),
             allow_sign_up: None,
             trust_unverified_email: false,
+            require_email: None,
         }
     }
 
@@ -201,6 +202,7 @@ mod tests {
         let auth = AuthConfig {
             password_login: true,
             providers: vec![provider()],
+            ..AuthConfig::default()
         };
         // A proxy the client cannot parse leaves no way to reach the provider,
         // and the store must not start pretending none was configured.

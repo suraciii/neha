@@ -18,9 +18,9 @@ use neha::id::Id;
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use webauthn_rs::prelude::{
-    CreationChallengeResponse, Passkey, PasskeyAuthentication, PasskeyRegistration,
-    PublicKeyCredential, RegisterPublicKeyCredential, RequestChallengeResponse, Url, Webauthn,
-    WebauthnBuilder,
+    CreationChallengeResponse, DiscoverableAuthentication, DiscoverableKey, Passkey,
+    PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential, RegisterPublicKeyCredential,
+    RequestChallengeResponse, Url, Webauthn, WebauthnBuilder,
 };
 
 use neha::auth_state::{self, AuthStateBackend, unix_micros_now};
@@ -33,9 +33,17 @@ pub type Origin = Url;
 /// How long a ceremony may be answered.
 pub const CEREMONY_TTL: Duration = Duration::from_secs(5 * 60);
 
+/// How long an anonymous discoverable sign-in ceremony may be answered.
+pub const DISCOVERABLE_CEREMONY_TTL: Duration = Duration::from_secs(2 * 60);
+
 /// How many ceremonies the Space holds at once. Past this a start is
 /// refused rather than answered, so a flood costs a retry, not memory.
 const MAX_CEREMONIES: usize = 256;
+
+/// How many anonymous discoverable sign-in ceremonies may wait at once.
+/// Kept in its own bucket so unauthenticated traffic never starves signed-in
+/// registrations or identifier-addressed passkey sign-ins.
+const MAX_DISCOVERABLE_CEREMONIES: usize = 256;
 
 /// How many ceremonies one account holds at once. Reaching it drops that
 /// account's own earliest expiry; another account's work is never touched.
@@ -194,6 +202,13 @@ struct Ceremony {
     expires_at: i64,
 }
 
+#[derive(Serialize, Deserialize)]
+struct DiscoverableCeremony {
+    client: SessionClient,
+    step: Box<DiscoverableAuthentication>,
+    expires_at: i64,
+}
+
 /// The live ceremonies, and the browser-facing ceremonies they belong to.
 pub struct Passkeys {
     webauthn: Webauthn,
@@ -248,7 +263,7 @@ impl Passkeys {
         // browser is asked to skip it, so a second registration of the same
         // authenticator makes a new key rather than a duplicate.
         let exclude = (!existing.is_empty()).then(|| existing.to_vec());
-        let (options, state) = self
+        let (mut options, state) = self
             .webauthn
             .start_passkey_registration(
                 *account.id.as_uuid(),
@@ -257,6 +272,14 @@ impl Passkeys {
                 exclude,
             )
             .map_err(|error| PasskeyError::Record(error.to_string()))?;
+        // Prefer discoverable credentials so modern authenticators (iCloud
+        // Keychain, Windows Hello, password managers) support 1-tap
+        // usernameless sign-in while non-resident keys still register cleanly.
+        if let Some(selection) = options.public_key.authenticator_selection.as_mut()
+            && let Ok(preferred) = serde_json::from_str("\"preferred\"")
+        {
+            selection.resident_key = Some(preferred);
+        }
         let challenge = self
             .hold(
                 Purpose::Register,
@@ -339,6 +362,72 @@ impl Passkeys {
             .map_err(|_| PasskeyError::Refused)?;
 
         Ok(result)
+    }
+
+    /// Starts a usernameless (discoverable) passkey sign-in ceremony in an
+    /// isolated transient bucket with a short TTL.
+    pub async fn start_discoverable_authentication(
+        &self,
+        client: &SessionClient,
+    ) -> Result<(String, RequestChallengeResponse), PasskeyError> {
+        let (mut options, state) = self
+            .webauthn
+            .start_discoverable_authentication()
+            .map_err(|error| PasskeyError::Record(error.to_string()))?;
+        // Clear `conditional` mediation so `navigator.credentials.get` opens
+        // the modal passkey chooser immediately on button click.
+        options.mediation = None;
+        let challenge = self.hold_discoverable(client, state).await?;
+        Ok((challenge, options))
+    }
+
+    /// Extracts `(account_id, credential_id)` from a discoverable assertion.
+    pub fn identify_discoverable_authentication<'a>(
+        &self,
+        credential: &'a PublicKeyCredential,
+    ) -> Result<(Id, &'a [u8]), PasskeyError> {
+        let (uuid, cred_id) = self
+            .webauthn
+            .identify_discoverable_authentication(credential)
+            .map_err(|_| PasskeyError::Refused)?;
+        let id = Id::from_uuid(uuid).ok_or(PasskeyError::Refused)?;
+        Ok((id, cred_id))
+    }
+
+    /// Atomically consumes a live, client-bound discoverable ceremony so a
+    /// challenge can never be replayed across failed verification attempts.
+    pub async fn take_discoverable_authentication(
+        &self,
+        challenge: &str,
+        client: &SessionClient,
+    ) -> Option<Box<DiscoverableAuthentication>> {
+        let bytes = self
+            .state
+            .consume(&self.discoverable_kind(), challenge)
+            .await
+            .ok()?;
+        let held: DiscoverableCeremony = serde_json::from_slice(&bytes?).ok()?;
+        if held.expires_at <= unix_micros_now() {
+            return None;
+        }
+        if held.client.kind != client.kind || held.client.name != client.name {
+            return None;
+        }
+        Some(held.step)
+    }
+
+    /// Verifies `credential` against an already-consumed discoverable ceremony
+    /// and the stored [`Passkey`] identified for that Account.
+    pub fn verify_discoverable_authentication(
+        &self,
+        state: DiscoverableAuthentication,
+        credential: &PublicKeyCredential,
+        stored: Passkey,
+    ) -> Result<webauthn_rs::prelude::AuthenticationResult, PasskeyError> {
+        let cred = DiscoverableKey::from(stored);
+        self.webauthn
+            .finish_discoverable_authentication_v2(credential, state, &cred)
+            .map_err(|_| PasskeyError::Refused)
     }
 
     /// Returns the account one live ceremony belongs to, without spending
@@ -440,8 +529,44 @@ impl Passkeys {
         Some(held.step)
     }
 
+    async fn hold_discoverable(
+        &self,
+        client: &SessionClient,
+        step: DiscoverableAuthentication,
+    ) -> Result<String, PasskeyError> {
+        let mut bytes = [0_u8; 24];
+        rand::rng().fill_bytes(&mut bytes);
+        let id = URL_SAFE_NO_PAD.encode(bytes);
+        let ceremony = DiscoverableCeremony {
+            client: client.clone(),
+            step: Box::new(step),
+            expires_at: unix_micros_now()
+                + i64::try_from(DISCOVERABLE_CEREMONY_TTL.as_micros()).unwrap_or(i64::MAX),
+        };
+        let kind = self.discoverable_kind();
+        let held = self
+            .state
+            .entries(&kind)
+            .await
+            .map_err(|error| PasskeyError::Record(error.to_string()))?;
+        if held.len() >= MAX_DISCOVERABLE_CEREMONIES {
+            return Err(PasskeyError::Busy);
+        }
+        let encoded = serde_json::to_vec(&ceremony)
+            .map_err(|error| PasskeyError::Record(error.to_string()))?;
+        self.state
+            .put(&kind, &id, encoded, ceremony.expires_at)
+            .await
+            .map_err(|error| PasskeyError::Record(error.to_string()))?;
+        Ok(id)
+    }
+
     fn kind(&self) -> String {
         format!("passkey:{}", self.scope)
+    }
+
+    fn discoverable_kind(&self) -> String {
+        format!("passkey-discoverable:{}", self.scope)
     }
 }
 
@@ -604,5 +729,103 @@ mod tests {
             super::settle_passkey(&stored, &assertion(&other, 4, false)),
             Err(HostError::PasskeyMissing)
         ));
+    }
+
+    #[tokio::test]
+    async fn discoverable_passkey_round_trips_and_stays_isolated_from_regular_bucket() {
+        use base64::Engine as _;
+        use webauthn_authenticator_rs::AuthenticatorBackend;
+        use webauthn_authenticator_rs::softpasskey::SoftPasskey;
+
+        let origin = Url::parse("https://chat.example.org").unwrap();
+        let ceremonies = super::Passkeys::new(&origin).unwrap();
+        let client = SessionClient::new("browser", "");
+        let account = Principal {
+            id: Id::new(),
+            display_name: "Ada".to_owned(),
+        };
+        let (reg_challenge, reg_options) = ceremonies
+            .start_registration(&account, &client, &[])
+            .await
+            .unwrap();
+        let reg_json = serde_json::to_value(&reg_options).unwrap();
+        assert_eq!(
+            reg_json["publicKey"]["authenticatorSelection"]["residentKey"],
+            serde_json::json!("preferred"),
+            "registrations must prefer discoverable credentials"
+        );
+        let mut authenticator = SoftPasskey::new(true);
+        let reg_cred = authenticator
+            .perform_register(origin.clone(), reg_options.public_key, 60_000)
+            .unwrap();
+        let passkey = ceremonies
+            .finish_registration(&reg_challenge, account.id, &client, &reg_cred)
+            .await
+            .unwrap();
+
+        let (auth_challenge, auth_options) = ceremonies
+            .start_discoverable_authentication(&client)
+            .await
+            .unwrap();
+        assert!(
+            auth_options.mediation.is_none(),
+            "button-triggered discoverable login must not stall in conditional mediation"
+        );
+        assert!(
+            auth_options.public_key.allow_credentials.is_empty(),
+            "discoverable sign-in must send empty allowCredentials"
+        );
+        // `SoftPasskey` signs only against explicit `allow_credentials` and omits
+        // `user_handle`; emulate a discoverable authenticator signing the exact
+        // server challenge and returning `user_handle = account.id`.
+        let mut soft_request = auth_options.public_key.clone();
+        soft_request.allow_credentials = serde_json::from_value(serde_json::json!([{
+            "type": "public-key",
+            "id": super::URL_SAFE_NO_PAD.encode(passkey.cred_id()),
+        }]))
+        .unwrap();
+        let mut assertion = authenticator
+            .perform_auth(origin, soft_request, 60_000)
+            .unwrap();
+        assertion.response.user_handle = Some(account.id.as_uuid().as_bytes().to_vec());
+        let state = ceremonies
+            .take_discoverable_authentication(&auth_challenge, &client)
+            .await
+            .expect("live discoverable ceremony");
+        assert!(
+            ceremonies
+                .take_discoverable_authentication(&auth_challenge, &client)
+                .await
+                .is_none(),
+            "discoverable ceremony must be single-use"
+        );
+        let (identified_id, cred_id) = ceremonies
+            .identify_discoverable_authentication(&assertion)
+            .unwrap();
+        assert_eq!(identified_id, account.id);
+        assert_eq!(cred_id, passkey.cred_id().as_slice());
+        let verified = ceremonies
+            .verify_discoverable_authentication(*state, &assertion, passkey)
+            .unwrap();
+        assert_eq!(verified.cred_id(), cred_id);
+
+        // Saturating anonymous discoverable ceremonies must never block
+        // authenticated registration ceremonies in the primary bucket.
+        for _ in 0..super::MAX_DISCOVERABLE_CEREMONIES {
+            ceremonies
+                .start_discoverable_authentication(&client)
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            ceremonies.start_discoverable_authentication(&client).await,
+            Err(super::PasskeyError::Busy)
+        ));
+        assert!(
+            ceremonies
+                .start_registration(&account, &client, &[])
+                .await
+                .is_ok()
+        );
     }
 }

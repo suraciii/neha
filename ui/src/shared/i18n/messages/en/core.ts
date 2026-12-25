@@ -7,6 +7,7 @@ const core = {
     "This Deployment does not offer self sign-up. Ask its Operator for an invitation, or sign in with an existing Account.",
   "auth.external.cancelled": "Sign-in was cancelled before it finished. Try again.",
   "auth.external.continueWith": "Continue with {provider}",
+  "auth.external.divider": "or",
   "auth.external.domain":
     "That email domain is not allowed for this provider. Use your work account, or ask the Operator to add the domain.",
   "auth.external.expired":
@@ -32,6 +33,8 @@ const core = {
     "The identity provider has not confirmed your email address. Confirm it with the provider, then try again.",
   "auth.external.verifyFirst":
     "That email already belongs to an Account that has not verified it. Sign in the way you did before, verify the email, then link this provider from Account & security.",
+  "auth.external.linkInAccount":
+    "That email already belongs to an existing Account. Sign in with your password first, then link this provider from Account & security.",
   "auth.headline": "Neha is here",
   "auth.identifier.any": "Email or username",
   "auth.identifier.email": "Email",
