@@ -10705,6 +10705,7 @@ mod tests {
             compacted_summary: None,
             run_summary: None,
             automation: None,
+            source_channel: None,
         }
     }
 
