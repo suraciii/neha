@@ -4,9 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
   Approval,
-  Bot,
   Card,
-  Chat,
   Commands,
   FileSummary,
   Group,
@@ -19,7 +17,8 @@ import type {
 import { speakText, stopSpeak, stopVoiceSession } from "@/shared/audio";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
-import { fileOf, pageOf } from "@/test/fakeSpace";
+import { stubClipboard } from "@/test/browserEnv";
+import { accountOf, botOf, chatOf, commandsOf, fileOf, messageOf, pageOf } from "@/test/builders";
 import { createChatIdentity } from "./identity";
 import MessageTimeline from "./MessageTimeline";
 import { createChatStatus } from "./status";
@@ -36,9 +35,9 @@ vi.mock("@/shared/audio", async (importOriginal) => {
   };
 });
 
-const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
-const bot = { id: "b1", owner: "u1", name: "Scout" } as unknown as Bot;
-const chat = { id: "h1", bot: "b1", bot_usable: true } as unknown as Chat;
+const account = accountOf();
+const bot = botOf();
+const chat = chatOf({ bot_usable: true });
 const group: Group = {
   id: "g1",
   owner: "u1",
@@ -52,45 +51,21 @@ const group: Group = {
 const source = "### Notes\n\n**bold** and `code`";
 
 function userMessage(id: string, text: string, overrides: Partial<Message> = {}): Message {
-  return {
-    id,
-    chat: "h1",
-    author: { kind: "user", id: "u1" },
-    acting: "u1",
-    text,
-    at: "2026-01-01T09:00:00.000Z",
-    seq: id,
-    run: null,
-    file: null,
-    ...overrides,
-  };
+  return messageOf({ id, text, seq: id, ...overrides });
 }
 
 function botMessage(id: string, text: string, overrides: Partial<Message> = {}): Message {
-  return {
-    id,
-    chat: "h1",
-    author: { kind: "bot", id: "b1" },
-    acting: "u1",
-    text,
-    at: "2026-01-01T09:00:00.000Z",
-    seq: id,
-    run: null,
-    file: null,
-    ...overrides,
-  };
+  return messageOf({ id, author: { kind: "bot", id: "b1" }, text, seq: id, ...overrides });
 }
 
 function commandsWith(voice = false): Commands {
-  const command = vi.fn(async (name: string) => {
-    if (name === "page_show") return pageOf({ id: "pg1", title: "Notes" });
-    return {};
-  });
-  return {
-    command,
+  return commandsOf({
+    command: async (name) => {
+      if (name === "page_show") return pageOf({ id: "pg1", title: "Notes" });
+      return {};
+    },
     supportsVoiceSpeech: () => voice,
-    connectionRevision: () => 0,
-  } as unknown as Commands;
+  });
 }
 
 interface TimelineOptions {
@@ -289,12 +264,8 @@ function menuFor(messageId: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-message-menu="${messageId}"]`);
 }
 
-function clipboard(writeText = vi.fn(async (_text: string) => {})) {
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText },
-  });
-  return writeText;
+function clipboard(writeText?: (text: string) => Promise<void>) {
+  return stubClipboard(writeText ? { writeText } : {}).writeText;
 }
 
 beforeEach(() => {
@@ -308,7 +279,6 @@ afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   window.getSelection()?.removeAllRanges();
-  Reflect.deleteProperty(navigator, "clipboard");
   vi.clearAllMocks();
   setLocale("en-US");
 });
@@ -594,7 +564,7 @@ describe("Message bubble context menu", () => {
   });
 
   it("offers no Promote to a Group member who cannot post", async () => {
-    const reader: Account = { id: "u2", display_name: "Lin", is_admin: false, role: "member" };
+    const reader = accountOf({ id: "u2", display_name: "Lin", is_admin: false, role: "member" });
     const readOnlyGroup: Group = {
       ...group,
       owner: "u9",

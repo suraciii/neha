@@ -10,6 +10,7 @@ import {
   TIME_ZONE_STORAGE_KEY,
   timeZonePreference,
 } from "@/shared/lib/format";
+import { stubDesktopBridge } from "@/test/browserEnv";
 import { hydrateDesktopPreferences } from "./preferences";
 import type { DesktopPreferences } from "./spaces";
 
@@ -21,11 +22,7 @@ type BridgeStub = {
 };
 
 function installBridge(value: BridgeStub) {
-  Object.defineProperty(window, "nehaDesktop", {
-    configurable: true,
-    writable: true,
-    value,
-  });
+  stubDesktopBridge(value);
 }
 
 function preferences(overrides: Partial<DesktopPreferences> = {}): DesktopPreferences {
@@ -67,7 +64,6 @@ function mockBrowserTimeZone(zone: string): () => void {
 }
 
 afterEach(() => {
-  Reflect.deleteProperty(window, "nehaDesktop");
   flush(() => applyDesktopLocale(null, "en-US"));
   applyDesktopTimeZone(null, null);
   localStorage.clear();

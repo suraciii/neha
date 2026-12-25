@@ -1,21 +1,17 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { stubClipboard } from "@/test/browserEnv";
 import VerificationCode from "./VerificationCode";
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(navigator, "clipboard");
 });
 
 describe("VerificationCode", () => {
   it("shows the formatted code inside the caller's hook and copies it", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
+    const { writeText } = stubClipboard();
     const view = render(() => (
       <VerificationCode
         class="terminal-approval__code"

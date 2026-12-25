@@ -5,6 +5,7 @@ import type { CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { resetTooltipModality } from "@/shared/ui/Tooltip";
+import { modelOf } from "@/test/builders";
 import BotModelPicker, { type ModelPickerHandle } from "./BotModelPicker";
 
 const vendors: CatalogVendor[] = [
@@ -51,25 +52,23 @@ function model(
     enabled?: boolean;
   } = {},
 ): Model {
-  return {
+  return modelOf({
     id,
     name,
     display_name: options.display,
     provider,
     scope: options.scope,
     context_limit: 200_000,
-    max_output: 8_192,
     reads_images: options.images ?? false,
     thinks: (options.levels?.length ?? 0) > 0,
     tools: options.tools ?? true,
     thinking: options.levels
       ? { levels: options.levels.map((level) => ({ level, api: level === "off" ? null : level })) }
       : null,
-    thinking_levels: [],
     is_default: options.isDefault ?? false,
     pricing: options.pricing,
     overrides: options.enabled === false ? { enabled: false } : undefined,
-  };
+  });
 }
 
 const models: Model[] = [

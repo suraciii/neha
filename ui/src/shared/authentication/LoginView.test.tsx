@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } fr
 import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
+import { deploymentConfigOf } from "@/test/builders";
 import LoginView from "./LoginView";
 
 // The sign-in page names the browser only to label its Get the app link; a
@@ -24,24 +25,14 @@ vi.mock("@/shared/lib/browser", async (importOriginal) => {
   };
 });
 
-const baseConfig: DeploymentConfig = {
-  initialized: true,
+const baseConfig: DeploymentConfig = deploymentConfigOf({
   ux_mode: "multi",
   address_mode: "subdomain",
   require_email: true,
-  email_delivery: false,
-  passkey_enabled: false,
   default_space_id: null,
-  root_origin: "https://neha.test",
-  registration_mode: "invite_only",
   default_space_quota: 1,
-  email_otp_enabled: false,
   initial_credit_enabled: false,
-  domain: "neha.test",
-  password_login: true,
-  external_providers: [],
-  account: null,
-};
+});
 
 beforeEach(() => setLocale("en-US"));
 

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale, t } from "@/shared/i18n";
+import { stubDesktopBridge } from "@/test/browserEnv";
 import LoadErrorView, { loadErrorRequested } from "./LoadErrorView";
 
 function installBridge(
@@ -12,19 +13,18 @@ function installBridge(
 ) {
   const errorRetry = vi.fn(overrides.errorRetry ?? (async () => ({ ok: true })));
   const errorOpenLauncher = vi.fn(overrides.errorOpenLauncher ?? (async () => ({ ok: true })));
-  (window as Window).nehaDesktop = {
+  stubDesktopBridge({
     chooseLocal: vi.fn(async () => ({ ok: true })),
     connectRemote: vi.fn(async () => ({ ok: true })),
     errorRetry,
     errorOpenLauncher,
     platform: "linux",
-  };
+  });
   return { errorRetry, errorOpenLauncher };
 }
 
 afterEach(() => {
   cleanup();
-  delete (window as { nehaDesktop?: unknown }).nehaDesktop;
   flush(() => setLocale("en-US"));
 });
 
