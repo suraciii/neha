@@ -128,6 +128,8 @@ function header(
       | (() => CommandResultMap["process_session_list"]["sessions"]);
     audioPlayback?: AudioPlaybackController;
     retiring?: boolean;
+    codingAvailable?: boolean;
+    onOpenCoding?: () => void;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string; session_id?: string }) => {
@@ -225,6 +227,8 @@ function header(
       <ChatHeader
         {...base}
         narrowColumn={options.narrowColumn}
+        codingAvailable={options.codingAvailable}
+        onOpenCoding={options.onOpenCoding}
         status={status}
         groupNotifications={groupNotifications}
         onJumpToWait={base.onJumpToWait}
@@ -936,6 +940,25 @@ describe("ChatHeader narrow controls", () => {
     const view = header({ background: [] });
     expect(view.container.querySelector(".chat__more")).toBeNull();
     expect(view.container.querySelector(".chat__group-more")).toBeNull();
+  });
+
+  it("shows Coding chat in the More menu on a wide desktop single Chat even with zero running processes", async () => {
+    const onOpenCoding = vi.fn();
+    const view = header({
+      background: [],
+      codingAvailable: true,
+      onOpenCoding,
+    });
+    const more = view.getByRole("button", { name: "More actions" });
+    flush(() => fireEvent.click(more));
+    const codingItem = await waitFor(() =>
+      element<HTMLButtonElement>(view.baseElement, '[data-phone-action="coding"]'),
+    );
+    // Wide desktop does not duplicate compact-only items inside the overflow menu.
+    expect(view.baseElement.querySelector('[data-phone-action="screen"]')).toBeNull();
+    expect(view.baseElement.querySelector('[data-phone-action="processes"]')).toBeNull();
+    flush(() => fireEvent.click(codingItem));
+    expect(onOpenCoding).toHaveBeenCalledTimes(1);
   });
 
   it("closes the phone processes panel when the last running process exits", async () => {

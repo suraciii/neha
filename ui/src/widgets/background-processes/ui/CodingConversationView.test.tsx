@@ -978,9 +978,9 @@ describe("CodingConversationView info popover", () => {
     const cases = [
       {
         name: "manual stop",
-        turn: turn({ status: "stopped", replies: ["Stopped mid-way."] }),
-        reason: "Stopped manually",
-        hidden: "Stopped manually",
+        turn: turn({ status: "stopped", replies: ["Paused mid-way."] }),
+        reason: "Stopped",
+        hidden: "Stopped",
       },
       {
         name: "known mapped error",
@@ -1865,7 +1865,75 @@ describe("CodingConversationView failures", () => {
     );
     expect(body.getByRole("heading", { name: "agy · Run details design" })).toBeTruthy();
     expect(body.getByText("Neha Dev with Antigravity · Read-only")).toBeTruthy();
-    expect(body.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(body.queryByRole("button", { name: "Read again" })).toBeNull();
+  });
+
+  it("shows the real Bot name on prompt stamps, displays cwd in info, and scopes end reason to the selected turn", async () => {
+    setup(
+      () =>
+        snapshot({
+          session_id: "turn-2",
+          status: "exited",
+          cwd: "/workspace/neha",
+          conversation: conversation({
+            status: "completed",
+            cwd: "/workspace/neha",
+            turns: [
+              turn({
+                process_session_id: "turn-1",
+                status: "failed",
+                started_at: AT,
+                ended_at: NINE_MINUTES_LATER,
+                error: "The run ended without a completion event",
+                prompt: "First attempt",
+                replies: ["Hit a snag."],
+              }),
+              turn({
+                process_session_id: "turn-2",
+                status: "completed",
+                started_at: "2026-05-01T09:15:00.000Z",
+                ended_at: "2026-05-01T09:20:00.000Z",
+                prompt: "Second attempt",
+                replies: ["All fixed."],
+              }),
+            ],
+          }),
+        }),
+      { sessionId: "turn-2", title: "Two turns", botName: "Neha Dev", computerName: "pluto" },
+    );
+    const body = within(document.body);
+    await waitFor(() => expect(body.getByText("Second attempt")).toBeTruthy());
+    expect(body.getAllByText(/^Neha Dev · /).length).toBeGreaterThanOrEqual(1);
+    const info = await openInfo();
+    expect(infoRowValue(info, "Working directory")).toContain("/workspace/neha");
+    expect(within(info).getByRole("button", { name: "Copy path" })).toBeTruthy();
+    // Turn 2 completed cleanly, so turn 1's failure must not leak into End reason.
+    expect(infoRowValue(info, "End reason")).toBeNull();
+  });
+
+  it("omits prompt started_at from an in-progress turn's reply stamp", async () => {
+    setup(
+      () =>
+        runningSnapshot({
+          conversation: conversation({
+            status: "running",
+            turns: [
+              turn({
+                status: "running",
+                started_at: AT,
+                ended_at: undefined,
+                prompt: "Check logs",
+                replies: ["Streaming answer…"],
+              }),
+            ],
+          }),
+        }),
+      { title: "Live work", botName: "Neha Dev" },
+    );
+    const body = within(document.body);
+    await waitFor(() => expect(body.getByText("Streaming answer…")).toBeTruthy());
+    expect(body.getByText("dsh")).toBeTruthy();
+    expect(body.queryByText(/^dsh · /)).toBeNull();
   });
 
   it("explains an expired record without offering a retry", async () => {

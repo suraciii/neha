@@ -659,6 +659,7 @@ export default function ChatView(props: ChatViewProps) {
         setRestoreGroupError(null);
         setThreadWide(false);
         setThreadFocusRequest(0);
+        setThreadLocateRequest(null);
         // The Threads belong to the Group that left: a later answer about it
         // cannot make this Group's list empty, and a return to the same Group
         // starts from its own first read again.
@@ -1507,6 +1508,7 @@ export default function ChatView(props: ChatViewProps) {
   }
 
   function closeThread() {
+    setThreadLocateRequest(null);
     closeOverlay(closeThreadLayer);
   }
 
@@ -1583,6 +1585,7 @@ export default function ChatView(props: ChatViewProps) {
       computers: props.computers,
       messages: props.messages,
       summaries: summaries(),
+      tasks: tasks(),
     }),
   );
   const hostCodingScope = (): CodingScope => ({ chat: props.conversationId });
@@ -1622,7 +1625,14 @@ export default function ChatView(props: ChatViewProps) {
       setCodingNote(null);
     }, 2_600);
   }
+  let threadLocateSerial = 0;
+  const [threadLocateRequest, setThreadLocateRequest] = createSignal<{
+    thread: string;
+    message: string;
+    seq: number;
+  } | null>(null);
   function returnToChatMessage(origin: string) {
+    if (props.group && groupView() !== "stream") setGroupView("stream");
     queueMicrotask(() => {
       const target = findChatMessage(origin);
       if (!target) {
@@ -1638,10 +1648,23 @@ export default function ChatView(props: ChatViewProps) {
       showCodingNote(t("chat.coding.located"));
     });
   }
-  function returnToChatContainer(entry: CodingEntry) {
+  function returnToChatContainer(entry: CodingEntry, origin: string | null) {
+    if (props.group && entry.thread) {
+      if (origin !== null) {
+        setThreadLocateRequest({
+          thread: entry.thread,
+          message: origin,
+          seq: ++threadLocateSerial,
+        });
+      }
+      queueMicrotask(() => {
+        if (threadId() !== entry.thread) openThread(entry.thread!);
+        else if (origin === null) focusChatControl()?.focus({ preventScroll: true });
+      });
+      return;
+    }
     queueMicrotask(() => {
-      if (props.group && entry.thread && threadId() !== entry.thread) openThread(entry.thread);
-      else focusChatControl()?.focus({ preventScroll: true });
+      focusChatControl()?.focus({ preventScroll: true });
     });
   }
   const coding = createCodingState({
@@ -1663,7 +1686,7 @@ export default function ChatView(props: ChatViewProps) {
     props.bots?.find((bot) => bot.id === botId)?.picture ?? null;
   const codingActionForMessage = (message: Message) => {
     const directory = coding.hostDirectory();
-    if (props.group && threadId() === null) {
+    if (props.group) {
       const threadEntries = directory.byThread.get(message.id) ?? [];
       if (threadEntries.length > 0) {
         const scope: CodingScope = { chat: props.conversationId, thread: message.id };
@@ -1687,6 +1710,34 @@ export default function ChatView(props: ChatViewProps) {
       () => coding.openMessageHits(hits, scope),
     );
   };
+
+  let codingBarEl: HTMLDivElement | undefined;
+  let lastCodingBarHeight = 0;
+  // When the summary bar mounts or unmounts above the stream, shift scrollTop
+  // by the bar's height so visible messages stay anchored at the same vertical
+  // position on screen instead of jumping.
+  createEffect(
+    () => coding.hostDirectory().active.length > 0,
+    (visible, previous) => {
+      if (visible) {
+        queueMicrotask(() => {
+          const height = codingBarEl?.offsetHeight ?? 0;
+          if (height > 0) lastCodingBarHeight = height;
+          if (previous !== false || height <= 0) return;
+          const stream = chatSection?.querySelector<HTMLElement>(".chat__stream");
+          if (stream && stream.scrollTop > 0) stream.scrollTop += height;
+        });
+        return;
+      }
+      if (previous !== true || lastCodingBarHeight <= 0) return;
+      const height = lastCodingBarHeight;
+      lastCodingBarHeight = 0;
+      const stream = chatSection?.querySelector<HTMLElement>(".chat__stream");
+      if (stream && stream.scrollTop > 0) {
+        stream.scrollTop = Math.max(0, stream.scrollTop - height);
+      }
+    },
+  );
 
   const streamContent = () => (
     <>
@@ -2126,7 +2177,12 @@ export default function ChatView(props: ChatViewProps) {
           exportBusy={exportBusy()}
         />
         <Show when={coding.hostDirectory().active.length > 0}>
-          <div class="chat__coding-bar">
+          <div
+            class="chat__coding-bar"
+            ref={(element) => {
+              codingBarEl = element;
+            }}
+          >
             <CodingSummaryBar
               entries={coding.hostDirectory().active}
               onOpen={() => coding.openHostDirectory()}
@@ -2472,6 +2528,12 @@ export default function ChatView(props: ChatViewProps) {
                 onClose={closeThread}
                 onOpenPage={showPage}
                 focusRequest={threadFocusRequest()}
+                locateMessage={
+                  threadLocateRequest()?.thread === thread ? threadLocateRequest() : null
+                }
+                onLocateMessageHandled={(seq) =>
+                  setThreadLocateRequest((current) => (current?.seq === seq ? null : current))
+                }
                 threadComposerState={() => threadComposerSlot(thread)}
                 onThreadComposerPublish={(field, value, base, options) =>
                   publishThreadComposer(thread, field, value, base, options)

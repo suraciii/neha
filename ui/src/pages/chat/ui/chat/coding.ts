@@ -5,7 +5,7 @@
 // binds it to a Chat page's visible messages and layers.
 
 import { type Accessor, createEffect, createMemo, createSignal, untrack } from "solid-js";
-import type { Bot, Computer, Message, ThreadSummary } from "@/shared/api";
+import type { Bot, Computer, Message, TaskView, ThreadSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   buildCodingDirectory,
@@ -42,19 +42,29 @@ export interface CodingContextInput {
   computers: readonly Computer[] | undefined;
   messages: readonly Message[];
   summaries: readonly ThreadSummary[] | undefined;
+  tasks?: readonly TaskView[] | undefined;
 }
 
 /**
  * The host's directory options: names for Bots and Computers, real topic titles
- * from the loaded Thread summaries, and short previews of loaded Messages. A
- * preview only reaches the model for a Message the page actually holds.
+ * from the loaded Thread summaries (and any bound Task), and short previews of
+ * loaded Messages. A preview only reaches the model for a Message the page
+ * actually holds.
  */
 export function codingDirectoryOptions(input: CodingContextInput): CodingDirectoryOptions {
   const bots = input.bots ?? [];
   const computers = input.computers ?? [];
   const summaries = input.summaries ?? [];
+  const tasks = input.tasks ?? [];
   const byMessage = new Map(input.messages.map((message) => [message.id, message]));
   const byThread = new Map(summaries.map((summary) => [summary.thread.id, summary]));
+  const byTaskThread = new Map<string, string>();
+  for (const task of tasks) {
+    const title = shortVisiblePreview(task.title);
+    if (title === null) continue;
+    if (task.thread) byTaskThread.set(task.thread, title);
+    if (task.root_message) byTaskThread.set(task.root_message, title);
+  }
   return {
     chat: input.chat,
     group: input.group,
@@ -64,6 +74,8 @@ export function codingDirectoryOptions(input: CodingContextInput): CodingDirecto
       null,
     computerName: (id) => computers.find((computer) => computer.id === id)?.name ?? null,
     topicTitle: (threadId) => {
+      const fromTask = byTaskThread.get(threadId);
+      if (fromTask !== undefined) return fromTask;
       const summary = byThread.get(threadId);
       const fromSummary = shortVisiblePreview(summary?.thread.preview);
       if (fromSummary !== null) return fromSummary;
@@ -109,6 +121,7 @@ export function codingMessageAction(
 export interface CodingReaderState {
   entry: CodingEntry;
   focusTurnId: string;
+  focusTurnExplicit: boolean;
   scope: CodingScope;
   positionKey: string;
   fromDirectory: boolean;
@@ -137,7 +150,7 @@ export interface CodingStateDeps {
   /** Whether the host can locate this Message in its loaded surface. */
   hasMessage: (origin: string) => boolean;
   onReturnMessage: (origin: string, entry: CodingEntry) => void;
-  onReturnContainer: (entry: CodingEntry) => void;
+  onReturnContainer: (entry: CodingEntry, origin: string | null) => void;
 }
 
 export function createCodingState(deps: CodingStateDeps) {
@@ -177,12 +190,27 @@ export function createCodingState(deps: CodingStateDeps) {
     const current = reader();
     return current ? codingDirectoryFor(deps.items(), deps.options(), current.scope) : null;
   });
+  const readerLiveEntry = createMemo(() => {
+    const current = reader();
+    if (!current) return null;
+    const model = readerScopeDirectory();
+    if (model === null) return current.entry;
+    return (
+      model.entries.find((entry) =>
+        entry.turns.some(
+          (turn) =>
+            turn.computer === current.entry.computer && turn.session_id === current.focusTurnId,
+        ),
+      ) ?? current.entry
+    );
+  });
   const canSwitch = () => (readerScopeDirectory()?.entries.length ?? 0) > 1;
   const readerOrigin = createMemo(() => {
     const current = reader();
     if (!current) return null;
-    const turn = current.entry.turns.find((item) => item.session_id === current.focusTurnId);
-    return turn?.origin_message ?? current.entry.focusOriginMessage ?? null;
+    const entry = readerLiveEntry() ?? current.entry;
+    const turn = entry.turns.find((item) => item.session_id === current.focusTurnId);
+    return turn?.origin_message ?? entry.focusOriginMessage ?? null;
   });
   const readerHasMessage = () => {
     const origin = readerOrigin();
@@ -191,7 +219,7 @@ export function createCodingState(deps: CodingStateDeps) {
   const readerReturnLabel = () =>
     readerHasMessage()
       ? t("chat.coding.backToMessage")
-      : deps.fallbackLabel(reader()?.entry ?? null);
+      : deps.fallbackLabel(readerLiveEntry() ?? reader()?.entry ?? null);
 
   function layerPresent(layer: CodingLayer): boolean {
     if (layer === "switcher") return switcher() !== null;
@@ -276,12 +304,20 @@ export function createCodingState(deps: CodingStateDeps) {
     focusTurnId: string,
     scope: CodingScope,
     fromDirectory: boolean,
+    focusTurnExplicit = false,
   ) {
     setSwitcher(null);
     if (!fromDirectory) setDirectoryState(null);
     lastReaderKey = entry.key;
     lastReaderFromDirectory = fromDirectory;
-    setReader({ entry, focusTurnId, scope, positionKey: entry.key, fromDirectory });
+    setReader({
+      entry,
+      focusTurnId,
+      focusTurnExplicit,
+      scope,
+      positionKey: entry.key,
+      fromDirectory,
+    });
   }
 
   function openDirectory(scope: CodingScope) {
@@ -304,7 +340,7 @@ export function createCodingState(deps: CodingStateDeps) {
     if (hits.length === 1) {
       const hit = hits[0];
       if (hit) {
-        openReader(hit.entry, hit.focusTurnId, scope, false);
+        openReader(hit.entry, hit.focusTurnId, scope, false, true);
         return;
       }
     }
@@ -331,6 +367,7 @@ export function createCodingState(deps: CodingStateDeps) {
     setReader({
       entry,
       focusTurnId: entry.focusTurnId,
+      focusTurnExplicit: state.scope.originMessage !== undefined,
       scope: state.scope,
       positionKey: entry.key,
       fromDirectory: true,
@@ -347,7 +384,8 @@ export function createCodingState(deps: CodingStateDeps) {
           ? active
           : (switcherTrigger ?? null);
     }
-    setSwitcher({ scope: current.scope, selectedKey: current.entry.key });
+    const selectedKey = readerLiveEntry()?.key ?? current.entry.key;
+    setSwitcher({ scope: current.scope, selectedKey });
   }
 
   function selectFromSwitcher(entry: CodingEntry) {
@@ -359,6 +397,7 @@ export function createCodingState(deps: CodingStateDeps) {
       ...current,
       entry,
       focusTurnId: entry.focusTurnId,
+      focusTurnExplicit: current.scope.originMessage !== undefined,
       positionKey: entry.key,
     });
   }
@@ -379,21 +418,30 @@ export function createCodingState(deps: CodingStateDeps) {
   }
 
   function closeReader() {
+    const unwinding = closingLayer() === "reader";
+    const closeUnderlyingDirectory = !unwinding && layerPresent("directory");
+    if (closeUnderlyingDirectory) lastReaderFromDirectory = false;
     setSwitcher(null);
     setReader(null);
-    layerClosed("reader");
+    if (unwinding) {
+      layerClosed("reader");
+    } else if (closeUnderlyingDirectory) {
+      requestClose(["directory"]);
+    }
   }
 
   function returnFromReader() {
     const current = reader();
+    const liveEntry = readerLiveEntry() ?? current?.entry ?? null;
     const origin = readerOrigin();
-    if (!current) return;
+    if (!current || !liveEntry) return;
     const hasMessage = origin !== null && deps.hasMessage(origin);
+    lastReaderFromDirectory = false;
     setSwitcher(null);
     setReader(null);
     const locate = () => {
-      if (hasMessage && origin !== null) deps.onReturnMessage(origin, current.entry);
-      else deps.onReturnContainer(current.entry);
+      if (hasMessage && origin !== null) deps.onReturnMessage(origin, liveEntry);
+      else deps.onReturnContainer(liveEntry, origin);
     };
     // A reader opened over its directory leaves two history steps; the
     // directory steps back over its own entry first, then the Message shows.
@@ -427,6 +475,25 @@ export function createCodingState(deps: CodingStateDeps) {
   function restoreFromSwitcher(): HTMLElement | undefined {
     return switcherTrigger?.isConnected ? switcherTrigger : undefined;
   }
+
+  // A standalone directory belongs to the Chat or Thread that opened it; if
+  // the mounted surface changes scope without unmounting, unwind its layers.
+  createEffect(
+    () => {
+      const scope = deps.hostScope();
+      return `${scope.chat}\0${scope.thread ?? ""}\0${scope.originMessage ?? ""}`;
+    },
+    (key, previous) => {
+      if (previous === undefined || key === previous) return;
+      untrack(() => {
+        const layers: CodingLayer[] = [];
+        if (switcher() !== null) layers.push("switcher");
+        if (reader() !== null) layers.push("reader");
+        if (directoryState() !== null) layers.push("directory");
+        if (layers.length > 0) requestClose(layers);
+      });
+    },
+  );
 
   // A list that no longer carries the conversation being read (a revoked grant
   // cleared it, or the scope changed) takes the reader and its layers with it.
@@ -468,6 +535,7 @@ export function createCodingState(deps: CodingStateDeps) {
     switcherModel,
     closingLayer,
     reader,
+    readerLiveEntry,
     readerScopeDirectory,
     canSwitch,
     readerOrigin,

@@ -59,6 +59,11 @@ type ThreadViewProps = ChatViewProps & {
   // A request to put the keyboard in the composer, raised by the arrow the
   // reader pressed or a notification. Opening a Thread to read never raises it.
   focusRequest?: number;
+  // A one-shot request to scroll to and focus a specific Thread Message once
+  // the Thread's messages have loaded (e.g. returning from a coding chat opened
+  // from the Group view).
+  locateMessage?: { thread: string; message: string; seq: number } | null;
+  onLocateMessageHandled?: (seq: number) => void;
   // Desktop layout: false keeps the Thread beside the Group; true expands it
   // over the conversation and leaves a narrow Group edge to return through.
   wide?: boolean;
@@ -606,6 +611,7 @@ export default function ThreadView(props: ThreadViewProps) {
       computers: props.computers,
       messages: messages(),
       summaries: props.summaries,
+      tasks: props.tasks,
     }),
   );
   function focusThreadControl(): HTMLElement | undefined {
@@ -684,6 +690,46 @@ export default function ThreadView(props: ThreadViewProps) {
   };
   const [threadMenuOpen, setThreadMenuOpen] = createSignal(false);
   const [threadMenuTrigger, setThreadMenuTrigger] = createSignal<HTMLButtonElement>();
+  let threadCodingBarEl: HTMLDivElement | undefined;
+  let lastThreadCodingBarHeight = 0;
+  createEffect(
+    () => coding.hostDirectory().active.length > 0,
+    (visible, previous) => {
+      if (visible) {
+        queueMicrotask(() => {
+          const height = threadCodingBarEl?.offsetHeight ?? 0;
+          if (height > 0) lastThreadCodingBarHeight = height;
+          if (previous !== false || height <= 0) return;
+          const stream = threadRoot?.querySelector<HTMLElement>(".chat__stream");
+          if (stream && stream.scrollTop > 0) stream.scrollTop += height;
+        });
+        return;
+      }
+      if (previous !== true || lastThreadCodingBarHeight <= 0) return;
+      const height = lastThreadCodingBarHeight;
+      lastThreadCodingBarHeight = 0;
+      const stream = threadRoot?.querySelector<HTMLElement>(".chat__stream");
+      if (stream && stream.scrollTop > 0) {
+        stream.scrollTop = Math.max(0, stream.scrollTop - height);
+      }
+    },
+  );
+  let handledLocateSeq = 0;
+  createEffect(
+    () => {
+      const request = props.locateMessage;
+      if (!request || request.thread !== props.thread || !loaded()) return null;
+      return request;
+    },
+    (request) => {
+      if (!request || request.seq === handledLocateSeq) return;
+      handledLocateSeq = request.seq;
+      untrack(() => {
+        props.onLocateMessageHandled?.(request.seq);
+        revealThreadMessage(request.message);
+      });
+    },
+  );
 
   createEffect(
     () => props.focusRequest ?? 0,
@@ -893,7 +939,12 @@ export default function ThreadView(props: ThreadViewProps) {
         </Banner>
       </Show>
       <Show when={coding.hostDirectory().active.length > 0}>
-        <div class="chat__coding-bar">
+        <div
+          class="chat__coding-bar"
+          ref={(element) => {
+            threadCodingBarEl = element;
+          }}
+        >
           <CodingSummaryBar
             entries={coding.hostDirectory().active}
             onOpen={() => coding.openHostDirectory()}

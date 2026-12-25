@@ -6957,4 +6957,209 @@ describe("ChatView coding conversations", () => {
     fireEvent.click(row);
     await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
   });
+
+  it("closes both reader and underlying directory on Close while Back returns to the directory, and preserves Group root coding buttons beside an open Thread", async () => {
+    const group: Group = {
+      id: "g1",
+      name: "Launch",
+      owner: "u1",
+      created: AT,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "owner" },
+        { member: { kind: "bot", id: "b1" }, role: "post" },
+      ],
+    } as unknown as Group;
+    const root1 = message("Topic one", "user", "2026-01-01T08:50:00.000Z", "m1");
+    const root2 = message("Topic two", "user", "2026-01-01T08:51:00.000Z", "m2");
+    const sessions = [
+      codingItem({
+        session_id: "s1",
+        chat: "g1",
+        thread: "m1",
+        origin_message: "m1",
+        label: "Work one",
+        agent_session_id: "a1",
+      }),
+      codingItem({
+        session_id: "s2",
+        chat: "g1",
+        thread: "m2",
+        origin_message: "m2",
+        label: "Work two",
+        agent_session_id: "a2",
+      }),
+    ];
+    const commands = codingCommands(() => sessions);
+    const screen = view({
+      group,
+      chat: null,
+      bot: undefined,
+      conversationId: "g1",
+      messages: [root1, root2],
+      commands,
+    });
+    // Both roots show coding entry even with 0 replies.
+    await waitFor(() =>
+      expect(
+        screen.container.querySelector(
+          'article[data-message="m1"] button[aria-label*="coding chat"]',
+        ),
+      ).toBeTruthy(),
+    );
+    expect(
+      screen.container.querySelector(
+        'article[data-message="m2"] button[aria-label*="coding chat"]',
+      ),
+    ).toBeTruthy();
+
+    // Open directory from summary bar -> select row -> Back (←) returns to the directory,
+    // then select again -> Close (×) closes BOTH reader and directory.
+    fireEvent.click(screen.getByRole("button", { name: /2 running/ }));
+    const dir = await waitFor(() => {
+      const found = document.body.querySelector<HTMLElement>('[role="dialog"]');
+      if (!found) throw new Error("expected directory dialog");
+      return found;
+    });
+    const firstRow = dir.querySelector<HTMLButtonElement>("[data-coding-key]");
+    if (!firstRow) throw new Error("expected directory row");
+    fireEvent.click(firstRow);
+    await waitFor(() => expect(document.body.textContent).toContain("Please fix the layout."));
+    const backBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.getAttribute("aria-label") === "Back",
+    );
+    if (!backBtn) throw new Error("expected reader Back button");
+    fireEvent.click(backBtn);
+    await waitFor(() => expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1));
+
+    const rowAgain = document.body.querySelector<HTMLButtonElement>("[data-coding-key]");
+    if (!rowAgain) throw new Error("expected directory row after Back");
+    fireEvent.click(rowAgain);
+    await waitFor(() => expect(document.body.textContent).toContain("Please fix the layout."));
+    const dialogs = [...document.body.querySelectorAll<HTMLElement>('[role="dialog"]')];
+    const readerDialog = dialogs[dialogs.length - 1];
+    const readerClose = readerDialog?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close"]',
+    );
+    if (!readerClose) throw new Error("expected reader close button");
+    fireEvent.click(readerClose);
+    await waitFor(() => expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0));
+
+    // Open desktop side-by-side Thread for m1: Group root m2 still keeps its coding entry.
+    const replyBtn = screen.container.querySelector<HTMLButtonElement>(
+      'article[data-message="m1"] button[aria-label*="Reply"]',
+    );
+    if (!replyBtn) throw new Error("expected Reply button on Group root m1");
+    fireEvent.click(replyBtn);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Reply in this Thread" })).toBeTruthy(),
+    );
+    expect(
+      screen.container.querySelector(
+        'article[data-message="m2"] button[aria-label*="coding chat"]',
+      ),
+    ).toBeTruthy();
+  });
+
+  it("returns from Board view back to the Group stream and locates the origin message, and keeps Switch current on late session id", async () => {
+    const group: Group = {
+      id: "g1",
+      name: "Launch",
+      owner: "u1",
+      created: AT,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "owner" },
+        { member: { kind: "bot", id: "b1" }, role: "post" },
+      ],
+    } as unknown as Group;
+    const root1 = message("Ship checkout", "user", "2026-01-01T08:50:00.000Z", "m1");
+    let sessions: ProcessSessionItem[] = [
+      codingItem({
+        session_id: "s1",
+        chat: "g1",
+        thread: "m1",
+        origin_message: "m1",
+        label: "Checkout fix",
+        agent_session_id: undefined,
+      }),
+      codingItem({
+        session_id: "s2",
+        chat: "g1",
+        thread: "m1",
+        origin_message: "m1",
+        label: "Docs pass",
+        agent_session_id: "as-2",
+        started_at: "2026-01-01T09:01:00.000Z",
+      }),
+    ];
+    const commands = codingCommands(() => sessions);
+    const screen = view({
+      group,
+      chat: null,
+      bot: undefined,
+      conversationId: "g1",
+      messages: [root1],
+      commands,
+    });
+    const summaryBtn = await waitFor(() => screen.getByRole("button", { name: /2 running/ }));
+
+    // Switch Group to Board view via More menu.
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "More actions for Launch" })));
+    const boardAction = await waitFor(() =>
+      element<HTMLButtonElement>(screen.baseElement, '[data-group-action="board"]'),
+    );
+    flush(() => fireEvent.click(boardAction));
+    await waitFor(() => expect(screen.container.querySelector("#group-board-panel")).toBeTruthy());
+
+    // Open directory from summary bar while in Board view -> open Checkout fix.
+    fireEvent.click(summaryBtn);
+    const dir = await waitFor(() => {
+      const found = document.body.querySelector<HTMLElement>('[role="dialog"]');
+      if (!found) throw new Error("expected directory dialog");
+      return found;
+    });
+    const rows = [...dir.querySelectorAll<HTMLButtonElement>("[data-coding-key]")];
+    const checkoutRow = rows.find((r) => r.textContent?.includes("Checkout fix"));
+    if (!checkoutRow) throw new Error("expected Checkout fix row");
+    fireEvent.click(checkoutRow);
+    await waitFor(() => expect(document.body.textContent).toContain("Please fix the layout."));
+
+    // Late agent_session_id arrives for s1, re-rooting its entry key; Switch picker
+    // must still mark Checkout fix as aria-current="true".
+    const [firstSession, secondSession] = sessions;
+    if (!firstSession || !secondSession) throw new Error("expected two sessions");
+    sessions = [{ ...firstSession, agent_session_id: "late-as-1" }, secondSession];
+    wake(commands);
+    const switchBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes("Switch conversation"),
+    );
+    if (!switchBtn) throw new Error("expected Switch conversation button");
+    fireEvent.click(switchBtn);
+    const picker = await waitFor(() => {
+      const all = [...document.body.querySelectorAll<HTMLElement>('[role="dialog"]')];
+      if (all.length < 3) throw new Error("no switch picker");
+      return all[all.length - 1]!;
+    });
+    const current = picker.querySelector<HTMLButtonElement>(
+      '[data-coding-key][aria-current="true"]',
+    );
+    expect(current?.textContent).toContain("Checkout fix");
+    const pickerClose = picker.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+    if (!pickerClose) throw new Error("expected picker close button");
+    fireEvent.click(pickerClose);
+    await waitFor(() => expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(2));
+
+    // Clicking Back to message switches Group out of Board view back into stream
+    // and focuses m1.
+    const returnBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes("Back to message"),
+    );
+    if (!returnBtn) throw new Error("expected Back to message button");
+    flush(() => fireEvent.click(returnBtn));
+    await waitFor(() => expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0));
+    await waitFor(() => expect(screen.container.querySelector("#group-board-panel")).toBeNull());
+    await waitFor(() => expect(screen.getByText("Back at the original message")).toBeTruthy());
+    expect(document.activeElement).toBe(
+      screen.container.querySelector('article[data-message="m1"]'),
+    );
+  });
 });

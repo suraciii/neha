@@ -655,12 +655,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
     return readOnly() ? t("chat.screen.watchAria", { name: status.title() }) : t("chat.screen");
   };
   const singleHasSecondary = () =>
-    compactActions() &&
     !props.group &&
-    ((available() && props.bot && screenReady()) ||
-      background().length > 0 ||
-      runningProcessesHere().length > 0 ||
-      props.codingAvailable === true);
+    ((props.codingAvailable === true && props.onOpenCoding !== undefined) ||
+      (compactActions() &&
+        ((available() && props.bot && screenReady()) ||
+          background().length > 0 ||
+          runningProcessesHere().length > 0)));
   const menuLabel = () =>
     props.group ? t("group.more", { name: props.group.name }) : t("chat.more");
 
@@ -680,6 +680,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
     ([backgroundCount, processCount]) => {
       if (backgroundCount === 0) setPhoneSubagentsOpen(false);
       if (processCount === 0) setPhoneProcessesOpen(false);
+    },
+  );
+  createEffect(
+    () => !props.group && !singleHasSecondary(),
+    (hidden) => {
+      if (hidden) setMoreMenu(false);
     },
   );
   createEffect(

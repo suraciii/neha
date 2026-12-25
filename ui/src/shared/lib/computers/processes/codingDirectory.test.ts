@@ -1211,4 +1211,29 @@ describe("history disclosure", () => {
     const dir = build([expired, durable, legacy]);
     expect(dir.entries.map((entry) => entry.focusTurnId)).toEqual(["legacy", "kept"]);
   });
+
+  it("does not truncate exited coding conversations behind more than eight ordinary exited processes", () => {
+    const ordinary = Array.from({ length: 10 }, (_, index) =>
+      item({
+        session_id: `plain-${index}`,
+        agent_tool: undefined,
+        command: `npm run job-${index}`,
+        label: `Job ${index}`,
+        status: "exited",
+        started_at: at(10 + index),
+        ended_at: at(20 + index),
+      }),
+    );
+    const olderCoding = item({
+      session_id: "coding-older",
+      agent_tool: "dsh",
+      label: "Older coding chat",
+      status: "exited",
+      started_at: at(0),
+      ended_at: at(5),
+      conversation_available: true,
+    });
+    const dir = build([...ordinary, olderCoding]);
+    expect(dir.entries.map((entry) => entry.focusTurnId)).toEqual(["coding-older"]);
+  });
 });

@@ -265,6 +265,7 @@ function QuietState(props: { text: string; class?: string }) {
 
 function ConversationTurn(props: {
   turn: ProcessSessionConversationTurn;
+  botName: string | null;
   toolLabel: string;
   label: string;
   first: boolean;
@@ -278,8 +279,11 @@ function ConversationTurn(props: {
     return text.split(/\r?\n/).length > PROMPT_LINE_LIMIT;
   };
   const promptTime = () => stampTime(props.turn.started_at);
-  const replyTime = () => stampTime(props.turn.ended_at ?? props.turn.started_at);
-  const botName = () => t("chat.processes.conversation.bot");
+  const replyTime = () => (props.turn.ended_at !== undefined ? stampTime(props.turn.ended_at) : "");
+  const botName = () => {
+    const known = props.botName?.trim() ?? "";
+    return known !== "" ? known : t("chat.processes.conversation.bot");
+  };
   const askStamp = () => {
     const time = promptTime();
     return time === "" ? botName() : `${botName()} · ${time}`;
@@ -532,6 +536,17 @@ export default function CodingConversationView(props: CodingConversationViewProp
     }
     return null;
   };
+
+  const cwdValue = () => {
+    if (permissionLost()) return null;
+    const fromConv = conversation()?.cwd?.trim() ?? "";
+    if (fromConv !== "") return fromConv;
+    const fromSnapshot = snapshot()?.cwd?.trim() ?? "";
+    return fromSnapshot !== "" ? fromSnapshot : null;
+  };
+
+  let copyCodeEl: HTMLElement | undefined;
+  let cwdCodeEl: HTMLElement | undefined;
 
   const copyTarget = (): CopyTarget | null => {
     const current = conversation();
@@ -1285,7 +1300,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
                       disabled={loading()}
                       onClick={() => void read(true)}
                     >
-                      {t("chat.processes.conversation.retry")}
+                      {t("chat.coding.retry")}
                     </Button>
                   </div>
                 </Show>
@@ -1310,6 +1325,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
                         </Show>
                         <ConversationTurn
                           turn={turn}
+                          botName={viewerBotName()}
                           toolLabel={toolLabel() ?? ""}
                           label={displayLabel()}
                           first={index() === 0}
@@ -1336,7 +1352,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
                       disabled={refreshing()}
                       onClick={() => void read(false)}
                     >
-                      {t("chat.processes.conversation.retry")}
+                      {t("chat.coding.retry")}
                     </Button>
                   </div>
                 </Show>
@@ -1401,6 +1417,33 @@ export default function CodingConversationView(props: CodingConversationViewProp
               </div>
             )}
           </Show>
+          <Show when={cwdValue()}>
+            {(cwd) => (
+              <div class="coding-conv__info-row coding-conv__info-row--path">
+                <dt class="coding-conv__info-label">{t("chat.coding.info.cwd")}</dt>
+                <dd class="coding-conv__info-value coding-conv__info-path">
+                  <code
+                    ref={(element) => {
+                      cwdCodeEl = element;
+                    }}
+                    tabindex="-1"
+                    class="coding-conv__info-path-code"
+                  >
+                    {cwd()}
+                  </code>
+                  <CopyButton
+                    class="coding-conv__copy-path"
+                    size="sm"
+                    value={cwd()}
+                    fallbackElement={() => cwdCodeEl}
+                    label={t("chat.processes.copyPath")}
+                    copiedLabel={t("chat.processes.copied")}
+                    failedLabel={t("chat.message.copyFailed")}
+                  />
+                </dd>
+              </div>
+            )}
+          </Show>
           <Show when={startedLabel()}>
             {(started) => (
               <div class="coding-conv__info-row">
@@ -1440,11 +1483,20 @@ export default function CodingConversationView(props: CodingConversationViewProp
                   ? t("chat.coding.info.session")
                   : t("chat.processes.copyResume")}
               </span>
-              <code class="coding-conv__info-code">{copy().value}</code>
+              <code
+                ref={(element) => {
+                  copyCodeEl = element;
+                }}
+                tabindex="-1"
+                class="coding-conv__info-code"
+              >
+                {copy().value}
+              </code>
               <CopyButton
                 class="coding-conv__copy"
                 size="sm"
                 value={copy().value}
+                fallbackElement={() => copyCodeEl}
                 label={t(
                   copy().kind === "session"
                     ? "chat.processes.copySession"

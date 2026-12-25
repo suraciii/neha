@@ -1380,6 +1380,7 @@ const app = {
   "chat.coding.info": "Conversation info",
   "chat.coding.info.bot": "Bot",
   "chat.coding.info.computer": "Computer",
+  "chat.coding.info.cwd": "Working directory",
   "chat.coding.info.ended": "Ended",
   "chat.coding.info.reason": "End reason",
   "chat.coding.info.session": "Session ID",
@@ -1390,7 +1391,7 @@ const app = {
   "chat.coding.located": "Back at the original message",
   "chat.coding.noText": "There is no conversation text to show.",
   "chat.coding.offline": "Coding chats cannot be read right now.",
-  "chat.coding.reason.stopped": "Stopped manually",
+  "chat.coding.reason.stopped": "Stopped",
   "chat.coding.reader.actions": "Conversation info and actions",
   "chat.coding.reader.subtitle": "{bot} with {tool} · Read-only",
   "chat.coding.reader.subtitleNoBot": "{tool} · Read-only",
@@ -1412,8 +1413,6 @@ const app = {
   "chat.processes.conversation.expired":
     "This process has ended and its conversation record is no longer retained.",
   "chat.processes.conversation.expand": "Show full instruction",
-  "chat.processes.conversation.foot":
-    "Read-only view. Tell the Bot in chat to steer the work, or copy the resume command to continue locally.",
   "chat.processes.conversation.hidden":
     "Redaction rules for this process could not be verified, so its conversation is hidden.",
   "chat.processes.conversation.jumpLatest": "Jump to latest",
@@ -1429,7 +1428,6 @@ const app = {
     "The computer running this process needs a newer version of Neha before new coding conversations can be shown.",
   "chat.processes.conversation.open": "Coding chat",
   "chat.processes.conversation.refreshFailed": "Could not refresh the latest progress.",
-  "chat.processes.conversation.retry": "Retry",
   "chat.processes.conversation.startedTask": "Started this task",
   "chat.processes.conversation.failure.completion":
     "The agent ended without reporting a completed turn.",
@@ -1448,11 +1446,6 @@ const app = {
   "chat.processes.conversation.failure.endedWithoutReason": "The agent ended without a reason.",
   "chat.processes.conversation.failure.terminated": "The process was terminated by {signal}.",
   "chat.processes.conversation.failure.unknown": "The agent's run failed.",
-  "chat.processes.conversation.status.completed": "Completed",
-  "chat.processes.conversation.status.failed": "Failed",
-  "chat.processes.conversation.status.running": "Running",
-  "chat.processes.conversation.status.stopped": "Stopped",
-  "chat.processes.conversation.stopConfirm": "Stop this background process?",
   "chat.processes.conversation.truncated":
     "Earlier messages were trimmed to keep the view compact.",
   "chat.processes.copied": "Copied",

@@ -331,7 +331,11 @@ async fn inspect_conversation(
     let effective_agent_session_id = target
         .agent_session_id
         .clone()
-        .or_else(|| row.agent_session_id.clone())
+        .or_else(|| {
+            row.agent_session_id
+                .as_deref()
+                .map(|session_id| scrubber.text(session_id))
+        })
         .filter(|session_id| is_safe_session_id(session_id));
     let mut truncated = target.truncated;
     let mut ordered: Vec<(i64, String, ProcessSessionConversationTurn)> = vec![(
@@ -421,7 +425,7 @@ async fn inspect_conversation(
         can_stop: can_stop_row(context, account, row),
         label: non_empty(row.label.clone()),
         command: non_empty(row.command_summary.clone()),
-        cwd: non_empty(row.cwd.clone()),
+        cwd: non_empty(scrubber.text(&row.cwd)),
         started_at: Timestamp::from_microseconds(row.created_at.saturating_mul(1_000)),
         exit_code: row.exit_code,
         screen: None,

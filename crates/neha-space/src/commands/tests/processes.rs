@@ -3550,11 +3550,23 @@ async fn a_read_snapshot_is_scrubbed_again_with_current_keys() {
         Some("session-7"),
     )
     .await;
-    // The snapshot was written before the key existed, so it still carries it.
-    turn.conversation_snapshot = Some(snapshot_for(
-        &[format!("called the API with {secret}").as_str()],
-        neha::coding_conversation::CodingTurnStatus::Completed,
-    ));
+    // The snapshot was written before the key existed, so it still carries it,
+    // as do the row's fallback agent_session_id (when the snapshot omits one)
+    // and outer cwd.
+    turn.agent_session_id = Some(format!("sess-{secret}"));
+    turn.cwd = format!("/workspace/{secret}/repo");
+    turn.conversation_snapshot = Some(
+        serde_json::to_string(&neha::coding_conversation::CodingConversationTurn {
+            agent_session_id: None,
+            prompt: Some("continue".to_owned()),
+            replies: vec![format!("called the API with {secret}")],
+            live_status: None,
+            status: neha::coding_conversation::CodingTurnStatus::Completed,
+            error: None,
+            truncated: false,
+        })
+        .unwrap(),
+    );
     fixture
         .space
         .plane
@@ -3582,9 +3594,22 @@ async fn a_read_snapshot_is_scrubbed_again_with_current_keys() {
     let json = serde_json::to_string(&snapshot).unwrap();
     assert!(
         !json.contains(secret),
-        "a value added after the exit is scrubbed on read: {json}"
+        "a value added after the exit is scrubbed from snapshot, fallback session id, and cwd: {json}"
     );
     assert!(json.contains("[redacted]"), "{json}");
+    assert_eq!(
+        snapshot.cwd.as_deref(),
+        Some("/workspace/[redacted]/repo"),
+        "outer snapshot cwd is also scrubbed with current keys"
+    );
+    assert_eq!(
+        snapshot
+            .conversation
+            .as_ref()
+            .and_then(|c| c.agent_session_id.as_deref()),
+        None,
+        "a fallback agent_session_id containing a newly scrubbed secret is rejected by is_safe_session_id"
+    );
 }
 
 /// A current Vault key whose sealed value cannot be opened withholds the stored
@@ -3766,32 +3791,35 @@ async fn process_list_projects_conversation_available_and_old_computer_is_unsupp
     assert_eq!(avail("c-plain"), None);
 
     // A foreign Computer owner sees only resource lines: `conversation_available`
-    // is omitted (`None`) so it never leaks whether a row has a coding snapshot.
+    // is omitted completely from the serialized JSON so it never leaks whether
+    // a row has a coding snapshot.
     let computer_owner = fixture.account(fixture.member, true);
-    let foreign_listed: ProcessSessionListResult = serde_json::from_value(
-        execute(
-            &context,
-            &computer_owner,
-            &session(),
-            Id::new(),
-            CommandCall::ProcessSessionList(ProcessSessionList {
-                computer: Some(fixture.computer),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap()
-        .result,
+    let foreign_raw = execute(
+        &context,
+        &computer_owner,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionList(ProcessSessionList {
+            computer: Some(fixture.computer),
+            ..Default::default()
+        }),
     )
-    .unwrap();
-    for item in foreign_listed
-        .sessions
+    .await
+    .unwrap()
+    .result;
+    let foreign_sessions = foreign_raw["sessions"].as_array().expect("sessions array");
+    for raw_item in foreign_sessions
         .iter()
-        .filter(|item| !item.can_inspect)
+        .filter(|item| item["can_inspect"] == json!(false))
     {
-        assert_eq!(
-            item.conversation_available, None,
-            "a resource line omits conversation_available"
+        let object = raw_item.as_object().expect("session object");
+        assert!(
+            !object.contains_key("conversation_available"),
+            "a resource line omits conversation_available from JSON: {raw_item}"
+        );
+        assert!(
+            !object.contains_key("agent_tool") && !object.contains_key("agent_session_id"),
+            "a resource line omits coding identity fields from JSON: {raw_item}"
         );
     }
 
@@ -3979,4 +4007,281 @@ async fn capture_conversation_retries_transient_error_and_reconnect_backfills_ex
     })
     .await
     .expect("reconnect backfill persisted missing snapshot");
+}
+
+/// In a shared Group, another member (even the Computer owner) gets zero rows
+/// from a chat-scoped listing and `Forbidden` when inspecting the acting
+/// member's coding conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn same_group_non_acting_member_cannot_list_or_inspect_another_members_coding_chat() {
+    let fixture = open_group().await;
+    let context = fixture.space.context();
+    let acting = fixture.account(fixture.member, false);
+    // `owner` is both the Group owner, a Post member, AND the Computer owner,
+    // yet did not authorize `member`'s process.
+    let other = fixture.account(fixture.owner, true);
+
+    let mut process = group_process(&fixture, fixture.member, "g-member-coding").await;
+    process.command_summary = "dsh --session s-grp-1".to_owned();
+    process.agent_tool = Some("dsh".to_owned());
+    process.agent_session_id = Some("s-grp-1".to_owned());
+    process.conversation_snapshot = Some(snapshot_for(
+        &["private member coding reply"],
+        neha::coding_conversation::CodingTurnStatus::Completed,
+    ));
+    process.status = BackgroundProcessStatus::Exited;
+    process.exited_at = Some(Timestamp::now().as_microseconds() / 1_000);
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(process)
+        .await
+        .unwrap();
+
+    // The acting member sees their coding chat in the Group list and can read it.
+    let own_list: ProcessSessionListResult = serde_json::from_value(
+        execute(
+            &context,
+            &acting,
+            &session(),
+            Id::new(),
+            CommandCall::ProcessSessionList(ProcessSessionList {
+                chat: Some(fixture.group),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    assert_eq!(own_list.sessions.len(), 1);
+    assert_eq!(own_list.sessions[0].conversation_available, Some(true));
+
+    // Another Group member (even Computer owner + Space Admin) gets zero rows
+    // for the chat-scoped list and `Forbidden` on Conversation inspect.
+    let other_list: ProcessSessionListResult = serde_json::from_value(
+        execute(
+            &context,
+            &other,
+            &session(),
+            Id::new(),
+            CommandCall::ProcessSessionList(ProcessSessionList {
+                chat: Some(fixture.group),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    assert!(
+        other_list.sessions.is_empty(),
+        "another Group member must see zero rows in a chat-scoped list: {:?}",
+        other_list.sessions
+    );
+    let refused = execute(
+        &context,
+        &other,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            computer: fixture.computer,
+            session_id: "g-member-coding".to_owned(),
+            view: ProcessSessionView::Conversation,
+        }),
+    )
+    .await
+    .err()
+    .expect("another Group member cannot inspect the acting member's coding chat");
+    assert_eq!(refused.code(), neha::error::ErrorCode::Forbidden);
+}
+
+/// Stopping a running coding process scrubs launch and Vault secrets before
+/// storing its snapshot, skips peeking when launch rules are missing, and
+/// writes nothing if the Computer rejects the stop after the peek succeeded.
+#[tokio::test(flavor = "multi_thread")]
+async fn manual_stop_capture_scrubs_secrets_fails_closed_and_skips_write_on_stop_failure() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+
+    // 1. Scrub launch secret before persisting the stopped snapshot.
+    let secret = "stop-capture-launch-secret-7712";
+    coding_row(
+        &fixture,
+        "stop-scrub",
+        BackgroundProcessStatus::Running,
+        Some("sess-scrub"),
+    )
+    .await;
+    seal_launch(
+        &fixture,
+        "stop-scrub",
+        &LaunchSecrets {
+            token: None,
+            values: vec![secret.into()],
+        },
+    )
+    .await;
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+    let link = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    let live_with_secret = peek_conversation(
+        "stop-scrub",
+        neha::coding_conversation::CodingConversationTurn {
+            agent_session_id: Some("sess-scrub".to_owned()),
+            prompt: Some(format!("deploy with {secret}")),
+            replies: vec![format!("used {secret} and paused")],
+            status: neha::coding_conversation::CodingTurnStatus::Running,
+            ..neha::coding_conversation::CodingConversationTurn::default()
+        },
+    );
+    let caller = session();
+    let (res, ()) = tokio::join!(
+        execute(
+            &context,
+            &author,
+            &caller,
+            Id::new(),
+            CommandCall::ProcessSessionStop(ProcessSessionStop {
+                computer: fixture.computer,
+                session_id: "stop-scrub".to_owned(),
+            }),
+        ),
+        async {
+            answer_peek(
+                std::sync::Arc::clone(&link),
+                &mut outgoing,
+                live_with_secret,
+            )
+            .await;
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(2), outgoing.recv())
+                .await
+                .expect("Computer hears stop")
+                .expect("link open");
+            assert!(matches!(frame, HostFrame::ProcessStopScope { .. }));
+        }
+    );
+    assert_eq!(res.unwrap().result["stopped"], json!(true));
+    let stored = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, "stop-scrub".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    let snap = stored.conversation_snapshot.expect("snapshot persisted");
+    assert!(!snap.contains(secret), "launch secret scrubbed: {snap}");
+    assert!(snap.contains("[redacted]"), "{snap}");
+
+    // 2. Missing launch secrets: fails closed — no peek frame is sent, stop
+    // still succeeds, and no snapshot is stored.
+    coding_row(
+        &fixture,
+        "stop-no-rules",
+        BackgroundProcessStatus::Running,
+        Some("sess-norules"),
+    )
+    .await;
+    let (res, ()) = tokio::join!(
+        execute(
+            &context,
+            &author,
+            &caller,
+            Id::new(),
+            CommandCall::ProcessSessionStop(ProcessSessionStop {
+                computer: fixture.computer,
+                session_id: "stop-no-rules".to_owned(),
+            }),
+        ),
+        async {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(2), outgoing.recv())
+                .await
+                .expect("Computer hears stop directly")
+                .expect("link open");
+            assert!(
+                matches!(frame, HostFrame::ProcessStopScope { .. }),
+                "without launch rules, stop must not peek first: {frame:?}"
+            );
+        }
+    );
+    assert_eq!(res.unwrap().result["stopped"], json!(true));
+    let no_rules_stored = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, "stop-no-rules".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        no_rules_stored.conversation_snapshot, None,
+        "missing launch rules must never write a snapshot"
+    );
+
+    // 3. Stop fails after peek succeeds (Computer disconnects before stop):
+    // returns Unavailable and writes nothing to the row.
+    coding_row(
+        &fixture,
+        "stop-fails",
+        BackgroundProcessStatus::Running,
+        Some("sess-fails"),
+    )
+    .await;
+    seal_launch(&fixture, "stop-fails", &LaunchSecrets::default()).await;
+    let live_ok = peek_conversation(
+        "stop-fails",
+        neha::coding_conversation::CodingConversationTurn {
+            agent_session_id: Some("sess-fails".to_owned()),
+            prompt: Some("running work".to_owned()),
+            replies: vec!["still alive".to_owned()],
+            status: neha::coding_conversation::CodingTurnStatus::Running,
+            ..neha::coding_conversation::CodingConversationTurn::default()
+        },
+    );
+    let (stop_err, ()) = tokio::join!(
+        execute(
+            &context,
+            &author,
+            &caller,
+            Id::new(),
+            CommandCall::ProcessSessionStop(ProcessSessionStop {
+                computer: fixture.computer,
+                session_id: "stop-fails".to_owned(),
+            }),
+        ),
+        async {
+            answer_peek(std::sync::Arc::clone(&link), &mut outgoing, live_ok).await;
+            // Drop the receiver so sending the stop frame fails.
+            drop(outgoing);
+        }
+    );
+    assert_eq!(
+        stop_err.err().expect("stop fails when link drops").code(),
+        neha::error::ErrorCode::Unavailable
+    );
+    let failed_stored = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, "stop-fails".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        failed_stored.conversation_snapshot, None,
+        "a failed stop must not persist a Stopped snapshot"
+    );
 }
