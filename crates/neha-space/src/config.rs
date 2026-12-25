@@ -29,7 +29,8 @@ pub use neha::config::{
 pub use neha::config::{ApprovalsConfig, LimitsConfig};
 pub use neha::config::{
     DeploymentPluginSeed, MAX_OAUTH_CLIENTS, McpConfig, OAuthClientConfig, PluginsConfig,
-    PublicDirectoryKind, PublicPagesConfig, normalize_oauth_client_url, validate_plugins_config,
+    PublicDirectoryKind, PublicPagesConfig, normalize_oauth_client_url,
+    validate_allowed_mcp_domains, validate_plugins_config,
 };
 pub use neha::config::{S3Storage, Storage};
 pub use neha::deployment::DeploymentMode;
@@ -989,6 +990,7 @@ impl Config {
             Err(source) => return Err(ConfigError::Read { path, source }),
         };
         let public_pages_env = PublicPagesSettings::from_env_lookup(&mut env)?;
+        let allowed_mcp_domains_env = allowed_mcp_domains_from_lookup(&mut env)?;
         let file_features = document.features.into_ruleset(strict_unknown)?;
         let env_features = features_from_env_entries(env_pairs, strict_unknown)?;
         let features = file_features.merge_over(&env_features);
@@ -1012,7 +1014,7 @@ impl Config {
             limits: document
                 .limits
                 .into_limits(max_space_file_bytes_from_lookup(&mut env)?)?,
-            mcp: document.mcp.into_mcp()?,
+            mcp: document.mcp.into_mcp(allowed_mcp_domains_env)?,
             public_pages: document.public_pages.resolve(public_pages_env)?,
             features,
         })
@@ -1187,7 +1189,7 @@ pub fn deployment_plugin_seed(root: &Path) -> Result<DeploymentPluginSeed, Confi
         None => PluginsConfig::default(),
     };
     let oauth_clients = match host_mcp.or(legacy_mcp) {
-        Some(settings) => settings.into_mcp()?.oauth_clients,
+        Some(settings) => settings.into_mcp(None)?.oauth_clients,
         None => Vec::new(),
     };
     Ok(DeploymentPluginSeed {
@@ -1457,6 +1459,27 @@ struct Document {
 struct McpSettings {
     #[serde(default)]
     oauth_clients: Vec<OAuthClientSettings>,
+    #[serde(default)]
+    allowed_domains: Option<Vec<String>>,
+}
+
+/// Reads optional comma-separated `NEHA_ALLOWED_MCP_DOMAINS` from the environment.
+fn allowed_mcp_domains_from_lookup(
+    lookup: &mut impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<Vec<String>>, ConfigError> {
+    let Some(value) = utf8_env(lookup, "NEHA_ALLOWED_MCP_DOMAINS")? else {
+        return Ok(None);
+    };
+    let entries: Vec<String> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    validate_allowed_mcp_domains(entries).map(Some)
 }
 
 /// One `[[mcp.oauth_clients]]` entry.
@@ -1472,9 +1495,9 @@ struct OAuthClientSettings {
 }
 
 impl McpSettings {
-    /// Resolves the deployment's OAuth clients, reading each secret from the
-    /// environment variable the entry names.
-    fn into_mcp(self) -> Result<McpConfig, ConfigError> {
+    /// Resolves the deployment's OAuth clients and optional domain allowlist,
+    /// reading each client secret from the environment variable the entry names.
+    fn into_mcp(self, env_allowed_domains: Option<Vec<String>>) -> Result<McpConfig, ConfigError> {
         if self.oauth_clients.len() > MAX_OAUTH_CLIENTS {
             return Err(ConfigError::Invalid(format!(
                 "mcp.oauth_clients names at most {MAX_OAUTH_CLIENTS} clients"
@@ -1523,8 +1546,14 @@ impl McpSettings {
             clients.push(client);
         }
 
+        let allowed_domains = match env_allowed_domains {
+            Some(domains) => domains,
+            None => validate_allowed_mcp_domains(self.allowed_domains.unwrap_or_default())?,
+        };
+
         Ok(McpConfig {
             oauth_clients: clients,
+            allowed_domains,
         })
     }
 }

@@ -1455,6 +1455,7 @@ pub(super) async fn plugin_preview_url(
     }
     let deployment = context.deployment_plugins().await?;
     check_url_policy(&deployment.plugins, request.from_public_directory)?;
+    super::mcp::check_mcp_allowed_domain(&context.config.mcp, &request.url)?;
     if !deployment.plugins.allow_custom_mcp_urls {
         verify_directory_provenance(
             context,
@@ -1520,6 +1521,7 @@ pub(super) async fn plugin_install_url(
     }
     let deployment = context.deployment_plugins().await?;
     check_url_policy(&deployment.plugins, request.plugin.from_public_directory)?;
+    super::mcp::check_mcp_allowed_domain(&context.config.mcp, &request.plugin.url)?;
     if !deployment.plugins.allow_custom_mcp_urls {
         verify_directory_provenance(
             context,

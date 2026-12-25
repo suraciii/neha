@@ -573,6 +573,20 @@ pub enum McpError {
         /// The HTTP status the server answered.
         status: u16,
     },
+    /// The server asked the client to back off (HTTP 429).
+    RateLimited {
+        /// Parsed numeric `Retry-After` delay in seconds, when provided.
+        retry_after_secs: Option<u64>,
+        /// Fixed safe message (never carries URL, headers, or credentials).
+        message: String,
+    },
+    /// The server answered with a 5xx HTTP status.
+    UpstreamUnavailable {
+        /// The HTTP 5xx status the server answered.
+        status: u16,
+        /// Fixed safe message (never carries URL, headers, or credentials).
+        message: String,
+    },
     /// The server's answer did not fit the protocol.
     Protocol(String),
 }
@@ -580,7 +594,10 @@ pub enum McpError {
 impl std::fmt::Display for McpError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unreachable(message) | Self::Protocol(message) => formatter.write_str(message),
+            Self::Unreachable(message)
+            | Self::Protocol(message)
+            | Self::RateLimited { message, .. }
+            | Self::UpstreamUnavailable { message, .. } => formatter.write_str(message),
             Self::NotConnected { status } => {
                 write!(formatter, "the MCP server is not connected (HTTP {status})")
             }

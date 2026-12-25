@@ -888,6 +888,7 @@ pub(crate) async fn finish_run(
         plane.config.policy.security.clone(),
         &plane.oauth,
         &deployment_oauth_clients,
+        Some(&plane.mcp_tools),
         secrets,
         pending.bot.id,
         pending.acting,
@@ -1442,6 +1443,7 @@ pub(crate) async fn offered_tools(
     security: crate::config::SecurityPolicy,
     oauth: &crate::oauth::OAuthClient,
     deployment: &[crate::config::OAuthClientConfig],
+    mcp_tools: Option<&crate::commands::McpToolsCache>,
     secrets: &Secrets,
     bot: Id,
     acting: Id,
@@ -1471,6 +1473,7 @@ pub(crate) async fn offered_tools(
             security,
             oauth,
             deployment,
+            mcp_tools,
         },
         context_window,
     )
@@ -1640,6 +1643,8 @@ pub(crate) struct CommandMcp<'a> {
     pub(crate) oauth: &'a crate::oauth::OAuthClient,
     /// The Deployment Operator's preconfigured OAuth clients.
     pub(crate) deployment: &'a [crate::config::OAuthClientConfig],
+    /// Process-local 30-second cache of successful MCP tool listings.
+    pub(crate) mcp_tools: Option<&'a crate::commands::McpToolsCache>,
 }
 
 impl RunMcpCapabilities for CommandMcp<'_> {
@@ -1669,6 +1674,10 @@ impl RunMcpCapabilities for CommandMcp<'_> {
             server,
             acting,
         ))
+    }
+
+    fn mcp_tools_cache(&self) -> Option<&crate::commands::McpToolsCache> {
+        self.mcp_tools
     }
 }
 

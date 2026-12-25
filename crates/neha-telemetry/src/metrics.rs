@@ -205,6 +205,11 @@ pub fn install() -> &'static Metrics {
                 .u64_counter("neha_mcp_calls_total")
                 .with_description("MCP calls")
                 .build(),
+            mcp_call_duration: meter
+                .f64_histogram("neha_mcp_call_duration_seconds")
+                .with_description("MCP call duration")
+                .with_boundaries(ACTION_BUCKETS.to_vec())
+                .build(),
             mcp_discovery_failures: meter
                 .u64_counter("neha_mcp_discovery_failures_total")
                 .with_description("MCP discovery failures")
@@ -369,6 +374,8 @@ pub struct Metrics {
     pub tokens: Counter<u64>,
     /// MCP calls, by outcome.
     pub mcp_calls: Counter<u64>,
+    /// MCP call duration, by bounded method and outcome.
+    pub mcp_call_duration: Histogram<f64>,
     /// MCP discovery failures, by transport.
     pub mcp_discovery_failures: Counter<u64>,
     /// Running worker containers.
@@ -535,6 +542,25 @@ impl Metrics {
     pub fn mcp_call(&self, outcome: &str) {
         self.mcp_calls
             .add(1, &[KeyValue::new("outcome", outcome.to_owned())]);
+    }
+
+    /// Records one MCP call duration with bounded method and outcome labels.
+    pub fn mcp_call_duration(&self, method: &str, outcome: &str, seconds: f64) {
+        let method = match method {
+            "initialize" => "initialize",
+            "tools/list" => "tools/list",
+            "tools/call" => "tools/call",
+            "resources/read" => "resources/read",
+            _ => "other",
+        };
+        let outcome = if outcome == "ok" { "ok" } else { "failed" };
+        self.mcp_call_duration.record(
+            seconds,
+            &[
+                KeyValue::new("method", method),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
     }
 
     /// Records one MCP discovery failure.
@@ -887,6 +913,27 @@ mod tests {
         );
         assert!(!output.contains("server-chosen-name"));
         assert!(!output.contains("reason="));
+    }
+
+    #[test]
+    fn mcp_call_duration_renders_with_bounded_labels() {
+        let metrics = install();
+        metrics.mcp_call_duration("tools/call", "ok", 0.12);
+        metrics.mcp_call_duration("untrusted/custom_method", "weird", 0.34);
+        let output = String::from_utf8(metrics.render().expect("the metrics registry")).unwrap();
+        assert!(
+            output.contains(
+                "neha_mcp_call_duration_seconds_count{method=\"tools/call\",outcome=\"ok\"}"
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains(
+                "neha_mcp_call_duration_seconds_count{method=\"other\",outcome=\"failed\"}"
+            ),
+            "{output}"
+        );
+        assert!(!output.contains("untrusted/custom_method"));
     }
 
     #[test]

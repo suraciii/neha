@@ -460,6 +460,12 @@ pub(crate) async fn complete_sign_in(
             if !deployment.plugins.allow_custom_mcp_urls {
                 return Err("this Deployment does not allow adding a custom MCP URL".to_owned());
             }
+            if !writes.config.mcp.allows_url(&pending.url) {
+                return Err(
+                    "this Deployment does not allow connecting to that MCP server domain"
+                        .to_owned(),
+                );
+            }
             let Some(name) = pending.name.as_deref() else {
                 return Err("the sign-in named no MCP server".to_owned());
             };
@@ -699,6 +705,7 @@ pub(super) async fn mcp_sign_in_start(
                     "an MCP server's address is https, or http on the Space's own loopback",
                 ));
             }
+            super::mcp::check_mcp_allowed_domain(&context.config.mcp, &url)?;
             // The address a sign-in discovers from is where the server
             // answers; a query a caller wrote may carry a credential.
             if url.contains('?') {

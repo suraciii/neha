@@ -1103,6 +1103,11 @@ pub(crate) trait RunMcpCapabilities: Send + Sync {
         server: Id,
         acting: Id,
     ) -> McpCredentialFuture<'a>;
+
+    /// Returns the Space's process-local MCP tool cache, when available.
+    fn mcp_tools_cache(&self) -> Option<&crate::commands::McpToolsCache> {
+        None
+    }
 }
 
 /// The largest description and schema the Space accepts from one tool.
@@ -1250,6 +1255,11 @@ pub(crate) async fn discover_server_tools(
     const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
     match server.transport() {
         McpTransport::StreamableHttp => {
+            // Capture the cache generation before reading credentials or
+            // contacting the server so any concurrent credential/config change
+            // invalidates this write cleanly.
+            let cache = capabilities.mcp_tools_cache();
+            let generation = cache.map(crate::commands::McpToolsCache::generation);
             // The acting User's credential wins; the Space's answers otherwise.
             // A server with neither is still discovered anonymously.
             let mut credential = capabilities
@@ -1269,11 +1279,23 @@ pub(crate) async fn discover_server_tools(
             {
                 return Err(McpDiscoveryFailure::AuthRequired);
             }
+            let cache_key = (server.server, acting);
+            if let Some((tools, truncated)) =
+                cache.and_then(|c| c.run_tools(cache_key, url, &server.headers, credential.token()))
+            {
+                return Ok(DiscoveredMcpTools {
+                    tools,
+                    truncated,
+                    credential,
+                });
+            }
             let deadline = tokio::time::Instant::now() + DISCOVERY_TIMEOUT;
             let classify = |error: crate::mcp::McpError| match error {
                 crate::mcp::McpError::NotConnected { .. } => McpDiscoveryFailure::AuthRequired,
                 crate::mcp::McpError::Unreachable(_) => McpDiscoveryFailure::Unreachable,
-                crate::mcp::McpError::Protocol(_) => McpDiscoveryFailure::Failed,
+                crate::mcp::McpError::RateLimited { .. }
+                | crate::mcp::McpError::UpstreamUnavailable { .. }
+                | crate::mcp::McpError::Protocol(_) => McpDiscoveryFailure::Failed,
             };
             let listed = tokio::time::timeout_at(
                 deadline,
@@ -1325,6 +1347,17 @@ pub(crate) async fn discover_server_tools(
                 Ok(Err(error)) => return Err(classify(error)),
                 Err(_) => return Err(McpDiscoveryFailure::Unreachable),
             };
+            if let (Some(cache), Some(generation)) = (cache, generation) {
+                cache.put_run_tools(
+                    cache_key,
+                    generation,
+                    url.to_owned(),
+                    server.headers.clone(),
+                    credential.token().map(str::to_owned),
+                    tools.clone(),
+                    truncated,
+                );
+            }
             Ok(DiscoveredMcpTools {
                 tools,
                 truncated,

@@ -596,7 +596,7 @@ async fn unauthorized_or_forbidden_is_not_connected() {
 }
 
 #[tokio::test]
-async fn a_server_failure_is_a_protocol_error() {
+async fn a_server_failure_is_upstream_unavailable() {
     let (url, task) = server(
         log(),
         Arc::new(|_: &Value, _: &HeaderMap| empty(StatusCode::INTERNAL_SERVER_ERROR)),
@@ -606,7 +606,136 @@ async fn a_server_failure_is_a_protocol_error() {
 
     let error = client.open().await.unwrap_err();
 
-    assert!(matches!(error, McpError::Protocol(_)), "{error}");
+    assert!(
+        matches!(error, McpError::UpstreamUnavailable { status: 500, .. }),
+        "{error}"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn read_only_probes_retry_once_on_short_429_and_503_while_tool_calls_never_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let init_attempts = Arc::new(AtomicUsize::new(0));
+    let list_attempts = Arc::new(AtomicUsize::new(0));
+    let call_attempts = Arc::new(AtomicUsize::new(0));
+    let init_counter = Arc::clone(&init_attempts);
+    let list_counter = Arc::clone(&list_attempts);
+    let call_counter = Arc::clone(&call_attempts);
+
+    let (url, task) = server(
+        log(),
+        Arc::new(move |message: &Value, _: &HeaderMap| {
+            let method = message["method"].as_str().unwrap_or_default();
+            match method {
+                "initialize" => {
+                    if init_counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let mut response = empty(StatusCode::TOO_MANY_REQUESTS);
+                        response
+                            .headers_mut()
+                            .insert("retry-after", "0".parse().unwrap());
+                        return response;
+                    }
+                    json_response(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": message["id"],
+                            "result": {
+                                "protocolVersion": crate::mcp::PROTOCOL_VERSION,
+                                "capabilities": {"tools": {}},
+                                "serverInfo": {"name": "flaky"}
+                            }
+                        })
+                        .to_string(),
+                    )
+                }
+                "notifications/initialized" => empty(StatusCode::ACCEPTED),
+                "tools/list" => {
+                    if list_counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return empty(StatusCode::SERVICE_UNAVAILABLE);
+                    }
+                    json_response(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": message["id"],
+                            "result": {"tools": [{"name": "ping", "inputSchema": {"type": "object"}}]}
+                        })
+                        .to_string(),
+                    )
+                }
+                "tools/call" => {
+                    call_counter.fetch_add(1, Ordering::SeqCst);
+                    let mut response = empty(StatusCode::TOO_MANY_REQUESTS);
+                    response
+                        .headers_mut()
+                        .insert("retry-after", "0".parse().unwrap());
+                    response
+                }
+                _ => empty(StatusCode::BAD_REQUEST),
+            }
+        }),
+    )
+    .await;
+
+    let mut client = McpClient::new(&url, None, crate::SecurityPolicy::default()).unwrap();
+    client.open().await.expect("initialize retries short 429");
+    let tools = client.tools().await.expect("tools/list retries 503");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(init_attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(list_attempts.load(Ordering::SeqCst), 2);
+
+    let error = client.call("ping", &json!({})).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            McpError::RateLimited {
+                retry_after_secs: Some(0),
+                ..
+            }
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        call_attempts.load(Ordering::SeqCst),
+        1,
+        "tools/call must never auto-retry on 429"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn long_retry_after_is_not_retried_during_discovery() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&attempts);
+    let (url, task) = server(
+        log(),
+        Arc::new(move |_: &Value, _: &HeaderMap| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut response = empty(StatusCode::TOO_MANY_REQUESTS);
+            response
+                .headers_mut()
+                .insert("retry-after", "30".parse().unwrap());
+            response
+        }),
+    )
+    .await;
+
+    let mut client = McpClient::new(&url, None, crate::SecurityPolicy::default()).unwrap();
+    let error = client.open().await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            McpError::RateLimited {
+                retry_after_secs: Some(30),
+                ..
+            }
+        ),
+        "{error}"
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
     task.abort();
 }
 

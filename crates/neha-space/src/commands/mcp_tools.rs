@@ -4,7 +4,7 @@
 //! never cached, and a generation check keeps a discovery that raced a
 //! credential, configuration, or package change from publishing stale tools.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,10 @@ const MAX_TOOL_DESCRIPTION_BYTES: usize = 4 * 1024;
 const MAX_CACHE_DESCRIPTION_BYTES: usize = 1024;
 /// The most bytes every cached declaration list may retain together.
 const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
+/// The most Run discovery entries kept before expired or all entries are cleared.
+const MAX_RUN_CACHE_ENTRIES: usize = 128;
+/// The most bytes Run discovery caches may retain together.
+const MAX_RUN_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 /// One tool declaration as the app relay keeps it.
 ///
@@ -110,6 +114,45 @@ pub(crate) struct McpToolsCache {
 struct Cache {
     generation: u64,
     entries: HashMap<(Id, Id), CachedTools>,
+    run_entries: HashMap<(Id, Id), CachedRunTools>,
+}
+
+/// Full tool declarations cached briefly for consecutive Run tool discovery.
+///
+/// Shares the cache's [`Cache::generation`] and [`McpToolsCache::invalidate`]
+/// so any credential, configuration, or plugin change discards stale tools
+/// immediately, while verifying the exact URL, headers, and bearer token.
+struct CachedRunTools {
+    generation: u64,
+    expires: Instant,
+    url: String,
+    headers: BTreeMap<String, String>,
+    credential: Option<String>,
+    tools: Vec<McpTool>,
+    truncated: bool,
+    bytes: usize,
+}
+
+impl CachedRunTools {
+    fn estimate_bytes(
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        credential: Option<&str>,
+        tools: &[McpTool],
+    ) -> usize {
+        let header_bytes: usize = headers.iter().map(|(k, v)| k.len() + v.len() + 32).sum();
+        let tool_bytes: usize = tools
+            .iter()
+            .map(|tool| {
+                tool.name.len()
+                    + tool.description.len()
+                    + tool.ui_resource.as_ref().map_or(0, String::len)
+                    + serde_json::to_vec(&tool.input_schema).map_or(0, |bytes| bytes.len())
+                    + 128
+            })
+            .sum();
+        url.len() + header_bytes + credential.map_or(0, str::len) + tool_bytes + 128
+    }
 }
 
 struct CachedTools {
@@ -226,11 +269,85 @@ impl McpToolsCache {
         );
     }
 
+    /// Returns fresh full tool declarations for a Run when the entry matches
+    /// the exact server URL, configured headers, and bearer credential.
+    pub(crate) fn run_tools(
+        &self,
+        key: (Id, Id),
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        credential: Option<&str>,
+    ) -> Option<(Vec<McpTool>, bool)> {
+        let mut cache = self.inner.lock().expect("MCP tools cache");
+        let entry = cache.fresh_run(key)?;
+        if entry.url == url
+            && entry.headers == *headers
+            && entry.credential.as_deref() == credential
+        {
+            Some((entry.tools.clone(), entry.truncated))
+        } else {
+            None
+        }
+    }
+
+    /// Caches full Run tool declarations only when no invalidating change raced
+    /// discovery and the entry fits within the Run cache byte budget.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn put_run_tools(
+        &self,
+        key: (Id, Id),
+        generation: u64,
+        url: String,
+        headers: BTreeMap<String, String>,
+        credential: Option<String>,
+        tools: Vec<McpTool>,
+        truncated: bool,
+    ) {
+        let mut cache = self.inner.lock().expect("MCP tools cache");
+        if cache.generation != generation {
+            return;
+        }
+        let now = Instant::now();
+        if cache.run_entries.len() >= MAX_RUN_CACHE_ENTRIES {
+            cache.run_entries.retain(|_, entry| entry.expires > now);
+            if cache.run_entries.len() >= MAX_RUN_CACHE_ENTRIES {
+                cache.run_entries.clear();
+            }
+        }
+        let incoming =
+            CachedRunTools::estimate_bytes(&url, &headers, credential.as_deref(), &tools);
+        if incoming > MAX_RUN_CACHE_BYTES {
+            return;
+        }
+        let retained: usize = cache.run_entries.values().map(|entry| entry.bytes).sum();
+        if retained.saturating_add(incoming) > MAX_RUN_CACHE_BYTES {
+            cache.run_entries.retain(|_, entry| entry.expires > now);
+            let retained: usize = cache.run_entries.values().map(|entry| entry.bytes).sum();
+            if retained.saturating_add(incoming) > MAX_RUN_CACHE_BYTES {
+                cache.run_entries.clear();
+            }
+        }
+        cache.run_entries.insert(
+            key,
+            CachedRunTools {
+                generation,
+                expires: now + CACHE_TTL,
+                url,
+                headers,
+                credential,
+                tools,
+                truncated,
+                bytes: incoming,
+            },
+        );
+    }
+
     /// Discards every listing after a credential, configuration, or package change.
     pub(crate) fn invalidate(&self) {
         let mut cache = self.inner.lock().expect("MCP tools cache");
         cache.generation = cache.generation.wrapping_add(1);
         cache.entries.clear();
+        cache.run_entries.clear();
     }
 }
 
@@ -258,6 +375,20 @@ impl Cache {
         }
 
         self.entries.get(&key)
+    }
+
+    /// Returns one Run discovery entry that did not expire and no invalidation outlived.
+    fn fresh_run(&mut self, key: (Id, Id)) -> Option<&CachedRunTools> {
+        let stale = {
+            let entry = self.run_entries.get(&key)?;
+            entry.generation != self.generation || Instant::now() >= entry.expires
+        };
+        if stale {
+            self.run_entries.remove(&key);
+            return None;
+        }
+
+        self.run_entries.get(&key)
     }
 }
 
@@ -301,6 +432,7 @@ pub(super) async fn mcp_tools(
             security: context.config.policy.security.clone(),
             oauth: context.oauth,
             deployment: &deployment.oauth_clients,
+            mcp_tools: Some(context.mcp_tools),
         },
     )
     .await;

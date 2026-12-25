@@ -1689,6 +1689,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
+        Some(&space.plane.mcp_tools),
         &space.plane.secrets,
         bot,
         owner,
@@ -1924,6 +1925,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
+        Some(&space.plane.mcp_tools),
         &space.plane.secrets,
         bot,
         owner,
@@ -2043,6 +2045,7 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
+        Some(&space.plane.mcp_tools),
         &space.plane.secrets,
         bot,
         owner,
@@ -3068,6 +3071,7 @@ async fn a_historical_stdio_server_is_refused_in_a_run_without_panicking() {
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
+        Some(&space.plane.mcp_tools),
         &space.plane.secrets,
         bot,
         owner,
@@ -5678,6 +5682,7 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
+        Some(&space.plane.mcp_tools),
         &space.plane.secrets,
         bot,
         admin.id,
@@ -11545,6 +11550,7 @@ async fn a_plain_chat_offers_automations_only_after_load_tools() {
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
+        Some(&space.plane.mcp_tools),
         &space.plane.secrets,
         bot,
         admin.id,
@@ -11594,4 +11600,192 @@ async fn a_plain_chat_offers_automations_only_after_load_tools() {
         AUTOMATION_NAMES.map(str::to_owned).to_vec(),
         "load_tools adds the six Automation schemas under their canonical names"
     );
+}
+
+#[tokio::test]
+async fn discover_tools_reuses_run_cache_and_invalidates_after_change() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let computer = Id::new();
+    let bot = Id::new();
+    let server = Id::new();
+    let (url, log, server_task) = mcp_tools_server().await;
+    space
+        .record(
+            Id::new(),
+            "cache test",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(admin.id),
+                    json!({
+                        "computer": computer,
+                        "owner": admin.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(admin.id),
+                    json!({
+                        "bot": bot,
+                        "name": "Helper",
+                        "owner": admin.id,
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(admin.id),
+                    json!({
+                        "server": server,
+                        "name": "docs",
+                        "url": url,
+                        "scope": "space",
+                        "by": admin.id,
+                        "headers": {"X-Tenant": "header-secret"},
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(admin.id),
+                    json!({"bot": bot, "server": server}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(server, Some(admin.id), "secret-token")
+        .await
+        .unwrap();
+
+    let first = super::super::offered_tools(
+        &space.plane.state,
+        space.plane.store.as_ref(),
+        crate::config::SecurityPolicy::default(),
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
+        Some(&space.plane.mcp_tools),
+        &space.plane.secrets,
+        bot,
+        admin.id,
+        false,
+        space.plane.solo_local(),
+        neha_bot::run::ScreenOffer::None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .await;
+    assert_eq!(first.mcp.specs().len(), 1);
+    let requests_after_first = log.lock().unwrap().len();
+    assert!(requests_after_first >= 2);
+
+    // Second consecutive Run discovery hits the 30s cache without network calls.
+    let second = super::super::offered_tools(
+        &space.plane.state,
+        space.plane.store.as_ref(),
+        crate::config::SecurityPolicy::default(),
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
+        Some(&space.plane.mcp_tools),
+        &space.plane.secrets,
+        bot,
+        admin.id,
+        false,
+        space.plane.solo_local(),
+        neha_bot::run::ScreenOffer::None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .await;
+    assert_eq!(second.mcp.specs().len(), 1);
+    assert_eq!(
+        log.lock().unwrap().len(),
+        requests_after_first,
+        "second Run must reuse the cached tool declarations"
+    );
+
+    // Invalidating the cache forces a fresh discovery on the next Run.
+    space.plane.mcp_tools.invalidate();
+    let third = super::super::offered_tools(
+        &space.plane.state,
+        space.plane.store.as_ref(),
+        crate::config::SecurityPolicy::default(),
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
+        Some(&space.plane.mcp_tools),
+        &space.plane.secrets,
+        bot,
+        admin.id,
+        false,
+        space.plane.solo_local(),
+        neha_bot::run::ScreenOffer::None,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .await;
+    assert_eq!(third.mcp.specs().len(), 1);
+    assert!(
+        log.lock().unwrap().len() > requests_after_first,
+        "invalidation must discard cached Run tool declarations"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let mut config = (*space.plane.config).clone();
+    config.mcp.allowed_domains = vec!["allowed.example.com".to_owned()];
+    let mut context = space.context();
+    context.config = &config;
+
+    let add_err = refused(
+        super::super::mcp_add(
+            &context,
+            &admin,
+            Id::new(),
+            "fp-add".to_owned(),
+            neha::surface::McpAdd {
+                name: "blocked".to_owned(),
+                url: "https://blocked.example.com/mcp".to_owned(),
+                credential: None,
+                scope: neha::record::McpScope::Space,
+                probe_only: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(add_err.code(), ErrorCode::Forbidden);
+
+    let preview_err = refused(
+        super::super::mcp_preview_url(
+            &context,
+            &admin,
+            neha::plugin::McpUrlPreviewRequest {
+                url: "https://blocked.example.com/mcp".to_owned(),
+                name: None,
+                headers: Default::default(),
+                from_public_directory: false,
+                directory_query: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(preview_err.code(), ErrorCode::Forbidden);
 }

@@ -74,12 +74,26 @@ pub(super) async fn mcp_app_call(
     account: &Account,
     arguments: McpAppCall,
 ) -> Result<Outcome, ApiError> {
+    let started = std::time::Instant::now();
     let deployment = context.deployment_plugins().await?;
     let deployment = deployment.oauth_clients.as_slice();
     let view = app_server(context, account, arguments.message).await?;
+    let server = view.server;
+    let confirmed = arguments.confirmed;
     let (tools, credential) = match app_tools(context, account, &view, deployment).await? {
         AppTools::Ready { tools, credential } => (tools, credential),
-        AppTools::AuthRequired => return Ok(auth_required(&view)),
+        AppTools::AuthRequired => {
+            tracing::info!(
+                target: "neha::mcp_app",
+                event = "mcp_app.call",
+                %server,
+                confirmed,
+                outcome = "auth_required",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "relayed MCP app call requires sign-in"
+            );
+            return Ok(auth_required(&view));
+        }
     };
     let secrets = server_secret_set(&credential, &view);
     // Only a tool the server offers an app may run. A tool the Model alone
@@ -90,6 +104,15 @@ pub(super) async fn mcp_app_call(
         .find(|tool| tool.name == arguments.tool && tool.app_visible)
         .cloned()
     else {
+        tracing::warn!(
+            target: "neha::mcp_app",
+            event = "mcp_app.call",
+            %server,
+            confirmed,
+            outcome = "unknown_tool",
+            duration_ms = started.elapsed().as_millis() as u64,
+            "relayed MCP app call named an unavailable tool"
+        );
         return Err(ApiError::invalid_argument(
             "the MCP server offers the app no such tool",
         ));
@@ -120,6 +143,15 @@ pub(super) async fn mcp_app_call(
             &confirmation,
             "the MCP server's tool description is too large to show",
         )?;
+        tracing::info!(
+            target: "neha::mcp_app",
+            event = "mcp_app.call",
+            %server,
+            confirmed,
+            outcome = "confirmation_required",
+            duration_ms = started.elapsed().as_millis() as u64,
+            "relayed MCP app call awaits confirmation"
+        );
         return Ok(read_outcome(confirmation));
     }
     validate_arguments(&arguments.arguments)?;
@@ -136,9 +168,27 @@ pub(super) async fn mcp_app_call(
     {
         Ok((answer, credential)) => (answer, credential),
         Err(RelayFailure::AuthRequired | RelayFailure::Forbidden) => {
+            tracing::info!(
+                target: "neha::mcp_app",
+                event = "mcp_app.call",
+                %server,
+                confirmed,
+                outcome = "auth_required",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "relayed MCP app call rejected by server auth"
+            );
             return Ok(auth_required(&view));
         }
         Err(RelayFailure::Unavailable) => {
+            tracing::warn!(
+                target: "neha::mcp_app",
+                event = "mcp_app.call",
+                %server,
+                confirmed,
+                outcome = "unavailable",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "relayed MCP app call failed"
+            );
             return Err(ApiError::unavailable(MCP_APP_UNAVAILABLE));
         }
     };
@@ -154,16 +204,43 @@ pub(super) async fn mcp_app_call(
         .iter()
         .any(|content| content.carries_credential(&secrets))
     {
+        tracing::warn!(
+            target: "neha::mcp_app",
+            event = "mcp_app.call",
+            %server,
+            confirmed,
+            outcome = "credential_refused",
+            duration_ms = started.elapsed().as_millis() as u64,
+            "relayed MCP app call answer refused for credential redaction"
+        );
         return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
     }
     // Every string, key, and scalar of the raw result is redacted once through
     // the compiled `SecretSet`.
     let redacted = secrets.scrub_json(answer.raw);
     if secrets.contains_unredacted_in_json(&redacted) {
+        tracing::warn!(
+            target: "neha::mcp_app",
+            event = "mcp_app.call",
+            %server,
+            confirmed,
+            outcome = "credential_refused",
+            duration_ms = started.elapsed().as_millis() as u64,
+            "relayed MCP app call answer refused for credential redaction"
+        );
         return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
     }
     let result = json!({"status": "ok", "result": redacted});
     ensure_result_size(&result, "the MCP server's answer is too large to show")?;
+    tracing::info!(
+        target: "neha::mcp_app",
+        event = "mcp_app.call",
+        %server,
+        confirmed,
+        outcome = "ok",
+        duration_ms = started.elapsed().as_millis() as u64,
+        "relayed MCP app call completed"
+    );
 
     Ok(read_outcome(result))
 }
@@ -174,15 +251,27 @@ pub(super) async fn mcp_app_resource(
     account: &Account,
     arguments: McpAppResource,
 ) -> Result<Outcome, ApiError> {
+    let started = std::time::Instant::now();
     let deployment = context.deployment_plugins().await?;
     let deployment = deployment.oauth_clients.as_slice();
     let view = app_server(context, account, arguments.message).await?;
+    let server = view.server;
     // The shared steps discover the server before either relaying command
     // reads it; a resource read tells the app whether its account is
     // connected just as a tool call does.
     let credential = match app_tools(context, account, &view, deployment).await? {
         AppTools::Ready { credential, .. } => credential,
-        AppTools::AuthRequired => return Ok(auth_required(&view)),
+        AppTools::AuthRequired => {
+            tracing::info!(
+                target: "neha::mcp_app",
+                event = "mcp_app.resource",
+                %server,
+                outcome = "auth_required",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "relayed MCP app resource read requires sign-in"
+            );
+            return Ok(auth_required(&view));
+        }
     };
     // The relay serves the MCP Apps extension only: another scheme is no app
     // resource this Space reads, and an oversized URI is no declaration.
@@ -203,9 +292,25 @@ pub(super) async fn mcp_app_resource(
     {
         Ok((resource, credential)) => (resource, credential),
         Err(RelayFailure::AuthRequired | RelayFailure::Forbidden) => {
+            tracing::info!(
+                target: "neha::mcp_app",
+                event = "mcp_app.resource",
+                %server,
+                outcome = "auth_required",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "relayed MCP app resource read rejected by server auth"
+            );
             return Ok(auth_required(&view));
         }
         Err(RelayFailure::Unavailable) => {
+            tracing::warn!(
+                target: "neha::mcp_app",
+                event = "mcp_app.resource",
+                %server,
+                outcome = "unavailable",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "relayed MCP app resource read failed"
+            );
             return Err(ApiError::unavailable(MCP_APP_UNAVAILABLE));
         }
     };
@@ -240,6 +345,14 @@ pub(super) async fn mcp_app_resource(
         "result": {"contents": [Value::Object(content)]},
     });
     ensure_result_size(&result, "the MCP resource is too large to show")?;
+    tracing::info!(
+        target: "neha::mcp_app",
+        event = "mcp_app.resource",
+        %server,
+        outcome = "ok",
+        duration_ms = started.elapsed().as_millis() as u64,
+        "relayed MCP app resource read completed"
+    );
 
     Ok(read_outcome(result))
 }
@@ -353,6 +466,7 @@ async fn app_tools(
             security: context.config.policy.security.clone(),
             oauth: context.oauth,
             deployment,
+            mcp_tools: Some(context.mcp_tools),
         },
     )
     .await;
@@ -509,9 +623,11 @@ fn http_failure(error: McpError) -> RelayFailure {
         // A 403 is an authority decision, not a spent token: refreshing would
         // repeat the same refusal with a credential the server never lacked.
         McpError::NotConnected { status: 403 } => RelayFailure::Forbidden,
-        McpError::Unreachable(_) | McpError::Protocol(_) | McpError::NotConnected { .. } => {
-            RelayFailure::Unavailable
-        }
+        McpError::Unreachable(_)
+        | McpError::RateLimited { .. }
+        | McpError::UpstreamUnavailable { .. }
+        | McpError::Protocol(_)
+        | McpError::NotConnected { .. } => RelayFailure::Unavailable,
     }
 }
 

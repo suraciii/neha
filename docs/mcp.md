@@ -52,6 +52,16 @@ public MCP directory and configured indexes stay available. A directory-sourced
 URL must match an entry a fresh directory search returns, with the same address
 and fixed headers.
 
+An Operator may also restrict new remote MCP server URLs by hostname with
+`[mcp] allowed_domains` in `config.toml` or `NEHA_ALLOWED_MCP_DOMAINS` (a
+comma-separated list of exact hosts such as `mcp.stripe.com` or wildcard
+subdomains such as `*.corp.example.com`; environment overrides the file). When
+empty (the default), no extra domain restriction applies beyond transport and
+egress rules; when set, previewing, probing, adding, installing from a URL, or
+starting OAuth sign-in for a new server refuses any host outside the allowlist,
+while reconnecting or attaching a credential to an already-registered Space
+server stays available.
+
 `mcp add` requires an address and connects an HTTP server. An Admin adds a
 Space-wide credential to an HTTP server a Plugin brought by naming that server
 again with `--scope space` (the default) and its address. The credential comes

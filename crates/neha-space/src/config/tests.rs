@@ -1239,6 +1239,43 @@ fn a_trailing_slash_is_trimmed_from_a_plugins_index() {
 }
 
 #[test]
+fn allowed_mcp_domains_reads_file_and_env_overrides_file() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[mcp]\nallowed_domains = [\"mcp.stripe.com\", \"*.corp.example.com\"]\n",
+    )
+    .unwrap();
+
+    let from_file = crate::config::Config::load_with_storage_at_lookup(
+        home.path(),
+        None,
+        || Ok(None),
+        |_| None,
+    )
+    .unwrap();
+    assert_eq!(
+        from_file.mcp.allowed_domains,
+        ["mcp.stripe.com", "*.corp.example.com"]
+    );
+
+    let from_env = crate::config::Config::load_with_storage_at_lookup(
+        home.path(),
+        None,
+        || Ok(None),
+        |key| {
+            (key == "NEHA_ALLOWED_MCP_DOMAINS")
+                .then(|| std::ffi::OsString::from("docs.example.com, *.internal.example.com"))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        from_env.mcp.allowed_domains,
+        ["docs.example.com", "*.internal.example.com"]
+    );
+}
+
+#[test]
 fn deployment_plugin_seed_reads_plugins_and_oauth_clients_from_the_root() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(

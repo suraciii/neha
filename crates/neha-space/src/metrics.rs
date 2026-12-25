@@ -32,6 +32,10 @@ impl neha_mcp::telemetry::Telemetry for SpaceMcpTelemetry {
     fn record_mcp_call(&self, outcome: &'static str) {
         neha_telemetry::metrics::install().mcp_call(outcome);
     }
+
+    fn record_mcp_call_duration(&self, method: &'static str, outcome: &'static str, seconds: f64) {
+        neha_telemetry::metrics::install().mcp_call_duration(method, outcome, seconds);
+    }
 }
 
 /// Installs the Space's OpenTelemetry and Prometheus hooks into [`neha_mcp`].
