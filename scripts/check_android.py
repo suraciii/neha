@@ -96,7 +96,7 @@ JAVA_TESTS = (
     "WebPushCryptoTest.java",
 )
 JSON_CONFIGS = ("capacitor.config.json", "package.json")
-CHOOSER_TEST = ANDROID / "test" / "chooser.test.mjs"
+TEST_DIR = ANDROID / "test"
 
 JUNIT_SHIM = {
     "org/junit/Test.java": """package org.junit;
@@ -344,8 +344,10 @@ def main() -> None:
         with config.open(encoding="utf-8") as source:
             json.load(source)
 
-    if CHOOSER_TEST.exists():
-        run("node", "--test", str(CHOOSER_TEST.relative_to(ROOT)))
+    test_files = sorted(TEST_DIR.glob("*.test.mjs"))
+    if not test_files:
+        raise SystemExit("Android lint: apps/android/test/*.test.mjs is empty")
+    run("node", "--test", *(str(path.relative_to(ROOT)) for path in test_files))
 
     with tempfile.TemporaryDirectory(prefix="neha-android-lint-") as output:
         main_out = Path(output) / "main"

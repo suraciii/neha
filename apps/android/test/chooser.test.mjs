@@ -3,20 +3,25 @@
 // thing that opens the keyboard, and every panel is one Back away from the
 // surface it came from.
 //
-// These tests drive the bundled chooser.js against a minimal DOM and a fake
-// NehaSpace bridge. They assert what a reader can see and what the native side
-// receives, so a changed selector, a leaked pairing code, or a lost focus
-// restoration fails here.
+// These tests drive initChooser (www/chooser.js) and initError (www/error.js)
+// directly against a minimal DOM and a fake NehaSpace bridge without vm.
+// They assert what a reader can see and what the native side receives, so a
+// changed selector, a leaked pairing code, or a lost focus restoration fails
+// here.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import vm from "node:vm";
+import chooserModule from "../www/chooser.js";
+import errorModule from "../www/error.js";
+
+const { initChooser } = chooserModule;
+const { initError } = errorModule;
 
 const ANDROID = dirname(dirname(fileURLToPath(import.meta.url)));
+const modelSource = readFileSync(join(ANDROID, "www", "chooser-model.js"), "utf8");
 const source = readFileSync(join(ANDROID, "www", "chooser.js"), "utf8");
-const errorSource = readFileSync(join(ANDROID, "www", "error.js"), "utf8");
 const chooserHtml = readFileSync(join(ANDROID, "www", "index.html"), "utf8");
 const errorHtml = readFileSync(join(ANDROID, "www", "error.html"), "utf8");
 const styles = readFileSync(join(ANDROID, "www", "styles.css"), "utf8");
@@ -287,25 +292,27 @@ function openChooser(options = {}) {
     },
   };
 
-  const sandbox = {
-    Capacitor: { Plugins: { NehaSpace: plugin } },
-    console,
-    document,
-    history: { replaceState() {} },
-    location: { href: "https://localhost/index.html" },
-    navigator: options.locale || { language: "en-US", languages: ["en-US"] },
-    URL,
-    setInterval() {
-      throw new Error("the chooser must not poll");
+  const replacedUrls = [];
+  const history = {
+    replaceState(_state, _title, url) {
+      replacedUrls.push(url);
     },
   };
-  sandbox.window = sandbox;
-  vm.createContext(sandbox);
-  vm.runInContext(source, sandbox, { filename: "chooser.js" });
+  const location = { href: options.href || "https://localhost/index.html" };
+  const navigator = options.locale || { language: "en-US", languages: ["en-US"] };
+  const win = {
+    Capacitor: { Plugins: { NehaSpace: plugin } },
+    document,
+    history,
+    location,
+    navigator,
+  };
+  const controller = initChooser({ window: win, document, navigator, history, location });
 
   return {
     body: document.body,
     calls,
+    replacedUrls,
     el(id) {
       return document.getElementById(id);
     },
@@ -340,7 +347,8 @@ function openChooser(options = {}) {
       scan = handler;
     },
     back() {
-      return sandbox.nehaChooserBack();
+      assert.equal(win.nehaChooserBack, controller.back);
+      return win.nehaChooserBack();
     },
     escape() {
       let prevented = false;
@@ -368,15 +376,10 @@ function openError(options = {}) {
     },
     addEventListener() {},
   };
-  const sandbox = {
-    console,
-    document,
-    navigator: options.locale || { language: "en-US", languages: ["en-US"] },
-  };
-  if (options.plugin) sandbox.Capacitor = { Plugins: { NehaSpace: options.plugin } };
-  sandbox.window = sandbox;
-  vm.createContext(sandbox);
-  vm.runInContext(errorSource, sandbox, { filename: "error.js" });
+  const navigator = options.locale || { language: "en-US", languages: ["en-US"] };
+  const win = { document, navigator };
+  if (options.plugin) win.Capacitor = { Plugins: { NehaSpace: options.plugin } };
+  initError({ window: win, document, navigator });
   return {
     body: document.body,
     el(id) {
@@ -1204,6 +1207,20 @@ test("the chooser unlocks the address sheet after a Custom Tabs handoff", async 
   assert.equal(chooser.el("submit").disabled, false);
 });
 
+test("a logout-unconfirmed query notice displays once and strips chooser query parameters", async () => {
+  const chooser = openChooser({
+    href: "https://localhost/index.html?choose=1&notice=logout-unconfirmed",
+  });
+  await settle();
+
+  assert.deepEqual(chooser.replacedUrls, ["/index.html"]);
+  assert.equal(chooser.el("error").hidden, false);
+  assert.equal(
+    chooser.el("error").textContent,
+    "Removed from this device, but sign-out could not be confirmed.",
+  );
+});
+
 test("the Chinese chooser localizes the first screen, panels, and feedback", async () => {
   const documentElement = { lang: "" };
   const chooser = openChooser({
@@ -1272,8 +1289,15 @@ test("the bundled pages keep their strict CSP, ids, and no device chrome", () =>
     assert.match(csp, /default-src 'self'/);
     assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval|\*/);
     assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i, "no inline script");
+    assert.doesNotMatch(html, /<script\b[^>]*\btype="module"/i, "classic WebView scripts only");
     assert.doesNotMatch(html, /\sstyle="/i, "no inline style attribute");
   }
+  const modelScript = chooserHtml.indexOf('<script src="chooser-model.js" defer></script>');
+  const chooserScript = chooserHtml.indexOf('<script src="chooser.js" defer></script>');
+  assert.ok(modelScript >= 0, "index.html loads chooser-model.js with defer");
+  assert.ok(chooserScript > modelScript, "chooser-model.js loads before chooser.js");
+  assert.doesNotMatch(source, /\bsetInterval\b/, "chooser.js must not poll");
+  assert.doesNotMatch(modelSource, /\bsetInterval\b/, "chooser-model.js must not poll");
   // The page fills the real app window: no drawn status bar, gesture handle,
   // device shell, or demo data.
   assert.doesNotMatch(chooserHtml, /class="(?:os|gesture|device|scan-target)"/);
@@ -1303,7 +1327,14 @@ test("the bundled pages keep their strict CSP, ids, and no device chrome", () =>
 
 test("the Android shell assets avoid technical leaks and retired Chinese terms", () => {
   const assets = shellTextAssets();
-  for (const file of ["index.html", "error.html", "chooser.js", "error.js", "styles.css"]) {
+  for (const file of [
+    "index.html",
+    "error.html",
+    "chooser-model.js",
+    "chooser.js",
+    "error.js",
+    "styles.css",
+  ]) {
     assert.equal(typeof assets[file], "string", `www/${file} is a discovered text asset`);
   }
   const forbidden = [
