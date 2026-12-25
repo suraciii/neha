@@ -33,12 +33,12 @@
     "@types/fontkit": "^2.0.9",
     "@types/mdast": "4.0.4",
     "@types/node": "^26.6.12",
-    "fontkit": "^3.0.0",
-    "jsdom": "31.2.0",
+    "fontkit": "^3.1.1",
+    "jsdom": "31.3.0",
     "postcss": "8.5.35",
     "steiger": "0.10.0",
-    "typescript": "7.0.2",
-    "vite": "8.4.2",
+    "typescript": "7.1.2",
+    "vite": "8.4.4",
     "vitest": "5.1.2"
   }
 }
