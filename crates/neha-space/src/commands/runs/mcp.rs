@@ -9,7 +9,7 @@ use crate::mcp::{McpCredentialError, ResolvedMcpCredential, refresh_after_reject
 use crate::secrets::Secrets;
 use neha_bot::run::{
     ExposedMcpTool, McpCatalog, OfferedTools, PendingComputerMcp, ScreenOffer, UnavailableMcp,
-    computer_mcp_exposed_tools, run_tools_and_skills,
+    computer_mcp_exposed_tools, run_tools_and_skills_with_budget,
 };
 
 use neha::id::Id;
@@ -1345,6 +1345,9 @@ pub(crate) async fn discover_server_tools(
 /// tools are still offered without one, so an anonymous server can be called,
 /// and a personal credential that cannot be read stops discovery instead of
 /// falling back to the Space's.
+///
+/// `context_window` is the Model's window in tokens: the Skills index spends a
+/// share of it on descriptions (see `run_tools_and_skills_with_budget`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_tools(
     state: neha_record::state::StateRef<'_>,
@@ -1360,8 +1363,9 @@ pub(crate) async fn discover_tools(
     links: Option<&dyn neha_bot::ports::BotLinksPort>,
     run_token: Option<&str>,
     mcp: &dyn RunMcpCapabilities,
+    context_window: u32,
 ) -> OfferedTools {
-    let (mut tools, skills) = run_tools_and_skills(
+    let (mut tools, skills) = run_tools_and_skills_with_budget(
         state,
         bot,
         acting,
@@ -1371,6 +1375,7 @@ pub(crate) async fn discover_tools(
         run,
         chat,
         links,
+        context_window,
     );
     // A Primary Bot loads the Space-management tools from the built-in
     // `neha` group; a Subagent never gets that group, even under a Primary

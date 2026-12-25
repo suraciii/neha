@@ -572,7 +572,12 @@ async fn a_restart_notifies_about_the_run_it_fails() {
 async fn a_run_keeps_going_past_eight_tool_steps_until_it_answers() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let mut script = vec![tool("list_files", json!({"path": "."})); 9];
+    // Each step reads a different directory: the Run has no step cap, and a Run
+    // that instead repeated one identical call would rightly be stopped by the
+    // repeated-success guard before reaching the ninth.
+    let mut script: Vec<ScriptedReply> = (0..9)
+        .map(|index| tool("list_files", json!({"path": format!("dir-{index}")})))
+        .collect();
     script.push(text("I answered after nine steps."));
     let (base, provider_task) = scripted_provider(script).await;
     let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;

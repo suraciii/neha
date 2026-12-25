@@ -1699,6 +1699,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         None,
         None,
         None,
+        0,
     )
     .await;
 
@@ -1933,6 +1934,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         None,
         None,
         None,
+        0,
     )
     .await;
     assert!(!offered.mcp.specs().is_empty());
@@ -2051,6 +2053,7 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
         None,
         None,
         None,
+        0,
     )
     .await;
 
@@ -3075,6 +3078,7 @@ async fn a_historical_stdio_server_is_refused_in_a_run_without_panicking() {
         None,
         None,
         None,
+        0,
     )
     .await;
     assert!(
@@ -5684,6 +5688,7 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
         None,
         None,
         None,
+        0,
     )
     .await;
     let specs = offered.mcp.specs();
@@ -11550,6 +11555,7 @@ async fn a_plain_chat_offers_automations_only_after_load_tools() {
         Some(run),
         None,
         None,
+        0,
     )
     .await;
     let names: Vec<&str> = offered

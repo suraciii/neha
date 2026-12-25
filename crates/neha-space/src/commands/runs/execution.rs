@@ -892,6 +892,7 @@ pub(crate) async fn finish_run(
         Some(pending.run),
         Some(bot_links),
         None,
+        pending.model.context_limit,
     )
     .await;
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
@@ -1423,6 +1424,10 @@ pub(super) async fn deployment_oauth_clients_for_run(
 }
 
 /// Builds the tools one run offers through the command surface's MCP capabilities.
+///
+/// `context_window` is the Run's Model window in tokens, so the Skills index can
+/// keep its descriptions within a share of it; it is passed through to
+/// `discover_tools` unchanged.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn offered_tools(
     state: neha_record::state::StateRef<'_>,
@@ -1440,6 +1445,7 @@ pub(crate) async fn offered_tools(
     run: Option<Id>,
     links: Option<&dyn neha_bot::ports::BotLinksPort>,
     run_token: Option<&str>,
+    context_window: u32,
 ) -> OfferedTools {
     let mut offered = discover_tools(
         state,
@@ -1459,6 +1465,7 @@ pub(crate) async fn offered_tools(
             oauth,
             deployment,
         },
+        context_window,
     )
     .await;
     // Thread history, Tasks and handoffs are available on Boards too.
