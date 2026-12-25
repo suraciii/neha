@@ -3031,6 +3031,66 @@ async fn six_identical_successes_trip_the_same_breaker_as_repeated_failures() {
 }
 
 #[tokio::test]
+async fn a_call_after_the_repeat_breaker_trips_does_not_move_the_stop() {
+    // The sixth identical result trips the breaker; the same reply also asks
+    // for a different call. That later call must not overwrite the key the stop
+    // reply names or drop the wrap-up hint, so the Run still explains the
+    // repetition it stopped on rather than blaming the innocent call.
+    let mut replies: Vec<Result<ModelReply, ModelFailure>> =
+        (0..5).map(|_| shell_call("cat notes.md")).collect();
+    replies.push(calls_reply(vec![
+        call("call-a", "shell", json!({"command": "cat notes.md"})),
+        call("call-b", "shell", json!({"command": "ls -la"})),
+    ]));
+    // The wrap-up turn runs with tools disabled, yet this Model still emits a
+    // call: the loop skips it and ends the Run with the breaker's own reply.
+    replies.push(shell_call("cat notes.md"));
+    let model = FakeModel::with(replies);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from(
+            (0..7)
+                .map(|_| succeeded_with("the same notes"))
+                .collect::<Vec<_>>(),
+        )),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100).with_tools(tools::specs()),
+        )
+        .await,
+    );
+
+    assert!(
+        !succeeded,
+        "the breaker ends the Run without claiming success"
+    );
+    assert!(
+        text.contains("kept returning the same result") && text.contains("cat notes.md"),
+        "the stop names the call that repeated, not the one that followed: {text}"
+    );
+    assert!(
+        !text.contains("ls -la"),
+        "a call that ran once is never blamed for the stop: {text}"
+    );
+    let requests = model.requests.lock().unwrap();
+    let last = requests.last().expect("the Run sent at least one request");
+    assert!(
+        last.disable_tools,
+        "the wrap-up turn runs with tools disabled"
+    );
+    assert!(
+        has_repeat_breaker_hint(last),
+        "the wrap-up turn still carries the breaker hint after the later call"
+    );
+}
+
+#[tokio::test]
 async fn a_result_that_changes_resets_the_repeat_streak() {
     // A poll that returns new text each time is progress: the Model is watching
     // something change, and the guard must not call that idle spinning.

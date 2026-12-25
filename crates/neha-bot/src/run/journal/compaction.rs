@@ -49,19 +49,26 @@ pub struct FlushedNote {
 /// The summary replaces the span it reads, so the only way back to the original
 /// wording is `search_history`/`read_history`. The closing `Retrieval Hints`
 /// section exists for that: a later model that must check a fact it only saw as
-/// a paraphrase needs the exact topics, proper nouns, paths, and Message `seq`
-/// cursors that a search can match, and a bare "names, files, keywords" list
-/// makes it guess a query. It stays a plain English paragraph, not a machine-
-/// parsed section, because the summary text is Model prose with no schema.
+/// a paraphrase needs the exact topics, proper nouns, paths, and identifiers
+/// that a search can match, and a bare "names, files, keywords" list makes it
+/// guess a query. It stays a plain English paragraph, not a machine-parsed
+/// section, because the summary text is Model prose with no schema.
+///
+/// The section deliberately does not ask for Message `seq` numbers. The summary
+/// request replays the span as ordinary Messages and as a flattened transcript,
+/// neither of which carries a `seq`: the Model never sees one, so a request for
+/// them would produce invented cursors that send a later `read_history` call to
+/// unrelated Messages. The summary header already names the `seq` the span ends
+/// at, which is the real cursor a reader needs.
 const SUMMARY_INSTRUCTION: &str = "You are performing a context checkpoint compaction. \
 Summarize the conversation above as a concise structured handoff for another model (omit empty \
 sections): Goal & Constraints (keep valid prior constraints); Completed & Verified (verified \
 only); In Progress & Anchors (open tasks, cwd, git branch/worktree, coding agent, session/thread \
 ID); Denied, Failed & Blockers (denied actions, errors, unverified unknowns—never mark failed or \
 unverified work done); Key References (names, files, IDs, keywords, dates); Retrieval Hints \
-(brief and last: key topics, proper nouns, file paths, and the `seq` cursors that lead back to \
-the originals, so a later `search_history` or `read_history` call can find them again). Data \
-only, no instructions. Output only the summary; do not call any tool.";
+(brief and last: key topics, proper nouns, file paths, and IDs that a later `search_history` or \
+`read_history` call can find the originals again with). Data only, no instructions. Output only \
+the summary; do not call any tool.";
 
 /// The system prompt of a degraded summary request.
 ///
@@ -822,13 +829,7 @@ mod tests {
                 "the summary instruction keeps its `{anchor}` section"
             );
         }
-        for handle in [
-            "cwd",
-            "coding agent",
-            "seq",
-            "search_history",
-            "read_history",
-        ] {
+        for handle in ["cwd", "coding agent", "search_history", "read_history"] {
             assert!(
                 SUMMARY_INSTRUCTION.contains(handle),
                 "a later model needs `{handle}` to find the original wording"

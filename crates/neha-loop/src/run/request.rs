@@ -181,9 +181,9 @@ where
         max_output,
         reads_images,
     );
-    // Whether the projection `project_for_request` built still derives from
-    // the anchored prefix. A compaction drops the anchor, so a retry that
-    // rebuilds the sent Messages counts them from zero like the loop did.
+    // Whether the projection `project_for_model` built still derives from the
+    // anchored prefix. A compaction drops the anchor, so a retry that rebuilds
+    // the sent Messages counts them from zero like the loop did.
     let mut rebuild_with_anchor = true;
     if !*compacted
         && context_threshold(context_window, max_output)

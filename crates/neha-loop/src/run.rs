@@ -1119,6 +1119,14 @@ const FAILURE_STREAK_BREAKER: u8 = 6;
 const BREAKER_BATCH_REFUSAL: &str = "This tool call already failed repeatedly in a row, so it \
      was not run again. Stop repeating it and explain what is blocking you to the User.";
 
+/// What the Model reads when a call that kept returning the same result is
+/// batched again after the repeated-success circuit breaker has tripped.
+///
+/// It says "returned the same result", not "failed": the call succeeded every
+/// time, and a Model told otherwise could report a failure the User never had.
+const REPEAT_BATCH_REFUSAL: &str = "This tool call already returned the same result repeatedly, \
+     so it was not run again. Stop repeating it and tell the User what you already have.";
+
 /// The argument keys that name what a tool acts on, most specific first.
 const FAILURE_TARGET_KEYS: [&str; 3] = ["command", "path", "name"];
 
@@ -1243,7 +1251,9 @@ impl FailureStreak {
 ///
 /// A successful call that changes nothing is the same idle spin as a failing
 /// one: the Model already has the answer it is asking for again. The two rules
-/// share the count so one threshold bounds how long a Run may drift.
+/// share the threshold so one bound decides how long a Run may drift, but each
+/// keeps its own streak: a success ends the failure one, and the two must not
+/// erase each other's state.
 const REPEAT_STREAK_THRESHOLD: u8 = FAILURE_STREAK_THRESHOLD;
 
 /// The identity of one call whose success keeps returning the same result.
@@ -1289,9 +1299,11 @@ impl RepeatStreak {
     /// A failure belongs to [`FailureStreak`] and leaves this streak alone; a
     /// tool that cannot spin in place never feeds it; a tool whose answer is
     /// new information (`ask_user`, a takeover or credential request) ends it.
+    #[allow(clippy::too_many_arguments)]
     fn observe_success(
         &mut self,
         tool: &str,
+        server: Option<Id>,
         arguments: &Value,
         step: u32,
         status: ActionStatus,
@@ -1301,6 +1313,13 @@ impl RepeatStreak {
         if status != ActionStatus::Succeeded {
             return;
         }
+        // A tripped breaker already decided how this Run ends. A call after it
+        // in the same step must not overwrite the key the stop reply names, drop
+        // the wrap-up hint, or re-arm the streak, so nothing is observed once
+        // the breaker is open.
+        if self.tripped {
+            return;
+        }
         if repeats_transparently(tool) {
             return;
         }
@@ -1308,7 +1327,7 @@ impl RepeatStreak {
             self.clear();
             return;
         }
-        self.observe(tool, arguments, step, status, output_text, pictures);
+        self.observe(tool, server, arguments, step, status, output_text, pictures);
     }
 
     /// Records one successful call's result against the active streak.
@@ -1316,11 +1335,14 @@ impl RepeatStreak {
     /// The same key in the same step counts once: a reply that batches five
     /// identical calls is one decision, not five, and counting each would trip
     /// the breaker on a single step. A new key resets the count but not the
-    /// `hinted`/`tripped` flags, so the Run reacts at most once however often
-    /// the Model changes what it repeats.
+    /// `hinted` flag, so the Run is reminded at most once however often the
+    /// Model changes what it repeats. The caller stops feeding this streak once
+    /// the breaker trips, so a later call cannot move the key it names.
+    #[allow(clippy::too_many_arguments)]
     fn observe(
         &mut self,
         tool: &str,
+        server: Option<Id>,
         arguments: &Value,
         step: u32,
         status: ActionStatus,
@@ -1329,7 +1351,7 @@ impl RepeatStreak {
     ) {
         let key = RepeatKey {
             tool: tool.to_owned(),
-            arguments: canonical_arguments(tool, arguments),
+            arguments: canonical_arguments(tool, server, arguments),
             fingerprint: result_fingerprint(status, output_text, pictures),
         };
         if self.key.as_ref() == Some(&key) {
@@ -1378,10 +1400,32 @@ impl RepeatStreak {
     }
 
     /// Whether another call in the same step repeats the already-tripped call.
-    fn blocks(&self, tool: &str, arguments: &Value) -> bool {
+    fn blocks(&self, tool: &str, server: Option<Id>, arguments: &Value) -> bool {
         self.tripped_key().is_some_and(|key| {
-            key.tool == tool && key.arguments == canonical_arguments(tool, arguments)
+            key.tool == tool && key.arguments == canonical_arguments(tool, server, arguments)
         })
+    }
+}
+
+/// Returns the sentence a Model reads when a batched call targets a call whose
+/// circuit breaker already tripped in this step, or `None` when neither breaker
+/// covers it.
+///
+/// The failure breaker and the repeated-success breaker share the batch refusal
+/// path but not the story they tell, so the sentence follows whichever tripped.
+fn breaker_refusal(
+    failure: &FailureStreak,
+    repeat: &RepeatStreak,
+    tool: &str,
+    server: Option<Id>,
+    arguments: &Value,
+) -> Option<String> {
+    if failure.blocks(tool, arguments) {
+        Some(BREAKER_BATCH_REFUSAL.to_owned())
+    } else if repeat.blocks(tool, server, arguments) {
+        Some(REPEAT_BATCH_REFUSAL.to_owned())
+    } else {
+        None
     }
 }
 
@@ -1420,8 +1464,12 @@ fn resets_repeat_on_success(tool: &str) -> bool {
 /// JSON object order is not part of that meaning and the Model may reorder it.
 /// Canonicalizing here lets the streak compare values rather than text, and
 /// gives the hint one stable spelling of what was repeated.
-fn canonical_arguments(tool: &str, arguments: &Value) -> Option<String> {
-    let identity = neha::tool::identity_arguments_for_tool(tool, None, arguments);
+///
+/// `server` is the call's MCP server, when it has one. Only a built-in call
+/// carries display-only `summary`/`label` fields to strip; a server owns its
+/// arguments, so they stay whole.
+fn canonical_arguments(tool: &str, server: Option<Id>, arguments: &Value) -> Option<String> {
+    let identity = neha::tool::identity_arguments_for_tool(tool, server, arguments);
     let Value::Object(_) = identity.as_ref() else {
         return None;
     };
@@ -1648,10 +1696,13 @@ where
             // emitted tool calls instead of text. Skip every call without
             // running it, commit the step, and stop the run cleanly.
             for (index, call) in calls.into_iter().enumerate() {
-                let text = call
-                    .recorded
-                    .refused
-                    .unwrap_or_else(|| BREAKER_BATCH_REFUSAL.to_owned());
+                let text = call.recorded.refused.unwrap_or_else(|| {
+                    if failure_streak.is_tripped() {
+                        BREAKER_BATCH_REFUSAL.to_owned()
+                    } else {
+                        REPEAT_BATCH_REFUSAL.to_owned()
+                    }
+                });
                 skipped.push(neha::record::SkippedCall {
                     call: call.recorded.call,
                     text,
@@ -1884,20 +1935,24 @@ where
                 }
                 // Once either circuit breaker has tripped earlier in this same
                 // step, skip any remaining batched calls targeting the call it
-                // tripped on, before approval or action recording.
+                // tripped on, before approval or action recording. The sentence
+                // names which streak tripped: a call that kept succeeding was
+                // not a failure, and telling the Model it was invents one.
                 if call.recorded.refused.is_none()
-                    && (failure_streak.blocks(&call.recorded.tool, &call.recorded.arguments)
-                        || repeat_streak.blocks(&call.recorded.tool, &call.recorded.arguments))
+                    && let Some(text) = breaker_refusal(
+                        &failure_streak,
+                        &repeat_streak,
+                        &call.recorded.tool,
+                        call.recorded.server,
+                        &call.recorded.arguments,
+                    )
                 {
                     skipped.push(neha::record::SkippedCall {
                         call: call.recorded.call.clone(),
-                        text: BREAKER_BATCH_REFUSAL.to_owned(),
+                        text: text.clone(),
                         index: Some(index as u32),
                     });
-                    messages.push(Message::tool_result(
-                        call.recorded.call,
-                        BREAKER_BATCH_REFUSAL.to_owned(),
-                    ));
+                    messages.push(Message::tool_result(call.recorded.call, text));
                     continue;
                 }
                 // A reply may ask for more Actions than the Run has left, or
@@ -2049,10 +2104,13 @@ where
                 // Whether the call reached the Computer or the Space's server
                 // runtime. A call refused before that never feeds the streak.
                 let mut ran = false;
-                let breaker_refused = (failure_streak
-                    .blocks(&call.recorded.tool, &effective_arguments)
-                    || repeat_streak.blocks(&call.recorded.tool, &effective_arguments))
-                .then(|| BREAKER_BATCH_REFUSAL.to_owned());
+                let breaker_refused = breaker_refusal(
+                    &failure_streak,
+                    &repeat_streak,
+                    &call.recorded.tool,
+                    call.recorded.server,
+                    &effective_arguments,
+                );
                 let result = match (refused.or(breaker_refused), mismatch, effective_parsed) {
                     (Some(reason), _, _) => ActionResult::failed(reason),
                     (None, true, _) => ActionResult::failed(
@@ -2126,6 +2184,7 @@ where
                     // failure one, and the two must not erase each other.
                     repeat_streak.observe_success(
                         &call.recorded.tool,
+                        call.recorded.server,
                         &effective_arguments,
                         step,
                         result.status,
@@ -2215,10 +2274,6 @@ where
     }
 }
 
-/// Runs one memory call and returns what the Model reads.
-///
-/// A call the loop refused never runs, but its refusal is still a memory tool
-/// result: the recorder keeps it, and a replay returns the recorded answer.
 /// Feeds one answered record tool call to the repeat streak.
 ///
 /// A record tool has no [`ActionResult`]: its answer is the text it puts in the
@@ -2231,6 +2286,7 @@ fn observe_record_success(repeat: &mut RepeatStreak, call: &StepCall, step: u32,
     }
     repeat.observe_success(
         &call.recorded.tool,
+        call.recorded.server,
         &call.recorded.arguments,
         step,
         ActionStatus::Succeeded,
@@ -2239,6 +2295,10 @@ fn observe_record_success(repeat: &mut RepeatStreak, call: &StepCall, step: u32,
     );
 }
 
+/// Runs one memory call and returns what the Model reads.
+///
+/// A call the loop refused never runs, but its refusal is still a memory tool
+/// result: the recorder keeps it, and a replay returns the recorded answer.
 async fn memory_result<Rec>(
     recorder: &mut Rec,
     step: u32,

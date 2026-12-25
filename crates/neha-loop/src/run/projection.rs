@@ -662,8 +662,7 @@ impl Projection {
 /// itself counts text (see [`chars_of`]) and as the wire spends picture bytes,
 /// so the retry rule in `request` never re-derives a second convention.
 ///
-/// The `context_too_large` recovery in `request` is the caller this serves; the
-/// allowance keeps a build without a test module warning-free until then.
+/// The `context_too_large` recovery in `request` is the caller this serves.
 pub(super) fn projection_chars_and_picture_bytes(projection: &Projection) -> (u64, u64) {
     let chars = chars_of(&projection.messages);
     let picture_bytes = projection
@@ -1047,15 +1046,7 @@ pub(super) fn project_for_model(
             continue;
         }
         message.pictures.clear();
-        let note = neha::model::NON_VISION_PICTURE_NOTE;
-        let content = message.content.take().unwrap_or_default();
-        message.content = Some(if content.is_empty() {
-            note.to_owned()
-        } else if content.contains(note) {
-            content
-        } else {
-            format!("{content}\n{note}")
-        });
+        message.content = Some(neha::model::non_vision_content(message.content.as_deref()));
     }
 
     project_for_request(&text_only, tools, anchor, context_window, max_output)

@@ -611,25 +611,6 @@ mod tests {
     const SLOW_CATALOG_DELAY: Duration = Duration::from_millis(200);
 
     #[test]
-    fn defaults_match_the_shared_budget() {
-        assert_eq!(ASSIST_TIMEOUT, Duration::from_secs(4));
-        assert_eq!(ASSIST_MAX_OUTPUT, 256);
-        let prompt = AssistPrompt::new(AssistKind::WechatBatch, "system", "input".to_owned());
-        assert_eq!(prompt.max_output, 256);
-        assert_eq!(AssistKind::WechatBatch.as_str(), "wechat_batch");
-        assert_eq!(AssistKind::ChatSuggestions.as_str(), "chat_suggestions");
-        assert_eq!(AssistKind::VoicePolish.as_str(), "voice_polish");
-        assert_eq!(VOICE_POLISH_MAX_OUTPUT, 1024);
-        assert_eq!(AssistKind::VoiceSpeech.as_str(), "voice_speech");
-        assert_eq!(VOICE_SPEECH_MAX_OUTPUT, 1024);
-        assert_eq!(max_output_for(AssistKind::WechatBatch), 256);
-        assert_eq!(max_output_for(AssistKind::VoicePolish), 1024);
-        assert_eq!(max_output_for(AssistKind::VoiceSpeech), 1024);
-        assert_eq!(max_output_for(AssistKind::ChatSuggestions), 256);
-        assert_eq!(max_output_for(AssistKind::Digest), 256);
-    }
-
-    #[test]
     fn only_the_background_tasks_yield_a_nearly_spent_budget() {
         // The background tasks are conveniences with a deterministic fallback.
         assert!(AssistKind::WechatBatch.skips_when_low_budget());

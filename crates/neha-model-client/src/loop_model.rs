@@ -8,7 +8,7 @@ use std::sync::Arc;
 use neha::usage::ProviderScope;
 
 use neha::billing::{DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE, UsageMeter};
-use neha::model::{NON_VISION_PICTURE_NOTE, RunFailureCode};
+use neha::model::RunFailureCode;
 
 use super::{
     ChatImage, ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
@@ -288,12 +288,8 @@ impl neha::model::Model for SpaceModel<'_> {
                     } else {
                         // Every dropped picture earns the same single note: a
                         // turn with six pictures does not repeat it six times.
-                        let content = match message.content {
-                            Some(text) if !text.is_empty() => {
-                                Some(format!("{text}\n{NON_VISION_PICTURE_NOTE}"))
-                            }
-                            _ => Some(NON_VISION_PICTURE_NOTE.to_owned()),
-                        };
+                        let content =
+                            Some(neha::model::non_vision_content(message.content.as_deref()));
                         (content, Vec::new())
                     };
                     ChatMessage {

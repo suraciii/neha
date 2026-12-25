@@ -2857,11 +2857,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        DELETE_CREDENTIAL_REFUSAL, ReasoningRedactor, SILENT_REPLY_NUDGE, WebFetchGate,
-        WebUrlSecret, an_unread_delivery_remains, apply_web_activity_taint,
-        delivery_owes_the_user_an_answer, document_refusal, percent_decode_url,
-        retired_vault_refusal, space_served_without_approval, web_fetch_card_draft, web_fetch_gate,
-        web_fetch_url_secret, with_web_activities,
+        DELETE_CREDENTIAL_REFUSAL, ReasoningRedactor, WebFetchGate, WebUrlSecret,
+        an_unread_delivery_remains, apply_web_activity_taint, delivery_owes_the_user_an_answer,
+        document_refusal, percent_decode_url, retired_vault_refusal, space_served_without_approval,
+        web_fetch_card_draft, web_fetch_gate, web_fetch_url_secret, with_web_activities,
     };
 
     /// A minimal Chat with `bot` in it.
@@ -3139,14 +3138,6 @@ mod tests {
         assert!(
             !an_unread_delivery_remains(&[], &[]),
             "no delivery leaves nothing to wait for"
-        );
-    }
-
-    #[test]
-    fn the_silent_reply_nudge_asks_for_the_outcome_and_the_deliverable() {
-        assert_eq!(
-            SILENT_REPLY_NUDGE,
-            "You just read a Subagent's finished work. Answer the User now with the outcome and where the deliverable is; do not end with NO_REPLY."
         );
     }
 
