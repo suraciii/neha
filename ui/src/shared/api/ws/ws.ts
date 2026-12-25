@@ -160,6 +160,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "computer_permission_request",
   "computer_mcp_config_get",
   "computer_mcp_config_set",
+  "computer_mcp_test",
   "computer_grant_add",
   "computer_grant_remove",
   "bot_create",

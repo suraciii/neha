@@ -258,6 +258,10 @@ fn every_command_variant_has_a_declared_result() {
                     .expect("the map answers computer_mcp_config_set");
                 "computer_mcp_config_set"
             }
+            CommandCall::ComputerMcpTest { .. } => {
+                result_type("computer_mcp_test").expect("the map answers computer_mcp_test");
+                "computer_mcp_test"
+            }
             CommandCall::ComputerRename { .. } => {
                 result_type("computer_rename").expect("the map answers computer_rename");
                 "computer_rename"

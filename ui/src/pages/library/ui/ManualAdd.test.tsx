@@ -213,4 +213,119 @@ describe("ManualAdd credential scope", () => {
     flush(() => fireEvent.click(button(view, "Back")));
     expect(onClearPersonalPreview).toHaveBeenCalledTimes(1);
   });
+
+  it("detects pasted local commands and routes directly to a single eligible Personal Computer", () => {
+    const makeComputer = (overrides: Record<string, unknown> = {}) => ({
+      id: "c-local",
+      owner: "u1",
+      kind: "local",
+      online: true,
+      workspace: "/home/ada/Neha",
+      name: "Desk Mac",
+      sharing: "shared" as const,
+      space: false,
+      screen: false,
+      app_control: false,
+      permissions: [],
+      asleep: false,
+      starting: false,
+      supports_grants: true,
+      supports_full_access: false,
+      supports_cwd: true,
+      path_style: "posix" as const,
+      sandboxed: false,
+      ...overrides,
+    });
+    const onOpenComputerMcp = vi.fn();
+    const view = renderManual({
+      isAdmin: true,
+      soloLocal: true,
+      computers: [makeComputer()],
+      onOpenComputerMcp,
+    });
+    const urlInput = view.container.querySelector<HTMLInputElement>('input[name="server_url"]');
+    if (!urlInput) throw new Error("expected server_url input");
+    // Incremental typing: detection triggers on the first input and must hand
+    // off the latest full snippet after subsequent edits.
+    flush(() => fireEvent.input(urlInput, { target: { value: "npx -y" } }));
+    expect(view.container.querySelector("[data-local-mcp-guide]")).toBeTruthy();
+    const snippet = "npx -y @playwright/mcp@latest --headless";
+    flush(() => fireEvent.input(urlInput, { target: { value: snippet } }));
+
+    flush(() => fireEvent.click(button(view, "Continue on Desk Mac")));
+    expect(onOpenComputerMcp).toHaveBeenCalledWith("c-local", snippet);
+  });
+
+  it("lets the user pick among multiple eligible Computers while excluding SSH and process-local Hosted", () => {
+    const makeComputer = (overrides: Record<string, unknown> = {}) => ({
+      id: "c-local",
+      owner: "u1",
+      kind: "local",
+      online: true,
+      workspace: "/home/ada/Neha",
+      name: "My Laptop",
+      sharing: "shared" as const,
+      space: false,
+      screen: false,
+      app_control: false,
+      permissions: [],
+      asleep: false,
+      starting: false,
+      supports_grants: true,
+      supports_full_access: false,
+      supports_cwd: true,
+      path_style: "posix" as const,
+      sandboxed: false,
+      ...overrides,
+    });
+    const onOpenComputerMcp = vi.fn();
+    const view = renderManual({
+      isAdmin: false,
+      computers: [
+        makeComputer({ id: "c-ssh", kind: "ssh", workspace: "/srv", name: "SSH Box" }),
+        makeComputer({
+          id: "c-hosted",
+          kind: "hosted",
+          workspace: "/workspace",
+          name: "Cloud Worker",
+          screen: true,
+          sandboxed: true,
+        }),
+        makeComputer({ id: "c-local", kind: "local", name: "My Laptop" }),
+      ],
+      computeSupported: true,
+      onOpenComputerMcp,
+    });
+    const urlInput = view.container.querySelector<HTMLInputElement>('input[name="server_url"]');
+    if (!urlInput) throw new Error("expected server_url input");
+    const jsonSnippet = '{"mcpServers":{"files":{"command":"npx","args":["-y","fs-mcp"]}}}';
+    flush(() => fireEvent.input(urlInput, { target: { value: jsonSnippet } }));
+
+    const select = view.container.querySelector<HTMLSelectElement>(
+      'select[name="local_mcp_computer"]',
+    );
+    if (!select) throw new Error("expected computer selector");
+    const optionTexts = [...select.options].map((opt) => opt.textContent ?? "");
+    expect(optionTexts).toHaveLength(2);
+    expect(optionTexts[0]).toContain("My Laptop");
+    expect(optionTexts[1]).toContain("Cloud Worker");
+    expect(optionTexts.join(" ")).not.toContain("SSH Box");
+
+    flush(() => fireEvent.change(select, { target: { value: "c-hosted" } }));
+    flush(() => fireEvent.click(button(view, "Continue on selected computer")));
+    expect(onOpenComputerMcp).toHaveBeenCalledWith("c-hosted", jsonSnippet);
+  });
+
+  it("guides the user to pair a Local Computer when no eligible Computer exists", () => {
+    const onOpenComputerPairing = vi.fn();
+    const view = renderManual({
+      isAdmin: false,
+      computers: [],
+      onOpenComputerPairing,
+    });
+    flush(() => fireEvent.click(button(view, "Need to run a local command MCP server?")));
+    expect(view.container.querySelector("[data-local-mcp-guide]")).toBeTruthy();
+    flush(() => fireEvent.click(button(view, "Pair a Local Computer")));
+    expect(onOpenComputerPairing).toHaveBeenCalledTimes(1);
+  });
 });

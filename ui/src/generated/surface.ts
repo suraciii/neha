@@ -637,7 +637,15 @@ computer: string,
 /**
  * The complete server table the owner chose.
  */
-servers: Array<ComputerMcpServerConfigInput>, } } | { "name": "computer_rename", "args": {
+servers: Array<ComputerMcpServerConfigInput>, } } | { "name": "computer_mcp_test", "args": {
+/**
+ * The Computer whose local MCP server to test.
+ */
+computer: string,
+/**
+ * The configured server's name.
+ */
+server: string, } } | { "name": "computer_rename", "args": {
 /**
  * The Desktop.
  */

@@ -245,10 +245,10 @@ pub(crate) use chats::{prepare_file, prepare_file_stream, record_prepared_file};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop,
     computer_apply_update, computer_create, computer_delete, computer_execution_policy_set,
-    computer_mcp_config_get, computer_mcp_config_set, computer_permission_request, computer_rename,
-    computer_revoke, computer_set_update_policy, computer_ssh_create, computer_ssh_probe,
-    computer_ssh_update, computer_stop, computer_update, computer_wake, desktop_usage,
-    list_computers,
+    computer_mcp_config_get, computer_mcp_config_set, computer_mcp_test,
+    computer_permission_request, computer_rename, computer_revoke, computer_set_update_policy,
+    computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop, computer_update,
+    computer_wake, desktop_usage, list_computers,
 };
 pub(crate) use file_quota::{FileQuota, FileReservation};
 #[cfg(test)]
@@ -852,6 +852,9 @@ async fn execute_inner(
         CommandCall::ComputerMcpConfigSet { computer, servers } => {
             let servers = servers.into_iter().map(Into::into).collect();
             computer_mcp_config_set(context, account, computer, servers).await
+        }
+        CommandCall::ComputerMcpTest { computer, server } => {
+            computer_mcp_test(context, account, computer, server).await
         }
         CommandCall::ComputerRename { computer, name } => {
             computer_rename(context, account, command_id, fingerprint, computer, name).await

@@ -1128,6 +1128,8 @@ export type {
   CommandResultMap,
   ComputerCapability,
   ComputerMcpConfigResult,
+  ComputerMcpTestResult,
+  ComputerMcpTestTool,
   DigestAckResult,
   DigestSnapshotResult,
   DigestSummarySource,

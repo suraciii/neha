@@ -1181,6 +1181,14 @@ impl ComputerLink {
     /// Callers await only this receiver; dropping a short discovery wait
     /// never drops or cancels the task.
     fn mcp_list_flight(self: &Arc<Self>, server: &str) -> McpListFlight {
+        self.mcp_list_flight_with_cache(server, true)
+    }
+
+    fn mcp_list_flight_with_cache(
+        self: &Arc<Self>,
+        server: &str,
+        use_cache: bool,
+    ) -> McpListFlight {
         let mut flights = self.mcp_lists.lock().expect("computer mcp lists lock");
         if let Some(existing) = flights.get(server) {
             return existing.clone();
@@ -1188,7 +1196,7 @@ impl ComputerLink {
         // The task writes the cache before it removes the flight, so a
         // caller that entered during that window must take the completed
         // result instead of starting a second cold start.
-        if let Some(tools) = self.mcp_cached_tools(server) {
+        if use_cache && let Some(tools) = self.mcp_cached_tools(server) {
             let (_sender, receiver) = watch::channel(Some(Ok(tools)));
             return receiver;
         }
@@ -1230,6 +1238,21 @@ impl ComputerLink {
             return Ok(tools);
         }
         let mut flight = self.mcp_list_flight(server);
+        loop {
+            if let Some(result) = flight.borrow_and_update().clone() {
+                return result;
+            }
+            if flight.changed().await.is_err() {
+                return Err("the Computer MCP list task ended unexpectedly".to_owned());
+            }
+        }
+    }
+
+    /// Lists one configured server live over the Computer channel without
+    /// returning a cached tool list, while still coalescing with any in-flight
+    /// list request for the same server.
+    pub(crate) async fn mcp_list_live(self: &Arc<Self>, server: &str) -> McpListResult {
+        let mut flight = self.mcp_list_flight_with_cache(server, false);
         loop {
             if let Some(result) = flight.borrow_and_update().clone() {
                 return result;
@@ -2282,16 +2305,7 @@ impl Drop for McpListFlightGuard {
         if self.link.mcp_epoch.load(Ordering::SeqCst) != self.epoch {
             return;
         }
-        let still_configured = self
-            .link
-            .mcp_servers
-            .lock()
-            .expect("computer mcp lock")
-            .iter()
-            .any(|entry| entry.name == self.server);
-        if still_configured {
-            flights.remove(&self.server);
-        }
+        flights.remove(&self.server);
     }
 }
 

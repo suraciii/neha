@@ -64,6 +64,7 @@ export function computersState() {
     // Computer id, and a refused configuration reason per Computer.
     mcpConfig: {} as Record<string, ComputerMcpServerConfig[]>,
     mcpConfigErrors: {} as Record<string, string>,
+    mcpTestResults: {} as Record<string, Record<string, CommandResultMap["computer_mcp_test"]>>,
   };
 }
 
@@ -154,6 +155,7 @@ export function resetComputers(space: FakeSpace): void {
   space.sshProbeReply = null;
   space.mcpConfig = {};
   space.mcpConfigErrors = {};
+  space.mcpTestResults = {};
   delete space.computer.mcp_servers;
   delete space.computer.mcp_error;
   delete space.otherComputer.mcp_servers;
@@ -603,6 +605,57 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
       return {
         servers: saved.map(copyMcpServer),
       } satisfies CommandResultMap["computer_mcp_config_set"];
+    }
+    case "computer_mcp_test": {
+      const asked = args as { computer: string; server: string };
+      const known = space.computers.find((entry) => entry.id === asked.computer);
+      if (!known || known.owner !== space.account.id) {
+        throw refuseCommand("not_found", "no such Computer");
+      }
+      const hostedWorkers =
+        space.computersCapability.compute_supported === true ||
+        space.computersCapability.desktops === true;
+      if (known.kind === "ssh" || (known.kind === "hosted" && !hostedWorkers)) {
+        throw refuseCommand("invalid_argument", "Computer MCP is not available here");
+      }
+      if (!known.online) {
+        throw refuseCommand(
+          "invalid_argument",
+          "This computer is offline. Connect it before reading or changing its MCP servers.",
+        );
+      }
+      const serverName = asked.server.trim();
+      const scripted = space.mcpTestResults[known.id]?.[serverName];
+      const configured = (space.mcpConfig[known.id] ?? []).find(
+        (entry) => entry.name === serverName,
+      );
+      const result: CommandResultMap["computer_mcp_test"] =
+        scripted ??
+        (configured === undefined
+          ? {
+              server: serverName,
+              connected: false,
+              tool_count: 0,
+              tools: [],
+              error: `no Computer MCP server named "${serverName}" is configured`,
+            }
+          : {
+              server: serverName,
+              connected: true,
+              tool_count: 1,
+              tools: [{ name: `${serverName}_ping`, description: "Check server health." }],
+            });
+      if (known.mcp_servers !== undefined) {
+        known.mcp_servers = known.mcp_servers.map((entry) =>
+          entry.name === serverName
+            ? result.connected
+              ? { name: entry.name, state: "running" as const, tool_count: result.tool_count }
+              : { name: entry.name, state: "failed" as const }
+            : entry,
+        );
+        ctx.onComputerChanged(known.id);
+      }
+      return result;
     }
     case "computer_rename": {
       const asked = args as { computer: string; name: string };

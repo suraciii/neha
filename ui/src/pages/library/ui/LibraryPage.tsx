@@ -4,6 +4,7 @@ import type {
   Account,
   Bot,
   Commands,
+  Computer,
   DirectoryEntryView,
   IndexEntryView,
   PackageView,
@@ -64,6 +65,14 @@ export interface LibraryPageProps {
   onTryWithBot?: (bot: Bot, prompt: string) => void;
   /** Optional Bot chosen before opening Plugins (for example from Bot settings). */
   targetBotId?: Accessor<string | null>;
+  /** Owned Computers, used to route pasted local commands to Computer MCP. */
+  computers?: Accessor<Computer[]>;
+  /** Whether Hosted Computers in this Space run in worker containers with a daemon. */
+  computeSupported?: Accessor<boolean>;
+  /** Opens a Personal Computer's MCP editor with an optional pasted snippet. */
+  onOpenComputerMcp?: (computerId: string, snippet?: string) => void;
+  /** Opens the Settings pairing flow when no eligible Computer is available. */
+  onOpenComputerPairing?: () => void;
 }
 
 type InstallTarget =
@@ -1199,6 +1208,10 @@ export default function LibraryPage(props: LibraryPageProps) {
                     }
                   });
                 }}
+                computers={props.computers?.() ?? []}
+                computeSupported={props.computeSupported?.() === true}
+                onOpenComputerMcp={props.onOpenComputerMcp}
+                onOpenComputerPairing={props.onOpenComputerPairing}
                 kind={manualKind()}
                 onKind={setManualKind}
                 source={manualSource()}

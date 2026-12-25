@@ -280,6 +280,18 @@ pub enum CommandCall {
         /// The complete server table the owner chose.
         servers: Vec<ComputerMcpServerConfigInput>,
     },
+    /// Tests one configured Computer-local MCP server by listing its tools over
+    /// the Computer's daemon channel.
+    ///
+    /// Only the Computer's owner may test its local MCP servers; another
+    /// Member, including an Admin, is refused as if the Computer did not
+    /// exist. Only a server already saved on the Computer may be tested.
+    ComputerMcpTest {
+        /// The Computer whose local MCP server to test.
+        computer: Id,
+        /// The configured server's name.
+        server: String,
+    },
     /// Renames a Desktop.
     ComputerRename {
         /// The Desktop.

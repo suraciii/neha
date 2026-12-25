@@ -6,10 +6,12 @@ import {
   type Computer,
   type ComputerMcpConfigResult,
   type ComputerMcpServerConfig,
+  type ComputerMcpTestResult,
   type McpServerInfo,
   type SshUpgradeJob,
 } from "@/shared/api";
 import { type MessageKey, setLocale } from "@/shared/i18n";
+import { clearComputerMcpDraftRequest, requestComputerMcpDraft } from "../../../model/route";
 import ComputerInfoSection from "./ComputerInfoSection";
 import ComputerPermissionSection from "./ComputerPermissionSection";
 import ComputerRuntimeSection, { ComputerPolicySection } from "./ComputerRuntimeSection";
@@ -24,7 +26,10 @@ import type {
   WorkspaceDraft,
 } from "./types";
 
-afterEach(cleanup);
+afterEach(() => {
+  clearComputerMcpDraftRequest();
+  cleanup();
+});
 beforeEach(() => setLocale("en-US"));
 
 function makeComputer(overrides: Partial<Computer> = {}): Computer {
@@ -476,6 +481,7 @@ function renderInfo(
       computer: Computer,
       servers: ComputerMcpServerConfig[],
     ) => Promise<ComputerMcpConfigResult>;
+    onTestMcp?: (computer: Computer, server: string) => Promise<ComputerMcpTestResult>;
   } = {},
 ) {
   const [computer, setComputer] = createSignal(initial);
@@ -489,6 +495,7 @@ function renderInfo(
       computeSupported={options.computeSupported ?? false}
       onGetMcpConfig={onGetMcpConfig}
       onSetMcpConfig={onSetMcpConfig}
+      onTestMcp={options.onTestMcp}
     />
   ));
   return { view, computer, setComputer, onGetMcpConfig, onSetMcpConfig };
@@ -1214,5 +1221,241 @@ describe("SSH upgrade section", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Computer MCP paste, test, and draft handoff", () => {
+  it("distinguishes Local vs worker-backed Hosted execution boundaries and masks env values", async () => {
+    const localView = renderInfo(
+      makeComputer({
+        kind: "local",
+        name: "Desk Mac",
+        mcp_servers: [{ name: "alpha", state: "idle" }],
+      }),
+      { onGetMcpConfig: async () => ({ servers: [alphaConfig] }) },
+    );
+    expect(localView.view.container.querySelector(".computer-mcp__hint")?.textContent).toContain(
+      "natively on this machine",
+    );
+    fireEvent.click(localView.view.getByRole("button", { name: "Edit alpha" }));
+    await waitFor(() =>
+      expect(
+        localView.view.container.querySelector<HTMLInputElement>('input[name^="mcp_env_value_"]'),
+      ).toBeTruthy(),
+    );
+    const envInput = localView.view.container.querySelector<HTMLInputElement>(
+      'input[name^="mcp_env_value_"]',
+    );
+    expect(envInput?.type).toBe("password");
+    cleanup();
+
+    const hostedView = renderInfo(
+      makeComputer({
+        kind: "hosted",
+        name: "Cloud Worker",
+        mcp_servers: [{ name: "alpha", state: "idle" }],
+      }),
+      { computeSupported: true },
+    );
+    expect(hostedView.view.container.querySelector(".computer-mcp__hint")?.textContent).toContain(
+      "isolated cloud container",
+    );
+  });
+
+  it("tests a saved server inline and displays discovered tools or redacted errors", async () => {
+    const onTestMcp = vi
+      .fn()
+      .mockResolvedValueOnce({
+        server: "alpha",
+        connected: true,
+        tool_count: 2,
+        tools: [
+          { name: "navigate", description: "Open URL" },
+          { name: "click", description: "Click element" },
+        ],
+      })
+      .mockResolvedValueOnce({
+        server: "alpha",
+        connected: false,
+        tool_count: 0,
+        tools: [],
+        error: "failed reading /home/ada/.config/neha/mcp.json: spawn ENOENT",
+      });
+    const { view } = renderInfo(
+      makeComputer({
+        kind: "local",
+        name: "Desk Mac",
+        mcp_servers: [{ name: "alpha", state: "idle" }],
+      }),
+      { onTestMcp },
+    );
+
+    fireEvent.click(view.getByRole("button", { name: "Test alpha" }));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-mcp-test-result="alpha"]')?.textContent).toContain(
+        "Connected · 2 tools",
+      ),
+    );
+    expect(view.container.querySelector('[data-mcp-test-result="alpha"]')?.textContent).toContain(
+      "navigate, click",
+    );
+
+    fireEvent.click(view.getByRole("button", { name: "Test alpha" }));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-mcp-test-result="alpha"]')?.textContent).toContain(
+        "spawn ENOENT",
+      ),
+    );
+    expect(
+      view.container.querySelector('[data-mcp-test-result="alpha"]')?.textContent,
+    ).not.toContain("/home/ada");
+  });
+
+  it("parses single-server JSON into the add form without auto-saving and guides remote URLs to Plugins", async () => {
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [alphaConfig] }));
+    const onSetMcpConfig = vi.fn(
+      async (_computer: Computer, servers: ComputerMcpServerConfig[]) => ({ servers }),
+    );
+    const { view } = renderInfo(
+      makeComputer({
+        kind: "local",
+        name: "Desk Mac",
+        mcp_servers: [{ name: "alpha", state: "idle" }],
+      }),
+      { onGetMcpConfig, onSetMcpConfig },
+    );
+
+    fireEvent.click(view.getByRole("button", { name: "Paste JSON" }));
+    await waitFor(() =>
+      expect(view.container.querySelector('textarea[name="mcp_paste_snippet"]')).toBeTruthy(),
+    );
+    const textarea = view.container.querySelector<HTMLTextAreaElement>(
+      'textarea[name="mcp_paste_snippet"]',
+    );
+
+    // Pasting a remote URL explains it belongs in Plugins instead.
+    enter(textarea, "https://mcp.linear.app/mcp");
+    fireEvent.click(view.getByRole("button", { name: "Parse & fill" }));
+    flush();
+    expect(view.container.textContent).toContain("https://mcp.linear.app/mcp");
+    expect(view.container.textContent).toContain("Plugins");
+    expect(onSetMcpConfig).not.toHaveBeenCalled();
+
+    // Pasting a single server fills the review form without auto-saving.
+    enter(
+      textarea,
+      JSON.stringify({
+        mcpServers: {
+          playwright: {
+            command: "npx",
+            args: ["-y", "@playwright/mcp@latest"],
+            env: { PW_TOKEN: "secret-val" },
+          },
+        },
+      }),
+    );
+    fireEvent.click(view.getByRole("button", { name: "Parse & fill" }));
+    flush();
+    expect(onSetMcpConfig).not.toHaveBeenCalled();
+    expect(
+      view.container.querySelector<HTMLInputElement>('input[name="mcp_server_name"]')?.value,
+    ).toBe("playwright");
+    expect(
+      view.container.querySelector<HTMLInputElement>('input[name="mcp_server_command"]')?.value,
+    ).toBe("npx");
+    expect(
+      view.container.querySelector<HTMLInputElement>('input[name^="mcp_env_value_"]')?.type,
+    ).toBe("password");
+  });
+
+  it("shows a conflict-aware checklist when importing multiple servers from mcpServers JSON", async () => {
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [alphaConfig] }));
+    const onSetMcpConfig = vi.fn(
+      async (_computer: Computer, servers: ComputerMcpServerConfig[]) => ({ servers }),
+    );
+    const { view } = renderInfo(
+      makeComputer({
+        kind: "local",
+        name: "Desk Mac",
+        mcp_servers: [{ name: "alpha", state: "idle" }],
+      }),
+      { onGetMcpConfig, onSetMcpConfig },
+    );
+
+    fireEvent.click(view.getByRole("button", { name: "Paste JSON" }));
+    await waitFor(() =>
+      expect(view.container.querySelector('textarea[name="mcp_paste_snippet"]')).toBeTruthy(),
+    );
+    const textarea = view.container.querySelector<HTMLTextAreaElement>(
+      'textarea[name="mcp_paste_snippet"]',
+    );
+    enter(
+      textarea,
+      JSON.stringify({
+        mcpServers: {
+          alpha: { command: "npx", args: ["new-alpha"] },
+          playwright: { command: "npx", args: ["-y", "@playwright/mcp@latest"] },
+        },
+      }),
+    );
+    fireEvent.click(view.getByRole("button", { name: "Parse & fill" }));
+    flush();
+
+    const checkboxes = [
+      ...view.container.querySelectorAll<HTMLInputElement>(
+        '[data-mcp-paste-import] input[type="checkbox"]',
+      ),
+    ];
+    expect(checkboxes).toHaveLength(2);
+    // Conflicting existing server `alpha` stays unchecked by default; new `playwright` is checked.
+    expect(checkboxes[0]?.checked).toBe(false);
+    expect(checkboxes[1]?.checked).toBe(true);
+    expect(view.container.textContent).toContain("Overwrites existing");
+
+    fireEvent.click(view.getByRole("button", { name: "Import selected (1)" }));
+    await waitFor(() => expect(onSetMcpConfig).toHaveBeenCalledTimes(1));
+    // Existing `alpha` is preserved untouched with its cwd/timeouts; `playwright` is appended.
+    expect(onSetMcpConfig).toHaveBeenCalledWith(expect.objectContaining({ id: "c1" }), [
+      alphaConfig,
+      { name: "playwright", command: "npx", args: ["-y", "@playwright/mcp@latest"] },
+    ]);
+  });
+
+  it("auto-expands Advanced and prefills the add form on a draft handoff from Plugins", async () => {
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [] }));
+    const onSetMcpConfig = vi.fn(
+      async (_computer: Computer, servers: ComputerMcpServerConfig[]) => ({ servers }),
+    );
+    requestComputerMcpDraft("c1", "npx -y @playwright/mcp@latest --headless");
+    const { view } = renderInfo(
+      makeComputer({ kind: "local", name: "Desk Mac", mcp_servers: [] }),
+      { onGetMcpConfig, onSetMcpConfig },
+    );
+
+    await waitFor(() =>
+      expect(
+        view.container.querySelector<HTMLInputElement>('input[name="mcp_server_name"]')?.value,
+      ).toBe("playwright-mcp"),
+    );
+    expect(
+      view.container.querySelector<HTMLInputElement>('input[name="mcp_server_command"]')?.value,
+    ).toBe("npx");
+    expect(onSetMcpConfig).not.toHaveBeenCalled();
+  });
+
+  it("shows an offline notice without calling getConfig when a draft targets an offline Computer", async () => {
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [] }));
+    requestComputerMcpDraft("c1", "npx -y @playwright/mcp@latest");
+    const { view } = renderInfo(
+      makeComputer({ kind: "local", name: "Desk Mac", online: false, mcp_servers: [] }),
+      { onGetMcpConfig },
+    );
+
+    await waitFor(() =>
+      expect(view.container.querySelector(".computer-mcp__error")?.textContent).toContain(
+        "This Computer is offline",
+      ),
+    );
+    expect(onGetMcpConfig).not.toHaveBeenCalled();
   });
 });

@@ -2168,6 +2168,18 @@ const app: Record<AppKey, string> = {
   "plugins.manual.personal.resource": "登录服务：{name}",
   "plugins.manual.personal.toolsCount.many": "发现 {count} 个公开工具",
   "plugins.manual.personal.toolsCount.one": "发现 1 个公开工具",
+  "plugins.manual.local.continueOn": "前往「{name}」继续配置",
+  "plugins.manual.local.continueSelected": "前往所选电脑继续配置",
+  "plugins.manual.local.detectedTitle": "这看起来是本机命令型 MCP 服务器",
+  "plugins.manual.local.entryLink": "想运行本机命令型 MCP？",
+  "plugins.manual.local.explain":
+    "本机命令型服务器运行在你的个人电脑上，不是 Space 服务端，且不会接触 Space 凭证库中的凭证。",
+  "plugins.manual.local.hostedContainer": "云端容器",
+  "plugins.manual.local.manualTitle": "添加本机命令型 MCP 服务器",
+  "plugins.manual.local.noComputer":
+    "你还没有可用的本地电脑或云端容器型托管电脑。先配对一台本地电脑，即可运行本机命令型 MCP 服务器。",
+  "plugins.manual.local.pairAction": "配对本地电脑",
+  "plugins.manual.local.selectComputer": "选择电脑",
   "plugins.manual.url.preview": "预览并添加",
   "plugins.memberAdd": "由管理员添加",
   "plugins.memberNote": "插件由管理员添加到这个 Space；这里的内容对你只读。",
@@ -2866,6 +2878,35 @@ const app: Record<AppKey, string> = {
   "settings.computers.mcp.form.name": "服务器名称",
   "settings.computers.mcp.hint":
     "由机主在这台电脑上配置的 MCP 服务器。它们在本机运行，绝不接收 Space 凭证库中的凭证；保存后无需重启电脑即可生效，列表由电脑上报，并在列出或调用工具时更新。",
+  "settings.computers.mcp.hint.hosted":
+    "运行在这台托管电脑的隔离云端容器内，仅对你本人的单人对话与单人看板中的 Bot 可见；绝不接收 Space 凭证库中的凭证，保存后立即生效。",
+  "settings.computers.mcp.hint.local":
+    "以你的本机用户身份在这台电脑上原生运行（无额外沙箱），仅对你本人的单人对话与单人看板中的 Bot 可见；绝不接收 Space 凭证库中的凭证，保存后立即生效。",
+  "settings.computers.mcp.offline": "这台电脑当前离线。请先连接它，再添加或编辑本机 MCP 服务器。",
+  "settings.computers.mcp.paste.action": "粘贴 JSON",
+  "settings.computers.mcp.paste.conflict": "将覆盖已有配置",
+  "settings.computers.mcp.paste.envCount": "{count} 个环境变量",
+  "settings.computers.mcp.paste.error.empty": "请先粘贴配置 JSON 或启动命令。",
+  "settings.computers.mcp.paste.error.invalid":
+    "未能解析这段内容。请粘贴标准 MCP 配置 JSON、单个服务器对象或启动命令。",
+  "settings.computers.mcp.paste.error.noneSelected": "请至少勾选一个要导入的服务器。",
+  "settings.computers.mcp.paste.hint":
+    "支持粘贴标准 MCP 配置 JSON、单个服务器 JSON 或启动命令；解析后可确认再保存。",
+  "settings.computers.mcp.paste.import": "导入所选（{count}）",
+  "settings.computers.mcp.paste.importHeading": "识别到 {count} 个服务器，请勾选要导入的项",
+  "settings.computers.mcp.paste.label": "配置 JSON 或命令行",
+  "settings.computers.mcp.paste.parse": "解析并填入",
+  "settings.computers.mcp.paste.remoteOnly":
+    "这段配置指向远程地址（{url}）。请前往「插件」添加远程 HTTP MCP 服务器。",
+  "settings.computers.mcp.paste.remoteSkipped.one":
+    "已跳过 1 条远程地址配置；远程 HTTP MCP 请前往「插件」添加。",
+  "settings.computers.mcp.paste.remoteSkipped.other":
+    "已跳过 {count} 条远程地址配置；远程 HTTP MCP 请前往「插件」添加。",
+  "settings.computers.mcp.paste.title": "粘贴 MCP 配置",
+  "settings.computers.mcp.test": "测试连接",
+  "settings.computers.mcp.test.failedGeneric": "服务器未能启动或返回工具列表。",
+  "settings.computers.mcp.test.ok.one": "已连接 · 1 个工具",
+  "settings.computers.mcp.test.ok.other": "已连接 · {count} 个工具",
   "settings.computers.mcp.remove": "移除",
   "settings.computers.mcp.remove.confirm": "移除 {name}？",
   "settings.computers.mcp.remove.hint": "这台电脑上的 Bot 将不再能使用它的工具。",

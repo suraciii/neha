@@ -593,9 +593,77 @@
     min-width: 0;
   }
 
-  .computer-mcp__env-row .input {
+  .computer-mcp__env-row .input,
+  .computer-mcp__env-row .pw {
     flex: 1 1 140px;
     min-width: 0;
+  }
+
+  .computer-mcp__test-result {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-1) var(--sp-2);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .computer-mcp__test-result.is-ok {
+    color: var(--success);
+  }
+
+  .computer-mcp__test-result.is-error {
+    color: var(--danger);
+  }
+
+  .computer-mcp__test-tools {
+    color: var(--ink-3);
+  }
+
+  .computer-mcp__import {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-mcp__import-list {
+    display: grid;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .computer-mcp__import-row {
+    min-width: 0;
+  }
+
+  .computer-mcp__import-label {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    min-width: 0;
+    cursor: pointer;
+  }
+
+  .computer-mcp__import-text {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .computer-mcp__import-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .computer-mcp__import-meta {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
   }
 
   /* An MCP table that stays inside the Advanced fold needs no second card. */

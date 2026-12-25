@@ -6,11 +6,17 @@
 
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
-import type { Computer, ComputerMcpConfigResult, ComputerMcpServerConfig } from "@/shared/api";
+import type {
+  Computer,
+  ComputerMcpConfigResult,
+  ComputerMcpServerConfig,
+  ComputerMcpTestResult,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import DetailRow from "@/shared/ui/DetailRow";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
+import { computerMcpDraftRequest } from "../../../model/route";
 import ComputerMcpSection from "./ComputerMcpSection";
 import { mcpOnFirstScreen, sshAccess, workspaceOf } from "./presentation";
 
@@ -29,6 +35,7 @@ interface ComputerInfoSectionProps {
     computer: Computer,
     servers: ComputerMcpServerConfig[],
   ) => Promise<ComputerMcpConfigResult>;
+  onTestMcp?: (computer: Computer, server: string) => Promise<ComputerMcpTestResult>;
 }
 
 export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
@@ -58,6 +65,19 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
     },
   );
   const promoted = () => earned() || (!mcpEditing() && firstScreen());
+
+  // When another surface (such as Plugins → Manual add) hands off a local MCP
+  // draft for this Computer, open the Advanced fold automatically so the MCP
+  // editor mounts and receives it.
+  createEffect(
+    () => {
+      const request = computerMcpDraftRequest();
+      return request !== null && request.computer === computer().id ? request.request : null;
+    },
+    (requestId) => {
+      if (requestId !== null) setOpen(true);
+    },
+  );
 
   const ssh = () => computer().kind === "ssh";
   const owner = () => props.accountId === undefined || computer().owner === props.accountId;
@@ -122,6 +142,7 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
         onNoticeConsumed={isPromoted ? () => setPromotedNotice(null) : undefined}
         onGetMcpConfig={props.onGetMcpConfig}
         onSetMcpConfig={props.onSetMcpConfig}
+        onTestMcp={props.onTestMcp}
         onEditingChange={(editing) => setMcpEditing(editing)}
       />
     );
