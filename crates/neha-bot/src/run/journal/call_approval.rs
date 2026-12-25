@@ -11,6 +11,7 @@ use neha_loop::{Decision, LoopError, RecordedCall as LoopCall};
 use neha_record::state::RuleView;
 
 use crate::approval::{decisive_rule, mcp_tool_is_read_only, rule_specificity};
+use crate::run::ReasoningRedactor;
 
 use super::approval;
 use super::approval_card::{
@@ -309,9 +310,17 @@ impl RunRecorder<'_, '_> {
         let lasting_scope = (!review_card && !outgoing_declared).then(|| ApprovalScope::Server {
             server: server_name.clone(),
         });
-        // A server names its own tools, so a tool called `shell` is the server's
-        // tool, not the built-in one: the Space cannot judge what it changes, and
-        // the card names no caution.
+        let summary = format_mcp_approval_summary(
+            &format!("{server_name}: {}", tool.tool),
+            &call.arguments,
+            self.reasoning_redactor,
+        )
+        .await;
+        let cautions = if tool.destructive_hint {
+            vec![neha::record::Caution::NotUndoable]
+        } else {
+            Vec::new()
+        };
         let draft = ApprovalCardDraft {
             rule,
             lasting_scope: lasting_scope.clone(),
@@ -326,9 +335,9 @@ impl RunRecorder<'_, '_> {
                 tool.server,
                 chat,
                 tool.tool.clone(),
-                format!("{server_name}: {}", tool.tool),
+                summary,
                 reason,
-                Vec::new(),
+                cautions,
             )
         };
         record_approval_requested(
@@ -708,6 +717,17 @@ impl RunRecorder<'_, '_> {
         // The synthetic server id keeps "Always allow" on this Computer MCP tool
         // from covering a built-in tool or another server's tool of the same name,
         // and lets the card be shown under `computer:<server>`.
+        let summary = format_mcp_approval_summary(
+            &format!("computer:{}: {}", source.server, tool.tool),
+            &call.arguments,
+            self.reasoning_redactor,
+        )
+        .await;
+        let cautions = if tool.destructive_hint {
+            vec![neha::record::Caution::NotUndoable]
+        } else {
+            Vec::new()
+        };
         let draft = ApprovalCardDraft {
             rule,
             lasting_scope: lasting_scope.clone(),
@@ -721,9 +741,9 @@ impl RunRecorder<'_, '_> {
                 computer.id,
                 chat,
                 tool.tool.clone(),
-                format!("computer:{}: {}", source.server, tool.tool),
+                summary,
                 reason,
-                Vec::new(),
+                cautions,
             )
         };
         record_approval_requested(
@@ -741,6 +761,118 @@ impl RunRecorder<'_, '_> {
         )
         .await?;
         Ok(neha_loop::Authorization::Wait(dispatched))
+    }
+}
+
+/// Maximum top-level argument entries formatted into one MCP approval summary.
+const MAX_MCP_APPROVAL_ARG_FIELDS: usize = 6;
+/// Maximum character length of one formatted argument value on an approval card.
+const MAX_MCP_APPROVAL_ARG_VALUE_CHARS: usize = 120;
+
+/// Formats a concise, redacted summary for an MCP approval card.
+///
+/// Line 1 always keeps the deterministic `<server>: <tool>` header. When the
+/// call carries object arguments, up to [`MAX_MCP_APPROVAL_ARG_FIELDS`] sorted
+/// `key: value` lines follow. Raw keys and string values are scrubbed through
+/// `redactor` *before* display truncation so a secret spanning the truncation
+/// boundary is never leaked partially; if the Vault redaction set cannot be
+/// verified (`None`), this fails closed and returns only the header.
+async fn format_mcp_approval_summary(
+    header: &str,
+    arguments: &serde_json::Value,
+    redactor: Option<&dyn ReasoningRedactor>,
+) -> String {
+    let Some(map) = arguments.as_object() else {
+        return header.to_owned();
+    };
+    if map.is_empty() {
+        return header.to_owned();
+    }
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    let total = keys.len();
+    let shown_keys: Vec<&String> = keys.into_iter().take(MAX_MCP_APPROVAL_ARG_FIELDS).collect();
+
+    // Collect raw keys and raw string values so `review_texts` scrubs full
+    // secrets before any length truncation occurs.
+    let mut raw_texts: Vec<String> = Vec::with_capacity(shown_keys.len() * 2);
+    for key in &shown_keys {
+        raw_texts.push((*key).clone());
+        if let serde_json::Value::String(text) = &map[*key] {
+            raw_texts.push(text.clone());
+        }
+    }
+    let scrubbed_texts = match redactor {
+        Some(redactor) => match redactor.review_texts(raw_texts).await {
+            Some(scrubbed) => scrubbed,
+            None => return header.to_owned(),
+        },
+        None => raw_texts,
+    };
+
+    let mut iter = scrubbed_texts.into_iter();
+    let mut out = String::from(header);
+    for key in &shown_keys {
+        let scrubbed_key = iter.next().unwrap_or_default();
+        let clean_key = clean_inline_text(&scrubbed_key, 64);
+        let formatted = match &map[*key] {
+            serde_json::Value::String(_) => {
+                let scrubbed_val = iter.next().unwrap_or_default();
+                clean_inline_text(&scrubbed_val, MAX_MCP_APPROVAL_ARG_VALUE_CHARS)
+            }
+            other => format_mcp_non_string_arg_value(other),
+        };
+        out.push('\n');
+        out.push_str(&clean_key);
+        out.push_str(": ");
+        out.push_str(&formatted);
+    }
+    if total > MAX_MCP_APPROVAL_ARG_FIELDS {
+        out.push_str(&format!(
+            "\n... and {} more",
+            total - MAX_MCP_APPROVAL_ARG_FIELDS
+        ));
+    }
+    out
+}
+
+fn format_mcp_non_string_arg_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => "null".to_owned(),
+        serde_json::Value::Bool(flag) => flag.to_string(),
+        serde_json::Value::Number(num) => num.to_string(),
+        serde_json::Value::String(_) => String::new(),
+        serde_json::Value::Array(items) => {
+            if items.len() == 1 {
+                "[1 item]".to_owned()
+            } else {
+                format!("[{} items]", items.len())
+            }
+        }
+        serde_json::Value::Object(entries) => {
+            if entries.len() == 1 {
+                "{1 field}".to_owned()
+            } else {
+                format!("{{{} fields}}", entries.len())
+            }
+        }
+    }
+}
+
+fn clean_inline_text(raw: &str, max_chars: usize) -> String {
+    let single = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = single.chars();
+    let bounded: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{bounded}…")
+    } else {
+        bounded
     }
 }
 
@@ -769,5 +901,98 @@ mod mcp_outgoing_lookup_tests {
             Some(spec)
         );
         assert!(lookup_mcp_outgoing_draft(&drafts, "fastmail", "fastmail", "list_email").is_none());
+    }
+
+    struct StubRedactor {
+        secret: Option<&'static str>,
+    }
+
+    impl super::ReasoningRedactor for StubRedactor {
+        fn row(
+            &self,
+            _capture: neha_loop::model::ReasoningCapture,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<neha_record::store::ReasoningRow, neha_loop::LoopError>,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async { Err(neha_loop::LoopError::Record("unused".to_owned())) })
+        }
+
+        fn review_texts<'a>(
+            &'a self,
+            texts: Vec<String>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                let secret = self.secret?;
+                Some(
+                    texts
+                        .into_iter()
+                        .map(|t| t.replace(secret, "[redacted]"))
+                        .collect(),
+                )
+            })
+        }
+
+        fn scrub_summary<'a>(
+            &'a self,
+            _text: &'a str,
+            _limit: usize,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>
+        {
+            Box::pin(async { None })
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_approval_summary_formats_redacts_before_truncating_and_fails_closed() {
+        let empty =
+            super::format_mcp_approval_summary("github: delete_repo", &serde_json::json!({}), None)
+                .await;
+        assert_eq!(empty, "github: delete_repo");
+
+        // Secret spanning past the 120-char display cap must be scrubbed BEFORE truncation.
+        let secret = "sk_live_very_secret_token_9876543210";
+        let long_arg = format!("{} {secret}", "a".repeat(110));
+        let redactor = StubRedactor {
+            secret: Some(secret),
+        };
+        let summary = super::format_mcp_approval_summary(
+            "github: create_issue",
+            &serde_json::json!({
+                "repo": "owner/app",
+                "body": long_arg,
+                "labels": ["bug", "urgent"],
+                "meta": {"a": 1},
+                "z1": 1,
+                "z2": 2,
+                "z3": 3,
+            }),
+            Some(&redactor),
+        )
+        .await;
+        assert!(summary.starts_with("github: create_issue\n"), "{summary}");
+        assert!(summary.contains("repo: owner/app"), "{summary}");
+        assert!(summary.contains("labels: [2 items]"), "{summary}");
+        assert!(summary.contains("meta: {1 field}"), "{summary}");
+        assert!(summary.contains("... and 1 more"), "{summary}");
+        assert!(
+            !summary.contains("sk_live"),
+            "partial secret leaked: {summary}"
+        );
+
+        // Fail closed when redactor cannot verify secrets.
+        let failing = StubRedactor { secret: None };
+        let withheld = super::format_mcp_approval_summary(
+            "github: create_issue",
+            &serde_json::json!({"repo": "owner/app"}),
+            Some(&failing),
+        )
+        .await;
+        assert_eq!(withheld, "github: create_issue");
     }
 }

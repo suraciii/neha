@@ -1172,6 +1172,8 @@ pub(crate) fn declaration_carries(
 pub(crate) struct DiscoveredMcpTools {
     /// The tools the server made public to the Model.
     pub(crate) tools: Vec<crate::mcp::McpTool>,
+    /// Whether the server listed more tools than the client's per-server cap.
+    pub(crate) truncated: bool,
     /// The acting User's credential, or the Space's when they have none.
     pub(crate) credential: crate::mcp::ResolvedMcpCredential,
 }
@@ -1218,10 +1220,10 @@ async fn http_tools(
     credential: Option<&str>,
     headers: &std::collections::BTreeMap<String, String>,
     security: crate::config::SecurityPolicy,
-) -> Result<Vec<crate::mcp::McpTool>, crate::mcp::McpError> {
+) -> Result<(Vec<crate::mcp::McpTool>, bool), crate::mcp::McpError> {
     let mut client = crate::mcp::McpClient::new(url, credential, security)?.with_headers(headers);
     client.open().await?;
-    client.tools().await
+    client.tools_with_truncation().await
 }
 
 /// Whether one declaration is safe and valid for a run's Model request.
@@ -1283,7 +1285,7 @@ pub(crate) async fn discover_server_tools(
                 ),
             )
             .await;
-            let tools = match listed {
+            let (tools, truncated) = match listed {
                 Ok(Ok(list)) => list,
                 // A token the server refused may be revoked before its recorded
                 // expiry: refresh once and retry the handshake once.
@@ -1323,7 +1325,11 @@ pub(crate) async fn discover_server_tools(
                 Ok(Err(error)) => return Err(classify(error)),
                 Err(_) => return Err(McpDiscoveryFailure::Unreachable),
             };
-            Ok(DiscoveredMcpTools { tools, credential })
+            Ok(DiscoveredMcpTools {
+                tools,
+                truncated,
+                credential,
+            })
         }
         // Space no longer launches a stdio server: a historical server is
         // refused with the fixed migration guidance, and a Run keeps the rest
@@ -1394,6 +1400,7 @@ pub(crate) async fn discover_tools(
     .await;
     let mut found = Vec::new();
     let mut unavailable_mcps = Vec::new();
+    let mut truncated_servers = Vec::new();
     for (server, result) in discovered {
         let discovered = match result {
             Ok(discovered) => discovered,
@@ -1410,6 +1417,9 @@ pub(crate) async fn discover_tools(
                 continue;
             }
         };
+        if discovered.truncated {
+            truncated_servers.push(server.name.clone());
+        }
         let secrets = server_secret_set(&discovered.credential, &server);
         for tool in discovered.tools {
             // A server may hide a tool from the Model while an app still calls
@@ -1449,7 +1459,9 @@ pub(crate) async fn discover_tools(
     .await;
     found.extend(computer_found);
     unavailable_mcps.extend(computer_unavailable);
-    let mut catalog = McpCatalog::build(found).with_pending_computer(computer_pending);
+    let mut catalog = McpCatalog::build(found)
+        .with_pending_computer(computer_pending)
+        .with_truncated_servers(truncated_servers);
     if manages_space {
         catalog = catalog.with_neha_group();
     }
