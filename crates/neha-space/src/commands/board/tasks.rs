@@ -1709,3 +1709,312 @@ pub(in crate::commands) async fn task_set_state(
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+    use neha::record::{Author, Event, EventKind, GroupMemberRef, GroupRole};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    use neha_record::state::{BoardView, GroupMemberView, GroupView, State};
+    use serde_json::json;
+
+    use super::{TaskWriter, assignable_bots, validate_task_assignee_reason};
+
+    fn apply(
+        state: &mut State,
+        seq: i64,
+        kind: EventKind,
+        author: Author,
+        data: serde_json::Value,
+    ) {
+        state
+            .apply(&Event {
+                seq: Seq::from_i64(seq).unwrap(),
+                kind,
+                version: 1,
+                at: Timestamp::UNIX_EPOCH,
+                author,
+                acting: None,
+                command: None,
+                data,
+            })
+            .unwrap();
+    }
+
+    fn seed_bot(state: &mut State, seq: &mut i64, owner: Id, name: &str) -> (Id, Id) {
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        *seq += 1;
+        apply(
+            state,
+            *seq,
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/ws",
+                "sharing": "shared",
+            }),
+        );
+        *seq += 1;
+        apply(
+            state,
+            *seq,
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": name,
+                "computer": computer,
+                "chat": chat,
+            }),
+        );
+        *seq += 1;
+        apply(
+            state,
+            *seq,
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        );
+        (bot, chat)
+    }
+
+    fn bot_grant(bot: Id, role: GroupRole) -> GroupMemberView {
+        GroupMemberView {
+            member: GroupMemberRef::Bot { id: bot },
+            added_by: None,
+            role,
+            subscription: None,
+        }
+    }
+
+    #[test]
+    fn assignable_bots_filters_by_post_role_and_user_access_and_sorts_deterministically() {
+        let mut state = State::default();
+        let owner = Id::new();
+        let other = Id::new();
+        let mut seq = 0;
+
+        let (bot_zeta, _) = seed_bot(&mut state, &mut seq, owner, "Zeta");
+        let (bot_alpha_a, _) = seed_bot(&mut state, &mut seq, owner, "Alpha");
+        let (bot_alpha_b, _) = seed_bot(&mut state, &mut seq, owner, "Alpha");
+        let (bot_readonly, _) = seed_bot(&mut state, &mut seq, owner, "Reader");
+        let (bot_other_private, _) = seed_bot(&mut state, &mut seq, other, "Secret");
+        let (bot_outside, _) = seed_bot(&mut state, &mut seq, owner, "Outside");
+        let _ = bot_outside;
+
+        let board_id = Id::new();
+        state.boards.insert(
+            board_id,
+            BoardView {
+                board: board_id,
+                owner,
+                name: "Work".to_owned(),
+                description: None,
+                claimants: Vec::new(),
+                tags: Vec::new(),
+                created: Timestamp::UNIX_EPOCH,
+                standalone: true,
+                members: vec![
+                    bot_grant(bot_zeta, GroupRole::Manage),
+                    bot_grant(bot_alpha_b, GroupRole::Post),
+                    bot_grant(bot_alpha_a, GroupRole::Post),
+                    bot_grant(bot_readonly, GroupRole::Read),
+                    bot_grant(bot_other_private, GroupRole::Post),
+                ],
+                everyone: None,
+                archived: false,
+                canvas: None,
+                canvas_present: None,
+                deleted_bots: Vec::new(),
+            },
+        );
+
+        let listed = assignable_bots(&state, board_id, owner);
+        let mut expected_alphas = [bot_alpha_a, bot_alpha_b];
+        expected_alphas.sort();
+        assert_eq!(
+            listed,
+            vec![
+                (expected_alphas[0], "Alpha"),
+                (expected_alphas[1], "Alpha"),
+                (bot_zeta, "Zeta"),
+            ]
+        );
+    }
+
+    #[test]
+    fn validate_task_assignee_reason_enforces_group_board_claimant_and_writer_rules() {
+        let mut state = State::default();
+        let owner = Id::new();
+        let other = Id::new();
+        let mut seq = 0;
+        let (bot_post, chat_id) = seed_bot(&mut state, &mut seq, owner, "Worker");
+        let (bot_read, _) = seed_bot(&mut state, &mut seq, owner, "Observer");
+        let (bot_other, _) = seed_bot(&mut state, &mut seq, other, "PrivateOther");
+
+        // 1. Plain Group (board_id = None): requires an assignable Bot on both User and Bot paths.
+        let plain_group = Id::new();
+        state.groups.insert(
+            plain_group,
+            GroupView {
+                id: plain_group,
+                owner,
+                name: "Plain".to_owned(),
+                description: None,
+                created: Timestamp::UNIX_EPOCH,
+                members: vec![
+                    bot_grant(bot_post, GroupRole::Post),
+                    bot_grant(bot_read, GroupRole::Read),
+                    bot_grant(bot_other, GroupRole::Post),
+                ],
+                everyone: None,
+                status: Default::default(),
+                active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
+                board_id: None,
+                archived: false,
+                canvas: None,
+                canvas_present: None,
+                background: None,
+                last_message_preview: None,
+            },
+        );
+        assert!(
+            validate_task_assignee_reason(
+                &state,
+                plain_group,
+                owner,
+                Some(bot_post),
+                TaskWriter::User
+            )
+            .is_ok()
+        );
+        let read_err_user = validate_task_assignee_reason(
+            &state,
+            plain_group,
+            owner,
+            Some(bot_read),
+            TaskWriter::User,
+        )
+        .unwrap_err();
+        assert!(!read_err_user.contains("assignable Bots here"));
+        let read_err_bot = validate_task_assignee_reason(
+            &state,
+            plain_group,
+            owner,
+            Some(bot_read),
+            TaskWriter::Bot,
+        )
+        .unwrap_err();
+        assert!(read_err_bot.contains(&format!("Worker ({bot_post})")));
+        assert!(
+            validate_task_assignee_reason(
+                &state,
+                plain_group,
+                owner,
+                Some(bot_other),
+                TaskWriter::User
+            )
+            .is_err()
+        );
+        assert!(
+            validate_task_assignee_reason(&state, plain_group, owner, None, TaskWriter::User)
+                .is_err()
+        );
+        assert!(
+            validate_task_assignee_reason(&state, plain_group, owner, None, TaskWriter::Bot)
+                .is_err()
+        );
+
+        // 2. Legacy Group attached to a Board (board_id = Some): allows unassigned Tasks.
+        let legacy_group = Id::new();
+        state.groups.insert(
+            legacy_group,
+            GroupView {
+                id: legacy_group,
+                owner,
+                name: "Legacy".to_owned(),
+                description: None,
+                created: Timestamp::UNIX_EPOCH,
+                members: Vec::new(),
+                everyone: None,
+                status: Default::default(),
+                active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
+                board_id: Some(Id::new()),
+                archived: false,
+                canvas: None,
+                canvas_present: None,
+                background: None,
+                last_message_preview: None,
+            },
+        );
+        assert!(
+            validate_task_assignee_reason(&state, legacy_group, owner, None, TaskWriter::User)
+                .is_ok()
+        );
+        assert!(
+            validate_task_assignee_reason(&state, legacy_group, owner, None, TaskWriter::Bot)
+                .is_ok()
+        );
+
+        // 3. Standalone Board: User may leave unassigned without claimants; Bot requires a live
+        //    claimant that can post in the Board.
+        let board_id = Id::new();
+        state.boards.insert(
+            board_id,
+            BoardView {
+                board: board_id,
+                owner,
+                name: "Board".to_owned(),
+                description: None,
+                claimants: vec![bot_read, Id::new()], // Read-only + deleted claimant: neither counts.
+                tags: Vec::new(),
+                created: Timestamp::UNIX_EPOCH,
+                standalone: true,
+                members: vec![
+                    bot_grant(bot_post, GroupRole::Post),
+                    bot_grant(bot_read, GroupRole::Read),
+                ],
+                everyone: None,
+                archived: false,
+                canvas: None,
+                canvas_present: None,
+                deleted_bots: Vec::new(),
+            },
+        );
+        assert!(
+            validate_task_assignee_reason(&state, board_id, owner, None, TaskWriter::User).is_ok()
+        );
+        let no_claimant_err =
+            validate_task_assignee_reason(&state, board_id, owner, None, TaskWriter::Bot)
+                .unwrap_err();
+        assert!(no_claimant_err.contains(&format!("Worker ({bot_post})")));
+
+        state
+            .boards
+            .get_mut(&board_id)
+            .unwrap()
+            .claimants
+            .push(bot_post);
+        assert!(
+            validate_task_assignee_reason(&state, board_id, owner, None, TaskWriter::Bot).is_ok()
+        );
+
+        // 4. Chat or missing container refuses unassigned Tasks.
+        assert!(
+            validate_task_assignee_reason(&state, chat_id, owner, None, TaskWriter::User).is_err()
+        );
+        assert!(
+            validate_task_assignee_reason(&state, Id::new(), owner, None, TaskWriter::User)
+                .is_err()
+        );
+    }
+}

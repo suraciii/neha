@@ -1647,3 +1647,6 @@ fn hex_digest(bytes: &[u8]) -> String {
 fn shown(path: &Path) -> String {
     escape_text(&path.display().to_string())
 }
+
+#[cfg(test)]
+mod tests;

@@ -27,7 +27,7 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 use super::{Identity, IdentityError, MAX_PAIR_ATTEMPTS};
-use crate::home::Home;
+use crate::home::{Home, TicketDirectory};
 
 /// The file name of the local ticket inside a Space's configuration folder.
 pub const TICKET_FILE: &str = "local-computer.ticket";
@@ -109,12 +109,14 @@ pub fn path(home: &Home) -> Option<PathBuf> {
 /// directly. The directory may not exist yet: a Space that has not written a
 /// ticket or a credential still must not serve the directory as a static root.
 pub(crate) fn configuration_directory(home: &Home) -> Option<PathBuf> {
-    home.ticket_directory().map(Path::to_path_buf).or_else(|| {
-        config_directory(
+    match home.ticket_directory() {
+        #[cfg(any(test, feature = "test-support"))]
+        TicketDirectory::Explicit(dir) => dir.clone(),
+        TicketDirectory::FromEnv => config_directory(
             std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
             std::env::var_os("HOME").map(PathBuf::from),
-        )
-    })
+        ),
+    }
 }
 
 /// Returns the Desktop session ticket path for one Local browser host.
@@ -146,7 +148,11 @@ pub fn desktop_session_path(home: &Home, browser_host: &str) -> Option<PathBuf> 
 
 /// Returns the ticket path for a known configuration directory.
 fn path_from(home: &Home, config: Option<PathBuf>) -> Option<PathBuf> {
-    let directory = home.ticket_directory().map(Path::to_path_buf).or(config)?;
+    let directory = match home.ticket_directory() {
+        #[cfg(any(test, feature = "test-support"))]
+        TicketDirectory::Explicit(dir) => dir.clone()?,
+        TicketDirectory::FromEnv => config?,
+    };
 
     Some(
         directory
@@ -467,7 +473,10 @@ mod tests {
             None,
             "without a configuration directory there is no ticket file"
         );
-        assert_eq!(home.ticket_directory(), None);
+        assert_eq!(
+            home.ticket_directory(),
+            &crate::home::TicketDirectory::FromEnv
+        );
     }
 
     #[test]

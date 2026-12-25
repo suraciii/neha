@@ -19,7 +19,7 @@ pub use client::{SupervisorClient, build_http_client, stop_space_workers};
 pub use config::{
     CreateOutcome, DEFAULT_COMPUTE_SETTLE_INTERVAL, ERROR_BACKOFF_MAX, START_RETRY_BACKOFF,
     StartError, StartOutcome, WARN_REPEAT_INTERVAL, WorkerConfig, WorkspaceArchiveTimings,
-    workers_disabled_from_env,
+    workers_disabled_from_env, workers_disabled_from_lookup,
 };
 pub use neha::cluster::{
     CapacityPressure, CapacitySnapshot, StartPriority, StartWorkerRequest, StartWorkerStatus,

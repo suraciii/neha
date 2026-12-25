@@ -1430,3 +1430,519 @@ async fn copy_to_client_resets_idle_deadline_on_activity_and_times_out_when_idle
         .expect_err("10s of inactivity must return TimedOut");
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
 }
+
+mod property_tests {
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+    use std::time::Duration;
+
+    use neha::id::Id;
+    use proptest::prelude::*;
+    use tokio::time::Instant;
+    use uuid::Uuid;
+
+    use crate::directory::{ClusterNode, SpacePlacement};
+    use crate::proxy::cache::{
+        FailedMisdirectedRefresh, MAX_ABSENT_SPACES, MAX_SPACE_CACHE_ENTRIES, MAX_UNKNOWN_KEYS,
+        MisdirectedCooldown, NEGATIVE_CACHE_TTL, NegativeCache, NodeSnapshot, OwnerRefreshState,
+        SpaceCache, placement_resolves_misdirected, resolve_placement_owner,
+    };
+    use crate::proxy::forward::{OwnedSpaceSelector, SpaceSelector};
+    use crate::rendezvous;
+
+    fn pool_strategy() -> impl Strategy<Value = String> {
+        prop_oneof![Just("pool-a".to_owned()), Just("pool-b".to_owned())]
+    }
+
+    fn node_addr(octet: u8, port: u16) -> SocketAddr {
+        SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, octet), port))
+    }
+
+    fn fixed_id(index: u8) -> Id {
+        Id::from_deterministic(0, &[b"gw-prop-space", &[index]])
+    }
+
+    fn fixed_pod(index: u8) -> Uuid {
+        Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | u128::from(index))
+    }
+
+    fn cluster_node_strategy() -> impl Strategy<Value = ClusterNode> {
+        (1u8..20, 7000u16..7010, any::<bool>(), pool_strategy()).prop_map(
+            |(octet, port, draining, compute_pool)| ClusterNode {
+                pod_id: fixed_pod(octet),
+                addr: node_addr(octet, port),
+                draining,
+                compute_pool,
+            },
+        )
+    }
+
+    fn placement_for(id: Id, active: bool) -> SpacePlacement {
+        SpacePlacement {
+            id,
+            compute_pool: "default".to_owned(),
+            active,
+            owner: None,
+            owner_pod: None,
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    enum CacheOp {
+        InsertAddress {
+            addr_idx: u8,
+            id_idx: u8,
+            ttl_secs: u64,
+        },
+        InsertCustomHost {
+            host_idx: u8,
+            id_idx: u8,
+            ttl_secs: u64,
+        },
+        InsertId {
+            id_idx: u8,
+            active: bool,
+            ttl_secs: u64,
+        },
+        SetOwner {
+            id_idx: u8,
+            octet: u8,
+        },
+        InvalidateAddress {
+            addr_idx: u8,
+            id_idx: u8,
+        },
+        InvalidateCustomHost {
+            host_idx: u8,
+            id_idx: u8,
+        },
+        ForgetAddress {
+            addr_idx: u8,
+        },
+        ForgetCustomHost {
+            host_idx: u8,
+        },
+        ForgetId {
+            id_idx: u8,
+        },
+        Prune,
+        Advance(u64),
+    }
+
+    fn cache_op_strategy() -> impl Strategy<Value = CacheOp> {
+        prop_oneof![
+            (0u8..4, 0u8..4, 1u64..30).prop_map(|(addr_idx, id_idx, ttl_secs)| {
+                CacheOp::InsertAddress {
+                    addr_idx,
+                    id_idx,
+                    ttl_secs,
+                }
+            }),
+            (0u8..4, 0u8..4, 1u64..30).prop_map(|(host_idx, id_idx, ttl_secs)| {
+                CacheOp::InsertCustomHost {
+                    host_idx,
+                    id_idx,
+                    ttl_secs,
+                }
+            }),
+            (0u8..4, any::<bool>(), 1u64..30).prop_map(|(id_idx, active, ttl_secs)| {
+                CacheOp::InsertId {
+                    id_idx,
+                    active,
+                    ttl_secs,
+                }
+            }),
+            (0u8..4, 1u8..20).prop_map(|(id_idx, octet)| CacheOp::SetOwner { id_idx, octet }),
+            (0u8..4, 0u8..4)
+                .prop_map(|(addr_idx, id_idx)| CacheOp::InvalidateAddress { addr_idx, id_idx }),
+            (0u8..4, 0u8..4)
+                .prop_map(|(host_idx, id_idx)| CacheOp::InvalidateCustomHost { host_idx, id_idx }),
+            (0u8..4).prop_map(|addr_idx| CacheOp::ForgetAddress { addr_idx }),
+            (0u8..4).prop_map(|host_idx| CacheOp::ForgetCustomHost { host_idx }),
+            (0u8..4).prop_map(|id_idx| CacheOp::ForgetId { id_idx }),
+            Just(CacheOp::Prune),
+            (0u64..20).prop_map(CacheOp::Advance),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn resolve_placement_owner_never_accepts_forged_or_cross_pool_owners(
+            nodes in proptest::collection::vec(cluster_node_strategy(), 0..12),
+            target_pool in pool_strategy(),
+            owner_choice in prop_oneof![
+                Just(None),
+                (1u8..30, 7000u16..7012).prop_map(|(o, p)| Some(node_addr(o, p))),
+            ],
+            pod_choice in prop_oneof![
+                Just(None),
+                (1u8..30).prop_map(|o| Some(fixed_pod(o))),
+            ],
+        ) {
+            let snapshot = NodeSnapshot { nodes };
+            let placement = SpacePlacement {
+                id: fixed_id(0),
+                compute_pool: target_pool.clone(),
+                active: true,
+                owner: owner_choice,
+                owner_pod: pod_choice,
+            };
+
+            let resolved = resolve_placement_owner(&placement, &snapshot);
+
+            if let Some(addr) = resolved {
+                prop_assert!(
+                    snapshot.node(&target_pool, addr).is_some(),
+                    "resolved owner {addr} must exist in target compute pool {target_pool}"
+                );
+            }
+
+            if let Some(owner) = owner_choice
+                && snapshot.node(&target_pool, owner).is_some()
+            {
+                prop_assert_eq!(resolved, Some(owner));
+            } else if let Some(pod) = pod_choice
+                && let Some(node) = snapshot.node_by_pod(&target_pool, pod)
+            {
+                prop_assert_eq!(resolved, Some(node.addr));
+            } else {
+                prop_assert_eq!(resolved, None);
+            }
+        }
+
+        #[test]
+        fn placement_resolves_misdirected_rejects_forged_reported_owners(
+            nodes in proptest::collection::vec(cluster_node_strategy(), 0..8),
+            target_pool in pool_strategy(),
+            answered_octet in 1u8..20,
+            forged_octet in 200u8..250,
+            active in any::<bool>(),
+        ) {
+            let snapshot = NodeSnapshot { nodes };
+            let answered = node_addr(answered_octet, 7337);
+            // Forged address uses an octet outside the cluster node range (1..20),
+            // so it can never appear in `snapshot`.
+            let forged = node_addr(forged_octet, 7337);
+            let placement = SpacePlacement {
+                id: fixed_id(1),
+                compute_pool: target_pool,
+                active,
+                owner: None,
+                owner_pod: None,
+            };
+
+            prop_assert!(!placement_resolves_misdirected(
+                &placement,
+                &snapshot,
+                answered,
+                Some(forged),
+            ));
+        }
+
+        #[test]
+        fn space_cache_maintains_index_consistency_and_expiry_invariants(
+            ops in proptest::collection::vec(cache_op_strategy(), 1..40),
+        ) {
+            let mut cache = SpaceCache::default();
+            let mut now = Instant::now();
+            let addrs = ["a0", "a1", "a2", "a3"];
+            let hosts = ["h0.example", "h1.example", "h2.example", "h3.example"];
+
+            for op in ops {
+                match op {
+                    CacheOp::InsertAddress { addr_idx, id_idx, ttl_secs } => {
+                        let id = fixed_id(id_idx);
+                        cache.insert_address(
+                            addrs[addr_idx as usize],
+                            placement_for(id, true),
+                            now,
+                            now,
+                            Duration::from_secs(ttl_secs),
+                        );
+                    }
+                    CacheOp::InsertCustomHost { host_idx, id_idx, ttl_secs } => {
+                        let id = fixed_id(id_idx);
+                        cache.insert_custom_host(
+                            hosts[host_idx as usize],
+                            placement_for(id, true),
+                            now,
+                            now,
+                            Duration::from_secs(ttl_secs),
+                        );
+                    }
+                    CacheOp::InsertId { id_idx, active, ttl_secs } => {
+                        let id = fixed_id(id_idx);
+                        cache.insert_id(
+                            placement_for(id, active),
+                            now,
+                            now,
+                            Duration::from_secs(ttl_secs),
+                        );
+                        if !active {
+                            prop_assert!(!cache.addresses.contains_key(&id));
+                            prop_assert!(!cache.custom_hosts.contains_key(&id));
+                            prop_assert!(cache.by_address.values().all(|e| e.placement.id != id));
+                            prop_assert!(cache.by_custom_host.values().all(|e| e.placement.id != id));
+                        }
+                    }
+                    CacheOp::SetOwner { id_idx, octet } => {
+                        let id = fixed_id(id_idx);
+                        let owner = node_addr(octet, 7337);
+                        cache.set_owner(id, owner, Some(fixed_pod(octet)));
+                    }
+                    CacheOp::InvalidateAddress { addr_idx, id_idx } => {
+                        let id = fixed_id(id_idx);
+                        let addr = addrs[addr_idx as usize];
+                        cache.invalidate(id, SpaceSelector::Address(addr));
+                        prop_assert!(!cache.by_address.contains_key(addr));
+                        prop_assert!(!cache.by_id.contains_key(&id));
+                    }
+                    CacheOp::InvalidateCustomHost { host_idx, id_idx } => {
+                        let id = fixed_id(id_idx);
+                        let host = hosts[host_idx as usize];
+                        cache.invalidate(id, SpaceSelector::CustomHost(host));
+                        prop_assert!(!cache.by_custom_host.contains_key(host));
+                        prop_assert!(!cache.by_id.contains_key(&id));
+                    }
+                    CacheOp::ForgetAddress { addr_idx } => {
+                        cache.forget_address(addrs[addr_idx as usize]);
+                    }
+                    CacheOp::ForgetCustomHost { host_idx } => {
+                        cache.forget_custom_host(hosts[host_idx as usize]);
+                    }
+                    CacheOp::ForgetId { id_idx } => {
+                        let id = fixed_id(id_idx);
+                        cache.forget_id(id);
+                        prop_assert!(!cache.by_id.contains_key(&id));
+                        prop_assert!(!cache.addresses.contains_key(&id));
+                        prop_assert!(!cache.custom_hosts.contains_key(&id));
+                    }
+                    CacheOp::Prune => {
+                        cache.prune_expired(now);
+                    }
+                    CacheOp::Advance(secs) => {
+                        now += Duration::from_secs(secs);
+                    }
+                }
+
+                // Reverse-index consistency: every reverse entry points to an existing
+                // forward entry with the same Space id.
+                for (id, addr) in &cache.addresses {
+                    let forward = cache.by_address.get(addr);
+                    prop_assert!(
+                        forward.is_some_and(|entry| entry.placement.id == *id),
+                        "stale addresses entry for {id} -> {addr}"
+                    );
+                }
+                for (id, host) in &cache.custom_hosts {
+                    let forward = cache.by_custom_host.get(host);
+                    prop_assert!(
+                        forward.is_some_and(|entry| entry.placement.id == *id),
+                        "stale custom_hosts entry for {id} -> {host}"
+                    );
+                }
+                prop_assert!(
+                    cache.by_address.len() + cache.by_custom_host.len() + cache.by_id.len()
+                        <= MAX_SPACE_CACHE_ENTRIES
+                );
+
+                // Peek never returns expired placements.
+                for addr in addrs {
+                    if let Some(entry) = cache.peek_by_address(addr, now) {
+                        prop_assert!(entry.expires_at > now);
+                    }
+                }
+                for host in hosts {
+                    if let Some(entry) = cache.peek_by_custom_host(host, now) {
+                        prop_assert!(entry.expires_at > now);
+                    }
+                }
+                for idx in 0u8..4 {
+                    if let Some(entry) = cache.peek_by_id(fixed_id(idx), now) {
+                        prop_assert!(entry.expires_at > now);
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn owner_refresh_state_enforces_one_way_absence_and_ttl(
+            id_idx in 0u8..4,
+            ttl_secs in 1u64..120,
+            check_offset in 0u64..150,
+            use_custom_host in any::<bool>(),
+        ) {
+            let mut state = OwnerRefreshState::default();
+            let now = Instant::now();
+            let ttl = Duration::from_secs(ttl_secs);
+            let id = fixed_id(id_idx);
+            let active = placement_for(id, true);
+            let inactive = placement_for(id, false);
+            let public_selector = if use_custom_host {
+                SpaceSelector::CustomHost("app.example")
+            } else {
+                SpaceSelector::Address("team")
+            };
+
+            // 1. Address/CustomHost absence is one-way: it never marks Id absent.
+            state.record_absent(public_selector, Some(&active), now, ttl);
+            prop_assert!(state.is_absent(public_selector, Some(&active), now));
+            prop_assert!(!state.is_absent(SpaceSelector::Id(id), Some(&active), now));
+
+            // 2. Inactive placement clear only clears Id, never public absence.
+            state.clear_absent(SpaceSelector::Id(id), &inactive, now);
+            prop_assert!(state.is_absent(public_selector, Some(&active), now));
+
+            // 3. TTL expiry clears absence cleanly.
+            let check_at = now + Duration::from_secs(check_offset);
+            prop_assert_eq!(
+                state.is_absent(public_selector, Some(&active), check_at),
+                check_offset < ttl_secs
+            );
+
+            // 4. Id absence implies public selector absence via fallback, and an active
+            //    placement clears both.
+            state.record_absent(SpaceSelector::Id(id), None, now, ttl);
+            prop_assert!(state.is_absent(SpaceSelector::Id(id), None, now));
+            prop_assert!(state.is_absent(public_selector, Some(&active), now));
+            state.clear_absent(public_selector, &active, now);
+            prop_assert!(!state.is_absent(SpaceSelector::Id(id), None, now));
+            prop_assert!(!state.is_absent(public_selector, Some(&active), now));
+            prop_assert!(state.absent.len() <= MAX_ABSENT_SPACES);
+        }
+
+        #[test]
+        fn misdirected_cooldown_and_negative_cache_respect_bounds_and_expiry(
+            cooldown_secs in 0u64..30,
+            not_found in any::<bool>(),
+            elapsed_secs in 0u64..40,
+            neg_elapsed_secs in 0u64..15,
+            key_name in "[a-z0-9-]{1,12}",
+        ) {
+            let now = Instant::now();
+            let cooldown = Duration::from_secs(cooldown_secs);
+            let key = (
+                fixed_id(0),
+                OwnedSpaceSelector::Address(key_name.clone()),
+                node_addr(1, 7337),
+            );
+            let other_key = (
+                fixed_id(1),
+                OwnedSpaceSelector::Id(fixed_id(1)),
+                node_addr(2, 7337),
+            );
+
+            let mut mc = MisdirectedCooldown {
+                last_failure: Some(FailedMisdirectedRefresh {
+                    attempted_at: now,
+                    message: "boom".to_owned(),
+                }),
+                ..MisdirectedCooldown::default()
+            };
+            if not_found {
+                mc.record_not_found(key.clone(), now, cooldown);
+            } else {
+                mc.record_success(key.clone(), now, cooldown);
+            }
+            prop_assert!(mc.last_failure.is_none());
+            if cooldown_secs == 0 {
+                prop_assert!(mc.per_source.is_empty());
+            } else {
+                let entry = mc.per_source.get(&key).expect("recorded entry");
+                prop_assert_eq!(entry.not_found, not_found);
+                // Recording another key after `elapsed_secs` prunes `key` iff elapsed >= cooldown.
+                let later = now + Duration::from_secs(elapsed_secs);
+                mc.record_success(other_key, later, cooldown);
+                prop_assert_eq!(mc.per_source.contains_key(&key), elapsed_secs < cooldown_secs);
+            }
+            prop_assert!(mc.per_source.len() <= MAX_UNKNOWN_KEYS);
+
+            let mut neg = NegativeCache::default();
+            neg.insert(key_name.clone(), now);
+            let probe = now + Duration::from_secs(neg_elapsed_secs);
+            prop_assert_eq!(
+                neg.contains(&key_name, probe),
+                Duration::from_secs(neg_elapsed_secs) < NEGATIVE_CACHE_TTL
+            );
+            neg.remove(&key_name);
+            prop_assert!(!neg.contains(&key_name, now));
+        }
+
+        #[test]
+        fn rendezvous_select_is_deterministic_pool_isolated_and_monotone(
+            space_id in "[a-z0-9-]{1,24}",
+            target_pool in pool_strategy(),
+            raw_nodes in proptest::collection::vec(cluster_node_strategy(), 0..16),
+            rotate_by in 0usize..16,
+            extra_node in cluster_node_strategy(),
+        ) {
+            // Deduplicate by addr so permutation invariance compares distinct endpoints.
+            let mut seen = std::collections::HashSet::new();
+            let nodes: Vec<ClusterNode> = raw_nodes
+                .into_iter()
+                .filter(|node| seen.insert(node.addr))
+                .collect();
+
+            let winner = rendezvous::select(&space_id, &target_pool, &nodes).cloned();
+            let eligible: Vec<&ClusterNode> = nodes
+                .iter()
+                .filter(|node| !node.draining && node.compute_pool == target_pool)
+                .collect();
+
+            if eligible.is_empty() {
+                prop_assert!(winner.is_none());
+            } else {
+                let chosen = winner.as_ref().expect("eligible pool has a winner");
+                prop_assert!(!chosen.draining);
+                prop_assert_eq!(chosen.compute_pool.as_str(), target_pool.as_str());
+                // Permutation invariance: rotating or reversing `nodes` picks the same addr.
+                let mut rotated = nodes.clone();
+                if !rotated.is_empty() {
+                    let k = rotate_by % rotated.len();
+                    rotated.rotate_left(k);
+                }
+                let mut reversed = nodes.clone();
+                reversed.reverse();
+                prop_assert_eq!(
+                    rendezvous::select(&space_id, &target_pool, &rotated).map(|n| n.addr),
+                    Some(chosen.addr)
+                );
+                prop_assert_eq!(
+                    rendezvous::select(&space_id, &target_pool, &reversed).map(|n| n.addr),
+                    Some(chosen.addr)
+                );
+
+                // Monotonicity on removal: dropping non-winning nodes keeps the same winner.
+                if nodes.len() > 1 {
+                    let without_other: Vec<ClusterNode> = nodes
+                        .iter()
+                        .filter(|node| {
+                            node.addr == chosen.addr
+                                || node.draining
+                                || node.compute_pool != target_pool
+                        })
+                        .cloned()
+                        .collect();
+                    prop_assert_eq!(
+                        rendezvous::select(&space_id, &target_pool, &without_other).map(|n| n.addr),
+                        Some(chosen.addr)
+                    );
+                }
+
+                // Monotonicity on addition: adding a fresh node either keeps the winner or picks the new node.
+                if !seen.contains(&extra_node.addr) {
+                    let mut expanded = nodes;
+                    expanded.push(extra_node.clone());
+                    let after = rendezvous::select(&space_id, &target_pool, &expanded)
+                        .expect("still has eligible nodes");
+                    prop_assert!(
+                        after.addr == chosen.addr || after.addr == extra_node.addr,
+                        "adding {} must keep {} or move to new node, got {}",
+                        extra_node.addr,
+                        chosen.addr,
+                        after.addr
+                    );
+                }
+            }
+        }
+    }
+}

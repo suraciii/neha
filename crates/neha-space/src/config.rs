@@ -391,7 +391,9 @@ pub fn containerized_space() -> bool {
     containerized_from_lookup(|name| std::env::var_os(name))
 }
 
-fn containerized_from_lookup(mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>) -> bool {
+pub(crate) fn containerized_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> bool {
     lookup("NEHA_CONTAINERIZED")
         .and_then(|value| value.into_string().ok())
         .is_some_and(|value| value == "1")
@@ -705,6 +707,19 @@ pub fn validate_startup_config_with_resources(
     space_resources: bool,
 ) -> Result<(), ConfigError> {
     parse_startup_config_with_resources(deployment, storage, space_resources).map(|_| ())
+}
+
+/// Validates startup configuration against a caller-supplied environment
+/// lookup, so tests can verify deployment rules without forking a process.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn validate_startup_config_with_resources_lookup(
+    deployment: DeploymentMode,
+    storage: Option<&Storage>,
+    space_resources: bool,
+    lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<(), ConfigError> {
+    validate_startup_config_with_lookup(deployment, storage, space_resources, lookup).map(|_| ())
 }
 
 pub(crate) struct StartupResources {

@@ -554,49 +554,41 @@ impl DeploymentRuntime {
         let hosted_compute = (self.cp.proxy.deployment()
             != neha_space::config::DeploymentMode::Local)
             .then(|| Arc::clone(self) as Arc<dyn neha_space::server::HostedComputePricing>);
-        #[cfg_attr(
-            not(all(feature = "postgres", any(test, feature = "test-support"))),
-            allow(unused_mut)
-        )]
-        let mut options = neha_space::server::SpaceOptions {
+        let mut options = neha_space::server::SpaceOptions::new(
             home,
-            ui: self.cp.config.ui.clone(),
-            tool_timeout: neha_space::server::DEFAULT_TOOL_TIMEOUT,
-            public_url: Some(public_url.clone()),
-            // Only a Local single-Space Space answers on two origins; a
-            // multi-Space deployment keeps its one public origin.
-            external_origin: self
-                .cp
-                .single_origin()
-                .then(|| self.cp.external_origin().map(str::to_owned))
-                .flatten(),
             workers,
-            proxy: self.cp.proxy.for_delegated_space(),
-            kek: self.kek.clone(),
-            containerized: self.containerized,
-            database_plan: Some(self.database_plan.clone()),
-            clock: Arc::new(neha_record::clock::SystemClock),
-            presence_clock: Box::new(neha_space::presence::SystemClock),
-            delegated: Some(neha_space::server::DelegatedSpaceOptions {
-                authority: Arc::clone(self) as Arc<dyn SessionAuthority>,
-                directory: self.directory(),
-                space_id: Some(space.id.to_string()),
-                policy: self.cp.policy.clone(),
-                cluster_node,
-                database: None,
-                space_id_override: None,
-                storage: Some(storage),
-                shared: Some(Arc::clone(&self.shared_transport)),
-                models: delegated_models.clone(),
-                deployment_plugins: Some(
-                    Arc::clone(self) as Arc<dyn neha_space::server::DeploymentPlugins>
-                ),
-                deployment_flags: Some(
-                    Arc::clone(self) as Arc<dyn neha_space::server::DeploymentFlags>
-                ),
-                hosted_compute,
-            }),
-        };
+            self.cp.proxy.for_delegated_space(),
+        );
+        options.ui = self.cp.config.ui.clone();
+        options.public_url = Some(public_url.clone());
+        // Only a Local single-Space Space answers on two origins; a
+        // multi-Space deployment keeps its one public origin.
+        options.external_origin = self
+            .cp
+            .single_origin()
+            .then(|| self.cp.external_origin().map(str::to_owned))
+            .flatten();
+        options.kek = self.kek.clone();
+        options.containerized = self.containerized;
+        options.database_plan = Some(self.database_plan.clone());
+        options.protected_ui_paths = neha_space::server::protected_ui_paths_from_env();
+        options.delegated = Some(neha_space::server::DelegatedSpaceOptions {
+            authority: Arc::clone(self) as Arc<dyn SessionAuthority>,
+            directory: self.directory(),
+            space_id: Some(space.id.to_string()),
+            policy: self.cp.policy.clone(),
+            cluster_node,
+            database: None,
+            space_id_override: None,
+            storage: Some(storage),
+            shared: Some(Arc::clone(&self.shared_transport)),
+            models: delegated_models.clone(),
+            deployment_plugins: Some(
+                Arc::clone(self) as Arc<dyn neha_space::server::DeploymentPlugins>
+            ),
+            deployment_flags: Some(Arc::clone(self) as Arc<dyn neha_space::server::DeploymentFlags>),
+            hosted_compute,
+        });
         #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
         if let Some((pool, control)) = &self.cluster_test_pool {
             let heartbeat = neha_record_sql::postgres::heartbeat_pool_from(pool)

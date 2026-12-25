@@ -2024,7 +2024,13 @@ async fn plan_package_install(
     prepared: &PreparedInstall,
     expected_installed_digest: Option<&str>,
 ) -> Result<PlannedInstall, ApiError> {
-    let plan = plan_install(context, prepared, expected_installed_digest)?;
+    let plan = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        plan_install(&state, prepared, expected_installed_digest)?
+    };
     finish_package_install(context, account, prepared, &plan).await
 }
 
@@ -2382,11 +2388,17 @@ async fn sync_builtin_plugin(context: &CommandContext<'_>, name: &'static str) {
         Ok(None) => {}
         Ok(Some(_)) | Err(_) => command_id = Id::new(),
     }
-    let plan = match plan_install(context, &prepared, Some(&installed_digest)) {
-        Ok(plan) => plan,
-        Err(error) => {
-            warn_builtin_sync_failed(name, error);
+    let plan = {
+        let Ok(state) = context.state.read() else {
+            warn_builtin_sync_failed(name, "state lock");
             return;
+        };
+        match plan_install(&state, &prepared, Some(&installed_digest)) {
+            Ok(plan) => plan,
+            Err(error) => {
+                warn_builtin_sync_failed(name, error);
+                return;
+            }
         }
     };
     if !is_non_destructive_builtin_sync(&plan) {
@@ -2558,95 +2570,87 @@ struct InstallPlan {
 /// one installed. A built-in official package updates on changed content as
 /// long as the installed version is not newer than this Neha release.
 fn plan_install(
-    context: &CommandContext<'_>,
+    state: &State,
     prepared: &PreparedInstall,
     expected_installed_digest: Option<&str>,
 ) -> Result<InstallPlan, ApiError> {
-    let (replaced, old_servers, old_skills, plan) = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let replaced = state
-            .plugins
-            .iter()
-            .find(|view| view.name == prepared.name)
-            .cloned();
-        // Even without a caller-supplied precondition, never move an installed
-        // built-in copy to an older Neha release: a rolling cluster or an old
-        // CLI must not undo the content a newer release already synced.
-        if prepared.source_identity == crate::builtin_plugins::OFFICIAL
-            && let Some(current) = replaced.as_ref()
-            && current.source_identity.as_deref() == Some(crate::builtin_plugins::OFFICIAL)
-            && crate::package_index::newer_version(
-                current.version.as_deref(),
-                prepared.version.as_deref(),
-            )
-        {
+    let replaced = state
+        .plugins
+        .iter()
+        .find(|view| view.name == prepared.name)
+        .cloned();
+    // Even without a caller-supplied precondition, never move an installed
+    // built-in copy to an older Neha release: a rolling cluster or an old
+    // CLI must not undo the content a newer release already synced.
+    if prepared.source_identity == crate::builtin_plugins::OFFICIAL
+        && let Some(current) = replaced.as_ref()
+        && current.source_identity.as_deref() == Some(crate::builtin_plugins::OFFICIAL)
+        && crate::package_index::newer_version(
+            current.version.as_deref(),
+            prepared.version.as_deref(),
+        )
+    {
+        return Err(ApiError::invalid_argument(
+            "the package offers an older version; remove it first or install a newer one",
+        ));
+    }
+    if let Some(expected) = expected_installed_digest {
+        let current = replaced.as_ref().filter(|old| {
+            old.digest == expected
+                && old.source_identity.as_deref() == Some(prepared.source_identity.as_str())
+        });
+        let Some(current) = current else {
             return Err(ApiError::invalid_argument(
-                "the package offers an older version; remove it first or install a newer one",
+                "the installed package changed; review the update again",
             ));
-        }
-        if let Some(expected) = expected_installed_digest {
-            let current = replaced.as_ref().filter(|old| {
-                old.digest == expected
-                    && old.source_identity.as_deref() == Some(prepared.source_identity.as_str())
-            });
-            let Some(current) = current else {
+        };
+        if prepared.source_identity == crate::builtin_plugins::OFFICIAL {
+            if prepared.digest == current.digest {
                 return Err(ApiError::invalid_argument(
-                    "the installed package changed; review the update again",
+                    "the installed package is already up to date",
                 ));
-            };
-            if prepared.source_identity == crate::builtin_plugins::OFFICIAL {
-                if prepared.digest == current.digest {
-                    return Err(ApiError::invalid_argument(
-                        "the installed package is already up to date",
-                    ));
-                }
-                // A built-in package stamps the Neha release version: an older
-                // binary never replaces a copy a newer release already synced.
-                if crate::package_index::newer_version(
-                    current.version.as_deref(),
-                    prepared.version.as_deref(),
-                ) {
-                    return Err(ApiError::invalid_argument(
-                        "the package offers an older version; remove it first or install a newer one",
-                    ));
-                }
-            } else if !crate::package_index::newer_version(
-                prepared.version.as_deref(),
+            }
+            // A built-in package stamps the Neha release version: an older
+            // binary never replaces a copy a newer release already synced.
+            if crate::package_index::newer_version(
                 current.version.as_deref(),
+                prepared.version.as_deref(),
             ) {
                 return Err(ApiError::invalid_argument(
                     "the package offers an older version; remove it first or install a newer one",
                 ));
             }
+        } else if !crate::package_index::newer_version(
+            prepared.version.as_deref(),
+            current.version.as_deref(),
+        ) {
+            return Err(ApiError::invalid_argument(
+                "the package offers an older version; remove it first or install a newer one",
+            ));
         }
-        let old_servers = replaced.as_ref().map_or_else(Vec::new, |old| {
-            old.servers
-                .iter()
-                .filter_map(|server| state.mcp(*server).cloned())
-                .collect::<Vec<_>>()
-        });
-        let old_skills = replaced.as_ref().map_or_else(Vec::new, |old| {
-            old.skills
-                .iter()
-                .filter_map(|skill| state.skill(*skill).cloned())
-                .collect::<Vec<_>>()
-        });
-        let plan = plan_package(
-            &state,
-            &prepared.package,
-            replaced.as_ref(),
-            prepared.skipped.clone(),
-        )?;
-        (replaced, old_servers, old_skills, plan)
-    };
+    }
+    let old_servers = replaced.as_ref().map_or_else(Vec::new, |old| {
+        old.servers
+            .iter()
+            .filter_map(|server| state.mcp(*server).cloned())
+            .collect::<Vec<_>>()
+    });
+    let old_skills = replaced.as_ref().map_or_else(Vec::new, |old| {
+        old.skills
+            .iter()
+            .filter_map(|skill| state.skill(*skill).cloned())
+            .collect::<Vec<_>>()
+    });
     let PackagePlan {
         servers,
         skills,
         skipped,
-    } = plan;
+    } = plan_package(
+        state,
+        &prepared.package,
+        replaced.as_ref(),
+        prepared.skipped.clone(),
+    )?;
     let plugin = replaced.as_ref().map_or_else(Id::new, |old| old.plugin);
     let align_components = replaced.as_ref().is_some_and(|old| {
         old.source_identity.as_deref() == Some(prepared.source_identity.as_str())
@@ -3470,72 +3474,4 @@ pub(super) async fn plugin_set_enabled(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::fixtures::{TestSpace, account};
-    use super::*;
-
-    #[tokio::test]
-    async fn an_invalid_upgrade_keeps_the_installed_package() {
-        let space = TestSpace::open().await;
-        let admin = account(true);
-        let context = space.context();
-        let read = |version: &str, conflict: bool| {
-            let mut files = BTreeMap::from([(
-                "plugin.json".to_owned(),
-                format!(
-                    "{{\"$schema\":\"{}\",\"name\":\"reports\",\"version\":\"{version}\"}}",
-                    crate::plugins::PLUGIN_SCHEMA
-                )
-                .into_bytes(),
-            )]);
-            if conflict {
-                files.insert("plugin.json/child".to_owned(), b"child".to_vec());
-            }
-            let package = validate(&files).unwrap();
-            let digest = crate::plugins::digest(&files);
-            ReadPackage {
-                source: "https://example.com/reports".to_owned(),
-                source_identity: "repository:https://example.com/reports".to_owned(),
-                commit: None,
-                files,
-                package,
-                digest,
-                version: Some(version.to_owned()),
-                skipped: Vec::new(),
-            }
-        };
-
-        let first = install_read(
-            &context,
-            &admin,
-            Id::new(),
-            "first".to_owned(),
-            read("1.0.0", false),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-        let cursor = space.plane.store.last_seq().await.unwrap();
-        let Err(error) = install_read(
-            &context,
-            &admin,
-            Id::new(),
-            "invalid-upgrade".to_owned(),
-            read("2.0.0", true),
-            None,
-            None,
-        )
-        .await
-        else {
-            panic!("a file cannot also be a directory");
-        };
-
-        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
-        assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
-        let state = space.plane.state.read().unwrap();
-        assert_eq!(state.plugins.len(), 1);
-        assert_eq!(state.plugins[0].digest, first.result["digest"]);
-        assert_eq!(state.plugins[0].version.as_deref(), Some("1.0.0"));
-    }
-}
+mod tests;

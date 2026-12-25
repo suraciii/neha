@@ -22,7 +22,7 @@ pub(crate) use neha_supervisor_client::{
 };
 pub use neha_supervisor_client::{
     CreateOutcome, ResetError, StartError, StartOutcome, WorkerConfig, stop_space_workers,
-    workers_disabled_from_env,
+    workers_disabled_from_env, workers_disabled_from_lookup,
 };
 pub use reset::WorkerResetLease;
 

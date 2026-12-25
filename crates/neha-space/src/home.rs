@@ -55,6 +55,20 @@ const DIRECTORIES: [&str; 8] = [
     "blobs",
 ];
 
+/// How a [`Home`] resolves the machine configuration directory where its
+/// local pairing ticket lives.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TicketDirectory {
+    /// Resolve from the process environment (`XDG_CONFIG_HOME`/`HOME`, or
+    /// `LOCALAPPDATA`/`APPDATA` on Windows).
+    #[default]
+    FromEnv,
+    /// Use an explicit directory, or `None` to disable local ticket files
+    /// regardless of process environment variables.
+    #[cfg(any(test, feature = "test-support"))]
+    Explicit(Option<PathBuf>),
+}
+
 /// One Space's home directory.
 #[derive(Clone, Debug)]
 pub struct Home {
@@ -62,9 +76,9 @@ pub struct Home {
     /// Where the local ticket lives, when a caller names it.
     ///
     /// The Space resolves the ticket's configuration directory from the
-    /// environment; a test names one so its Spaces never share the User's
-    /// real `~/.config/neha`.
-    ticket_directory: Option<PathBuf>,
+    /// environment; a test names one (or disables it) so its Spaces never
+    /// share the User's real `~/.config/neha`.
+    ticket_directory: TicketDirectory,
     /// Whether the destructive preparation (directories, scratch clearing,
     /// legacy database rename) already ran for this value.
     prepared: bool,
@@ -101,7 +115,7 @@ impl Home {
 
         Ok(Self {
             root,
-            ticket_directory: None,
+            ticket_directory: TicketDirectory::FromEnv,
             prepared: false,
         })
     }
@@ -140,15 +154,27 @@ impl Home {
         ticket_directory: impl Into<PathBuf>,
     ) -> Result<Self, HomeError> {
         let mut home = Self::open(root)?;
-        home.ticket_directory = Some(ticket_directory.into());
+        home.ticket_directory = TicketDirectory::Explicit(Some(ticket_directory.into()));
 
         Ok(home)
     }
 
-    /// Returns the ticket directory a caller named, if any.
+    /// Opens a home with no local ticket configuration directory, ignoring
+    /// `XDG_CONFIG_HOME` / `HOME` in the process environment.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn open_without_ticket_directory(
+        root: impl Into<PathBuf>,
+    ) -> Result<Self, HomeError> {
+        let mut home = Self::open(root)?;
+        home.ticket_directory = TicketDirectory::Explicit(None);
+
+        Ok(home)
+    }
+
+    /// Returns how this home resolves its ticket configuration directory.
     #[must_use]
-    pub(crate) fn ticket_directory(&self) -> Option<&Path> {
-        self.ticket_directory.as_deref()
+    pub(crate) fn ticket_directory(&self) -> &TicketDirectory {
+        &self.ticket_directory
     }
 
     /// Creates the directories the home needs, renames a legacy database, and

@@ -118,8 +118,9 @@ use socket::socket;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use socket::{StreamError, Visibility, catch_up};
 use ssh_upgrade::{SshUpgrades, computer_ssh_upgrade, computer_ssh_upgrade_status};
+pub(crate) use startup::protected_ui_paths_from_lookup;
 #[doc(hidden)]
-pub use startup::{DelegatedSpaceOptions, SpaceOptions};
+pub use startup::{DelegatedSpaceOptions, SpaceOptions, protected_ui_paths_from_env};
 use viewer::screen;
 
 mod attention;
@@ -256,6 +257,9 @@ pub struct SpaceServer {
     /// the socket so a second connection to the same Chat is refused.
     voice_session_locks: Mutex<WeakLocks<(Id, Id)>>,
     ui: Option<PathBuf>,
+    /// Additional credential and machine configuration paths that `ui` must
+    /// never overlap.
+    protected_ui_paths: Vec<PathBuf>,
     /// Cached build identity of the served entry point, refreshed by mtime.
     client_release_cache: tokio::sync::Mutex<client::ClientReleaseCache>,
     session_cookie: String,
@@ -808,12 +812,13 @@ pub mod test_support {
     use neha_bot::run::RunQueue;
     use neha_record_sql::store::{Store, StoreError, StoreReader};
 
+    pub use crate::config::validate_startup_config_with_resources_lookup;
     pub use crate::seam::test_support::{TestSessionAuthority, TestSpaceDirectory};
     #[cfg(feature = "test-support")]
     pub use crate::space::start::start_with_presence_clock;
     pub use crate::space::start::{
-        start_with_clock, start_with_external_origin, start_with_options_for_test,
-        start_with_tool_timeout,
+        prepare_start_from_env_lookup, start_with_clock, start_with_external_origin,
+        start_with_options_for_test, start_with_tool_timeout,
     };
 
     /// Holds one accepted socket open so a stop waits for it, for tests of the
@@ -2146,6 +2151,12 @@ pub mod test_support {
         directory: impl Into<PathBuf>,
     ) -> Result<Home, HomeError> {
         Home::open_with_ticket_directory(root, directory)
+    }
+
+    /// Opens a Home with no local ticket configuration directory, ignoring
+    /// `XDG_CONFIG_HOME` / `HOME` in the process environment.
+    pub fn open_home_without_ticket_directory(root: impl Into<PathBuf>) -> Result<Home, HomeError> {
+        Home::open_without_ticket_directory(root)
     }
 
     /// Installs a pause for one Bot's next run start; returns (reached, release).

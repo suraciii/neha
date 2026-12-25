@@ -520,9 +520,162 @@ pub(crate) async fn verify_run_origin_message(
 
 #[cfg(test)]
 mod tests {
-    use neha::id::Id;
+    use std::collections::{HashMap, HashSet};
 
-    use super::{DeliveryDecision, delivery_for_orphan};
+    use neha::id::Id;
+    use neha::record::{
+        Author, Event, EventKind, GroupMemberRef, GroupRole, RunOrigin, RunStatus, TaskState,
+    };
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    use neha_record::state::{GroupMemberView, GroupView, RunView, State, TaskView};
+    use serde_json::json;
+
+    use super::{
+        DeliveryDecision, claim_cascade_drafts_except, delivery_for_orphan, excluded_claim_runs,
+    };
+
+    struct TestRunSpec {
+        run_id: Id,
+        bot: Id,
+        chat: Id,
+        acting: Id,
+        message: Id,
+        origin: RunOrigin,
+        status: RunStatus,
+        thread_id: Option<Id>,
+        subagent: Option<Id>,
+        subagent_parent: Option<Id>,
+    }
+
+    fn seed_bot(state: &mut State, seq: &mut i64, owner: Id, bot: Id) -> Id {
+        let computer = Id::new();
+        let chat = Id::new();
+        *seq += 1;
+        state
+            .apply(&Event {
+                seq: Seq::from_i64(*seq).unwrap(),
+                kind: EventKind::ComputerCreated,
+                version: 1,
+                at: Timestamp::UNIX_EPOCH,
+                author: Author::User(owner),
+                acting: None,
+                command: None,
+                data: json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/ws",
+                    "sharing": "shared",
+                }),
+            })
+            .unwrap();
+        *seq += 1;
+        state
+            .apply(&Event {
+                seq: Seq::from_i64(*seq).unwrap(),
+                kind: EventKind::BotCreated,
+                version: 1,
+                at: Timestamp::UNIX_EPOCH,
+                author: Author::User(owner),
+                acting: None,
+                command: None,
+                data: json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Bot",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            })
+            .unwrap();
+        computer
+    }
+
+    fn seed_group(state: &mut State, group: Id, owner: Id, bots: &[Id]) {
+        state.groups.insert(
+            group,
+            GroupView {
+                id: group,
+                owner,
+                name: "Work".to_owned(),
+                description: None,
+                created: Timestamp::UNIX_EPOCH,
+                members: bots
+                    .iter()
+                    .map(|&bot| GroupMemberView {
+                        member: GroupMemberRef::Bot { id: bot },
+                        added_by: None,
+                        role: GroupRole::Post,
+                        subscription: None,
+                    })
+                    .collect(),
+                everyone: None,
+                status: Default::default(),
+                active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
+                board_id: None,
+                archived: false,
+                canvas: None,
+                canvas_present: None,
+                background: None,
+                last_message_preview: None,
+            },
+        );
+    }
+
+    fn apply_run(state: &mut State, seq: &mut i64, spec: TestRunSpec) -> RunView {
+        *seq += 1;
+        state
+            .apply(&Event {
+                seq: Seq::from_i64(*seq).unwrap(),
+                kind: EventKind::RunQueued,
+                version: 1,
+                at: Timestamp::UNIX_EPOCH,
+                author: Author::Bot(spec.bot),
+                acting: Some(spec.acting),
+                command: None,
+                data: json!({
+                    "run": spec.run_id,
+                    "chat": spec.chat,
+                    "bot": spec.bot,
+                    "command": Id::new(),
+                    "message": spec.message,
+                    "settles_command": false,
+                    "origin": spec.origin,
+                    "subagent": spec.subagent,
+                    "subagent_parent": spec.subagent_parent,
+                }),
+            })
+            .unwrap();
+        let computer = state.bots.get(&spec.bot).map(|bot| bot.computer);
+        let view = state.runs.get_mut(&spec.run_id).unwrap();
+        view.status = spec.status;
+        view.computer = computer;
+        view.thread_id = spec.thread_id;
+        view.clone()
+    }
+
+    fn make_task(group: Id, thread: Id, owner: Id, bot: Id, active_run: Id) -> TaskView {
+        TaskView {
+            task: Id::new(),
+            group,
+            title: None,
+            root_message: thread,
+            origin_message: None,
+            external_taint: None,
+            thread,
+            owner,
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state: TaskState::Claimed,
+            claimed_by: Some(bot),
+            active_run: Some(active_run),
+            created: Timestamp::UNIX_EPOCH,
+            changed_seq: Seq::from_i64(1).unwrap(),
+        }
+    }
 
     #[test]
     fn a_result_whose_parent_the_record_lost_never_reads_as_ordinary() {
@@ -546,6 +699,289 @@ mod tests {
                 excluded_runs: excluded
             },
             "a child of an ordinary Run wakes like any result while keeping excluded claim runs"
+        );
+    }
+
+    #[test]
+    fn excluded_claim_runs_selects_only_active_main_claim_or_board_runs_in_same_lane() {
+        let mut state = State::default();
+        let mut seq = 0;
+        let bot = Id::new();
+        let other_bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let thread = Id::new();
+        let other_thread = Id::new();
+        seed_bot(&mut state, &mut seq, acting, bot);
+        seed_bot(&mut state, &mut seq, acting, other_bot);
+        seed_group(&mut state, chat, acting, &[bot, other_bot]);
+
+        let claim_root = Id::new();
+        let claim_child_main = Id::new();
+        let board_origin = Id::new();
+        let ordinary_user = Id::new();
+        let subagent_run = Id::new();
+        let terminal_claim = Id::new();
+        let wrong_thread = Id::new();
+        let wrong_bot = Id::new();
+
+        let _ = apply_run(
+            &mut state,
+            &mut seq,
+            TestRunSpec {
+                run_id: claim_root,
+                bot,
+                chat,
+                acting,
+                message: thread,
+                origin: RunOrigin::BoardTask,
+                status: RunStatus::Running,
+                thread_id: Some(thread),
+                subagent: None,
+                subagent_parent: None,
+            },
+        );
+        let _ = apply_run(
+            &mut state,
+            &mut seq,
+            TestRunSpec {
+                run_id: claim_child_main,
+                bot,
+                chat,
+                acting,
+                message: Id::new(),
+                origin: RunOrigin::SubagentDelivery,
+                status: RunStatus::Queued,
+                thread_id: Some(thread),
+                subagent: None,
+                subagent_parent: Some(claim_root),
+            },
+        );
+        let _ = apply_run(
+            &mut state,
+            &mut seq,
+            TestRunSpec {
+                run_id: board_origin,
+                bot,
+                chat,
+                acting,
+                message: Id::new(),
+                origin: RunOrigin::BoardTask,
+                status: RunStatus::Waiting,
+                thread_id: Some(thread),
+                subagent: None,
+                subagent_parent: None,
+            },
+        );
+        // Should NOT be excluded: ordinary User run, subagent, terminal run, other thread, other bot.
+        let _ = apply_run(
+            &mut state,
+            &mut seq,
+            TestRunSpec {
+                run_id: ordinary_user,
+                bot,
+                chat,
+                acting,
+                message: Id::new(),
+                origin: RunOrigin::User,
+                status: RunStatus::Running,
+                thread_id: Some(thread),
+                subagent: None,
+                subagent_parent: None,
+            },
+        );
+        let child = apply_run(
+            &mut state,
+            &mut seq,
+            TestRunSpec {
+                run_id: subagent_run,
+                bot,
+                chat,
+                acting,
+                message: Id::new(),
+                origin: RunOrigin::BoardTask,
+                status: RunStatus::Running,
+                thread_id: Some(thread),
+                subagent: Some(Id::new()),
+                subagent_parent: Some(claim_root),
+            },
+        );
+        let _ = apply_run(
+            &mut state,
+            &mut seq,
+            TestRunSpec {
+                run_id: terminal_claim,
+                bot,
+                chat,
+                acting,
+                message: Id::new(),
+                origin: RunOrigin::BoardTask,
+                status: RunStatus::Succeeded,
+                thread_id: Some(thread),
+                subagent: None,
+                subagent_parent: None,
+            },
+        );
+        let _ = apply_run(
+            &mut state,
+            &mut seq,
+            TestRunSpec {
+                run_id: wrong_thread,
+                bot,
+                chat,
+                acting,
+                message: other_thread,
+                origin: RunOrigin::BoardTask,
+                status: RunStatus::Running,
+                thread_id: Some(other_thread),
+                subagent: None,
+                subagent_parent: None,
+            },
+        );
+        let _ = apply_run(
+            &mut state,
+            &mut seq,
+            TestRunSpec {
+                run_id: wrong_bot,
+                bot: other_bot,
+                chat,
+                acting,
+                message: thread,
+                origin: RunOrigin::BoardTask,
+                status: RunStatus::Running,
+                thread_id: Some(thread),
+                subagent: None,
+                subagent_parent: None,
+            },
+        );
+
+        let task = make_task(chat, thread, acting, bot, claim_root);
+        let chain = state.task_chain(&task);
+
+        let mut expected = vec![claim_root, claim_child_main, board_origin];
+        expected.sort_unstable();
+        assert_eq!(excluded_claim_runs(&state, bot, &child, &chain), expected);
+    }
+
+    #[test]
+    fn claim_cascade_drafts_except_leaves_skipped_runs_running_and_cancels_others_with_approvals() {
+        let mut state = State::default();
+        let mut seq = 0;
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let thread = Id::new();
+
+        let claim_root = Id::new();
+        let active_child = Id::new();
+        let finished_child = Id::new();
+        let computer = seed_bot(&mut state, &mut seq, acting, bot);
+        seed_group(&mut state, chat, acting, &[bot]);
+
+        let _ = apply_run(
+            &mut state,
+            &mut seq,
+            TestRunSpec {
+                run_id: claim_root,
+                bot,
+                chat,
+                acting,
+                message: thread,
+                origin: RunOrigin::BoardTask,
+                status: RunStatus::Running,
+                thread_id: Some(thread),
+                subagent: None,
+                subagent_parent: None,
+            },
+        );
+        let _ = apply_run(
+            &mut state,
+            &mut seq,
+            TestRunSpec {
+                run_id: active_child,
+                bot,
+                chat,
+                acting,
+                message: Id::new(),
+                origin: RunOrigin::Subagent,
+                status: RunStatus::Running,
+                thread_id: Some(thread),
+                subagent: Some(Id::new()),
+                subagent_parent: Some(claim_root),
+            },
+        );
+        let _ = apply_run(
+            &mut state,
+            &mut seq,
+            TestRunSpec {
+                run_id: finished_child,
+                bot,
+                chat,
+                acting,
+                message: Id::new(),
+                origin: RunOrigin::Subagent,
+                status: RunStatus::Succeeded,
+                thread_id: Some(thread),
+                subagent: Some(Id::new()),
+                subagent_parent: Some(claim_root),
+            },
+        );
+
+        let approval_id = Id::new();
+        let mut replay = neha_record::state::ReplayState::default();
+        replay.hot = state.clone();
+        seq += 1;
+        replay
+            .apply(&Event {
+                seq: Seq::from_i64(seq).unwrap(),
+                kind: EventKind::ApprovalRequested,
+                version: 1,
+                at: Timestamp::UNIX_EPOCH,
+                author: Author::Bot(bot),
+                acting: Some(acting),
+                command: None,
+                data: json!({
+                    "approval": approval_id,
+                    "run": active_child,
+                    "bot": bot,
+                    "computer": computer,
+                    "chat": chat,
+                    "acting": acting,
+                    "action": Id::new(),
+                    "index": 0,
+                    "step": 1,
+                    "call": "call-1",
+                    "tool": "shell",
+                    "arguments": {"command": "true"},
+                    "summary": "run test",
+                    "reason": "rule",
+                    "cautions": [],
+                }),
+            })
+            .unwrap();
+        let approval_view = replay.approval(approval_id).unwrap().clone();
+        state = replay.hot;
+        let pending_approvals = HashMap::from([(active_child, approval_view)]);
+
+        let task = make_task(chat, thread, acting, bot, claim_root);
+        let chain = state.task_chain(&task);
+
+        // Skip `claim_root`: only `active_child` (and its pending approval) should be stopped.
+        let skip = HashSet::from([claim_root]);
+        let drafts = claim_cascade_drafts_except(&state, &chain, &skip, &pending_approvals);
+
+        let stopped_runs: Vec<Id> = drafts
+            .iter()
+            .filter(|draft| draft.kind == EventKind::RunFinished)
+            .map(|draft| serde_json::from_value::<Id>(draft.data["run"].clone()).unwrap())
+            .collect();
+        assert_eq!(stopped_runs, vec![active_child]);
+        assert!(
+            drafts
+                .iter()
+                .any(|draft| draft.kind == EventKind::ApprovalExpired
+                    && draft.data["approval"] == json!(approval_id)),
+            "stopping a waiting child also expires its pending approval"
         );
     }
 }

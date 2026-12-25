@@ -12,8 +12,10 @@ use neha::cluster::CapacityPressure;
 pub const DEFAULT_COMPUTE_SETTLE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Returns the Supervisor's base URL when the deployment named a usable one.
-fn supervisor_url_from_env() -> Option<String> {
-    let value = std::env::var("NEHA_WORKER_SUPERVISOR_URL").ok()?;
+fn supervisor_url_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Option<String> {
+    let value = lookup("NEHA_WORKER_SUPERVISOR_URL")?.into_string().ok()?;
     let value = value.trim().trim_end_matches('/');
     if value.is_empty() {
         return None;
@@ -29,8 +31,18 @@ fn supervisor_url_from_env() -> Option<String> {
 /// Returns whether the Operator explicitly disabled the Worker subsystem.
 #[doc(hidden)]
 pub fn workers_disabled_from_env() -> bool {
-    std::env::var("NEHA_WORKERS_DISABLED")
-        .is_ok_and(|value| value.trim().eq_ignore_ascii_case("true"))
+    workers_disabled_from_lookup(|name| std::env::var_os(name))
+}
+
+/// Returns whether the Operator explicitly disabled the Worker subsystem from
+/// a caller-supplied environment lookup.
+#[doc(hidden)]
+pub fn workers_disabled_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> bool {
+    lookup("NEHA_WORKERS_DISABLED")
+        .and_then(|value| value.into_string().ok())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
 }
 
 /// The environment settings of a worker-backed Hosted Space.
@@ -242,13 +254,26 @@ impl WorkerConfig {
     /// Returns an error when a configured Desktop ceiling is invalid or
     /// conflicts with another ceiling or a default quota.
     pub fn from_env() -> Result<Option<Self>, String> {
-        if workers_disabled_from_env() {
+        Self::from_env_lookup(|name| std::env::var_os(name))
+    }
+
+    /// Reads the deployment's worker settings from a caller-supplied
+    /// environment lookup.
+    ///
+    /// # Errors
+    /// Returns an error when a configured Desktop ceiling is invalid or
+    /// conflicts with another ceiling or a default quota.
+    #[doc(hidden)]
+    pub fn from_env_lookup(
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Option<Self>, String> {
+        if workers_disabled_from_lookup(&mut lookup) {
             return Ok(None);
         }
-        let Some(supervisor_url) = supervisor_url_from_env() else {
+        let Some(supervisor_url) = supervisor_url_from_lookup(&mut lookup) else {
             return Ok(None);
         };
-        Self::from_supervisor_url_lookup(supervisor_url, |name| std::env::var_os(name)).map(Some)
+        Self::from_supervisor_url_lookup(supervisor_url, lookup).map(Some)
     }
 
     /// Builds a [`WorkerConfig`] for an already-validated Supervisor base URL

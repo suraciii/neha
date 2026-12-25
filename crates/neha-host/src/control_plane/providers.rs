@@ -15,6 +15,7 @@ use neha_model_client::{discover_models, discover_models_with_timeout};
 use super::seam::{DeploymentCatalog, ResolvedDeploymentModel, ResolvedDeploymentWebSearch};
 use super::store::{
     HostDefaultModelUpdate, HostDeploymentConfig, HostModelRecord, HostProviderRecord,
+    HostSpaceCreditRecord,
 };
 use super::{ControlPlane, HostAccount, HostingError};
 
@@ -98,28 +99,111 @@ fn web_search_view(
     WebSearchConfigView::from_stored(config, has_api_key).with_dedicated_key(has_dedicated_key)
 }
 
-impl ControlPlane {
-    fn validate_deployment_provider_url(&self, base_url: &str) -> Result<(), HostingError> {
-        let parsed = reqwest::Url::parse(base_url).map_err(|_| {
-            HostingError::Message(format!(
-                "invalid Deployment Provider base_url {base_url:?}; provide an http or https URL"
-            ))
-        })?;
-        if parsed.host_str().is_none() {
-            return Err(HostingError::Message(format!(
-                "invalid Deployment Provider base_url {base_url:?}; provide an http or https URL"
-            )));
-        }
-        if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(HostingError::Message(format!(
-                "invalid Deployment Provider base_url {base_url:?}; provide an http or https URL"
-            )));
-        }
-        // Deployment Providers are Operator-configured infrastructure, so they
-        // are exempt from the tenant private-endpoint egress restriction.
-        Ok(())
+/// Validates an Operator-configured Deployment Provider endpoint URL.
+///
+/// Deployment Providers are Operator-configured infrastructure, so they are
+/// exempt from the tenant private-endpoint egress restriction.
+fn validate_deployment_provider_url(base_url: &str) -> Result<(), HostingError> {
+    let parsed = reqwest::Url::parse(base_url).map_err(|_| {
+        HostingError::Message(format!(
+            "invalid Deployment Provider base_url {base_url:?}; provide an http or https URL"
+        ))
+    })?;
+    if parsed.host_str().is_none() {
+        return Err(HostingError::Message(format!(
+            "invalid Deployment Provider base_url {base_url:?}; provide an http or https URL"
+        )));
     }
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(HostingError::Message(format!(
+            "invalid Deployment Provider base_url {base_url:?}; provide an http or https URL"
+        )));
+    }
+    Ok(())
+}
 
+/// Builds a Space-facing Deployment Model catalog from persisted Host records.
+///
+/// Filters to enabled Providers and published, priced Models, selects the
+/// recommended tool-capable default Model, derives web-search capability
+/// metadata, and clears every Provider's `sealed_api_key` so credentials never
+/// cross the catalog seam.
+fn build_delegated_catalog(
+    config: &HostDeploymentConfig,
+    credit: Option<&HostSpaceCreditRecord>,
+    providers: Vec<HostProviderRecord>,
+    models: Vec<HostModelRecord>,
+    sealed_search_key: Option<&[u8]>,
+) -> DeploymentCatalog {
+    let ever_funded = credit.is_some_and(|c| c.granted_micro_usd > 0 || c.suspended);
+    let funded = !config.managed_models_paused
+        && credit.is_some_and(|c| !c.suspended && c.granted_micro_usd > c.spent_micro_usd);
+    let enabled_providers: HashMap<Id, HostProviderRecord> = providers
+        .into_iter()
+        .filter(|provider| provider.enabled)
+        .map(|provider| (provider.id, provider))
+        .collect();
+    let web_search_config = config.web_search.clone().unwrap_or_default();
+    let reusable_deepseek = enabled_providers
+        .values()
+        .any(deployment_provider_is_deepseek);
+    let web_search = web_search_view(
+        &web_search_config,
+        sealed_search_key.is_some_and(|key| !key.is_empty()),
+        reusable_deepseek,
+    );
+    if enabled_providers.is_empty() {
+        return DeploymentCatalog {
+            web_search,
+            ..DeploymentCatalog::default()
+        };
+    }
+    let published: Vec<HostModelRecord> = models
+        .into_iter()
+        .filter(|model| {
+            model.published
+                && model.pricing.is_some()
+                && enabled_providers.contains_key(&model.provider_id)
+        })
+        .collect();
+    if published.is_empty() {
+        return DeploymentCatalog {
+            web_search,
+            ..DeploymentCatalog::default()
+        };
+    }
+    let default_model_id = config
+        .default_model_id
+        .filter(|id| published.iter().any(|model| model.id == *id && model.tools))
+        .or_else(|| {
+            published
+                .iter()
+                .find(|model| model.tools)
+                .map(|model| model.id)
+        });
+    let active_provider_ids: HashSet<Id> =
+        published.iter().map(|model| model.provider_id).collect();
+    let mut providers: Vec<HostProviderRecord> = enabled_providers
+        .values()
+        .filter(|provider| active_provider_ids.contains(&provider.id))
+        .cloned()
+        .collect();
+    // The catalog is metadata; only the resolved-Model seam may unseal a key.
+    for provider in &mut providers {
+        provider.sealed_api_key.clear();
+    }
+    providers.sort_by_key(|provider| provider.id);
+    DeploymentCatalog {
+        providers,
+        models: published,
+        default_model_id,
+        funded,
+        ever_funded,
+        web_search,
+    }
+}
+
+impl ControlPlane {
     /// Lists supported catalog vendors for connecting Deployment Providers (Operator only).
     pub async fn admin_list_catalog_vendors(
         &self,
@@ -281,7 +365,7 @@ impl ControlPlane {
                         "the catalog vendor {vendor_id:?} names no usable base URL; pass base_url"
                     ))
                 })?;
-            self.validate_deployment_provider_url(&base_url)?;
+            validate_deployment_provider_url(&base_url)?;
             let name = request
                 .name
                 .as_deref()
@@ -345,7 +429,7 @@ impl ControlPlane {
                     )
                 })?
                 .to_owned();
-            self.validate_deployment_provider_url(&base_url)?;
+            validate_deployment_provider_url(&base_url)?;
             let name = request
                 .name
                 .as_deref()
@@ -611,7 +695,7 @@ impl ControlPlane {
                 .to_owned();
             (protocol, base_url)
         };
-        self.validate_deployment_provider_url(&base_url)?;
+        validate_deployment_provider_url(&base_url)?;
         let api_key = request.api_key.unwrap_or_default();
         let discovered = discover_models_with_timeout(
             &base_url,
@@ -697,7 +781,7 @@ impl ControlPlane {
         }
         if let Some(base_url) = patch.base_url {
             let trimmed = base_url.trim();
-            self.validate_deployment_provider_url(trimmed)?;
+            validate_deployment_provider_url(trimmed)?;
             provider.base_url = trimmed.to_owned();
         }
         if let Some(api_key) = patch.api_key {
@@ -1308,91 +1392,31 @@ impl ControlPlane {
             .space_credit(space_id)
             .await
             .map_err(|error| error.to_string())?;
-        let ever_funded = credit
-            .as_ref()
-            .is_some_and(|c| c.granted_micro_usd > 0 || c.suspended);
-        let funded = !config.managed_models_paused
-            && credit
-                .as_ref()
-                .is_some_and(|c| !c.suspended && c.granted_micro_usd > c.spent_micro_usd);
         let providers = self
             .store
             .list_host_providers()
             .await
             .map_err(|error| error.to_string())?;
-        let enabled_providers: HashMap<Id, HostProviderRecord> = providers
-            .into_iter()
-            .filter(|provider| provider.enabled)
-            .map(|provider| (provider.id, provider))
-            .collect();
-        let web_search_config = config.web_search.clone().unwrap_or_default();
         let sealed_search_key = self
             .store
             .sealed_web_search_api_key()
             .await
             .map_err(|error| error.to_string())?;
-        let reusable_deepseek = enabled_providers
-            .values()
-            .any(deployment_provider_is_deepseek);
-        let web_search = web_search_view(
-            &web_search_config,
-            sealed_search_key.is_some_and(|key| !key.is_empty()),
-            reusable_deepseek,
-        );
-        if enabled_providers.is_empty() {
-            return Ok(DeploymentCatalog {
-                web_search,
-                ..DeploymentCatalog::default()
-            });
-        }
-        let models = self
-            .store
-            .list_host_models(None)
-            .await
-            .map_err(|error| error.to_string())?;
-        let published: Vec<HostModelRecord> = models
-            .into_iter()
-            .filter(|model| {
-                model.published
-                    && model.pricing.is_some()
-                    && enabled_providers.contains_key(&model.provider_id)
-            })
-            .collect();
-        if published.is_empty() {
-            return Ok(DeploymentCatalog {
-                web_search,
-                ..DeploymentCatalog::default()
-            });
-        }
-        let default_model_id = config
-            .default_model_id
-            .filter(|id| published.iter().any(|model| model.id == *id && model.tools))
-            .or_else(|| {
-                published
-                    .iter()
-                    .find(|model| model.tools)
-                    .map(|model| model.id)
-            });
-        let active_provider_ids: HashSet<Id> =
-            published.iter().map(|model| model.provider_id).collect();
-        let mut providers: Vec<HostProviderRecord> = enabled_providers
-            .values()
-            .filter(|provider| active_provider_ids.contains(&provider.id))
-            .cloned()
-            .collect();
-        // The catalog is metadata; only the resolved-Model seam may unseal a key.
-        for provider in &mut providers {
-            provider.sealed_api_key.clear();
-        }
-        providers.sort_by_key(|provider| provider.id);
-        Ok(DeploymentCatalog {
+        let models = if providers.iter().any(|provider| provider.enabled) {
+            self.store
+                .list_host_models(None)
+                .await
+                .map_err(|error| error.to_string())?
+        } else {
+            Vec::new()
+        };
+        Ok(build_delegated_catalog(
+            &config,
+            credit.as_ref(),
             providers,
-            models: published,
-            default_model_id,
-            funded,
-            ever_funded,
-            web_search,
-        })
+            models,
+            sealed_search_key.as_deref(),
+        ))
     }
 
     /// Resolves the Deployment's hosted standalone web search backend, if any.
@@ -1564,5 +1588,195 @@ mod web_search_tests {
         let view = web_search_view(&searxng, true, true);
         assert!(!view.has_api_key);
         assert!(!view.has_dedicated_key);
+    }
+
+    #[test]
+    fn validate_deployment_provider_url_requires_http_or_https_with_host() {
+        for valid in [
+            "https://api.openai.com/v1",
+            "http://127.0.0.1:8080/v1",
+            "http://localhost:11434",
+        ] {
+            assert!(
+                super::validate_deployment_provider_url(valid).is_ok(),
+                "expected valid URL: {valid}"
+            );
+        }
+        for invalid in [
+            "",
+            "not-a-url",
+            "ftp://example.com/v1",
+            "file:///etc/passwd",
+            "https://",
+            "javascript:alert(1)",
+        ] {
+            assert!(
+                super::validate_deployment_provider_url(invalid).is_err(),
+                "expected invalid URL: {invalid}"
+            );
+        }
+    }
+
+    mod catalog_prop_tests {
+        use std::collections::{HashMap, HashSet};
+
+        use neha::id::Id;
+        use neha::usage::ModelPricing;
+        use proptest::prelude::*;
+
+        use super::super::{
+            HostDeploymentConfig, HostModelRecord, HostProviderRecord, HostSpaceCreditRecord,
+            build_delegated_catalog,
+        };
+
+        fn fixed_id(tag: &[u8], idx: u8) -> Id {
+            Id::from_deterministic(0, &[tag, &[idx]])
+        }
+
+        fn free_pricing() -> ModelPricing {
+            ModelPricing::free()
+        }
+
+        proptest! {
+            #[test]
+            fn build_delegated_catalog_clears_sealed_keys_filters_published_and_picks_tool_default(
+                provider_specs in proptest::collection::vec(
+                    (any::<bool>(), any::<bool>(), proptest::collection::vec(any::<u8>(), 1..32)),
+                    0..6,
+                ),
+                model_specs in proptest::collection::vec(
+                    (0u8..6, any::<bool>(), any::<bool>(), any::<bool>()),
+                    0..14,
+                ),
+                configured_default in prop_oneof![Just(None), (0u8..14).prop_map(Some)],
+                paused in any::<bool>(),
+                credit_spec in prop_oneof![
+                    Just(None),
+                    (0u64..10_000, 0u64..10_000, any::<bool>()).prop_map(Some),
+                ],
+                has_search_key in any::<bool>(),
+            ) {
+                let mut providers = Vec::with_capacity(provider_specs.len());
+                let mut enabled_map = HashMap::new();
+                for (idx, (enabled, is_deepseek, secret_bytes)) in provider_specs.iter().enumerate() {
+                    let id = fixed_id(b"cat-provider", idx as u8);
+                    enabled_map.insert(id, *enabled);
+                    providers.push(HostProviderRecord {
+                        id,
+                        name: format!("Provider {idx}"),
+                        protocol: "chat_completions".to_owned(),
+                        base_url: if *is_deepseek {
+                            "https://api.deepseek.com".to_owned()
+                        } else {
+                            format!("https://provider-{idx}.example.com/v1")
+                        },
+                        vendor: is_deepseek.then(|| "deepseek".to_owned()),
+                        sealed_api_key: secret_bytes.clone(),
+                        enabled: *enabled,
+                        created_at: 1,
+                        updated_at: 1,
+                    });
+                }
+
+                let mut models = Vec::with_capacity(model_specs.len());
+                for (idx, (prov_idx, published, priced, tools)) in model_specs.iter().enumerate() {
+                    let provider_id = if providers.is_empty() {
+                        fixed_id(b"cat-missing-prov", *prov_idx)
+                    } else {
+                        providers[(*prov_idx as usize) % providers.len()].id
+                    };
+                    models.push(HostModelRecord {
+                        id: fixed_id(b"cat-model", idx as u8),
+                        provider_id,
+                        name: format!("model-{idx}"),
+                        display_name: None,
+                        context_limit: 128_000,
+                        max_output: 8_192,
+                        reads_images: false,
+                        tools: *tools,
+                        thinking: None,
+                        pricing: priced.then(free_pricing),
+                        published: *published,
+                        created_at: 1,
+                        updated_at: 1,
+                    });
+                }
+
+                let default_model_id = configured_default
+                    .filter(|idx| (*idx as usize) < models.len())
+                    .map(|idx| models[idx as usize].id);
+                let config = HostDeploymentConfig {
+                    managed_models_paused: paused,
+                    default_model_id,
+                    ..HostDeploymentConfig::default()
+                };
+                let credit = credit_spec.map(|(granted, spent, suspended)| HostSpaceCreditRecord {
+                    space_id: fixed_id(b"cat-space", 0),
+                    granted_micro_usd: granted,
+                    spent_micro_usd: spent,
+                    compute_spent_micro_usd: 0,
+                    suspended,
+                    updated_at: 1,
+                });
+                let search_key = has_search_key.then_some(&b"sealed-search-key"[..]);
+
+                let catalog = build_delegated_catalog(
+                    &config,
+                    credit.as_ref(),
+                    providers,
+                    models,
+                    search_key,
+                );
+
+                // Every returned provider MUST have its sealed_api_key cleared, be enabled,
+                // be referenced by at least one returned model, and be sorted by id.
+                let returned_provider_ids: HashSet<Id> =
+                    catalog.providers.iter().map(|p| p.id).collect();
+                let referenced_provider_ids: HashSet<Id> =
+                    catalog.models.iter().map(|m| m.provider_id).collect();
+                prop_assert_eq!(&returned_provider_ids, &referenced_provider_ids);
+                for provider in &catalog.providers {
+                    prop_assert!(
+                        provider.sealed_api_key.is_empty(),
+                        "catalog must never leak sealed_api_key"
+                    );
+                    prop_assert!(provider.enabled);
+                    prop_assert_eq!(enabled_map.get(&provider.id), Some(&true));
+                }
+                for pair in catalog.providers.windows(2) {
+                    prop_assert!(pair[0].id < pair[1].id);
+                }
+
+                // Every returned model MUST be published, priced, and belong to an enabled provider.
+                for model in &catalog.models {
+                    prop_assert!(model.published);
+                    prop_assert!(model.pricing.is_some());
+                    prop_assert_eq!(enabled_map.get(&model.provider_id), Some(&true));
+                }
+
+                // Default model selection: configured default if returned & tool-capable,
+                // else first returned tool-capable model, else None.
+                let expected_default = default_model_id
+                    .filter(|id| catalog.models.iter().any(|m| m.id == *id && m.tools))
+                    .or_else(|| catalog.models.iter().find(|m| m.tools).map(|m| m.id));
+                prop_assert_eq!(catalog.default_model_id, expected_default);
+
+                // Funding flags are active only when the catalog exposes at least one model.
+                if catalog.models.is_empty() {
+                    prop_assert!(!catalog.funded);
+                    prop_assert!(!catalog.ever_funded);
+                } else {
+                    let expected_ever_funded = credit
+                        .as_ref()
+                        .is_some_and(|c| c.granted_micro_usd > 0 || c.suspended);
+                    let expected_funded = !paused
+                        && credit
+                            .as_ref()
+                            .is_some_and(|c| !c.suspended && c.granted_micro_usd > c.spent_micro_usd);
+                    prop_assert_eq!(catalog.ever_funded, expected_ever_funded);
+                    prop_assert_eq!(catalog.funded, expected_funded);
+                }
+            }
+        }
     }
 }
