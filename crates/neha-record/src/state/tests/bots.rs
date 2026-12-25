@@ -129,7 +129,7 @@ fn a_bot_workspace_folder_is_locked_at_creation_and_survives_rename_and_move() {
     assert_eq!(reservation_owner(&state, home, "scout"), Some(Some(bot)));
     {
         let view = &state.bots[&bot];
-        assert_eq!(view.workspace_dir.as_deref(), Some("Scout"));
+        assert_eq!(view.working_dir.as_deref(), Some("Scout"));
         assert_eq!(view.effective_workspace_dir(), "Scout");
     }
 
@@ -153,7 +153,7 @@ fn a_bot_workspace_folder_is_locked_at_creation_and_survives_rename_and_move() {
                 seq,
             ))
             .unwrap();
-        assert_eq!(state.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
+        assert_eq!(state.bots[&bot].working_dir.as_deref(), Some("Scout"));
     }
 
     // A rename does not change the folder name the Bot locked.
@@ -166,7 +166,7 @@ fn a_bot_workspace_folder_is_locked_at_creation_and_survives_rename_and_move() {
         ))
         .unwrap();
     assert_eq!(state.bots[&bot].name, "Renamed");
-    assert_eq!(state.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
+    assert_eq!(state.bots[&bot].working_dir.as_deref(), Some("Scout"));
 
     // A move to another Computer keeps the folder name as well and reserves
     // it on the target, preserving the former Computer's reservation.
@@ -179,7 +179,7 @@ fn a_bot_workspace_folder_is_locked_at_creation_and_survives_rename_and_move() {
         ))
         .unwrap();
     assert_eq!(state.bots[&bot].computer, other);
-    assert_eq!(state.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
+    assert_eq!(state.bots[&bot].working_dir.as_deref(), Some("Scout"));
     assert_eq!(reservation_owner(&state, other, "scout"), Some(Some(bot)));
     assert_eq!(reservation_owner(&state, home, "scout"), Some(Some(bot)));
 }
@@ -573,7 +573,7 @@ fn a_bot_recorded_without_a_workspace_folder_uses_its_id() {
         ))
         .unwrap();
     let view = &state.bots[&bot];
-    assert_eq!(view.workspace_dir, None);
+    assert_eq!(view.working_dir, None);
     assert_eq!(view.effective_workspace_dir(), bot.to_string());
     assert!(matches!(
         view.effective_workspace_dir(),

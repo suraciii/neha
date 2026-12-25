@@ -661,7 +661,7 @@ describe("the New menu", () => {
       id: "s1",
       kind: "ssh",
       name: "Build Box",
-      workspace: "/srv/app",
+      working_dir: "/srv/app",
       online: true,
       supports_grants: false,
       supports_full_access: false,

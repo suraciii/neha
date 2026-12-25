@@ -126,7 +126,7 @@ where
         if (local || ssh)
             && let Some(workspace) = data.workspace
         {
-            computer.workspace = workspace;
+            computer.working_dir = workspace;
         }
         // A record written before the setting existed reads the standard
         // tier, so setting the standard tier is not a change and moves no

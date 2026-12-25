@@ -1183,7 +1183,7 @@ impl ProcessSessions {
     }
 
     /// Returns every background session still counted as active work.
-    pub fn active_background_sessions(&self) -> Vec<(Id, Id, String, String)> {
+    pub fn active_background_processes(&self) -> Vec<(Id, Id, String, String)> {
         let sessions = self
             .sessions
             .lock()
@@ -2610,7 +2610,7 @@ mod tests {
     /// A background session belongs to its owner key, not to a Run or a
     /// connection: neither a Run's end nor a disconnect may drop it.
     #[test]
-    fn a_background_session_survives_run_end_and_disconnect() {
+    fn a_background_process_survives_run_end_and_disconnect() {
         let sessions = ProcessSessions::default();
         let computer = Id::new();
         let bot = Id::new();
@@ -2641,7 +2641,7 @@ mod tests {
         sessions.background_ended(computer, "bg-1");
         assert_eq!(sessions.active(computer), 0);
         assert_eq!(
-            sessions.active_background_sessions().len(),
+            sessions.active_background_processes().len(),
             0,
             "an ended background session is no longer live work"
         );
@@ -2844,7 +2844,7 @@ mod tests {
             "the missing session stops counting during the grace"
         );
         assert_eq!(
-            sessions.active_background_sessions().len(),
+            sessions.active_background_processes().len(),
             1,
             "calibration no longer asks about the missing session"
         );

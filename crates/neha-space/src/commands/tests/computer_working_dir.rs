@@ -172,11 +172,11 @@ async fn a_created_bot_locks_a_readable_folder_and_keeps_it_across_changes() {
     )
     .await
     .unwrap();
-    assert_eq!(first.result["bot"]["workspace_dir"], "英语备课");
+    assert_eq!(first.result["bot"]["working_dir"], "英语备课");
     let first_id: Id = first.result["bot"]["id"].as_str().unwrap().parse().unwrap();
     assert_eq!(
         fixture.space.plane.state.read().unwrap().bots[&first_id]
-            .workspace_dir
+            .working_dir
             .as_deref(),
         Some("英语备课")
     );
@@ -197,7 +197,7 @@ async fn a_created_bot_locks_a_readable_folder_and_keeps_it_across_changes() {
         .unwrap()
         .parse()
         .unwrap();
-    let second_folder = second.result["bot"]["workspace_dir"].as_str().unwrap();
+    let second_folder = second.result["bot"]["working_dir"].as_str().unwrap();
     let id_text = second_id.to_string();
     assert_eq!(
         second_folder,
@@ -216,7 +216,7 @@ async fn a_created_bot_locks_a_readable_folder_and_keeps_it_across_changes() {
         )
         .await
         .unwrap();
-        let folder = created.result["bot"]["workspace_dir"].as_str().unwrap();
+        let folder = created.result["bot"]["working_dir"].as_str().unwrap();
         assert!(folder.starts_with(&format!("{name}-")), "{folder}");
     }
 
@@ -247,7 +247,7 @@ async fn a_created_bot_locks_a_readable_folder_and_keeps_it_across_changes() {
     .unwrap();
     assert_eq!(
         fixture.space.plane.state.read().unwrap().bots[&first_id]
-            .workspace_dir
+            .working_dir
             .as_deref(),
         Some("英语备课")
     );
@@ -258,7 +258,7 @@ async fn a_bot_recorded_before_locked_folders_keeps_using_its_identifier() {
     let fixture = setup().await;
     let state = fixture.space.plane.state.read().unwrap();
     let bot = &state.bots[&fixture.local_bot];
-    assert_eq!(bot.workspace_dir, None);
+    assert_eq!(bot.working_dir, None);
     assert_eq!(bot.effective_workspace_dir(), fixture.local_bot.to_string());
 }
 
@@ -283,7 +283,7 @@ async fn shared_readers_do_not_see_the_owners_workspace_folders() {
         .unwrap()
         .parse()
         .unwrap();
-    assert_eq!(created.result["bot"]["workspace_dir"], "Scout");
+    assert_eq!(created.result["bot"]["working_dir"], "Scout");
 
     let member = account(false);
     fixture
@@ -316,8 +316,8 @@ async fn shared_readers_do_not_see_the_owners_workspace_folders() {
     )
     .await
     .unwrap();
-    assert_eq!(owner_show.result["bot"]["workspace_dir"], "Scout");
-    assert_eq!(owner_show.result["computer"]["workspace"], computer_path);
+    assert_eq!(owner_show.result["bot"]["working_dir"], "Scout");
+    assert_eq!(owner_show.result["computer"]["working_dir"], computer_path);
 
     let member_show = execute(
         &context,
@@ -329,11 +329,11 @@ async fn shared_readers_do_not_see_the_owners_workspace_folders() {
     .await
     .unwrap();
     assert!(
-        member_show.result["bot"].get("workspace_dir").is_none(),
+        member_show.result["bot"].get("working_dir").is_none(),
         "a shared reader does not learn the Bot's folder: {}",
         member_show.result
     );
-    assert_eq!(member_show.result["computer"]["workspace"], "");
+    assert_eq!(member_show.result["computer"]["working_dir"], "");
     let text = member_show.result.to_string();
     assert!(!text.contains(computer_path), "{text}");
 }
@@ -347,7 +347,7 @@ async fn a_working_directory_change_is_validated_before_any_daemon_round_trip() 
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer,
             sharing: None,
-            workspace: Some(workspace.to_owned()),
+            working_dir: Some(workspace.to_owned()),
             screen_geometry: None,
         })
     };
@@ -407,7 +407,7 @@ async fn a_working_directory_change_is_validated_before_any_daemon_round_trip() 
         error.message()
     );
     assert_eq!(
-        fixture.space.plane.state.read().unwrap().computers[&fixture.laptop].workspace,
+        fixture.space.plane.state.read().unwrap().computers[&fixture.laptop].working_dir,
         "/home/ada/private"
     );
 }
@@ -427,7 +427,7 @@ async fn two_computers_lock_same_named_bots_in_their_own_folders() {
     )
     .await
     .unwrap();
-    assert_eq!(first.result["bot"]["workspace_dir"], "Scout");
+    assert_eq!(first.result["bot"]["working_dir"], "Scout");
     let second = execute(
         &context,
         &fixture.owner,
@@ -438,7 +438,7 @@ async fn two_computers_lock_same_named_bots_in_their_own_folders() {
     .await
     .unwrap();
     assert_eq!(
-        second.result["bot"]["workspace_dir"], "Scout",
+        second.result["bot"]["working_dir"], "Scout",
         "another Computer's Scout does not take a suffixed folder"
     );
     let first_id: Id = first.result["bot"]["id"].as_str().unwrap().parse().unwrap();
@@ -698,7 +698,7 @@ async fn deleting_a_bot_removes_only_an_empty_process_local_hosted_folder() {
             .unwrap()
             .parse()
             .unwrap();
-        let folder = created.result["bot"]["workspace_dir"]
+        let folder = created.result["bot"]["working_dir"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -761,7 +761,7 @@ async fn unicode_named_bots_keep_their_folders_unique_on_one_computer() {
     .await
     .unwrap();
     assert_eq!(
-        first.result["bot"]["workspace_dir"], "Über",
+        first.result["bot"]["working_dir"], "Über",
         "a Unicode named Bot keeps its readable folder name"
     );
     let second = execute(
@@ -780,7 +780,7 @@ async fn unicode_named_bots_keep_their_folders_unique_on_one_computer() {
         .unwrap();
     let second_text = second_id.to_string();
     assert_eq!(
-        second.result["bot"]["workspace_dir"],
+        second.result["bot"]["working_dir"],
         format!("über-{}", &second_text[second_text.len() - 4..]),
         "a case-folded collision on the same Computer takes the short id suffix"
     );
@@ -795,7 +795,7 @@ async fn unicode_named_bots_keep_their_folders_unique_on_one_computer() {
     )
     .await
     .unwrap();
-    assert_eq!(other.result["bot"]["workspace_dir"], "Über");
+    assert_eq!(other.result["bot"]["working_dir"], "Über");
     let other_id: Id = other.result["bot"]["id"].as_str().unwrap().parse().unwrap();
     let first_id: Id = first.result["bot"]["id"].as_str().unwrap().parse().unwrap();
 

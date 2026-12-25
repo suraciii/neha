@@ -311,8 +311,8 @@ pub struct AutomationAdded {
 impl AutomationAdded {
     /// Checks the creation's bounds.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        validate_standing_name(&self.name)?;
-        validate_standing_prompt(&self.prompt)?;
+        validate_automation_name(&self.name)?;
+        validate_automation_prompt(&self.prompt)?;
         self.trigger.validate()?;
         if crate::time::time_zone(&self.time_zone).is_none() {
             return Err(EventDataError::Data(
@@ -357,10 +357,10 @@ impl AutomationUpdate {
             ));
         }
         if let Some(name) = &self.name {
-            validate_standing_name(name)?;
+            validate_automation_name(name)?;
         }
         if let Some(prompt) = &self.prompt {
-            validate_standing_prompt(prompt)?;
+            validate_automation_prompt(prompt)?;
         }
         if let Some(trigger) = &self.trigger {
             trigger.validate()?;
@@ -507,7 +507,7 @@ pub struct AutomationStopped {
     pub conversation: Id,
 }
 
-fn validate_standing_name(name: &str) -> Result<(), EventDataError> {
+fn validate_automation_name(name: &str) -> Result<(), EventDataError> {
     if name.trim().is_empty()
         || name.len() > MAX_AUTOMATION_NAME_BYTES
         || name.chars().any(char::is_control)
@@ -519,7 +519,7 @@ fn validate_standing_name(name: &str) -> Result<(), EventDataError> {
     Ok(())
 }
 
-fn validate_standing_prompt(prompt: &str) -> Result<(), EventDataError> {
+fn validate_automation_prompt(prompt: &str) -> Result<(), EventDataError> {
     if prompt.trim().is_empty() || prompt.len() > MAX_AUTOMATION_PROMPT_BYTES {
         return Err(EventDataError::Data(
             "an Automation instruction is bounded and not empty".to_owned(),

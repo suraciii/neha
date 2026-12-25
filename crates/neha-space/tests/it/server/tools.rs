@@ -1039,7 +1039,7 @@ async fn a_windows_local_ticket_computer_sends_powershell_prompt_and_tools_to_th
             .computers
             .get(&computer)
             .unwrap()
-            .workspace,
+            .working_dir,
         "",
         "local ticket pairing leaves the recorded workspace empty"
     );

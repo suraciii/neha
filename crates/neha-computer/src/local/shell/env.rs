@@ -58,7 +58,7 @@ impl LocalRuntime {
                 // environment: keep host variables (HOME/USERPROFILE, proxy,
                 // toolchains, SSH agent, locale, etc.), strip daemon-owned
                 // `NEHA_*` variables, and expose the Bot's folder in
-                // `NEHA_WORKSPACE` so Bot CLI downloads land there instead of
+                // `NEHA_WORKING_DIR` so Bot CLI downloads land there instead of
                 // polluting real `$HOME`.
                 for (key, _) in std::env::vars_os() {
                     if is_neha_env_key(&key) {
@@ -72,11 +72,11 @@ impl LocalRuntime {
                 if std::env::var_os("TMPDIR").is_none_or(|value| value.is_empty()) {
                     process.env("TMPDIR", SANDBOX_TMPDIR);
                 }
-                // Apply `NEHA_WORKSPACE` after `environment` so no caller or Vault
+                // Apply `NEHA_WORKING_DIR` after `environment` so no caller or Vault
                 // entry can shadow the Bot's workspace destination.
                 process
                     .envs(environment.iter().cloned())
-                    .env("NEHA_WORKSPACE", &self.root);
+                    .env("NEHA_WORKING_DIR", &self.root);
                 // `NEHA_OFFICE_PYTHON` is the one daemon-computed machine fact
                 // a Local shell receives. Set it after `environment` so a
                 // host, caller, or Vault entry never supplies a different
@@ -210,10 +210,10 @@ impl LocalRuntime {
                 }
                 entries.push((OsString::from(key), OsString::from(value)));
             }
-            // Apply `NEHA_WORKSPACE` after `environment` so no caller or Vault
+            // Apply `NEHA_WORKING_DIR` after `environment` so no caller or Vault
             // entry can shadow the Bot's workspace destination.
             entries.push((
-                OsString::from("NEHA_WORKSPACE"),
+                OsString::from("NEHA_WORKING_DIR"),
                 self.root.as_os_str().to_os_string(),
             ));
             // A Windows Local shell receives only the verified managed

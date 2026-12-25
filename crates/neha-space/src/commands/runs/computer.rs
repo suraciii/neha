@@ -127,7 +127,7 @@ pub(crate) async fn ssh_runtime(
                 .ssh
                 .ok_or_else(|| "the SSH Computer's connection settings are missing".to_owned())?;
 
-            Ok((config, view.workspace))
+            Ok((config, view.working_dir))
         })
         .await?;
     let target = SshTarget {

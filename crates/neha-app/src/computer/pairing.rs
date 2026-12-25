@@ -2386,7 +2386,7 @@ fn space_workspace_among(
 ) -> Result<PathBuf> {
     let Some(user_home) = user_home else {
         bail!(
-            "the user home is not set; pass --workspace to choose where the Bot working \
+            "the user home is not set; pass --working-dir to choose where the Bot working \
              directories live"
         );
     };
@@ -3059,14 +3059,14 @@ fn refuse_workspace_pair(left: &Path, right: &Path) -> Result<()> {
     if same {
         bail!(
             "the working directory {} is used by more than one Space; give each Space its \
-             own --workspace",
+             own --working-dir",
             left.display()
         );
     }
     if left_inside {
         bail!(
             "the working directory {} is inside another Space's working directory {}; give \
-             each Space its own --workspace",
+             each Space its own --working-dir",
             left.display(),
             right.display()
         );
@@ -3074,7 +3074,7 @@ fn refuse_workspace_pair(left: &Path, right: &Path) -> Result<()> {
     if right_inside {
         bail!(
             "the working directory {} contains another Space's working directory {}; give \
-             each Space its own --workspace",
+             each Space its own --working-dir",
             left.display(),
             right.display()
         );
@@ -3788,7 +3788,7 @@ mod pairings_tests {
         let error = space_workspace_from(None, local_key)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("--workspace"), "{error}");
+        assert!(error.contains("--working-dir"), "{error}");
     }
 
     #[test]
@@ -3851,7 +3851,7 @@ mod pairings_tests {
         assert_eq!(workspace, old);
         assert!(!secure, "an existing pairing never re-secures its root");
 
-        // An explicit --workspace still wins over the saved root.
+        // An explicit --working-dir still wins over the saved root.
         let chosen = directory.path().join("chosen");
         let (workspace, secure) = resolve_pairing_workspace_with_home(
             &pairings,
@@ -4114,7 +4114,7 @@ mod pairings_tests {
             assert!(recorded_workspace_path(&bad).is_err(), "{bad:?}");
         }
 
-        // An explicit `--workspace` spelling is still trimmed.
+        // An explicit `--working-dir` spelling is still trimmed.
         let directory = tempfile::tempdir().unwrap();
         let configuration = directory.path().join(".config/neha");
         let chosen = directory.path().join("work ");

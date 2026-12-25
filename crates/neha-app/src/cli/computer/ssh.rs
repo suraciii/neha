@@ -120,7 +120,7 @@ pub(in crate::cli) struct AddArgs {
     /// The default remote directory for relative paths; it must be an
     /// absolute path such as /srv/app. Leave it out to use the login
     /// directory.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long = "working-dir", value_name = "PATH")]
     workspace: Option<String>,
     /// Refuse every action that runs or writes on the host.
     #[arg(long)]
@@ -172,7 +172,7 @@ pub(in crate::cli) struct UpdateArgs {
     /// The default remote directory for relative paths; it must be an
     /// absolute path such as /srv/app. Leave it out to keep it; an empty
     /// value uses the login directory.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long = "working-dir", value_name = "PATH")]
     workspace: Option<String>,
     /// Refuse every action that runs or writes on the host.
     #[arg(long, value_name = "on|off")]
@@ -350,7 +350,7 @@ async fn add(args: AddArgs) -> Result<()> {
             username: target.username.clone(),
             auth,
             host_key_fingerprint: fingerprint,
-            workspace,
+            working_dir: workspace,
             sharing,
             read_only,
         }),
@@ -394,7 +394,7 @@ async fn update(args: UpdateArgs) -> Result<()> {
         && !exclusive
         && fingerprint.is_none()
     {
-        bail!("nothing to change: pass at least one option, such as --name or --workspace");
+        bail!("nothing to change: pass at least one option, such as --name or --working-dir");
     }
     let sharing = if exclusive {
         Some(ComputerSharing::Exclusive)
@@ -453,7 +453,7 @@ async fn update(args: UpdateArgs) -> Result<()> {
             username,
             auth,
             host_key_fingerprint: fingerprint,
-            workspace,
+            working_dir: workspace,
             sharing,
             read_only,
         }),

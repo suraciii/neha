@@ -171,7 +171,7 @@ async fn push_pair(second_login: bool, record_id: &str) -> PushPair {
         state.bots.insert(
             bot,
             neha_record::state::BotView {
-                workspace_dir: None,
+                working_dir: None,
                 description: None,
                 id: bot,
                 owner: account,
@@ -456,7 +456,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
         state.bots.insert(
             bot,
             neha_record::state::BotView {
-                workspace_dir: None,
+                working_dir: None,
                 description: None,
                 id: bot,
                 owner: account,

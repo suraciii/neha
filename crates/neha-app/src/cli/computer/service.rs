@@ -16,13 +16,13 @@ pub(in crate::cli) enum ServiceCommand {
     /// Install or update the systemd service and start it.
     ///
     /// The service runs `neha computer run` with the saved pairing. Pass
-    /// --space to serve one Space or --workspace to override its working directory.
+    /// --space to serve one Space or --working-dir to override its working directory.
     Install {
         /// The Space URL or stable key to serve; defaults to every paired Space.
         #[arg(long, value_name = "URL_OR_KEY")]
         space: Option<String>,
         /// The working directory that holds one folder per Bot.
-        #[arg(long, value_name = "DIR")]
+        #[arg(long = "working-dir", value_name = "DIR")]
         workspace: Option<PathBuf>,
         /// Install a system unit under /etc/systemd/system instead of a user unit.
         #[arg(long)]
@@ -519,7 +519,7 @@ mod linux {
             argv.push(space.to_owned());
         }
         if let Some(workspace) = spec.workspace {
-            argv.push("--workspace".to_owned());
+            argv.push("--working-dir".to_owned());
             argv.push(absolute_text(workspace, "the working directory path")?);
         }
         let exec_start = argv
@@ -1433,7 +1433,7 @@ mod linux {
             assert!(unit.contains("RestartSec=5"));
             assert!(unit.contains(r#"Environment="NEHA_COMPUTER_HOME=/home/ada/.config/neha""#));
             assert!(unit.contains(
-                r#"ExecStart="/opt/neha/bin/neha" "computer" "run" "--space" "https://neha.example.com" "--workspace" "/srv/work space""#
+                r#"ExecStart="/opt/neha/bin/neha" "computer" "run" "--space" "https://neha.example.com" "--working-dir" "/srv/work space""#
             ));
         }
 
@@ -1452,7 +1452,7 @@ mod linux {
             assert!(unit.contains("User=ada\n"));
             assert!(unit.contains(r#"ExecStart="/usr/local/bin/neha" "computer" "run""#));
             assert!(!unit.contains("--space"));
-            assert!(!unit.contains("--workspace"));
+            assert!(!unit.contains("--working-dir"));
         }
 
         #[test]
@@ -1470,7 +1470,7 @@ mod linux {
                 unit.contains(r#"Environment="NEHA_COMPUTER_HOME=/home/ada/.config $HOME %%h""#)
             );
             assert!(unit.contains(
-                r#"ExecStart="/opt/neha $HOME %%h/neha" "computer" "run" "--space" "https://neha.example.com" "--workspace" "/srv/work space \"quoted\" $$HOME %%h""#
+                r#"ExecStart="/opt/neha $HOME %%h/neha" "computer" "run" "--space" "https://neha.example.com" "--working-dir" "/srv/work space \"quoted\" $$HOME %%h""#
             ));
         }
 
@@ -1984,7 +1984,7 @@ mod linux {
             )
             .unwrap_err()
             .to_string();
-            assert!(error.contains("pass --space with --workspace"), "{error}");
+            assert!(error.contains("pass --space with --working-dir"), "{error}");
             assert!(!requested.exists());
         }
 
@@ -2318,7 +2318,7 @@ mod parse_tests {
             "install",
             "--space",
             "https://neha.example.com",
-            "--workspace",
+            "--working-dir",
             "/srv/neha",
             "--system",
         ]) {

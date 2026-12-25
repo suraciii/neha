@@ -5,9 +5,10 @@ use clap::Subcommand;
 use neha::id::Id;
 use neha::record::{ComputerSharing, LocalExecutionPolicy, ScreenGeometry};
 use neha::surface::{
-    CommandCall, ComputerCreate, ComputerUpdate, ProcessSessionInspect, ProcessSessionItem,
-    ProcessSessionList, ProcessSessionListResult, ProcessSessionSnapshot, ProcessSessionStatus,
-    ProcessSessionStop, ProcessSessionStopResult, ProcessSessionView,
+    BackgroundProcessInspect, BackgroundProcessItem, BackgroundProcessList,
+    BackgroundProcessListResult, BackgroundProcessSnapshot, BackgroundProcessStatus,
+    BackgroundProcessStop, BackgroundProcessStopResult, BackgroundProcessView, CommandCall,
+    ComputerCreate, ComputerUpdate,
 };
 use neha::time::Timestamp;
 use neha_record::state::{ComputerView, SshStatus};
@@ -87,7 +88,7 @@ pub(super) enum ComputerCommand {
         #[arg(long)]
         ticket_file: Option<std::path::PathBuf>,
         /// The working directory that holds one folder per Bot.
-        #[arg(long)]
+        #[arg(long = "working-dir")]
         workspace: Option<std::path::PathBuf>,
         /// Pair without asking for confirmation.
         #[arg(long)]
@@ -136,7 +137,7 @@ pub(super) enum ComputerCommand {
         space: Option<String>,
         /// The working directory that holds one folder per Bot; with several
         /// Spaces, pass --space to choose which one gets it.
-        #[arg(long)]
+        #[arg(long = "working-dir")]
         workspace: Option<std::path::PathBuf>,
     },
     /// Prepare the managed office Python runtime for `neha computer run`.
@@ -214,7 +215,7 @@ pub(super) enum ComputerCommand {
         exclusive: bool,
         /// The working directory that holds one folder per Bot on a Local
         /// Computer, or the default remote directory of an SSH Computer.
-        #[arg(long, value_name = "PATH")]
+        #[arg(long = "working-dir", value_name = "PATH")]
         workspace: Option<String>,
         /// Set a Hosted Computer's desktop resolution.
         #[arg(long, value_enum, value_name = "TIER")]
@@ -334,7 +335,7 @@ pub(super) enum PairingsCommand {
         #[arg(long)]
         computer: Option<Id>,
         /// The working directory an upsert records, or the old one a migrate moves.
-        #[arg(long)]
+        #[arg(long = "working-dir")]
         workspace: Option<std::path::PathBuf>,
         /// The old loopback key a migrate moves.
         #[arg(long)]
@@ -599,7 +600,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             .await?;
             let id = computer.id;
             println!("Added Computer {id} ({}).", computer.kind);
-            println!("  Working directory: {}", computer.workspace);
+            println!("  Working directory: {}", computer.working_dir);
             println!("Create a Bot on it with: neha bot create <name> --computer {id}");
         }
         ComputerCommand::Create {
@@ -627,7 +628,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 result.name,
                 result.sharing.as_str()
             );
-            println!("  Working directory: {}", result.workspace);
+            println!("  Working directory: {}", result.working_dir);
         }
         ComputerCommand::Rename {
             computer,
@@ -661,7 +662,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             }
             if !shared && !exclusive && screen_geometry.is_none() && workspace.is_none() {
                 bail!(
-                    "a Computer update names --shared, --exclusive, --workspace, or --screen-geometry"
+                    "a Computer update names --shared, --exclusive, --working-dir, or --screen-geometry"
                 );
             }
             let credential = Credential::load()?;
@@ -681,7 +682,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 CommandCall::ComputerUpdate(ComputerUpdate {
                     computer,
                     sharing,
-                    workspace,
+                    working_dir: workspace,
                     screen_geometry,
                 }),
             )
@@ -693,10 +694,10 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 result.sharing.as_str()
             );
             if workspace_requested {
-                if result.workspace.is_empty() {
+                if result.working_dir.is_empty() {
                     println!("  Working directory: none");
                 } else {
-                    println!("  Working directory: {}", escape_text(&result.workspace));
+                    println!("  Working directory: {}", escape_text(&result.working_dir));
                 }
             }
             if requested_geometry && let Some(geometry) = result.screen_geometry {
@@ -860,9 +861,9 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                     thread,
                     json,
                 } => {
-                    let mut result: ProcessSessionListResult = client::command_typed(
+                    let mut result: BackgroundProcessListResult = client::command_typed(
                         &credential,
-                        CommandCall::ProcessSessionList(ProcessSessionList {
+                        CommandCall::BackgroundProcessList(BackgroundProcessList {
                             chat,
                             thread,
                             computer,
@@ -887,15 +888,15 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                     json,
                 } => {
                     let view = if stream {
-                        ProcessSessionView::Stream
+                        BackgroundProcessView::Stream
                     } else if screen {
-                        ProcessSessionView::Screen
+                        BackgroundProcessView::Screen
                     } else {
                         default_process_view(&credential, computer, &session_id).await?
                     };
-                    let result: ProcessSessionSnapshot = client::command_typed(
+                    let result: BackgroundProcessSnapshot = client::command_typed(
                         &credential,
-                        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                        CommandCall::BackgroundProcessInspect(BackgroundProcessInspect {
                             computer,
                             session_id,
                             view,
@@ -906,11 +907,11 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                         println!("{}", serde_json::to_string_pretty(&result)?);
                     } else {
                         match view {
-                            ProcessSessionView::Stream => print_process_stream(&result)?,
-                            ProcessSessionView::Screen => print_process_screen(&result)?,
+                            BackgroundProcessView::Stream => print_process_stream(&result)?,
+                            BackgroundProcessView::Screen => print_process_screen(&result)?,
                             // No flag selects the conversation view, so a
                             // non-JSON read never answers one.
-                            ProcessSessionView::Conversation => {}
+                            BackgroundProcessView::Conversation => {}
                         }
                     }
                 }
@@ -918,9 +919,9 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                     computer,
                     session_id,
                 } => {
-                    let result: ProcessSessionStopResult = client::command_typed(
+                    let result: BackgroundProcessStopResult = client::command_typed(
                         &credential,
-                        CommandCall::ProcessSessionStop(ProcessSessionStop {
+                        CommandCall::BackgroundProcessStop(BackgroundProcessStop {
                             computer,
                             session_id,
                         }),
@@ -1012,7 +1013,7 @@ fn local_computer_lines(view: &ComputerView) -> Vec<String> {
 
 /// Formats one line per background process.
 /// Clears the private fields of a row the reader may not inspect.
-fn redact_process_list(result: &mut ProcessSessionListResult) {
+fn redact_process_list(result: &mut BackgroundProcessListResult) {
     for item in &mut result.sessions {
         if item.can_inspect {
             continue;
@@ -1032,7 +1033,7 @@ fn redact_process_list(result: &mut ProcessSessionListResult) {
     }
 }
 
-fn process_list_text(result: &ProcessSessionListResult) -> String {
+fn process_list_text(result: &BackgroundProcessListResult) -> String {
     if result.sessions.is_empty() {
         return "No background processes.\n".to_owned();
     }
@@ -1050,7 +1051,7 @@ fn process_list_text(result: &ProcessSessionListResult) -> String {
 /// label its starter gave or else the scrubbed command. A redacted row names
 /// neither: its owner sees the resource, not another User's terminal or
 /// command.
-fn process_row(item: &ProcessSessionItem) -> String {
+fn process_row(item: &BackgroundProcessItem) -> String {
     let detail = if item.can_inspect {
         item.label
             .as_deref()
@@ -1080,15 +1081,15 @@ fn short_id(id: Id) -> String {
 }
 
 /// Returns the word a row uses for one process status.
-fn process_status_word(status: ProcessSessionStatus) -> &'static str {
+fn process_status_word(status: BackgroundProcessStatus) -> &'static str {
     match status {
-        ProcessSessionStatus::Running => "running",
-        ProcessSessionStatus::Exited => "exited",
+        BackgroundProcessStatus::Running => "running",
+        BackgroundProcessStatus::Exited => "exited",
     }
 }
 
 /// Returns what the caller may do with one process, for its row.
-fn process_capabilities(item: &ProcessSessionItem) -> &'static str {
+fn process_capabilities(item: &BackgroundProcessItem) -> &'static str {
     match (item.can_inspect, item.can_stop) {
         (true, true) => "inspect, stop",
         (true, false) => "inspect",
@@ -1108,10 +1109,10 @@ async fn default_process_view(
     credential: &Credential,
     computer: Id,
     session_id: &str,
-) -> Result<ProcessSessionView> {
-    let list: ProcessSessionListResult = client::command_typed(
+) -> Result<BackgroundProcessView> {
+    let list: BackgroundProcessListResult = client::command_typed(
         credential,
-        CommandCall::ProcessSessionList(ProcessSessionList {
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
             chat: None,
             thread: None,
             computer: Some(computer),
@@ -1123,31 +1124,31 @@ async fn default_process_view(
 
 /// Chooses the default view for `computer process show` from a process listing.
 fn select_default_process_view(
-    list: &ProcessSessionListResult,
+    list: &BackgroundProcessListResult,
     session_id: &str,
-) -> ProcessSessionView {
+) -> BackgroundProcessView {
     let pty = list
         .sessions
         .iter()
         .find(|item| item.session_id == session_id && item.can_inspect)
         .and_then(|item| item.pty);
     if pty == Some(false) {
-        ProcessSessionView::Stream
+        BackgroundProcessView::Stream
     } else {
-        ProcessSessionView::Screen
+        BackgroundProcessView::Screen
     }
 }
 
 /// Prints one process's rendered terminal screen exactly as the Computer
 /// rendered it.
-fn print_process_screen(snapshot: &ProcessSessionSnapshot) -> Result<()> {
+fn print_process_screen(snapshot: &BackgroundProcessSnapshot) -> Result<()> {
     write_process_screen(&mut std::io::stdout().lock(), snapshot)
 }
 
 /// Writes one process's rendered terminal screen to `out`.
 fn write_process_screen(
     out: &mut impl std::io::Write,
-    snapshot: &ProcessSessionSnapshot,
+    snapshot: &BackgroundProcessSnapshot,
 ) -> Result<()> {
     let screen = snapshot.screen.as_ref().with_context(
         || "this background process has no terminal screen; pass --stream to read its output",
@@ -1159,7 +1160,7 @@ fn write_process_screen(
 
 /// Prints one process's raw stream exactly, and names any loss or the end of
 /// the retained output on stderr so stdout stays scriptable.
-fn print_process_stream(snapshot: &ProcessSessionSnapshot) -> Result<()> {
+fn print_process_stream(snapshot: &BackgroundProcessSnapshot) -> Result<()> {
     write_process_stream(
         &mut std::io::stdout().lock(),
         &mut std::io::stderr().lock(),
@@ -1171,7 +1172,7 @@ fn print_process_stream(snapshot: &ProcessSessionSnapshot) -> Result<()> {
 fn write_process_stream(
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
-    snapshot: &ProcessSessionSnapshot,
+    snapshot: &BackgroundProcessSnapshot,
 ) -> Result<()> {
     let stream = snapshot
         .stream
@@ -1258,7 +1259,7 @@ fn computer_row(
         "{id}  {}  {kind}  {sharing}  {}{rate}  {}",
         escape_text(&name),
         computer_state(view, now_micros, worker_backed),
-        escape_text(&view.workspace)
+        escape_text(&view.working_dir)
     ))
 }
 
@@ -1393,7 +1394,7 @@ mod tests {
     use neha::folder::PathStyle;
     use neha::id::Id;
     use neha::record::{ComputerSharing, SshAuthKind, SshComputerConfig};
-    use neha::surface::{ProcessSessionItem, ProcessSessionStatus};
+    use neha::surface::{BackgroundProcessItem, BackgroundProcessStatus};
     use neha::time::Timestamp;
     use neha_record::state::{ComputerView, SshStatus};
     use neha_space::commands::responses::ComputerCapability;
@@ -1414,7 +1415,7 @@ mod tests {
             owner: Id::new(),
             kind: kind.to_owned(),
             online: true,
-            workspace: if kind == "hosted" {
+            working_dir: if kind == "hosted" {
                 "/var/neha/workspaces/one".to_owned()
             } else {
                 "/home/ada/neha".to_owned()
@@ -1735,12 +1736,12 @@ mod tests {
     }
 
     /// One background process a row reads, with every field a full row shows.
-    fn process() -> ProcessSessionItem {
-        ProcessSessionItem {
+    fn process() -> BackgroundProcessItem {
+        BackgroundProcessItem {
             session_id: "session-1".to_owned(),
             computer: Id::new(),
             bot: Id::new(),
-            status: ProcessSessionStatus::Running,
+            status: BackgroundProcessStatus::Running,
             started_at: None,
             exit_code: None,
             can_inspect: true,
@@ -1915,7 +1916,7 @@ mod tests {
         assert!(row.contains("  running  [npm run dev]  "), "{row}");
 
         let mut redacted = process();
-        redacted.status = ProcessSessionStatus::Exited;
+        redacted.status = BackgroundProcessStatus::Exited;
         redacted.exit_code = Some(0);
         redacted.can_inspect = false;
         redacted.can_stop = true;
@@ -1926,10 +1927,10 @@ mod tests {
         assert!(!row.contains("/home/ada/app"), "{row}");
 
         assert_eq!(
-            process_list_text(&neha::surface::ProcessSessionListResult::default()),
+            process_list_text(&neha::surface::BackgroundProcessListResult::default()),
             "No background processes.\n"
         );
-        let listed = process_list_text(&neha::surface::ProcessSessionListResult {
+        let listed = process_list_text(&neha::surface::BackgroundProcessListResult {
             sessions: vec![running],
         });
         assert_eq!(listed.lines().count(), 1, "{listed}");
@@ -2045,8 +2046,8 @@ mod tests {
     #[test]
     fn process_redaction_default_view_and_screen_stream_output() {
         use neha::surface::{
-            ProcessSessionListResult, ProcessSessionScreen, ProcessSessionSnapshot,
-            ProcessSessionStream, ProcessSessionView,
+            BackgroundProcessListResult, BackgroundProcessScreen, BackgroundProcessSnapshot,
+            BackgroundProcessStream, BackgroundProcessView,
         };
 
         let mut inspectable = process();
@@ -2067,7 +2068,7 @@ mod tests {
         redacted.agent_session_id = Some("sess-secret".to_owned());
         redacted.conversation_available = Some(true);
 
-        let mut list = ProcessSessionListResult {
+        let mut list = BackgroundProcessListResult {
             sessions: vec![inspectable, pipe, redacted],
         };
         super::redact_process_list(&mut list);
@@ -2092,22 +2093,22 @@ mod tests {
 
         assert_eq!(
             super::select_default_process_view(&list, "pty-1"),
-            ProcessSessionView::Screen
+            BackgroundProcessView::Screen
         );
         assert_eq!(
             super::select_default_process_view(&list, "pipe-1"),
-            ProcessSessionView::Stream
+            BackgroundProcessView::Stream
         );
         assert_eq!(
             super::select_default_process_view(&list, "unknown"),
-            ProcessSessionView::Screen
+            BackgroundProcessView::Screen
         );
 
-        let mut snap = ProcessSessionSnapshot {
+        let mut snap = BackgroundProcessSnapshot {
             session_id: "session-1".to_owned(),
             computer: Id::new(),
             bot: Id::new(),
-            status: ProcessSessionStatus::Running,
+            status: BackgroundProcessStatus::Running,
             started_at: None,
             exit_code: None,
             pty: true,
@@ -2115,7 +2116,7 @@ mod tests {
             label: Some("dev server".to_owned()),
             command: Some("npm run dev".to_owned()),
             cwd: Some("/home/ada/app".to_owned()),
-            screen: Some(ProcessSessionScreen {
+            screen: Some(BackgroundProcessScreen {
                 columns: 80,
                 rows: 24,
                 cursor_row: 1,
@@ -2136,7 +2137,7 @@ mod tests {
         let tail = "日志已滚动，先前的输出不再保留\n构建完成 ✅\n";
         snap.screen = None;
         snap.pty = false;
-        snap.stream = Some(ProcessSessionStream {
+        snap.stream = Some(BackgroundProcessStream {
             text: tail.to_owned(),
             stdout_cursor: 0,
             next_stdout_cursor: tail.len() as u64,

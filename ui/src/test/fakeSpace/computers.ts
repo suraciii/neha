@@ -49,7 +49,7 @@ export function computersState() {
     computerUpdates: [] as {
       computer: string;
       sharing?: Computer["sharing"] | null;
-      workspace?: string | null;
+      working_dir?: string | null;
       screen_geometry?: Computer["screen_geometry"];
     }[],
     // The execution policies a Local Computer was asked to adopt.
@@ -82,7 +82,7 @@ export function resetComputers(space: FakeSpace): void {
   space.computer.name = "Workstation";
   space.computer.sharing = "shared";
   space.computer.space = false;
-  space.computer.workspace = "/w";
+  space.computer.working_dir = "/w";
   space.computer.id = "p1";
   space.computer.screen = false;
   space.computer.supports_local_viewing = false;
@@ -101,7 +101,7 @@ export function resetComputers(space: FakeSpace): void {
   space.otherComputer.name = "Laptop";
   space.otherComputer.sharing = "shared";
   space.otherComputer.space = false;
-  space.otherComputer.workspace = "/other";
+  space.otherComputer.working_dir = "/other";
   space.otherComputer.id = "p9";
   space.otherComputer.screen = false;
   space.otherComputer.supports_local_viewing = false;
@@ -119,7 +119,7 @@ export function resetComputers(space: FakeSpace): void {
   space.computer.sandboxed = true;
   space.otherComputer.sandboxed = true;
   space.hostedComputer.sandboxed = true;
-  space.hostedComputer.workspace = "/hosted";
+  space.hostedComputer.working_dir = "/hosted";
   delete space.computer.paired;
   delete space.otherComputer.paired;
   delete space.hostedComputer.paired;
@@ -309,7 +309,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
         owner: "u1",
         kind: "ssh",
         online: true,
-        workspace: asked.workspace ?? "",
+        working_dir: asked.working_dir ?? "",
         name: asked.name,
         sharing: asked.sharing,
         space: false,
@@ -338,7 +338,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
         computer: created.id,
         owner: created.owner,
         kind: created.kind,
-        workspace: created.workspace,
+        workspace: created.working_dir,
         name: created.name,
         sharing: created.sharing,
         space: created.space,
@@ -353,8 +353,8 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
       if (!known) throw refuseCommand("not_found", "no such Computer");
       if (asked.name !== null && asked.name !== undefined) known.name = asked.name;
       if (asked.sharing !== null && asked.sharing !== undefined) known.sharing = asked.sharing;
-      if (asked.workspace !== null && asked.workspace !== undefined) {
-        known.workspace = asked.workspace;
+      if (asked.working_dir !== null && asked.working_dir !== undefined) {
+        known.working_dir = asked.working_dir;
       }
       if (known.ssh !== null && known.ssh !== undefined) {
         if (asked.read_only !== null && asked.read_only !== undefined) {
@@ -400,7 +400,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
         owner: "u1",
         kind: "hosted",
         online: !space.computersCapability.hosted_computers,
-        workspace: `/hosted/${asked.name}`,
+        working_dir: `/hosted/${asked.name}`,
         name: asked.name,
         sharing: asked.sharing,
         space: false,
@@ -435,7 +435,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
         computer: created.id,
         owner: created.owner,
         kind: created.kind,
-        workspace: created.workspace,
+        workspace: created.working_dir,
         name: created.name,
         sharing: created.sharing,
         space: created.space,
@@ -454,7 +454,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
         owner: space.account.id,
         kind: "local",
         online: false,
-        workspace: `/paired/${asked.code}`,
+        working_dir: `/paired/${asked.code}`,
         name: "Paired Computer",
         sharing: "shared",
         space: false,
@@ -476,7 +476,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
         computer: created.id,
         owner: created.owner,
         kind: created.kind,
-        workspace: created.workspace,
+        workspace: created.working_dir,
         name: created.name,
         sharing: created.sharing,
         space: created.space,
@@ -487,7 +487,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
       const asked = args as {
         computer: string;
         sharing?: Computer["sharing"] | null;
-        workspace?: string | null;
+        working_dir?: string | null;
         screen_geometry?: Computer["screen_geometry"];
       };
       const known = space.computers.find((entry) => entry.id === asked.computer);
@@ -498,7 +498,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
         known.sharing = asked.sharing;
         changed.sharing = known.sharing;
       }
-      if (typeof asked.workspace === "string") {
+      if (typeof asked.working_dir === "string") {
         if (known.owner !== space.account.id) {
           throw refuseCommand("not_found", "the fake Space has no such Computer for this account");
         }
@@ -514,8 +514,8 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
             "This computer is offline. Connect it before changing its working directory.",
           );
         }
-        known.workspace = asked.workspace;
-        changed.workspace = known.workspace;
+        known.working_dir = asked.working_dir;
+        changed.workspace = known.working_dir;
       }
       if (asked.screen_geometry !== undefined && asked.screen_geometry !== null) {
         known.screen_geometry = asked.screen_geometry;

@@ -289,8 +289,12 @@ pub struct BotView {
     pub instructions: Option<String>,
     /// The folder name it locks inside its Computer's Workspace; absent for a
     /// Bot recorded before names were locked, which keeps using its own id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "workspace_dir"
+    )]
+    pub working_dir: Option<String>,
     /// Its Computer.
     pub computer: Id,
     /// Its Chat with the owner.
@@ -367,7 +371,7 @@ impl BotView {
     /// as the folder name, so its existing files stay where they are.
     #[must_use]
     pub fn effective_workspace_dir(&self) -> std::borrow::Cow<'_, str> {
-        match &self.workspace_dir {
+        match &self.working_dir {
             Some(directory) => std::borrow::Cow::Borrowed(directory),
             None => std::borrow::Cow::Owned(self.id.to_string()),
         }
@@ -428,8 +432,9 @@ pub struct ComputerView {
     pub kind: String,
     /// Whether its channel is up.
     pub online: bool,
-    /// The Computer's workspace directory.
-    pub workspace: String,
+    /// The Computer's working directory.
+    #[serde(alias = "workspace")]
+    pub working_dir: String,
     /// Its name for its owner.
     pub name: String,
     /// Who may use it.

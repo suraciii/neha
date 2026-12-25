@@ -192,7 +192,7 @@ fn canonical_bot_rows_hydrate_and_keep_their_locked_folders() {
         ..Default::default()
     };
     let hydrated = hydrate_hot_state(&hot).expect("the canonical rows hydrate");
-    assert_eq!(hydrated.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
+    assert_eq!(hydrated.bots[&bot].working_dir.as_deref(), Some("Scout"));
 }
 
 #[test]

@@ -53,8 +53,8 @@ pub(super) struct RequestEmailChange {
     email: String,
     #[serde(default)]
     password: Option<String>,
-    #[serde(default)]
-    totp: Option<String>,
+    #[serde(default, alias = "totp")]
+    authenticator: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -169,7 +169,7 @@ pub(super) async fn request_email_change(
             authed.session.id,
             &request.email,
             request.password.as_deref(),
-            request.totp.as_deref(),
+            request.authenticator.as_deref(),
             mail_locale(&headers),
         )
         .await?;
@@ -304,4 +304,26 @@ pub(super) async fn me(
         has_password,
         has_passkey,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RequestEmailChange;
+
+    #[test]
+    fn email_change_accepts_authenticator_and_legacy_totp_alias() {
+        let current: RequestEmailChange = serde_json::from_value(serde_json::json!({
+            "email": "ada@example.com",
+            "authenticator": "123456",
+        }))
+        .unwrap();
+        assert_eq!(current.authenticator.as_deref(), Some("123456"));
+
+        let legacy: RequestEmailChange = serde_json::from_value(serde_json::json!({
+            "email": "ada@example.com",
+            "totp": "654321",
+        }))
+        .unwrap();
+        assert_eq!(legacy.authenticator.as_deref(), Some("654321"));
+    }
 }

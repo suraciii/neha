@@ -3787,7 +3787,7 @@ mod tests {
                     format!("NEHA_WORKER_HOST={HOST}"),
                     format!("NEHA_WORKER_COMPUTER={computer}"),
                     format!("NEHA_WORKER_TOKEN={TOKEN}"),
-                    "NEHA_WORKER_WORKSPACE=/workspace".to_owned(),
+                    "NEHA_WORKER_WORKING_DIR=/workspace".to_owned(),
                     // Docker adds the image's environment to every container;
                     // it is not a Worker setting and must not look like drift.
                     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_owned(),
@@ -4438,7 +4438,7 @@ mod tests {
                 format!("NEHA_WORKER_HOST={HOST}"),
                 format!("NEHA_WORKER_COMPUTER={COMPUTER}"),
                 format!("NEHA_WORKER_TOKEN={TOKEN}"),
-                "NEHA_WORKER_WORKSPACE=/workspace",
+                "NEHA_WORKER_WORKING_DIR=/workspace",
             ])
         );
         // The same Workspace volume is mounted, so the rebuild keeps its files.
@@ -6198,7 +6198,7 @@ mod tests {
                             "NEHA_WORKER_HOST=neha.example.com",
                             format!("NEHA_WORKER_COMPUTER={computer}"),
                             format!("NEHA_WORKER_TOKEN={TOKEN}"),
-                            "NEHA_WORKER_WORKSPACE=/workspace",
+                            "NEHA_WORKER_WORKING_DIR=/workspace",
                             "NEHA_WORKER_EGRESS_GUARD=1",
                             "PATH=/usr/bin:/bin",
                         ],

@@ -14,10 +14,11 @@ use neha::coding_conversation::{
 };
 use neha::id::Id;
 use neha::surface::{
-    ProcessSessionConversation, ProcessSessionConversationTurn, ProcessSessionInspect,
-    ProcessSessionItem, ProcessSessionList, ProcessSessionListResult, ProcessSessionScreen,
-    ProcessSessionSnapshot, ProcessSessionStatus, ProcessSessionStop, ProcessSessionStopResult,
-    ProcessSessionStream, ProcessSessionView,
+    BackgroundProcessConversation, BackgroundProcessConversationTurn, BackgroundProcessInspect,
+    BackgroundProcessItem, BackgroundProcessList, BackgroundProcessListResult,
+    BackgroundProcessScreen, BackgroundProcessSnapshot, BackgroundProcessStatus,
+    BackgroundProcessStop, BackgroundProcessStopResult, BackgroundProcessStream,
+    BackgroundProcessView,
 };
 
 use super::{ApiError, CommandContext, Outcome};
@@ -25,7 +26,9 @@ use neha::time::Timestamp;
 use neha_bot::run::conversation::{decode_snapshot, fit_turn, scrub_turn, snapshot_json};
 use neha_bot::run::redaction::Scrubbed;
 use neha_record::state::StateAccess as _;
-use neha_record_sql::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+use neha_record_sql::store::background::{
+    BackgroundProcessRow, BackgroundProcessStatus as StoredBackgroundProcessStatus,
+};
 
 /// The answer for an ended process whose Computer no longer holds its session.
 const ENDED_OUTPUT_GONE: &str =
@@ -59,10 +62,10 @@ const STOP_CONVERSATION_TIMEOUT: std::time::Duration = if cfg!(any(test, feature
 };
 
 /// Lists the background processes one caller may see.
-pub(crate) async fn process_session_list(
+pub(crate) async fn background_process_list(
     context: &CommandContext<'_>,
     account: Id,
-    filter: ProcessSessionList,
+    filter: BackgroundProcessList,
 ) -> Result<Outcome, ApiError> {
     let summaries = context
         .store
@@ -84,7 +87,7 @@ pub(crate) async fn process_session_list(
         return Err(ApiError::forbidden("you do not read this Conversation"));
     }
     let now_ms = Timestamp::now().as_microseconds() / 1_000;
-    let mut selected: Vec<(i64, ProcessSessionItem)> = Vec::new();
+    let mut selected: Vec<(i64, BackgroundProcessItem)> = Vec::new();
     for summary in summaries {
         let row = summary.row;
         if let Some(chat) = filter.chat
@@ -125,13 +128,13 @@ pub(crate) async fn process_session_list(
         }
     }
     selected.sort_by(|(left_at, left), (right_at, right)| {
-        let left_exited = left.status == ProcessSessionStatus::Exited;
-        let right_exited = right.status == ProcessSessionStatus::Exited;
+        let left_exited = left.status == BackgroundProcessStatus::Exited;
+        let right_exited = right.status == BackgroundProcessStatus::Exited;
         left_exited
             .cmp(&right_exited)
             .then_with(|| right_at.cmp(left_at))
     });
-    let result = ProcessSessionListResult {
+    let result = BackgroundProcessListResult {
         sessions: selected.into_iter().map(|(_, item)| item).collect(),
     };
     Ok(Outcome {
@@ -144,21 +147,21 @@ pub(crate) async fn process_session_list(
 }
 
 /// Reads one process's rendered terminal or raw stream.
-pub(crate) async fn process_session_inspect(
+pub(crate) async fn background_process_inspect(
     context: &CommandContext<'_>,
     account: Id,
-    request: ProcessSessionInspect,
+    request: BackgroundProcessInspect,
 ) -> Result<Outcome, ApiError> {
     let row = readable_row(context, account, request.computer, &request.session_id).await?;
     // A pipe session has no terminal to render. Answering it as `Unavailable`
     // would look like a disconnected Computer; the caller named the wrong view
     // for this process, so the refusal names the view that works.
-    if request.view == ProcessSessionView::Screen && !row.pty {
+    if request.view == BackgroundProcessView::Screen && !row.pty {
         return Err(ApiError::invalid_argument(
             "this background process has no terminal screen; pass --stream to read its output",
         ));
     }
-    if request.view == ProcessSessionView::Conversation {
+    if request.view == BackgroundProcessView::Conversation {
         return inspect_conversation(context, account, &row).await;
     }
     let scrubber = inspect_scrubber(context, account, &row).await?;
@@ -168,14 +171,14 @@ pub(crate) async fn process_session_inspect(
             // Only an ended row whose Computer no longer holds the session is
             // gone for good; a running row keeps its availability refusal, and
             // every other failure stays what it is.
-            if row.status == BackgroundProcessStatus::Exited {
+            if row.status == StoredBackgroundProcessStatus::Exited {
                 return Err(ApiError::not_found(ENDED_OUTPUT_GONE));
             }
             return Err(unavailable);
         }
         Err(InspectError::Other(error)) => return Err(error),
     };
-    let screen = reply.screen.map(|screen| ProcessSessionScreen {
+    let screen = reply.screen.map(|screen| BackgroundProcessScreen {
         columns: screen.columns,
         rows: screen.rows,
         cursor_row: screen.cursor_row,
@@ -183,8 +186,8 @@ pub(crate) async fn process_session_inspect(
         content: scrubber.text(&screen.content),
     });
     let stream = match request.view {
-        ProcessSessionView::Screen => None,
-        ProcessSessionView::Stream => Some(ProcessSessionStream {
+        BackgroundProcessView::Screen => None,
+        BackgroundProcessView::Stream => Some(BackgroundProcessStream {
             text: scrubber.text(&stream_text(&reply.stdout.text, &reply.stderr.text)),
             stdout_cursor: reply.stdout.cursor,
             next_stdout_cursor: reply.stdout.next_cursor,
@@ -193,9 +196,9 @@ pub(crate) async fn process_session_inspect(
         }),
         // A conversation read answered above; this arm only keeps the match
         // exhaustive for the compiler.
-        ProcessSessionView::Conversation => None,
+        BackgroundProcessView::Conversation => None,
     };
-    let result = ProcessSessionSnapshot {
+    let result = BackgroundProcessSnapshot {
         session_id: row.session_id.clone(),
         computer: row.computer_id,
         bot: row.bot_id,
@@ -239,7 +242,7 @@ async fn inspect_conversation(
     let kind = row_agent_kind(row).ok_or_else(|| {
         ApiError::invalid_argument("this background process does not run a recognized coding agent")
     })?;
-    let exited = row.status == BackgroundProcessStatus::Exited;
+    let exited = row.status == StoredBackgroundProcessStatus::Exited;
     let mut target: Option<CodingConversationTurn> = None;
     let mut target_scrubber: Option<Scrubbed> = None;
     let mut used_snapshot = false;
@@ -338,7 +341,7 @@ async fn inspect_conversation(
         })
         .filter(|session_id| is_safe_session_id(session_id));
     let mut truncated = target.truncated;
-    let mut ordered: Vec<(i64, String, ProcessSessionConversationTurn)> = vec![(
+    let mut ordered: Vec<(i64, String, BackgroundProcessConversationTurn)> = vec![(
         row.created_at,
         row.session_id.clone(),
         conversation_turn(row, target.clone()),
@@ -384,7 +387,7 @@ async fn inspect_conversation(
                 ordered.push((
                     candidate.created_at,
                     candidate.session_id.clone(),
-                    ProcessSessionConversationTurn {
+                    BackgroundProcessConversationTurn {
                         process_session_id: candidate.session_id.clone(),
                         started_at: millis_timestamp(candidate.created_at),
                         ended_at: candidate.exited_at.and_then(millis_timestamp),
@@ -400,12 +403,12 @@ async fn inspect_conversation(
         }
     }
     ordered.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
-    let turns: Vec<ProcessSessionConversationTurn> =
+    let turns: Vec<BackgroundProcessConversationTurn> =
         ordered.into_iter().map(|(_, _, turn)| turn).collect();
     let resume_cmd = effective_agent_session_id
         .as_deref()
         .and_then(|session_id| kind.resume_command(session_id));
-    let conversation = ProcessSessionConversation {
+    let conversation = BackgroundProcessConversation {
         tool: kind,
         agent_session_id: effective_agent_session_id,
         cwd: non_empty(scrubber.text(&row.cwd)),
@@ -416,7 +419,7 @@ async fn inspect_conversation(
         truncated,
         turns,
     };
-    let result = ProcessSessionSnapshot {
+    let result = BackgroundProcessSnapshot {
         session_id: row.session_id.clone(),
         computer: row.computer_id,
         bot: row.bot_id,
@@ -530,7 +533,7 @@ fn stitched_history(
 /// the Space first observed, and that instant must not be later than the next
 /// turn's start.
 fn chain_continues(previous: &BackgroundProcessRow, next_created_at: i64) -> bool {
-    previous.status == BackgroundProcessStatus::Exited
+    previous.status == StoredBackgroundProcessStatus::Exited
         && previous
             .exited_at
             .is_some_and(|exited_at| exited_at <= next_created_at)
@@ -588,8 +591,8 @@ async fn read_conversation_turn(
 fn conversation_turn(
     row: &BackgroundProcessRow,
     turn: CodingConversationTurn,
-) -> ProcessSessionConversationTurn {
-    ProcessSessionConversationTurn {
+) -> BackgroundProcessConversationTurn {
+    BackgroundProcessConversationTurn {
         process_session_id: row.session_id.clone(),
         started_at: millis_timestamp(row.created_at),
         ended_at: row.exited_at.and_then(millis_timestamp),
@@ -695,10 +698,10 @@ async fn capture_stopping_conversation(
 }
 
 /// Stops one process the caller may stop.
-pub(crate) async fn process_session_stop(
+pub(crate) async fn background_process_stop(
     context: &CommandContext<'_>,
     account: Id,
-    request: ProcessSessionStop,
+    request: BackgroundProcessStop,
 ) -> Result<Outcome, ApiError> {
     // The per-session terminal gate orders this stop with a reconciled end's
     // transition and wake append: the mark cannot land after a generic wake
@@ -719,7 +722,7 @@ pub(crate) async fn process_session_stop(
             "you may not stop this background process",
         ));
     }
-    if row.status == BackgroundProcessStatus::Running {
+    if row.status == StoredBackgroundProcessStatus::Running {
         // The Computer forgets a stopped session immediately, so the exit
         // path's capture finds nothing left to read. Keep the live turn here,
         // and store it only when the stop was accepted.
@@ -766,7 +769,7 @@ pub(crate) async fn process_session_stop(
     context
         .links
         .notify_background_changed(row.computer_id, Some(row.acting_user_id));
-    let result = ProcessSessionStopResult {
+    let result = BackgroundProcessStopResult {
         session_id: row.session_id,
         stopped: true,
     };
@@ -855,7 +858,7 @@ fn conversation_available_for(
     now_ms: i64,
 ) -> Option<bool> {
     agent_tool?;
-    if row.status == BackgroundProcessStatus::Running || has_conversation_snapshot {
+    if row.status == StoredBackgroundProcessStatus::Running || has_conversation_snapshot {
         return Some(true);
     }
     let output_retention =
@@ -874,7 +877,7 @@ fn full_item(
     now_ms: i64,
     account: Id,
     state: &neha_record::state::State,
-) -> ProcessSessionItem {
+) -> BackgroundProcessItem {
     let agent_tool = row_agent_kind(row);
     let agent_session_id = row
         .agent_session_id
@@ -883,7 +886,7 @@ fn full_item(
         .map(str::to_owned);
     let conversation_available =
         conversation_available_for(row, agent_tool, has_conversation_snapshot, now_ms);
-    ProcessSessionItem {
+    BackgroundProcessItem {
         session_id: row.session_id.clone(),
         computer: row.computer_id,
         bot: row.bot_id,
@@ -904,7 +907,7 @@ fn full_item(
         origin_message: Some(row.origin_message_id),
         ended_at: row
             .exited_at
-            .filter(|_| row.status == BackgroundProcessStatus::Exited)
+            .filter(|_| row.status == StoredBackgroundProcessStatus::Exited)
             .and_then(millis_timestamp),
         conversation_available,
     }
@@ -916,8 +919,8 @@ fn resource_item(
     row: &BackgroundProcessRow,
     account: Id,
     state: &neha_record::state::State,
-) -> ProcessSessionItem {
-    ProcessSessionItem {
+) -> BackgroundProcessItem {
+    BackgroundProcessItem {
         session_id: row.session_id.clone(),
         computer: row.computer_id,
         bot: row.bot_id,
@@ -957,10 +960,10 @@ fn stop_by_ownership(
         })
 }
 
-fn status(status: BackgroundProcessStatus) -> ProcessSessionStatus {
+fn status(status: StoredBackgroundProcessStatus) -> BackgroundProcessStatus {
     match status {
-        BackgroundProcessStatus::Running => ProcessSessionStatus::Running,
-        BackgroundProcessStatus::Exited => ProcessSessionStatus::Exited,
+        StoredBackgroundProcessStatus::Running => BackgroundProcessStatus::Running,
+        StoredBackgroundProcessStatus::Exited => BackgroundProcessStatus::Exited,
     }
 }
 
@@ -993,7 +996,7 @@ fn session_no_longer_held(message: &str) -> bool {
 async fn read_reply(
     context: &CommandContext<'_>,
     row: &BackgroundProcessRow,
-    view: ProcessSessionView,
+    view: BackgroundProcessView,
 ) -> Result<neha_computer::ProcessReply, InspectError> {
     let bot = row.bot_id.to_string();
     if let Some(manager) = context.local_process_managers.get(row.computer_id) {
@@ -1082,11 +1085,11 @@ fn live_link(
     Ok(link)
 }
 
-fn process_view(view: ProcessSessionView) -> neha_computer::ProcessReadView {
+fn process_view(view: BackgroundProcessView) -> neha_computer::ProcessReadView {
     match view {
-        ProcessSessionView::Stream => neha_computer::ProcessReadView::Stream,
-        ProcessSessionView::Screen => neha_computer::ProcessReadView::Screen,
-        ProcessSessionView::Conversation => neha_computer::ProcessReadView::Conversation,
+        BackgroundProcessView::Stream => neha_computer::ProcessReadView::Stream,
+        BackgroundProcessView::Screen => neha_computer::ProcessReadView::Screen,
+        BackgroundProcessView::Conversation => neha_computer::ProcessReadView::Conversation,
     }
 }
 

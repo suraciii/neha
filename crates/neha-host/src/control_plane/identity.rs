@@ -1432,7 +1432,7 @@ impl ControlPlane {
         caller: Id,
         email: &str,
         password: Option<&str>,
-        totp: Option<&str>,
+        authenticator: Option<&str>,
         locale: MailLocale,
     ) -> Result<EmailChangeOutcome, HostingError> {
         if !self.policy.security.require_email {
@@ -1455,8 +1455,9 @@ impl ControlPlane {
             self.confirm_current_password(account.id, password).await?;
         }
         if self.has_authenticator(account.id).await? {
-            let totp = totp.ok_or(HostingError::InvalidAuthenticatorCode)?;
-            self.confirm_authenticator_step(account.id, totp).await?;
+            let authenticator = authenticator.ok_or(HostingError::InvalidAuthenticatorCode)?;
+            self.confirm_authenticator_step(account.id, authenticator)
+                .await?;
         }
         // Only a caller who passed every factor learns who owns the address.
         if self.store.account_by_email(&email).await?.is_some() {

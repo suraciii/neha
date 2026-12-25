@@ -134,7 +134,7 @@ pub(super) fn collect(
     collect_compactions(cold_base, cold_delta, event_rows, output)?;
     collect_tasks(cold_delta, output)?;
     collect_threads(cold_base, cold_delta, output)?;
-    collect_standing_firings(cold_delta, event_rows, output)?;
+    collect_automation_firings(cold_delta, event_rows, output)?;
     collect_group_bot_activity(base, delta, cold_delta, event_rows, output)?;
     collect_memories(cold_delta, output)?;
     collect_vault_requests(cold_delta, output)?;
@@ -1242,7 +1242,7 @@ fn outcome_run(outcome: &AutomationOutcome) -> Option<Id> {
     }
 }
 
-fn collect_standing_firings(
+fn collect_automation_firings(
     cold_delta: &ColdDelta,
     event_rows: &mut EventRows,
     output: &mut MutationSet,

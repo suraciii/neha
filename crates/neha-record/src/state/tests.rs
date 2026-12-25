@@ -3681,3 +3681,42 @@ fn deletes_clean_orphan_consents_mutes_generations_and_bot_private_scripts() {
     assert!(state.first_use_allowed.is_empty());
     assert!(state.owner_computer_allowed.is_empty());
 }
+
+#[test]
+fn bot_and_computer_views_serialize_working_dir_and_accept_legacy_aliases() {
+    use super::{BotView, ComputerView};
+
+    let bot_id = Id::new();
+    let owner = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let bot: BotView = serde_json::from_value(serde_json::json!({
+        "id": bot_id,
+        "owner": owner,
+        "name": "Scout",
+        "workspace_dir": "Scout",
+        "computer": computer,
+        "chat": chat,
+    }))
+    .expect("BotView accepts legacy workspace_dir alias");
+    assert_eq!(bot.working_dir.as_deref(), Some("Scout"));
+    let bot_wire = serde_json::to_value(&bot).unwrap();
+    assert_eq!(bot_wire["working_dir"], "Scout");
+    assert!(bot_wire.get("workspace_dir").is_none());
+
+    let view: ComputerView = serde_json::from_value(serde_json::json!({
+        "id": computer,
+        "owner": owner,
+        "kind": "local",
+        "online": true,
+        "workspace": "/home/ada/neha",
+        "name": "Laptop",
+        "sharing": "shared",
+        "space": false,
+    }))
+    .expect("ComputerView accepts legacy workspace alias");
+    assert_eq!(view.working_dir, "/home/ada/neha");
+    let computer_wire = serde_json::to_value(&view).unwrap();
+    assert_eq!(computer_wire["working_dir"], "/home/ada/neha");
+    assert!(computer_wire.get("workspace").is_none());
+}

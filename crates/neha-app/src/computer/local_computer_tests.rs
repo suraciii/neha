@@ -136,7 +136,7 @@ fn a_new_space_gets_a_workspace_root_of_its_own_under_the_user_home() {
     let error = space_workspace_from(None, "https://neha.example.com")
         .unwrap_err()
         .to_string();
-    assert!(error.contains("--workspace"), "{error}");
+    assert!(error.contains("--working-dir"), "{error}");
 }
 
 #[test]

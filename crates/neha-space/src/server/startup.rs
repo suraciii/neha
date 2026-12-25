@@ -652,12 +652,12 @@ fn validate_workspace_archive_start(
     }
     if !matches!(storage, Storage::S3(_)) {
         return Err(crate::config::ConfigError::Invalid(
-            "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS requires an S3 File store".to_owned(),
+            "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS requires an S3 File store".to_owned(),
         ));
     }
     if !has_supervisor {
         return Err(crate::config::ConfigError::Invalid(
-            "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS requires a Worker Supervisor".to_owned(),
+            "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS requires a Worker Supervisor".to_owned(),
         ));
     }
     Ok(())
@@ -1256,7 +1256,7 @@ impl SpaceServer {
                     clock,
                     space_config.limits.unattended_expiry,
                 ),
-                standing: std::sync::Arc::new(neha_bot::automation::AutomationControl::new(
+                automation: std::sync::Arc::new(neha_bot::automation::AutomationControl::new(
                     space_config.limits,
                 )),
                 package_indexes: crate::package_index::PackageIndexCache::default(),
@@ -1330,7 +1330,7 @@ impl SpaceServer {
         };
         server
             .plane
-            .standing
+            .automation
             .install_host(crate::commands::bot_ports::weak_plane_host(&server.plane));
         if shared.is_some() {
             server
@@ -1592,7 +1592,7 @@ impl SpaceServer {
                 &self.state,
                 self.locks.groups(),
                 &self.runs,
-                self.standing.limits.max_concurrent_runs_per_bot,
+                self.automation.limits.max_concurrent_runs_per_bot,
             )
             .await
             {
@@ -3420,7 +3420,7 @@ mod projected_store_tests {
 
         assert_eq!(workspaces[&computer], home.workspace_dir(computer));
         assert_eq!(
-            decoded.computers[&computer].workspace,
+            decoded.computers[&computer].working_dir,
             "/old/snapshot/workspace"
         );
     }

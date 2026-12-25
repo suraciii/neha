@@ -281,11 +281,11 @@ export default function ComputerTab(props: ComputerTabProps) {
   const workspacePath = () => {
     const computer = props.computer();
     if (computer === null) return "";
-    if (computer.kind !== "local") return computer.workspace;
-    if (computer.workspace === "") return "";
+    if (computer.kind !== "local") return computer.working_dir;
+    if (computer.working_dir === "") return "";
     const separator = computer.path_style === "windows" ? "\\" : "/";
-    const base = computer.workspace.replace(/[\\/]+$/, "");
-    return `${base}${separator}${props.bot().workspace_dir ?? props.bot().id}`;
+    const base = computer.working_dir.replace(/[\\/]+$/, "");
+    return `${base}${separator}${props.bot().working_dir ?? props.bot().id}`;
   };
   const workspaceLabel = () => {
     const kind = props.computer()?.kind;
@@ -304,7 +304,7 @@ export default function ComputerTab(props: ComputerTabProps) {
     const computerId = props.computer()?.id ?? null;
     setFolderOpenError(null);
     setFolderOpening(true);
-    const result = await openLocalWorkspaceOnThisComputer(bot.workspace_dir ?? bot.id);
+    const result = await openLocalWorkspaceOnThisComputer(bot.working_dir ?? bot.id);
     setFolderOpening(false);
     // A Bot or Computer switch while the shell worked must not put the old
     // row's refusal on the new one.

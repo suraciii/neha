@@ -762,7 +762,10 @@ describe("AccountSection email change", () => {
       await vi.advanceTimersByTimeAsync(0);
       flush();
       expect(request).toHaveBeenCalledTimes(2);
-      expect(request).toHaveBeenLastCalledWith({ email: "new@example.test", totp: "222222" });
+      expect(request).toHaveBeenLastCalledWith({
+        email: "new@example.test",
+        authenticator: "222222",
+      });
 
       // The consumed Authenticator step is cleared so resend cannot reuse it.
       expect(totpInput.value).toBe("");
@@ -782,7 +785,10 @@ describe("AccountSection email change", () => {
       await vi.advanceTimersByTimeAsync(0);
       flush();
       expect(request).toHaveBeenCalledTimes(3);
-      expect(request).toHaveBeenLastCalledWith({ email: "new@example.test", totp: "333333" });
+      expect(request).toHaveBeenLastCalledWith({
+        email: "new@example.test",
+        authenticator: "333333",
+      });
       expect(totpInput.value).toBe("");
     } finally {
       vi.useRealTimers();

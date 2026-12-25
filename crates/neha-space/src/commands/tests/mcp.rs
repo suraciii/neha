@@ -8563,7 +8563,7 @@ fn computer_mcp_review_deps(
         blobs: Arc::clone(&base.plane.blobs),
         secrets: Arc::clone(&base.plane.secrets),
         expiry: base.plane.expiry.clone(),
-        standing: Arc::clone(&base.plane.standing),
+        automation: Arc::clone(&base.plane.automation),
         closed: Arc::clone(&base.plane.closed),
         runtime: base.plane.runtime.clone(),
         review_timeout: review_timeout.unwrap_or(base.plane.review_timeout),

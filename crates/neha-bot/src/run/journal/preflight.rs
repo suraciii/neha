@@ -392,7 +392,7 @@ mod tests {
             owner,
             name: name.to_owned(),
             kind: kind.to_owned(),
-            workspace: "/workspace".to_owned(),
+            working_dir: "/workspace".to_owned(),
             sharing: ComputerSharing::Exclusive,
             space: false,
             screen_geometry: None,

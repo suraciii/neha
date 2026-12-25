@@ -38,7 +38,7 @@ function makeComputer(overrides: Partial<Computer> = {}): Computer {
     owner: "u1",
     kind: "local",
     online: true,
-    workspace: "/workspace/first",
+    working_dir: "/workspace/first",
     name: "Ada's machine",
     sharing: "exclusive",
     space: false,
@@ -204,7 +204,7 @@ describe("Computer detail sections", () => {
     let resolveSave!: (outcome: { ok: true }) => void;
     const workspace = createWorkspaceState();
     const [open, setOpen] = createSignal(true);
-    const computer = makeComputer({ workspace: "/workspace/first" });
+    const computer = makeComputer({ working_dir: "/workspace/first" });
     const view = render(() => (
       <Show when={open()}>
         <ComputerWorkspaceSection
@@ -247,7 +247,7 @@ describe("Computer detail sections", () => {
   });
 
   it("keeps the workspace editor mounted and focused when the Computer changes", () => {
-    const [computer, setComputer] = createSignal(makeComputer({ workspace: "/workspace/first" }));
+    const [computer, setComputer] = createSignal(makeComputer({ working_dir: "/workspace/first" }));
     const workspace = createWorkspaceState();
     const view = render(() => (
       <ComputerWorkspaceSection
@@ -272,7 +272,7 @@ describe("Computer detail sections", () => {
     input.focus();
     expect(document.activeElement).toBe(input);
 
-    setComputer(makeComputer({ workspace: "/workspace/second", online: false }));
+    setComputer(makeComputer({ working_dir: "/workspace/second", online: false }));
     flush();
 
     expect(view.container.querySelector('input[name="computer_workspace"]')).toBe(input);
@@ -292,7 +292,7 @@ describe("Computer detail sections", () => {
     const [computer, setComputer] = createSignal(
       makeComputer({
         kind: "hosted",
-        workspace: "/srv/one",
+        working_dir: "/srv/one",
         mcp_servers: [{ name: "alpha", state: "idle", tool_count: 2 }],
       }),
     );
@@ -309,7 +309,7 @@ describe("Computer detail sections", () => {
     setComputer(
       makeComputer({
         kind: "hosted",
-        workspace: "/srv/two",
+        working_dir: "/srv/two",
         mcp_servers: [{ name: "beta", state: "failed", tool_count: 1 }],
         mcp_error: "bad config",
       }),
@@ -390,7 +390,7 @@ describe("Computer detail sections", () => {
         <ComputerInfoSection
           computer={makeComputer({
             kind: "local",
-            workspace: "/workspace/work",
+            working_dir: "/workspace/work",
             mcp_servers: [],
           })}
           accountId="u1"
@@ -612,7 +612,7 @@ describe("Computer MCP section", () => {
       makeComputer({
         kind: "ssh",
         name: "Build",
-        workspace: "/srv/app",
+        working_dir: "/srv/app",
         mcp_servers: [{ name: "alpha", state: "idle" }],
       }),
     );
@@ -1022,7 +1022,7 @@ describe("Computer MCP section", () => {
     cleanup();
 
     const processLocal = renderInfo(
-      makeComputer({ kind: "hosted", name: "Space", workspace: "", mcp_servers: [] }),
+      makeComputer({ kind: "hosted", name: "Space", working_dir: "", mcp_servers: [] }),
       { accountId: "u1", computeSupported: false },
     );
     expect(processLocal.view.container.querySelector(".computer-advanced")).toBeNull();
@@ -1042,7 +1042,7 @@ describe("SSH upgrade section", () => {
     return makeComputer({
       kind: "ssh",
       name: "Build",
-      workspace: "/srv/app",
+      working_dir: "/srv/app",
       ssh,
       ssh_status: "ready",
       ...overrides,

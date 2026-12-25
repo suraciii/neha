@@ -115,7 +115,7 @@ impl Fixture {
             username: "tester".to_owned(),
             auth: self.password(),
             host_key_fingerprint: host_key_fingerprint.to_owned(),
-            workspace: Some("/srv".to_owned()),
+            working_dir: Some("/srv".to_owned()),
             sharing: ComputerSharing::Shared,
             read_only: false,
         }
@@ -172,7 +172,7 @@ impl Fixture {
             username: None,
             auth: None,
             host_key_fingerprint: None,
-            workspace: None,
+            working_dir: None,
             sharing: None,
             read_only: None,
         }
@@ -418,7 +418,7 @@ async fn creating_an_ssh_computer_records_its_settings_and_seals_its_credential(
     .unwrap();
     let view: ComputerView = serde_json::from_value(outcome.result.clone()).unwrap();
     assert_eq!(view.kind, "ssh");
-    assert_eq!(view.workspace, "/srv");
+    assert_eq!(view.working_dir, "/srv");
     assert_eq!(view.owner, fixture.owner.id);
     assert_eq!(view.ssh_status, Some(SshStatus::Ready));
     assert!(view.online);
@@ -725,19 +725,19 @@ async fn a_re_test_reports_the_recorded_state_and_an_update_forgets_the_connecti
     // An empty workspace clears the recorded default remote directory.
     let outcome = fixture
         .command(CommandCall::ComputerSshUpdate(ComputerSshUpdate {
-            workspace: Some("  ".to_owned()),
+            working_dir: Some("  ".to_owned()),
             ..Fixture::update(view.id)
         }))
         .await
         .unwrap();
     let updated: ComputerView = serde_json::from_value(outcome.result).unwrap();
-    assert_eq!(updated.workspace, "");
+    assert_eq!(updated.working_dir, "");
 
     // Changing nothing is refused like the neighbouring commands.
     let error = refused(
         fixture
             .command(CommandCall::ComputerSshUpdate(ComputerSshUpdate {
-                workspace: Some(String::new()),
+                working_dir: Some(String::new()),
                 ..Fixture::update(view.id)
             }))
             .await,
@@ -1361,7 +1361,7 @@ async fn a_member_reading_a_shared_bot_learns_nothing_about_the_ssh_endpoint() {
     let computer = &shown.result["computer"];
     assert!(computer.get("ssh").is_none(), "{computer}");
     assert_eq!(computer["ssh_status"], "ready");
-    assert_eq!(computer["workspace"], "");
+    assert_eq!(computer["working_dir"], "");
     let text = computer.to_string();
     assert!(!text.contains("127.0.0.1"), "{text}");
     assert!(!text.contains("tester"), "{text}");
@@ -1685,7 +1685,7 @@ async fn a_relative_workspace_is_refused_and_an_absolute_one_is_recorded() {
         fixture.server.port(),
         fixture.server.fingerprint(),
     );
-    relative.workspace = Some("relative/dir".to_owned());
+    relative.working_dir = Some("relative/dir".to_owned());
     let connections = fixture.server.connections();
     let error = refused(
         fixture
@@ -1731,7 +1731,7 @@ async fn a_relative_workspace_is_refused_and_an_absolute_one_is_recorded() {
             fixture.server.port(),
             fixture.server.fingerprint(),
         );
-        invalid.workspace = Some(workspace.to_owned());
+        invalid.working_dir = Some(workspace.to_owned());
         let error = refused(
             fixture
                 .command(CommandCall::ComputerSshCreate(invalid))
@@ -1744,11 +1744,11 @@ async fn a_relative_workspace_is_refused_and_an_absolute_one_is_recorded() {
     }
 
     let absolute = fixture.create("Build Box").await;
-    assert_eq!(absolute.workspace, "/srv");
+    assert_eq!(absolute.working_dir, "/srv");
 
     // An update refuses a relative path too and keeps the recorded directory.
     let mut update = Fixture::update(absolute.id);
-    update.workspace = Some("relative".to_owned());
+    update.working_dir = Some("relative".to_owned());
     let error = refused(
         fixture
             .command(CommandCall::ComputerSshUpdate(update))
@@ -1760,15 +1760,15 @@ async fn a_relative_workspace_is_refused_and_an_absolute_one_is_recorded() {
     );
     let shown = fixture.list().await;
     assert_eq!(shown.len(), 1);
-    assert_eq!(shown[0].workspace, "/srv");
+    assert_eq!(shown[0].working_dir, "/srv");
 
     // An absolute update still lands.
     let mut moved = Fixture::update(absolute.id);
-    moved.workspace = Some("/opt/build".to_owned());
+    moved.working_dir = Some("/opt/build".to_owned());
     fixture
         .command(CommandCall::ComputerSshUpdate(moved))
         .await
         .unwrap();
     let shown = fixture.list().await;
-    assert_eq!(shown[0].workspace, "/opt/build");
+    assert_eq!(shown[0].working_dir, "/opt/build");
 }

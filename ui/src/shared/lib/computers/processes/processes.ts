@@ -15,15 +15,15 @@ import { type CommandResultMap, type Commands, ProtocolError } from "@/shared/ap
 import { t } from "@/shared/i18n";
 import { durationLabel } from "@/shared/lib/format";
 
-export type ProcessSessionItem = CommandResultMap["process_session_list"]["sessions"][number];
+export type BackgroundProcessItem = CommandResultMap["background_process_list"]["sessions"][number];
 
 // The conversation shapes the inspection answer carries. The generated wire
 // types stay the authority; these aliases let the client read them through
 // the shared computers segment without importing the generated files directly.
-export type ProcessSessionSnapshot = CommandResultMap["process_session_inspect"];
-export type ProcessSessionConversation = NonNullable<ProcessSessionSnapshot["conversation"]>;
-export type ProcessSessionConversationTurn = ProcessSessionConversation["turns"][number];
-export type CodingAgentKind = NonNullable<ProcessSessionItem["agent_tool"]>;
+export type BackgroundProcessSnapshot = CommandResultMap["background_process_inspect"];
+export type BackgroundProcessConversation = NonNullable<BackgroundProcessSnapshot["conversation"]>;
+export type BackgroundProcessConversationTurn = BackgroundProcessConversation["turns"][number];
+export type CodingAgentKind = NonNullable<BackgroundProcessItem["agent_tool"]>;
 
 // How many ended sessions the Activity panel keeps beside the running ones.
 // The Space records every session a Computer ran; a long-lived machine would
@@ -33,23 +33,23 @@ export const ENDED_PROCESS_LIMIT = 8;
 
 // A list answer is read defensively: an older Space answers no sessions, and a
 // component must show nothing rather than fail on a shape it cannot read.
-export function sessionsOf(answer: unknown): ProcessSessionItem[] {
+export function sessionsOf(answer: unknown): BackgroundProcessItem[] {
   if (answer === null || typeof answer !== "object") return [];
   const sessions = (answer as { sessions?: unknown }).sessions;
-  return Array.isArray(sessions) ? (sessions as ProcessSessionItem[]) : [];
+  return Array.isArray(sessions) ? (sessions as BackgroundProcessItem[]) : [];
 }
 
 // The sessions a header counts: a process that ended no longer occupies its
 // Computer, so it neither counts in the pill nor keeps it on screen.
-export function runningProcesses(items: ProcessSessionItem[]): ProcessSessionItem[] {
+export function runningProcesses(items: BackgroundProcessItem[]): BackgroundProcessItem[] {
   return items.filter((item) => item.status === "running");
 }
 
 // The sessions the Activity panel lists: every running one, then the newest
 // ended ones up to the limit. The Space already orders running first, newest
 // first, so the order is kept as it stands.
-export function listedProcesses(items: ProcessSessionItem[]): ProcessSessionItem[] {
-  const listed: ProcessSessionItem[] = [];
+export function listedProcesses(items: BackgroundProcessItem[]): BackgroundProcessItem[] {
+  const listed: BackgroundProcessItem[] = [];
   let ended = 0;
   for (const item of items) {
     if (item.status === "running") {
@@ -73,7 +73,7 @@ export function commandHeadline(command: string): string {
 // What one session is called in a row. A reader allowed to inspect it sees the
 // label its starter gave or the command it ran; a Computer's owner reading
 // another User's process sees neither, so the row says whose process it is.
-export function processTitle(item: ProcessSessionItem): string {
+export function processTitle(item: BackgroundProcessItem): string {
   // The redaction is decided before any field is read: a record that may not be
   // inspected must not leak its label even if an older Space left one beside
   // the cleared fields.
@@ -104,7 +104,7 @@ export function shortCwd(cwd: string): string {
 
 // The working directory a row shows, or nothing when the Computer did not
 // report one (an older record, or another User's redacted process).
-export function processCwd(item: ProcessSessionItem): string | null {
+export function processCwd(item: BackgroundProcessItem): string | null {
   if (!item.can_inspect) return null;
   const raw = item.cwd?.trim() ?? "";
   return raw === "" ? null : shortCwd(raw);
@@ -112,7 +112,7 @@ export function processCwd(item: ProcessSessionItem): string | null {
 
 // How long one running session has been up, in the reader's units. A missing
 // or unreadable start time has no duration to show.
-export function processDuration(item: ProcessSessionItem, now: number): string | null {
+export function processDuration(item: BackgroundProcessItem, now: number): string | null {
   if (item.started_at === undefined) return null;
   const started = Date.parse(item.started_at);
   if (Number.isNaN(started)) return null;
@@ -121,7 +121,7 @@ export function processDuration(item: ProcessSessionItem, now: number): string |
 
 // The detail after the state word: a running process names its uptime, an
 // ended one names its exit code when the Computer reported one.
-export function processDetail(item: ProcessSessionItem, now: number): string | null {
+export function processDetail(item: BackgroundProcessItem, now: number): string | null {
   if (item.status === "running") return processDuration(item, now);
   return item.exit_code === undefined
     ? null
@@ -522,7 +522,7 @@ function codexResumeId(args: CommandToken[]): string | null {
 // Nothing is read before the privacy gate: another User's redacted process has
 // no label, command, directory, or session to leak.
 function detectCommandAgent(
-  item: ProcessSessionItem,
+  item: BackgroundProcessItem,
 ): { kind: CodingAgentKind; meta: CodingAgentMeta } | null {
   if (!item.can_inspect || !item.command) return null;
   const tokens = tokenizeCommand(commandHeadline(item.command));
@@ -576,7 +576,7 @@ function detectCommandAgent(
 // What a reader may learn about a coding agent from its recorded command line.
 // Nothing is read before the privacy gate: another User's redacted process has
 // no label, command, directory, or session to leak.
-export function detectCodingAgent(item: ProcessSessionItem): CodingAgentMeta | null {
+export function detectCodingAgent(item: BackgroundProcessItem): CodingAgentMeta | null {
   return detectCommandAgent(item)?.meta ?? null;
 }
 
@@ -585,7 +585,7 @@ export function detectCodingAgent(item: ProcessSessionItem): CodingAgentMeta | n
  * over the command line, so a process whose starter passed its session through
  * an opaque wrapper still names its tool.
  */
-export function codingAgentKind(item: ProcessSessionItem): CodingAgentKind | null {
+export function codingAgentKind(item: BackgroundProcessItem): CodingAgentKind | null {
   if (!item.can_inspect) return null;
   if (isCodingAgentKind(item.agent_tool)) return item.agent_tool;
   return detectCommandAgent(item)?.kind ?? null;
@@ -599,7 +599,7 @@ export function codingAgentKind(item: ProcessSessionItem): CodingAgentKind | nul
  * retention window, preventing dead "Coding chat" buttons. Older Spaces omit
  * the field and remain openable by default.
  */
-export function hasReadableConversation(item: ProcessSessionItem): boolean {
+export function hasReadableConversation(item: BackgroundProcessItem): boolean {
   return (
     item.can_inspect && codingAgentKind(item) !== null && item.conversation_available !== false
   );
@@ -611,7 +611,7 @@ export function hasReadableConversation(item: ProcessSessionItem): boolean {
  * the Space does not name a safe session does the recorded command line supply
  * one. An unsafe identifier is never copied or shown.
  */
-export function resolveCodingAgent(item: ProcessSessionItem): ResolvedCodingAgent | null {
+export function resolveCodingAgent(item: BackgroundProcessItem): ResolvedCodingAgent | null {
   const kind = codingAgentKind(item);
   if (kind === null) return null;
   const backendSession = item.agent_session_id;
@@ -671,9 +671,9 @@ export type ProcessListFilter = { chat: string; thread?: string | null } | { com
 
 export interface ProcessList {
   /** The sessions the Space last reported for the filter. */
-  items: Accessor<ProcessSessionItem[]>;
+  items: Accessor<BackgroundProcessItem[]>;
   /** The sessions still running, in the Space's order. */
-  running: Accessor<ProcessSessionItem[]>;
+  running: Accessor<BackgroundProcessItem[]>;
   /** Reads the list again, after a stop or when its popover opens. */
   refresh: () => void;
   /** Whether the current filter has had at least one successful read. */
@@ -707,7 +707,7 @@ const PROCESS_CHANGE_SETTLE_MS = 100;
 // One process is identified by its Computer and its session id together: two
 // Computers may report the same session id, and neither may overwrite the
 // other in a shared list.
-function processRowKey(item: ProcessSessionItem): string {
+function processRowKey(item: BackgroundProcessItem): string {
   return `${item.computer}\0${item.session_id}`;
 }
 
@@ -746,7 +746,7 @@ export function createProcessList(
   // instead of handing <For> a new object to unmount. Reading the store back
   // into an array is what tells the list the set changed while the proxies
   // stay put.
-  const [sessions, setSessions] = createStore<ProcessSessionItem[]>([]);
+  const [sessions, setSessions] = createStore<BackgroundProcessItem[]>([]);
   const items = () => sessions.map((item) => item);
   const [revision, setRevision] = createSignal(0);
   const [loaded, setLoaded] = createSignal(false);
@@ -800,7 +800,7 @@ export function createProcessList(
       }
       setLoading(true);
       void commands
-        .command("process_session_list", listArguments(current))
+        .command("background_process_list", listArguments(current))
         .then((snapshot) => {
           if (answer !== generation) return;
           setSessions(reconcile(sessionsOf(snapshot), processRowKey));

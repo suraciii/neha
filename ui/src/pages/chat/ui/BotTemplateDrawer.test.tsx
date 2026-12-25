@@ -117,7 +117,7 @@ function localComputer(overrides: Partial<Computer> = {}): Computer {
     owner: "u1",
     kind: "local",
     online: true,
-    workspace: "/work",
+    working_dir: "/work",
     name: "Laptop",
     sharing: "shared",
     space: false,

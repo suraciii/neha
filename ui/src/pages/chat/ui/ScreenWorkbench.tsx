@@ -1,7 +1,7 @@
 import { createEffect, Show } from "solid-js";
 import type { Commands, FileSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { createProcessList, type ProcessSessionItem } from "@/shared/lib/computers";
+import { type BackgroundProcessItem, createProcessList } from "@/shared/lib/computers";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { BackgroundProcessSection } from "@/widgets/background-processes";
 import ComputerFiles from "./ComputerFiles";
@@ -13,7 +13,7 @@ import type { WorkbenchTab, WorkbenchView } from "./screenSupport";
 export function ScreenProcessList(props: {
   commands: Commands;
   computer: string;
-  onItems: (items: ProcessSessionItem[]) => void;
+  onItems: (items: BackgroundProcessItem[]) => void;
   onRefresh: (refresh: (() => void) | null) => void;
 }) {
   const list = createProcessList(props.commands, () => ({ computer: props.computer }));
@@ -45,7 +45,7 @@ export default function ScreenWorkbench(props: {
   items: WorkbenchTab[];
   commands?: Commands;
   computer?: string;
-  processItems: ProcessSessionItem[];
+  processItems: BackgroundProcessItem[];
   files?: Record<string, FileSummary>;
   processesAvailable: boolean;
   filesAvailable: boolean;

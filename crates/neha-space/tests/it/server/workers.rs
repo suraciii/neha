@@ -505,7 +505,7 @@ async fn an_exclusive_computer_can_be_made_shared() {
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer,
             sharing: Some(ComputerSharing::Shared),
-            workspace: None,
+            working_dir: None,
             screen_geometry: None,
         }),
     )
@@ -520,7 +520,7 @@ async fn an_exclusive_computer_can_be_made_shared() {
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer,
             sharing: Some(ComputerSharing::Exclusive),
-            workspace: None,
+            working_dir: None,
             screen_geometry: None,
         }),
     )
@@ -540,7 +540,7 @@ async fn an_exclusive_computer_can_be_made_shared() {
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer: space_computer,
             sharing: Some(ComputerSharing::Exclusive),
-            workspace: None,
+            working_dir: None,
             screen_geometry: None,
         }),
     )

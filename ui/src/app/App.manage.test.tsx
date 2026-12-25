@@ -561,7 +561,7 @@ describe("App management", () => {
   });
 
   it("moves a Bot to another Computer", async () => {
-    space.bot.workspace_dir = "Scout";
+    space.bot.working_dir = "Scout";
     const view = await openBots();
     await openBotTab(view, "computer");
     // The page names the Computer by its name, and says who may use it.

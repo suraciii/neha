@@ -39,7 +39,7 @@ export function beginSshEdit(state: SshSectionState, computer: Computer): void {
   state.setSshPrivateKey("");
   state.setSshPassphrase("");
   state.setSshPassword("");
-  state.setSshWorkspace(computer.workspace);
+  state.setSshWorkspace(computer.working_dir);
   state.setSshSharing(computer.sharing);
   state.setSshReadOnly(settings?.read_only ?? false);
   state.setSshProbe(null);
@@ -380,7 +380,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
       username: sshUsername().trim(),
       auth: authInput(),
       host_key_fingerprint: fingerprint(),
-      workspace: sshWorkspace().trim(),
+      working_dir: sshWorkspace().trim(),
       sharing: sshSharing(),
       read_only: sshReadOnly(),
     };
@@ -397,7 +397,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
     const sharing = sshSharing();
     if (known === undefined || known.sharing !== sharing) changes.sharing = sharing;
     const workspace = sshWorkspace().trim();
-    if (known === undefined || known.workspace !== workspace) changes.workspace = workspace;
+    if (known === undefined || known.working_dir !== workspace) changes.working_dir = workspace;
     const readOnly = sshReadOnly();
     if (known === undefined || (known.ssh?.read_only ?? false) !== readOnly) {
       changes.read_only = readOnly;

@@ -371,7 +371,7 @@ export function viewerBot(space: FakeSpace, known: Bot): BotListEntry {
         }
       : {}),
     // A Bot's owner sees the folder it locks; anyone else reads no path.
-    ...(owned ? {} : { workspace_dir: undefined }),
+    ...(owned ? {} : { working_dir: undefined }),
     // A Bot's owner sees its access; anyone else reads the mask BotList applies.
     ...(owned ? {} : { grants: [], full_access: false }),
     viewer_chat: owned ? known.chat : (own?.id ?? null),

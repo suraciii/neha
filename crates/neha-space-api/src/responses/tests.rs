@@ -206,18 +206,20 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("computer_list").expect("the map answers computer_list");
                 "computer_list"
             }
-            CommandCall::ProcessSessionList(..) => {
-                result_type("process_session_list").expect("the map answers process_session_list");
-                "process_session_list"
+            CommandCall::BackgroundProcessList(..) => {
+                result_type("background_process_list")
+                    .expect("the map answers background_process_list");
+                "background_process_list"
             }
-            CommandCall::ProcessSessionInspect(..) => {
-                result_type("process_session_inspect")
-                    .expect("the map answers process_session_inspect");
-                "process_session_inspect"
+            CommandCall::BackgroundProcessInspect(..) => {
+                result_type("background_process_inspect")
+                    .expect("the map answers background_process_inspect");
+                "background_process_inspect"
             }
-            CommandCall::ProcessSessionStop(..) => {
-                result_type("process_session_stop").expect("the map answers process_session_stop");
-                "process_session_stop"
+            CommandCall::BackgroundProcessStop(..) => {
+                result_type("background_process_stop")
+                    .expect("the map answers background_process_stop");
+                "background_process_stop"
             }
             CommandCall::ComputerCreate(..) => {
                 result_type("computer_create").expect("the map answers computer_create");

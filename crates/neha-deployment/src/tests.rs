@@ -1965,12 +1965,11 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .expect("the Hosted Computer id")
             .parse()
             .expect("a Hosted Computer identifier");
-        let hosted_workspace = fixture
-            ._running
-            .hosting
-            .cp
-            .root()
-            .join(hosted["workspace"].as_str().expect("the Workspace"));
+        let hosted_workspace = fixture._running.hosting.cp.root().join(
+            hosted["working_dir"]
+                .as_str()
+                .expect("the working directory"),
+        );
         std::fs::create_dir_all(&hosted_workspace).expect("the local Workspace sentinel");
         std::fs::write(
             hosted_workspace.join("sentinel.txt"),

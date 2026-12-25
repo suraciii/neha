@@ -450,13 +450,13 @@ async fn create(
     println!("  Computer: {}", result.computer.id);
     let folder = result
         .bot
-        .workspace_dir
+        .working_dir
         .clone()
         .unwrap_or_else(|| result.bot.id.to_string());
     if let Some(workspace) = bot_workspace(
         &folder,
         &result.computer.kind,
-        &result.computer.workspace,
+        &result.computer.working_dir,
         result.computer.path_style,
     ) {
         println!("  Working directory: {}", visible_text(&workspace));
@@ -708,7 +708,7 @@ async fn show(credential: &Credential, bot: Id, json: bool) -> Result<()> {
     if let Some(workspace) = bot_workspace(
         &folder,
         &result.computer.kind,
-        &result.computer.workspace,
+        &result.computer.working_dir,
         result.computer.path_style,
     ) {
         println!("  Working directory: {}", visible_text(&workspace));

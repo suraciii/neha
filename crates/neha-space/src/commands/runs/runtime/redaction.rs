@@ -106,8 +106,8 @@ pub(super) async fn scrub_view_card_for_run(
                 && (computer.owner != ctx.acting || shared_container)
             {
                 hidden_local_computers.push(target);
-                if !computer.workspace.trim().is_empty() {
-                    prefixes.push(computer.workspace.clone());
+                if !computer.working_dir.trim().is_empty() {
+                    prefixes.push(computer.working_dir.clone());
                 }
             }
         }
@@ -733,8 +733,8 @@ impl RedactingRuntime<'_> {
         if let Some(pinned) = pinned {
             prefixes.push(pinned);
         }
-        if !computer.workspace.trim().is_empty() {
-            prefixes.push(computer.workspace);
+        if !computer.working_dir.trim().is_empty() {
+            prefixes.push(computer.working_dir);
         }
         prefixes
     }

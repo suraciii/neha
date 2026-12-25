@@ -1179,7 +1179,7 @@ function createLocalSpace({ ctx, electron, lib }) {
   /** The Local sign-in routes whose 2xx response may establish a Host Session. */
   const SIGN_IN_PATHS = new Set([
     "/api/host/login",
-    "/api/host/login/totp",
+    "/api/host/login/authenticator",
     "/api/host/setup",
     "/api/host/passkeys/login/finish",
   ]);

@@ -468,7 +468,7 @@ impl Task {
                     SshTarget {
                         computer,
                         config,
-                        workspace: view.workspace.clone(),
+                        workspace: view.working_dir.clone(),
                     },
                     view.name.clone(),
                 ))

@@ -513,7 +513,7 @@ async fn computer_update_moves_a_local_workspace_and_a_restart_keeps_it() {
             "computer",
             "update",
             &computer.computer,
-            "--workspace",
+            "--working-dir",
             moved.to_str().unwrap(),
         ],
     );
@@ -681,7 +681,7 @@ async fn a_message_waits_while_a_local_computer_is_offline() {
         &[
             "computer",
             "run",
-            "--workspace",
+            "--working-dir",
             computer.workspace.to_str().unwrap(),
         ],
     );
@@ -829,7 +829,7 @@ async fn a_bot_moves_to_another_local_computer() {
     assert_eq!(
         b.workspace,
         std::fs::canonicalize(&b_workspace).unwrap(),
-        "`--workspace` overrides the default Workspace root"
+        "`--working-dir` overrides the default Workspace root"
     );
 
     // The Bot starts on Computer A and writes a working file in its folder.
@@ -1439,7 +1439,7 @@ fn computer_pair_refuses_a_workspace_in_the_space_data_directory() {
             "--yes",
             "--space",
             &url,
-            "--workspace",
+            "--working-dir",
             inside.to_str().unwrap(),
         ],
     );
@@ -1830,7 +1830,7 @@ fn a_desktop_origin_with_space_selects_one_pairing_and_takes_a_workspace() {
             "run",
             "--space",
             "https://a.example.com",
-            "--workspace",
+            "--working-dir",
             workspace.to_str().unwrap(),
         ],
         &[("NEHA_DESKTOP_SPACE_URL", "https://a.example.com")],
@@ -2025,7 +2025,7 @@ async fn a_pairing_token_from_stdin_pairs_and_saves_the_computer() {
             "--space",
             &url,
             "--connect-stdin",
-            "--workspace",
+            "--working-dir",
             workspace.to_str().unwrap(),
             "--yes",
         ],

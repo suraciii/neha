@@ -600,14 +600,14 @@ fn write_automation_details(
         writeln!(out, "    none")?;
     }
     for firing in history.iter().take(20) {
-        write_standing_firing(out, view, firing)?;
+        write_automation_firing(out, view, firing)?;
     }
 
     Ok(())
 }
 
 /// Prints one Firing's original time, outcome, and later Run result.
-fn write_standing_firing(
+fn write_automation_firing(
     out: &mut impl Write,
     view: &AutomationView,
     firing: &AutomationFireView,

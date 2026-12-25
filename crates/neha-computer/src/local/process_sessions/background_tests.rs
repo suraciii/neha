@@ -63,7 +63,7 @@ fn internals<'a>(manager: &ProcessManager, owner: SessionOwner<'a>, session: &st
 }
 
 #[tokio::test]
-async fn a_background_session_survives_the_channel_and_a_run_bound_one_does_not() {
+async fn a_background_process_survives_the_channel_and_a_run_bound_one_does_not() {
     let (_directory, runtime) = workspace();
     let manager = ProcessManager::new();
     let run = Owner {
@@ -89,7 +89,7 @@ async fn a_background_session_survives_the_channel_and_a_run_bound_one_does_not(
         manager.list(run).await.sessions.is_empty(),
         "a Run-bound session dies with the channel that started it"
     );
-    let surviving = manager.background_sessions();
+    let surviving = manager.background_processes();
     assert_eq!(surviving.len(), 1, "the background session stays");
     assert_eq!(surviving[0].session, background.session);
     assert_eq!(surviving[0].owner_key.as_deref(), Some("owner-1"));
@@ -744,7 +744,7 @@ async fn an_unwatched_hosted_session_ends_after_its_idle_limit() {
 }
 
 #[tokio::test]
-async fn a_reconnect_keeps_the_boot_scope_and_its_background_sessions() {
+async fn a_reconnect_keeps_the_boot_scope_and_its_background_processes() {
     let (_directory, runtime) = workspace();
     // One daemon process mints its manager once.
     let manager = ProcessManager::with_scope("computer-abc-boot");
@@ -900,7 +900,7 @@ async fn wait_for_background_exit(manager: &ProcessManager, session: &str) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let exited = manager
-            .background_sessions()
+            .background_processes()
             .iter()
             .any(|info| info.session == session && info.exited);
         if exited {

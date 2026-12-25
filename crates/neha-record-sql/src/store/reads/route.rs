@@ -125,7 +125,7 @@ pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Rou
 }
 
 /// Returns the current prompt and its author for one Automation.
-pub async fn read_standing_prompt_source(
+pub async fn read_automation_prompt_source(
     exec: &mut DbExec<'_>,
     work: Id,
 ) -> Result<Option<(String, Id)>, StoreError> {

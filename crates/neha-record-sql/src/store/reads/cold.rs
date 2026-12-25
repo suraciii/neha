@@ -243,7 +243,7 @@ async fn read_cold_rows(
     // active Run's anchor Message, Automation, or steer Message, so resolve
     // those chases before dropping active Runs from the terminal snapshot.
     all_sql_runs.extend(request.chase_run_messages.iter().copied());
-    all_sql_runs.extend(request.chase_run_standing.iter().copied());
+    all_sql_runs.extend(request.chase_run_automation.iter().copied());
     all_sql_runs.extend(request.chase_steer_messages.iter().map(|(run, _)| *run));
     let mut runs: HashMap<Id, RunView> = HashMap::new();
     let run_id_list: Vec<Id> = all_sql_runs.into_iter().collect();
@@ -263,7 +263,7 @@ async fn read_cold_rows(
     }
 
     let mut message_pairs = request.sql_messages.clone();
-    let mut automation_firing_runs = request.sql_standing_firing_runs.clone();
+    let mut automation_firing_runs = request.sql_automation_firing_runs.clone();
     let mut group_threads_to_load = request.sql_group_threads.clone();
     let mut chase_group_thread_messages = request.chase_group_thread_messages.clone();
     for run_id in &request.chase_run_messages {
@@ -277,12 +277,12 @@ async fn read_cold_rows(
             chase_group_thread_messages.insert((run.chat, run.message));
         }
     }
-    for run_id in &request.chase_run_standing {
+    for run_id in &request.chase_run_automation {
         if let Some(run) = runs.get(run_id)
             && let Some(work) = run.automation
         {
             automation_firing_runs.insert((work, run.id));
-            request.read_set.insert_standing_firings(work);
+            request.read_set.insert_automation_firings(work);
         }
     }
     for (run_id, msg_id) in &request.chase_steer_messages {
@@ -697,7 +697,7 @@ async fn read_cold_rows(
     // firing history of an Automation).
     let mut automation_firings: HashMap<Id, Vec<AutomationFireView>> = HashMap::new();
     let mut seen_firings: HashSet<(Id, i64)> = HashSet::new();
-    for (work, scheduled_at) in &request.sql_standing_firing_occurrences {
+    for (work, scheduled_at) in &request.sql_automation_firing_occurrences {
         let mut q = exec.sql();
         q.push(
             "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
@@ -745,7 +745,7 @@ async fn read_cold_rows(
         }
     }
     for work in automation_firings.keys() {
-        request.read_set.insert_standing_firings(*work);
+        request.read_set.insert_automation_firings(*work);
     }
 
     // Load requested Group Threads.

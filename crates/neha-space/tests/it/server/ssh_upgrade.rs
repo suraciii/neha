@@ -191,7 +191,7 @@ async fn add_ssh_computer(
                 password: server.password().to_owned(),
             },
             host_key_fingerprint: server.fingerprint().to_owned(),
-            workspace: None,
+            working_dir: None,
             sharing: ComputerSharing::Shared,
             read_only,
         }),

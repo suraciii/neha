@@ -134,8 +134,8 @@ impl<'a> RunLog<'a> {
     }
 
     /// Automation limits and serialized firing decisions.
-    pub fn standing(&self) -> &'a crate::automation::AutomationControl {
-        &self.plane.standing
+    pub fn automation(&self) -> &'a crate::automation::AutomationControl {
+        &self.plane.automation
     }
 
     /// Returns whether the owning Space has begun a fatal or normal close.
@@ -161,7 +161,7 @@ impl<'a> RunLog<'a> {
             run.actions.len(),
             run.budget_deadline,
             run.started_at,
-            self.standing().limits,
+            self.automation().limits,
             self.expiry().clock().now(),
         )
     }

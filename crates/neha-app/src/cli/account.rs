@@ -209,7 +209,7 @@ pub(super) enum EmailCommand {
         password: Option<String>,
         /// Read the Authenticator code from this argument instead of the terminal.
         #[arg(long, hide = true)]
-        totp: Option<String>,
+        authenticator: Option<String>,
         /// Read the six-digit code from this argument instead of the terminal.
         #[arg(long, hide = true)]
         code: Option<String>,
@@ -559,7 +559,7 @@ async fn sign_in_existing(url: &str, identifier: &str, password: &str) -> Result
                 None,
                 "Authenticator code",
             )?;
-            host::login_totp(url, &challenge, &code).await
+            host::login_authenticator(url, &challenge, &code).await
         }
     }
 }
@@ -629,7 +629,7 @@ pub(super) async fn login(
                         "Authenticator code",
                     )?,
                 };
-                host::login_totp(&server, &challenge, &totp).await?
+                host::login_authenticator(&server, &challenge, &totp).await?
             }
         };
         finish_sign_in(credential, &config, None, None).await?;
@@ -660,7 +660,7 @@ pub(super) async fn login(
                     "Authenticator code",
                 )?,
             };
-            host::login_totp(&server, &challenge, &code).await?
+            host::login_authenticator(&server, &challenge, &code).await?
         }
         Err(error) => {
             return Err(match local_password_hint(&config, &error, &server) {
@@ -1397,13 +1397,13 @@ pub(super) async fn email(command: EmailCommand) -> Result<()> {
         EmailCommand::Change {
             email,
             password,
-            totp,
+            authenticator,
             code,
         } => {
             change_email(
                 &email,
                 password.as_deref(),
-                totp.as_deref(),
+                authenticator.as_deref(),
                 code.as_deref(),
             )
             .await
@@ -1596,7 +1596,7 @@ fn identity_missing(error: &anyhow::Error) -> bool {
 async fn change_email(
     email: &str,
     password: Option<&str>,
-    totp: Option<&str>,
+    authenticator_code: Option<&str>,
     code: Option<&str>,
 ) -> Result<()> {
     let email = email.trim();
@@ -1625,13 +1625,13 @@ async fn change_email(
         body.insert("password".to_owned(), serde_json::Value::String(password));
     }
     if me.has_authenticator {
-        let totp = read_secret_input(
+        let code = read_secret_input(
             "Authenticator code: ",
             "NEHA_AUTHENTICATOR_CODE",
-            totp,
+            authenticator_code,
             "authenticator code",
         )?;
-        body.insert("totp".to_owned(), serde_json::Value::String(totp));
+        body.insert("authenticator".to_owned(), serde_json::Value::String(code));
     }
     let answer = host::request_email_change(&credential, &serde_json::Value::Object(body)).await?;
     if let Some(account) = answer.account {
@@ -2361,7 +2361,7 @@ mod tests {
                 command: EmailCommand::Change {
                     email,
                     password: None,
-                    totp: None,
+                    authenticator: None,
                     code: Some(code),
                 },
             } if email == "new@example.com" && code == "123456"

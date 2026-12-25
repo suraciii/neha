@@ -636,7 +636,7 @@ impl RedactingRuntime<'_> {
                 .computers
                 .get(&computer)
                 .ok_or_else(|| "that Computer does not exist".to_owned())?;
-            (view.kind.clone(), view.owner, view.workspace.clone())
+            (view.kind.clone(), view.owner, view.working_dir.clone())
         };
         if plane
             .runtime
@@ -733,7 +733,7 @@ impl RedactingRuntime<'_> {
             state
                 .bots
                 .get(&self.bot)
-                .and_then(|bot| bot.workspace_dir.clone())
+                .and_then(|bot| bot.working_dir.clone())
         });
         let ensure_shared = kind == "local"
             && self
@@ -852,7 +852,7 @@ impl RedactingRuntime<'_> {
             state
                 .bots
                 .get(&self.bot)
-                .and_then(|bot| bot.workspace_dir.clone())
+                .and_then(|bot| bot.working_dir.clone())
         });
         let mut runtime = crate::remote::RemoteRuntime::lazy(
             self.remote_connector(plane, computer, owner, kind == "hosted", "action"),
@@ -1113,7 +1113,7 @@ impl RedactingRuntime<'_> {
                 // always writable and is not a grant.
                 if let Ok(state) = self.state.read()
                     && let Some(computer) = state.computers.get(&to)
-                    && !computer.workspace.is_empty()
+                    && !computer.working_dir.is_empty()
                 {
                     let separator = if style == neha::folder::PathStyle::Windows {
                         '\\'
@@ -1122,7 +1122,7 @@ impl RedactingRuntime<'_> {
                     };
                     roots.push(format!(
                         "{}{separator}{}",
-                        computer.workspace.trim_end_matches(['/', '\\']),
+                        computer.working_dir.trim_end_matches(['/', '\\']),
                         self.bot
                     ));
                 }

@@ -373,7 +373,7 @@ fn clear_server_env(command: &mut Command) {
         "NEHA_TARGET",
         "NEHA_UI_DIR",
         "NEHA_MULTI_SPACE",
-        "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS",
+        "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS",
         "NEHA_WORKER_ALWAYS_ON",
     ] {
         command.env_remove(name);

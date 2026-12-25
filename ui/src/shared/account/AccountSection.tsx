@@ -496,12 +496,12 @@ export default function AccountSection(props: {
 
   // The request body carries only the credentials this Account has: the current
   // password when one exists, and the Authenticator code when it is on.
-  function emailChangeBody(): { email: string; password?: string; totp?: string } {
-    const body: { email: string; password?: string; totp?: string } = {
+  function emailChangeBody(): { email: string; password?: string; authenticator?: string } {
+    const body: { email: string; password?: string; authenticator?: string } = {
       email: newEmail().trim(),
     };
     if (needsCurrentPassword()) body.password = emailPassword();
-    if (hostIdentity()?.has_authenticator) body.totp = emailTotp();
+    if (hostIdentity()?.has_authenticator) body.authenticator = emailTotp();
     return body;
   }
 

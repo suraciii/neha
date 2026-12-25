@@ -56,7 +56,7 @@ pub(crate) fn viewed_computer_for(
 ) -> ComputerView {
     let mut view = viewed_computer(computer, runtime, links, ssh, worker, meter);
     if viewer != owner {
-        view.workspace = String::new();
+        view.working_dir = String::new();
         // The owner's local MCP server names describe the owner's own machine,
         // and only its own connected daemon reports them.
         view.mcp_servers = None;
@@ -144,7 +144,7 @@ pub(crate) fn viewed_computer(
         // that recorded value for replay compatibility, but this process's
         // derived root is the only path commands and clients may use. A
         // missing or locked runtime fails closed rather than trusting Hot.
-        computer.workspace = runtime
+        computer.working_dir = runtime
             .lock()
             .ok()
             .and_then(|runtime| runtime.hosted_workspace(computer.id).cloned())
@@ -217,7 +217,7 @@ pub(crate) fn viewed_computer(
             .link(computer.id)
             .and_then(|link| link.reported_workspace())
         {
-            computer.workspace = reported;
+            computer.working_dir = reported;
         }
         // A historical pause record folds to the current policy: a view never
         // names the retired `disabled`.
@@ -228,8 +228,9 @@ pub(crate) fn viewed_computer(
         computer.supports_local_control = links.supports_local_control(computer.id);
         computer.screen_viewers = Some(links.screen_viewers(computer.id));
         let known = links.access_capabilities(computer.id);
-        let access = known
-            .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&computer.workspace));
+        let access = known.unwrap_or_else(|| {
+            AccessCapabilities::unsupported_for_workspace(&computer.working_dir)
+        });
         computer.supports_grants = access.grants;
         computer.supports_full_access = access.full_access;
         computer.supports_cwd = access.supports_cwd;

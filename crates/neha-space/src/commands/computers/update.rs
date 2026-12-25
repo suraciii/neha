@@ -104,7 +104,7 @@ fn validate_computer_update(
                     "a Local Computer's sharing cannot change; its owner changes only its working directory",
                 ));
             }
-            if arguments.workspace.is_none() {
+            if arguments.working_dir.is_none() {
                 return Err(ApiError::invalid_argument(
                     "a Local Computer update needs a working directory change",
                 ));
@@ -112,7 +112,7 @@ fn validate_computer_update(
             return Ok((view, None));
         }
         "ssh" => {
-            if arguments.workspace.is_none()
+            if arguments.working_dir.is_none()
                 || arguments.sharing.is_some()
                 || arguments.screen_geometry.is_some()
             {
@@ -129,7 +129,7 @@ fn validate_computer_update(
             ));
         }
     }
-    if arguments.workspace.is_some() {
+    if arguments.working_dir.is_some() {
         return Err(ApiError::invalid_argument(
             "only a Local or SSH Computer changes its working directory",
         ));
@@ -450,7 +450,7 @@ async fn local_workspace_update(
         arguments,
     } = update;
     let path = arguments
-        .workspace
+        .working_dir
         .as_deref()
         .ok_or_else(|| ApiError::internal("a Local Computer update names a working directory"))?;
     let style = neha_bot::computer_access::computer_path_style(
@@ -480,7 +480,7 @@ async fn local_workspace_update(
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_computer_update(context, account, &state, &arguments)?
     };
-    let old_workspace = current.workspace.clone();
+    let old_workspace = current.working_dir.clone();
     let link = context.links.link(current.id).ok_or_else(|| {
         ApiError::invalid_argument(
             "This computer is offline. Connect it before changing its working directory.",
@@ -594,7 +594,7 @@ async fn local_workspace_update(
         }
     };
     let mut updated = current.clone();
-    updated.workspace = canonical.clone();
+    updated.working_dir = canonical.clone();
     let mut result = json!(viewed_computer(
         &updated,
         context.runtime,
@@ -606,7 +606,7 @@ async fn local_workspace_update(
     // `viewed_computer` overlays a Local Computer's last reported directory,
     // which is still the old one until the record commits; this outcome names
     // the canonical directory the daemon acknowledged.
-    result["workspace"] = json!(canonical);
+    result["working_dir"] = json!(canonical);
     let data = json!({
         "computer": current.id,
         "sharing": current.sharing,
@@ -694,7 +694,7 @@ async fn ssh_workspace_update(update: WorkspaceUpdate<'_, '_>) -> Result<Outcome
         arguments,
     } = update;
     let raw = arguments
-        .workspace
+        .working_dir
         .as_deref()
         .ok_or_else(|| ApiError::internal("an SSH Computer update names a working directory"))?;
     let workspace = normalize_ssh_workspace(raw)?;
@@ -711,13 +711,13 @@ async fn ssh_workspace_update(update: WorkspaceUpdate<'_, '_>) -> Result<Outcome
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_computer_update(context, account, &state, &arguments)?
     };
-    if workspace == current.workspace {
+    if workspace == current.working_dir {
         return Err(ApiError::invalid_argument(
             "the Computer already has that working directory",
         ));
     }
     let mut updated = current.clone();
-    updated.workspace = workspace.clone();
+    updated.working_dir = workspace.clone();
     let result = json!(viewed_computer(
         &updated,
         context.runtime,

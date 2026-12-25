@@ -124,8 +124,8 @@ function header(
     computer?: Computer | null;
     localComputerId?: string | null;
     processes?:
-      | CommandResultMap["process_session_list"]["sessions"]
-      | (() => CommandResultMap["process_session_list"]["sessions"]);
+      | CommandResultMap["background_process_list"]["sessions"]
+      | (() => CommandResultMap["background_process_list"]["sessions"]);
     audioPlayback?: AudioPlaybackController;
     retiring?: boolean;
     codingAvailable?: boolean;
@@ -133,13 +133,13 @@ function header(
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string; session_id?: string }) => {
-    if (name === "process_session_list") {
+    if (name === "background_process_list") {
       return {
         sessions:
           typeof options.processes === "function" ? options.processes() : (options.processes ?? []),
       };
     }
-    if (name === "process_session_stop") {
+    if (name === "background_process_stop") {
       return { session_id: args?.session_id ?? "", stopped: true };
     }
     if (name === "subagent_show") {
@@ -631,7 +631,7 @@ describe("ChatHeader Group surface controls", () => {
 });
 
 describe("ChatHeader background processes", () => {
-  const running: CommandResultMap["process_session_list"]["sessions"][number] = {
+  const running: CommandResultMap["background_process_list"]["sessions"][number] = {
     session_id: "s1",
     computer: "p1",
     bot: "b1",
@@ -657,7 +657,7 @@ describe("ChatHeader background processes", () => {
     expect(view.container.querySelector(".chat__processes")?.getAttribute("aria-label")).toBe(
       "1 background process",
     );
-    expect(view.command).toHaveBeenCalledWith("process_session_list", { chat: "h1" });
+    expect(view.command).toHaveBeenCalledWith("background_process_list", { chat: "h1" });
 
     fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
     const panel = await waitFor(() => {
@@ -667,7 +667,7 @@ describe("ChatHeader background processes", () => {
     });
     expect(panel.querySelectorAll(".process-row")).toHaveLength(1);
     fireEvent.click(element<HTMLButtonElement>(panel, ".process-stop"));
-    expect(view.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    expect(view.command).not.toHaveBeenCalledWith("background_process_stop", expect.anything());
     const confirm = await waitFor(() => {
       const found = panel.querySelector<HTMLButtonElement>(".process-confirm-stop");
       if (!found) throw new Error("the stop control did not arm");
@@ -675,7 +675,7 @@ describe("ChatHeader background processes", () => {
     });
     fireEvent.click(confirm);
     await waitFor(() =>
-      expect(view.command).toHaveBeenCalledWith("process_session_stop", {
+      expect(view.command).toHaveBeenCalledWith("background_process_stop", {
         computer: "p1",
         session_id: "s1",
       }),
@@ -687,7 +687,7 @@ describe("ChatHeader background processes", () => {
       processes: [{ ...running, status: "exited", exit_code: 1 }],
     });
     await waitFor(() =>
-      expect(view.command).toHaveBeenCalledWith("process_session_list", { chat: "h1" }),
+      expect(view.command).toHaveBeenCalledWith("background_process_list", { chat: "h1" }),
     );
     expect(view.container.querySelector(".chat__processes")).toBeNull();
   });
@@ -818,7 +818,7 @@ describe("ChatHeader narrow controls", () => {
     status: "idle",
     active_runs: [],
   };
-  const running: CommandResultMap["process_session_list"]["sessions"][number] = {
+  const running: CommandResultMap["background_process_list"]["sessions"][number] = {
     session_id: "s1",
     computer: "p1",
     bot: "b1",
@@ -843,7 +843,7 @@ describe("ChatHeader narrow controls", () => {
       processes: [running],
     });
     await waitFor(() =>
-      expect(view.command).toHaveBeenCalledWith("process_session_list", { chat: "h1" }),
+      expect(view.command).toHaveBeenCalledWith("background_process_list", { chat: "h1" }),
     );
 
     expect(element(view.container, ".chat__attention")).toBeTruthy();
@@ -922,7 +922,7 @@ describe("ChatHeader narrow controls", () => {
   it("keeps background work and Screen reachable in a narrow desktop Chat", async () => {
     const view = header({ narrowColumn: true, computer: screenComputer, processes: [running] });
     await waitFor(() =>
-      expect(view.command).toHaveBeenCalledWith("process_session_list", { chat: "h1" }),
+      expect(view.command).toHaveBeenCalledWith("background_process_list", { chat: "h1" }),
     );
     expect(
       view.container.querySelector(".chat__background, .chat__processes, .chat__screen"),
@@ -963,7 +963,7 @@ describe("ChatHeader narrow controls", () => {
 
   it("closes the phone processes panel when the last running process exits", async () => {
     phoneViewport();
-    let sessions: CommandResultMap["process_session_list"]["sessions"] = [running];
+    let sessions: CommandResultMap["background_process_list"]["sessions"] = [running];
     const view = header({
       background: [],
       processes: () => sessions,
@@ -991,7 +991,7 @@ describe("ChatHeader narrow controls", () => {
       expect(document.querySelector(".chat__processes-panel")).toBeNull();
       expect(view.container.querySelector(".chat__more")).toBeNull();
     });
-    expect(view.command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
+    expect(view.command).not.toHaveBeenCalledWith("background_process_inspect", expect.anything());
   });
 });
 

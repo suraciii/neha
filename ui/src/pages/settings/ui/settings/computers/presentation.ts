@@ -212,8 +212,8 @@ export function stateOf(computer: Computer): string {
 // An SSH Computer names its default remote directory; an empty one uses the
 // remote login directory, and the row says so rather than showing blank.
 export function workspaceOf(computer: Computer): string {
-  if (computer.kind !== "ssh") return computer.workspace;
-  return computer.workspace.trim() === "" ? "—" : computer.workspace;
+  if (computer.kind !== "ssh") return computer.working_dir;
+  return computer.working_dir.trim() === "" ? "—" : computer.working_dir;
 }
 
 // The account, host, and port an SSH Computer signs in to. The settings are

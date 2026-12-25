@@ -81,7 +81,7 @@ impl BotRow {
             name: view.name.clone(),
             description: view.description.clone(),
             instructions: view.instructions.clone(),
-            workspace_dir: view.workspace_dir.clone(),
+            workspace_dir: view.working_dir.clone(),
             computer_id: view.computer.to_string(),
             chat_id: view.chat.to_string(),
             created: view.created.as_microseconds(),
@@ -143,7 +143,7 @@ impl ComputerRow {
         view: &crate::state::ComputerView,
     ) -> Result<Self, ProjectionMaterializeError> {
         let workspace =
-            matches!(view.kind.as_str(), "local" | "ssh").then(|| view.workspace.clone());
+            matches!(view.kind.as_str(), "local" | "ssh").then(|| view.working_dir.clone());
         Ok(Self {
             computer_id: view.id.to_string(),
             owner_id: view.owner.to_string(),

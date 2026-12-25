@@ -176,7 +176,7 @@ impl ReadBackend for PostgresReader {
         work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
         Box::pin(async move {
-            read_standing_prompt_source(&self.pool, self.space_id, work)
+            read_automation_prompt_source(&self.pool, self.space_id, work)
                 .await
                 .map_err(StoreError::from)
         })
@@ -260,7 +260,7 @@ impl ReadBackend for PostgresStore {
         work: Id,
     ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
         Box::pin(async move {
-            read_standing_prompt_source(&self.pool, self.space_id, work)
+            read_automation_prompt_source(&self.pool, self.space_id, work)
                 .await
                 .map_err(StoreError::from)
         })
@@ -2527,13 +2527,13 @@ pub fn purge_tables() -> impl Iterator<Item = &'static str> {
         .filter(|table| *table != "space_leases")
 }
 
-async fn read_standing_prompt_source(
+async fn read_automation_prompt_source(
     pool: &PgPool,
     space_id: Id,
     work: Id,
 ) -> Result<Option<(String, Id)>, SqlError> {
     let mut tx = ScopedPgTx::begin_read(pool, space_id).await?;
-    let prompt = reads::read_standing_prompt_source(&mut tx.exec(), work).await?;
+    let prompt = reads::read_automation_prompt_source(&mut tx.exec(), work).await?;
     tx.commit().await?;
     Ok(prompt)
 }
@@ -4256,7 +4256,7 @@ mod tests {
         state.bots.insert(
             bot,
             neha_record::state::BotView {
-                workspace_dir: None,
+                working_dir: None,
                 description: None,
                 id: bot,
                 owner: user,

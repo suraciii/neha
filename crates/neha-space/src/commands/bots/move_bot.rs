@@ -156,7 +156,7 @@ pub(crate) async fn bot_move(
         let access = context
             .links
             .access_capabilities(computer)
-            .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&to_view.workspace));
+            .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&to_view.working_dir));
         let path_style = neha_bot::computer_access::computer_path_style(
             &to_view,
             None,
@@ -220,7 +220,7 @@ pub(crate) async fn bot_move(
             ),
     });
     if !visible_folder && let Some(object) = result["bot"].as_object_mut() {
-        object.remove("workspace_dir");
+        object.remove("working_dir");
     }
     let draft = EventDraft::new(
         EventKind::BotMoved,

@@ -89,7 +89,7 @@ export function newBotComputerAvailable(machines: readonly Computer[], selected:
 export function computerLabel(known: Computer, computers: readonly Computer[] = []): string {
   const kind = computerKind(known);
   const endpoint = sshEndpoint(known);
-  const named = known.workspace.trim();
+  const named = known.working_dir.trim();
   const name = computerDisplayName(known, computers);
   const parts = known.kind === "local" ? [name, kind] : [`${kind} ${name}`];
   if (endpoint !== null) parts.push(endpoint);

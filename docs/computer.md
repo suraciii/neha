@@ -130,7 +130,7 @@ neha computer service install
 
 `install` writes `~/.config/systemd/user/neha-computer.service`, reloads the
 user manager, enables the unit, and starts or restarts it. It is idempotent:
-run it again after upgrading the binary or changing `--space` or `--workspace`.
+run it again after upgrading the binary or changing `--space` or `--working-dir`.
 The unit pins the configuration directory the install validated, so the
 service reads the same pairing even when systemd's environment differs from
 your shell. Manage it with `neha computer service status [--json]`,
@@ -153,11 +153,11 @@ sudo /usr/local/bin/neha computer service install --system --space https://neha.
 
 The system unit lives at `/etc/systemd/system/neha-computer.service` and runs
 as the account that invoked `sudo` (never root). A `--system` install (or any
-install run as root) never creates a missing `--workspace` directory as root:
+install run as root) never creates a missing `--working-dir` directory as root:
 create it as the account that runs the service first, for example
 `sudo -u ada mkdir -p /srv/neha-workspace`, and keep it writable by that
 account. A user install run as your own account creates a missing
-`--workspace` only after validation passes. `uninstall`, `start`, `stop`,
+`--working-dir` only after validation passes. `uninstall`, `start`, `stop`,
 `restart`, and `status --json` take the same `--system` flag. `uninstall` also
 removes a unit file that systemd reports as not loaded, so an orphaned unit
 can be cleaned up. A deployment that keeps the pairing under a dedicated
@@ -198,7 +198,7 @@ neha computer pair-token --direct
 On the computer you want to add, run
 
 ```bash
-neha computer pair --connect --workspace <directory>
+neha computer pair --connect --working-dir <directory>
 ```
 
 and paste the `neha-connect/1:…` code (or a link carrying it in `#p2p=`).
@@ -264,7 +264,7 @@ This path prints the same `Next:` line as [Pair the machine](#pair-the-machine),
 
 Run `neha computer pair --space <origin>` again if the code expired, or approve a fresh code from another client. A used or expired code answers no poll.
 
-The machine keeps its pairings in one protected configuration file, `~/.config/neha/computer.json`, with mode 0600. `$XDG_CONFIG_HOME/neha` replaces that directory when `XDG_CONFIG_HOME` is set, and `NEHA_COMPUTER_HOME` replaces both. The file holds one entry per paired Space (its stable key, URL, Computer id, token, and working directory root). A new pairing defaults the Local Space's root to `~/.neha/local` and any other Space's root to `~/.neha/<space-slug>` (Windows `%USERPROFILE%\.neha\local` and `%USERPROFILE%\.neha\<space-slug>`); pass `--workspace <directory>` to `computer pair` to choose another. Two Spaces may not share a working directory root or nest one inside the other, and no root may be inside the configuration directory; pairing and `computer run` refuse such a layout.
+The machine keeps its pairings in one protected configuration file, `~/.config/neha/computer.json`, with mode 0600. `$XDG_CONFIG_HOME/neha` replaces that directory when `XDG_CONFIG_HOME` is set, and `NEHA_COMPUTER_HOME` replaces both. The file holds one entry per paired Space (its stable key, URL, Computer id, token, and working directory root). A new pairing defaults the Local Space's root to `~/.neha/local` and any other Space's root to `~/.neha/<space-slug>` (Windows `%USERPROFILE%\.neha\local` and `%USERPROFILE%\.neha\<space-slug>`); pass `--working-dir <directory>` to `computer pair` to choose another. Two Spaces may not share a working directory root or nest one inside the other, and no root may be inside the configuration directory; pairing and `computer run` refuse such a layout.
 
 ## Revoke a machine
 
@@ -319,7 +319,7 @@ A Local Computer's working directory column shows the path the Space knows for i
 
 Without `--computer`, a new Bot starts on its owner's Default Computer. `--computer hosted` creates a new exclusive Hosted Computer for this Bot. `--computer local` names your paired Local Computer, and a Computer id names any Computer you own.
 
-Each Bot on a Local or Hosted Computer gets a folder inside the Computer's working directory, named from the Bot's name when the Bot is created and locked against renaming and moving. A name conflict or reserved name adds a four-character short ID suffix. A Local Computer has one working directory root, set in **Settings → Computers** or with `neha computer update <computer-id> --workspace <path>`. [Working directory](#working-directory) covers validation, the layout, and what happens when the folder is missing.
+Each Bot on a Local or Hosted Computer gets a folder inside the Computer's working directory, named from the Bot's name when the Bot is created and locked against renaming and moving. A name conflict or reserved name adds a four-character short ID suffix. A Local Computer has one working directory root, set in **Settings → Computers** or with `neha computer update <computer-id> --working-dir <path>`. [Working directory](#working-directory) covers validation, the layout, and what happens when the folder is missing.
 
 Ask the Bot to work and check where the work ran:
 
@@ -364,7 +364,7 @@ Each Bot gets a folder named from its name at creation, locked against renaming 
 
 A worker-backed Hosted Computer uses the worker image's operating system. It carries `curl`, `git`, `jq`, `unzip`, `file`, `sqlite3`, `rg`, `pdftotext` and `pdftoppm` with `poppler-data`, `python3` with python-docx, python-pptx 1.0.2, openpyxl, pandas, pypdf, reportlab, Pillow, and matplotlib, `pandoc`, LibreOffice `soffice` (headless Writer, Impress, and Calc), `uv`, `node` with `npm` and `pnpm`, `himalaya`, `gh` (the GitHub CLI), and `fonts-noto-cjk` with the TrueType `WenQuanYi Zen Hei` font. The working directory is writable and the system is not, so a package the image does not install cannot be installed either. A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither. The browser also exposes a semantic channel inside the Worker over an inherited private DevTools pipe (fd 3/4, no TCP port) for the Bot's browser tools: it navigates http(s) pages, reads bounded text snapshots with control refs, and acts on them while you can still watch and take control of the same visible browser; a Vault secret fill is permitted only on the HTTPS origin captured by the latest snapshot, not bound to the saved entry's login site. While you watch, the Chat's Screen panel names the Bot's current screen action and offers a workbench for the Computer's Processes and the Chat's Files; [Screen](screen.md) covers both. A Vault entry reaches a Bot's shell and skill scripts on a Hosted Computer, and the file tools receive no Vault value.
 
-In a Cluster deployment with S3 storage and `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than 0, a Hosted Computer that stays unused for the archive window has its working directory archived and its volume released. The next wake restores the working directory before the Worker starts. The Computer shows the starting state while it restores, and a client that knows the restore state says that it is restoring the working directory. Docker and Compose Supervisors do not implement archive or restore.
+In a Cluster deployment with S3 storage and `NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS` greater than 0, a Hosted Computer that stays unused for the archive window has its working directory archived and its volume released. The next wake restores the working directory before the Worker starts. The Computer shows the starting state while it restores, and a client that knows the restore state says that it is restoring the working directory. Docker and Compose Supervisors do not implement archive or restore.
 
 A deployment may cap how many Hosted Workers run at once (`NEHA_MAX_ACTIVE_WORKERS`). When capacity is tight, the Supervisor reports the pressure and queues new wakes; the Space uses that pressure signal to sleep hot-idle Workers — never one with a running task, a watched Screen, or an active background process. A queued wake waits behind an active slot and keeps its place; a Chat shows the ordinary waking state for the first five seconds, then says it is waiting to wake the Computer and offers a plain hint: you can keep chatting while it starts, and work that needs the Computer continues once it is ready. You can also open the Bot's settings to change the Bot's Computer to one of your Local Computers, or add a Local Computer in Settings on desktop. Opening those settings does not cancel the queued wake; only stopping the work does. Work never moves between a Hosted and a Local Computer on its own, and unattended work (Automations and Watchers) never starts ahead of interactive work. When the queue is full, the Chat says the Hosted Computer is busy and offers to try again.
 
@@ -406,7 +406,7 @@ The CLI creates and changes the same Computer:
 
 ```bash
 neha computer ssh probe ada@example.com
-neha computer ssh add ada@example.com --name prod --workspace /srv/app
+neha computer ssh add ada@example.com --name prod --working-dir /srv/app
 neha computer ssh update <computer-id> --read-only on
 neha computer delete <computer-id>
 ```
@@ -531,7 +531,7 @@ Stop the Supervisor with Ctrl-C or `SIGTERM`; it stops both listeners and remove
 
 ## The Local Computer's working directory
 
-On a Local Computer, each Space serves its own working directory root from the machine. A new Local Space pairing uses `~/.neha/local` (`%USERPROFILE%\.neha\local` on Windows), and any other Space paired for the first time uses `~/.neha/<space-slug>`. Pass `--workspace` to `computer pair` to choose another root for that Space. A Local Computer's working directory is that root; change it in **Settings → Computers** or with `neha computer update <computer-id> --workspace <path>`.
+On a Local Computer, each Space serves its own working directory root from the machine. A new Local Space pairing uses `~/.neha/local` (`%USERPROFILE%\.neha\local` on Windows), and any other Space paired for the first time uses `~/.neha/<space-slug>`. Pass `--working-dir` to `computer pair` to choose another root for that Space. A Local Computer's working directory is that root; change it in **Settings → Computers** or with `neha computer update <computer-id> --working-dir <path>`.
 
 A Local Computer's working directory has the same shape as a Hosted Computer's:
 
@@ -558,10 +558,10 @@ A Bot delivers finished work as a File (`neha chat send --file`) or a Page (`neh
 A Local Computer has one working directory, a single root on the machine. Settings uses one flat list in two untitled groups on every deployment, and **Computers** is a top-level entry. On a multi-member Local Space or Hosted Deployment, an Admin with Hosted Computers can switch between **My computers** and **Hosted Computers** at the top of the list. A Computer's page answers who can use it and who acts there; its **Working directory** row lives inside the page's one **Advanced** fold, so a path is never a first-screen fact. Change it there by typing a path or, in the desktop app, choosing a folder; the web client takes a typed path. In the desktop app, when the Computer is this machine's paired Local Computer, the same row also shows **Open** beside **Change**; **Open** opens the saved folder in the file manager. A browser and another machine show no **Open** action, and a failed open leaves **The folder could not be opened. Open it from your file manager instead.** on the row. An offline Local Computer cannot change it until it reconnects, and a machine whose Neha lacks `workspace_management` reads the update explanation instead of a button that cannot work. From the CLI, use:
 
 ```bash
-neha computer update "$COMPUTER_ID" --workspace /data/project
+neha computer update "$COMPUTER_ID" --working-dir /data/project
 ```
 
-The path must be absolute for the Computer's path style, without `..`, and must not be a drive or filesystem root, a malformed or device path, one of Neha's configuration directories (`NEHA_COMPUTER_HOME`, `~/.config/neha`, or `%LOCALAPPDATA%\Neha\computer`), the Space's data directory (`NEHA_HOME`), or another paired Space's working directory. The Local Computer validates the path on the machine and refuses a directory nested with another Space's working directory. A Local Computer update takes `--workspace` and needs no `--shared` or `--exclusive` flag; an SSH Computer keeps its own remote default directory and uses `neha computer ssh update`.
+The path must be absolute for the Computer's path style, without `..`, and must not be a drive or filesystem root, a malformed or device path, one of Neha's configuration directories (`NEHA_COMPUTER_HOME`, `~/.config/neha`, or `%LOCALAPPDATA%\Neha\computer`), the Space's data directory (`NEHA_HOME`), or another paired Space's working directory. The Local Computer validates the path on the machine and refuses a directory nested with another Space's working directory. A Local Computer update takes `--working-dir` and needs no `--shared` or `--exclusive` flag; an SSH Computer keeps its own remote default directory and uses `neha computer ssh update`.
 
 Changing the working directory does not move files. Files already in the old directory stay there, and Runs that start after the change use the new directory; a Run already running or waiting for an Approval is not interrupted, and a background process keeps its directory. An Approval card and its resumed Action keep the directory the Run started with. After a successful change, the interface says where new files will go and that existing files stay in the old directory.
 
@@ -592,7 +592,7 @@ neha computer policy <computer-id> ask-every
 
 - A non-owner, a shared Group or Board, and an unattended Run other than the owner's own clean Automation still ask before they change the machine, a saved-secret fill still asks, and an explicit Ask rule you wrote still wins. A Run that read external content adds no card under Standard or Minimal prompts in watched solo work; under Auto review a review Model checks the change first and asks you only when it is unsure, while an externally tainted Automation loses its scheduled trust. [Approvals](approvals.md#tainted-runs) covers what counts as external content.
 - Every command starts in a process tree the daemon can end: a Windows Job Object, a macOS process tree, or a Linux subreaper. A timeout, cancellation, or dropped connection ends the tree instead of leaving orphaned processes.
-- The shell inherits the machine user's environment, including `PATH`, `HOME` or `USERPROFILE`, proxy settings, and locale. All `NEHA_*` daemon variables are stripped, and `NEHA_WORKSPACE` names the Bot's directory.
+- The shell inherits the machine user's environment, including `PATH`, `HOME` or `USERPROFILE`, proxy settings, and locale. All `NEHA_*` daemon variables are stripped, and `NEHA_WORKING_DIR` names the Bot's directory.
 - The built-in file tools refuse Neha's configuration directories. The shell itself runs with your own rights, so treat a Bot like a program you run yourself.
 - Only the machine's owner pairs it, chooses its policy, or revokes it. In a shared Group or Board, another member never runs commands on your machine silently. When you add a Bot on a Local Computer to a Group or Board with other people, or share it with them, the interface shows one note that other members' requests do not run on your machine automatically and recommends a Hosted Computer for collaboration.
 
@@ -975,7 +975,7 @@ neha computer process list --chat "$CHAT_ID" --thread "$THREAD_ID"
 
 Each line gives the session id, the Computer's and Bot's short ids (their last eight characters), the status, the label or command, the exit code, and what you may do with it. A running process shows `exit -`, and an exited one shows `exit -` when its exit code was not recorded. The last field is `inspect, stop`, `inspect`, `stop`, or `-`. A redacted row shows `[redacted]` in place of the label or command and names no Chat, command, or working directory.
 
-`--computer`, `--chat`, and `--thread` narrow the list, and you may combine them; the Space applies all. A Thread filter needs its Group, so pass `--chat` with `--thread`. `--json` prints the full `ProcessSessionListResult`, including the full Computer and Bot ids, the Chat and Thread, the label, the command, the working directory, whether the process runs a terminal, and whether a silence watch is armed. Use it when a script needs an exact value.
+`--computer`, `--chat`, and `--thread` narrow the list, and you may combine them; the Space applies all. A Thread filter needs its Group, so pass `--chat` with `--thread`. `--json` prints the full `BackgroundProcessListResult`, including the full Computer and Bot ids, the Chat and Thread, the label, the command, the working directory, whether the process runs a terminal, and whether a silence watch is armed. Use it when a script needs an exact value.
 
 Read one background process's output:
 
@@ -986,7 +986,7 @@ neha computer process show "$COMPUTER_ID" "$SESSION_ID" --stream
 
 `show` prints the logical lines of a terminal screen exactly; soft-wrapped rows are joined, and trailing blank rows are dropped. Without `--screen` or `--stream` it reads the process's shape first: a process that runs a terminal shows its screen, and one that runs over pipes shows its output stream. `--screen` on a process that runs over pipes is refused, and the refusal names `--stream`.
 
-`--stream` prints the raw retained output exactly: the newest stdout bytes, then the newest stderr bytes, up to the newest 16 KiB, so a long run shows its recent output rather than its start. It writes notes about bytes the Computer dropped and the end of the retained output to stderr, so stdout stays clean for a script. `--stream` reads any process, while `--screen` names the screen view explicitly for a process that runs a terminal; the two cannot combine. `--json` prints the full `ProcessSessionSnapshot`, including the stdout cursors, the screen geometry, and whichever view the command read.
+`--stream` prints the raw retained output exactly: the newest stdout bytes, then the newest stderr bytes, up to the newest 16 KiB, so a long run shows its recent output rather than its start. It writes notes about bytes the Computer dropped and the end of the retained output to stderr, so stdout stays clean for a script. `--stream` reads any process, while `--screen` names the screen view explicitly for a process that runs a terminal; the two cannot combine. `--json` prints the full `BackgroundProcessSnapshot`, including the stdout cursors, the screen geometry, and whichever view the command read.
 
 Stop a background process:
 
@@ -1031,16 +1031,16 @@ The machine ends the command it was running when the channel drops. macOS cleans
 | `pair` stops before printing a Computer | Read the error it prints. A ticket that expired or was used, a working directory it cannot create, and a Space it cannot reach are the common causes. |
 | `pair` returns 403 for a Space that looks local | The URL is loopback, but the Space is reached through a container proxy, so its local-ticket route refuses the machine. Run `neha computer pair --space <url> --pairing-code` and approve the printed code. |
 | `pair` or `computer run` reports an older pairing | The old `~/.neha/computer.json` blocks both commands while it exists. Delete it, or move it into storage the machine's Bots cannot read, then run `neha computer pair`; the new pairing goes in `~/.config/neha/computer.json`. Any copy may still hold a valid credential, so keep it private. |
-| `computer run` refuses `--workspace` | The machine is paired with more than one Space, so one directory cannot be the working directory of all of them. Pass `--space <url>` with `--workspace`, or give each Space its own root. |
+| `computer run` refuses `--working-dir` | The machine is paired with more than one Space, so one directory cannot be the working directory of all of them. Pass `--space <url>` with `--working-dir`, or give each Space its own root. |
 | `computer run` reports the pairing belongs to another Space | `NEHA_DESKTOP_SPACE_URL` names an origin the running pairing does not have exactly, or several Spaces are paired without `--space`. Start the Space explicitly with `--space <space_key>`; the desktop must also update the saved `space_url` when a Local Space's port changes. |
 | `computer pairings` lists nothing | The machine has no saved pairing. Run `neha computer pair`, or check that `NEHA_COMPUTER_HOME` names the directory the daemon uses. |
 | A `computer list` working directory is empty | An older pairing recorded no path for the Local Computer; it fills in once the daemon connects and reports the root. `neha computer run` prints the real root. |
 | A run fails because the working directory is missing | The drive or mount point that holds it is disconnected or inaccessible. Reconnect it or choose another working directory in **Settings → Computers**; the Computer never falls back to another path. An ordinary deleted folder is recreated before the next Run. |
-| `computer update --workspace` refuses a path | The path is relative, contains `..`, names a drive or filesystem root, lies in Neha's configuration directories or `NEHA_HOME`, or nests another paired Space's working directory. Choose another directory; the Local Computer must be online to apply the change. |
+| `computer update --working-dir` refuses a path | The path is relative, contains `..`, names a drive or filesystem root, lies in Neha's configuration directories or `NEHA_HOME`, or nests another paired Space's working directory. Choose another directory; the Local Computer must be online to apply the change. |
 | `bot create` or `bot move` refuses an exclusive Computer | The Computer already has a Bot. Make it shared with `neha computer update <computer-id> --shared`, or choose another Computer. |
 | `computer update` refuses `--exclusive` | More than one Bot uses the Computer. Move a Bot to another Computer first. |
 | An older record uses `real` or `managed` | An old `real` Computer reads as Local and an old `managed` one as Hosted. No action is needed. |
-| `pair` or `computer run` reports the working directory is inside the configuration directory | The configuration directory is `~/.config/neha` by default, and a working directory root inside it is refused. Pair again with `--workspace` outside that directory. |
+| `pair` or `computer run` reports the working directory is inside the configuration directory | The configuration directory is `~/.config/neha` by default, and a working directory root inside it is refused. Pair again with `--working-dir` outside that directory. |
 | `chat send` stops with a run waiting for approval | Answer the card in a terminal, or use `neha approval allow <approval-id>` from the ids it printed. [Approvals](approvals.md) covers it. |
 | `chat send` stops with a run waiting for a Question | Send another Message in that Chat or Group to answer it, or use `neha question answer <question-id>`. `neha question skip <question-id>` continues without an answer Message. |
 | The ticket is not valid | A ticket lasts one pairing and one Space start. Restart the Space, then run `neha computer pair` again; a signed-in CLI can also ask for a ticket when no ticket file is present. |

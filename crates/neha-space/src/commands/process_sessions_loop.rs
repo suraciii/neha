@@ -175,7 +175,7 @@ async fn calibrate(plane: Arc<CommandPlane>) {
     // owner", and a session the answer omits ended without its notice.
     let mut backgrounds: std::collections::HashMap<(Id, Id, String), Vec<String>> =
         std::collections::HashMap::new();
-    for (computer, bot, owner, session) in sessions.active_background_sessions() {
+    for (computer, bot, owner, session) in sessions.active_background_processes() {
         backgrounds
             .entry((computer, bot, owner))
             .or_default()

@@ -350,7 +350,7 @@ export HF_ENDPOINT=https://hf-mirror.com
 export PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
 ```
 
-A Local Computer shell inherits the machine user's environment, including proxy settings. Neha strips its `NEHA_*` daemon variables and sets `NEHA_WORKSPACE`; [Computers](computer.md) covers that boundary. These public mirrors are third-party services, so verify a URL before you rely on it.
+A Local Computer shell inherits the machine user's environment, including proxy settings. Neha strips its `NEHA_*` daemon variables and sets `NEHA_WORKING_DIR`; [Computers](computer.md) covers that boundary. These public mirrors are third-party services, so verify a URL before you rely on it.
 
 ### Skill recipe for a Bot
 

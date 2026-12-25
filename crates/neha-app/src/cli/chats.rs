@@ -2134,11 +2134,14 @@ pub(super) fn write_downloaded(
 
 /// Returns the Bot's default Workspace directory for implicit downloads.
 ///
-/// Prefers non-empty `NEHA_WORKSPACE` (which points at the Bot's Workspace even
+/// Prefers non-empty `NEHA_WORKING_DIR` (which points at the Bot's Workspace even
 /// when `HOME` is the machine user's own home directory), falling back to
-/// `HOME` when `NEHA_WORKSPACE` is unset or empty.
+/// `HOME` when `NEHA_WORKING_DIR` is unset or empty.
 pub(super) fn bot_workspace_dir() -> Result<std::path::PathBuf> {
-    bot_workspace_dir_from(std::env::var_os("NEHA_WORKSPACE"), std::env::var_os("HOME"))
+    bot_workspace_dir_from(
+        std::env::var_os("NEHA_WORKING_DIR"),
+        std::env::var_os("HOME"),
+    )
 }
 
 fn bot_workspace_dir_from(
@@ -2154,7 +2157,7 @@ fn bot_workspace_dir_from(
                 .map(std::path::PathBuf::from)
                 .filter(|path| path.is_dir())
         })
-        .context("a Bot's shell has no NEHA_WORKSPACE or HOME folder")
+        .context("a Bot's shell has no NEHA_WORKING_DIR or HOME folder")
 }
 
 pub(super) async fn file(command: FileCommand) -> Result<()> {

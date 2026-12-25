@@ -968,7 +968,7 @@ impl Running {
             Ok(task) => task,
             Err(error) => {
                 tasks.abort_all();
-                return Err(ServerError::Standing(error));
+                return Err(ServerError::Automation(error));
             }
         };
         tasks.track(automation_task);

@@ -63,7 +63,7 @@ pub(super) fn viewed_bot(
             // The folder name belongs to the owner's Computer Workspace; a
             // shared reader sees the same shape as a Bot recorded before names
             // were locked.
-            object.remove("workspace_dir");
+            object.remove("working_dir");
             // Owner-only guidance: another reader learns neither how many
             // memories the owner keeps nor which Model the Bot uses.
             object.remove("owner_memory_count");
@@ -136,7 +136,7 @@ fn hide_unreadable_workspace_dir(state: &State, computer: Id, value: &mut Value)
     if !workspace_folder_visible(state, computer)
         && let Some(object) = value.as_object_mut()
     {
-        object.remove("workspace_dir");
+        object.remove("working_dir");
     }
 }
 

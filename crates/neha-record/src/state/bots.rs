@@ -66,7 +66,7 @@ where
             manage_bots: data.manage_bots,
             name: data.name,
             instructions: data.instructions,
-            workspace_dir: data.workspace_dir,
+            working_dir: data.workspace_dir,
             computer: data.computer,
             chat: data.chat,
             created: event.at,

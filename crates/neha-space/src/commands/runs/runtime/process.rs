@@ -354,7 +354,7 @@ impl RedactingRuntime<'_> {
                 .background_process(target, session.to_owned())
                 .await
         {
-            if let Some(reason) = self.background_session_refusal(&row) {
+            if let Some(reason) = self.background_process_refusal(&row) {
                 return ActionResult::failed(reason);
             }
             // If a background process has already ended, disarm any silence
@@ -760,7 +760,7 @@ impl RedactingRuntime<'_> {
     /// it: a member who left, a Board that was archived, or a Conversation the
     /// Bot may no longer act in closes the session even while its Computer
     /// still runs it.
-    fn background_session_refusal(
+    fn background_process_refusal(
         &self,
         row: &neha_record_sql::store::background::BackgroundProcessRow,
     ) -> Option<String> {

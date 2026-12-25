@@ -1454,7 +1454,7 @@ fn pair_computer(home: &Path, credential: &Path, url: &str, machine: &Path) -> P
 ///
 /// `None` leaves the root at the machine's default for that Space (a Local
 /// Space gets `$HOME/.neha/local`, a remote one `$HOME/.neha/<space-slug>`);
-/// `Some` proves `--workspace` overrides it.
+/// `Some` proves `--working-dir` overrides it.
 fn pair_computer_to(
     home: &Path,
     credential: &Path,
@@ -1468,7 +1468,7 @@ fn pair_computer_to(
     // Space for one through its signed-in CLI.
     let mut arguments = vec!["computer", "pair", "--yes", "--space", url];
     if let Some(workspace) = workspace {
-        arguments.push("--workspace");
+        arguments.push("--working-dir");
         arguments.push(workspace.to_str().unwrap());
     }
     let output = computer_command(&machine, credential, &arguments);
@@ -3161,7 +3161,7 @@ async fn a_local_host_session_issues_the_desktop_pairing_ticket() {
             &origin,
             "--ticket-file",
             ticket_file.to_str().unwrap(),
-            "--workspace",
+            "--working-dir",
             directory.path().join("desktop-workspace").to_str().unwrap(),
         ],
     );

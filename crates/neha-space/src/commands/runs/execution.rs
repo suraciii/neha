@@ -166,7 +166,7 @@ pub(crate) async fn finish_quiet_run(
     let locks: &crate::commands::Locks = &plane.locks;
     let runs: &RunQueue = &plane.runs;
     let expiry: &Expiry = &plane.expiry;
-    let standing: &neha_bot::automation::AutomationControl = &plane.standing;
+    let automation: &neha_bot::automation::AutomationControl = &plane.automation;
     // A stop records the Run's end and then signals this channel. The one
     // Action of a quiet check listens for it, instead of holding the Bot's
     // lane until the shell ends on its own.
@@ -285,7 +285,7 @@ pub(crate) async fn finish_quiet_run(
                 &pending.access.scoped(pending.computer, pending.computer),
                 pending.cwd.as_deref(),
             ))
-            .with_bot_folder(pending.bot.workspace_dir.clone())
+            .with_bot_folder(pending.bot.working_dir.clone())
             .with_ensure_shared(ensure_shared)
             .with_workspace(computer_view.as_ref().and_then(|view| {
                 super::computer::pinned_workspace_for_run(
@@ -293,7 +293,7 @@ pub(crate) async fn finish_quiet_run(
                     pending.run,
                     view.id,
                     &view.kind,
-                    &view.workspace,
+                    &view.working_dir,
                 )
             }));
             if let Some(cwd) = &pending.cwd {
@@ -464,7 +464,7 @@ pub(crate) async fn finish_quiet_run(
                 run.actions.len(),
                 run.budget_deadline,
                 run.started_at,
-                standing.limits,
+                automation.limits,
                 expiry.clock().now(),
             )
         })
@@ -840,7 +840,7 @@ pub(crate) async fn finish_run(
     let interrupted_handoff =
         neha_bot::run::load_interrupted_handoff(store, &pending, &history_snapshot, yielded_run)
             .await;
-    let background_sessions = Box::pin(neha_bot::run::load_background_sessions(
+    let background_processes = Box::pin(neha_bot::run::load_background_processes(
         store,
         state,
         &history_snapshot,
@@ -873,7 +873,7 @@ pub(crate) async fn finish_run(
             window.cutoff_seq,
         );
     }
-    neha_bot::run::append_background_sessions(&mut history, background_sessions.as_deref());
+    neha_bot::run::append_background_processes(&mut history, background_processes.as_deref());
     neha_bot::run::append_interrupted_handoff(&mut history, interrupted_handoff.as_deref());
     neha_bot::run::append_task_context(&mut history, task_context.as_deref());
     let deployment_oauth_clients =
@@ -972,7 +972,7 @@ pub(crate) async fn finish_run(
         &history_snapshot,
     )
     .await;
-    neha_bot::run::append_background_sessions(&mut history, background_sessions.as_deref());
+    neha_bot::run::append_background_processes(&mut history, background_processes.as_deref());
     neha_bot::run::append_interrupted_handoff(&mut history, interrupted_handoff.as_deref());
     neha_bot::run::append_task_context(&mut history, task_context.as_deref());
     // The finish and loop futures are large in a debug build. Boxing each
@@ -1175,7 +1175,7 @@ pub(crate) async fn finish_run_with(
                     &pending.access.scoped(pending.computer, pending.computer),
                     pending.cwd.as_deref(),
                 ))
-                .with_bot_folder(pending.bot.workspace_dir.clone())
+                .with_bot_folder(pending.bot.working_dir.clone())
                 .with_ensure_shared(ensure_shared)
                 .with_workspace(computer_view.as_ref().and_then(|view| {
                     super::computer::pinned_workspace_for_run(
@@ -1183,7 +1183,7 @@ pub(crate) async fn finish_run_with(
                         pending.run,
                         view.id,
                         &view.kind,
-                        &view.workspace,
+                        &view.working_dir,
                     )
                 }));
                 if let Some(cwd) = &pending.cwd {

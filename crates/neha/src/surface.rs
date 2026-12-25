@@ -31,11 +31,12 @@ pub use bots::{
 };
 pub use commands::{CommandCall, QuestionAnswer};
 pub use computers::{
-    ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, ComputerUpdate,
-    ProcessSessionConversation, ProcessSessionConversationTurn, ProcessSessionInspect,
-    ProcessSessionItem, ProcessSessionList, ProcessSessionListResult, ProcessSessionScreen,
-    ProcessSessionSnapshot, ProcessSessionStatus, ProcessSessionStop, ProcessSessionStopResult,
-    ProcessSessionStream, ProcessSessionView, SshAuthInput,
+    BackgroundProcessConversation, BackgroundProcessConversationTurn, BackgroundProcessInspect,
+    BackgroundProcessItem, BackgroundProcessList, BackgroundProcessListResult,
+    BackgroundProcessScreen, BackgroundProcessSnapshot, BackgroundProcessStatus,
+    BackgroundProcessStop, BackgroundProcessStopResult, BackgroundProcessStream,
+    BackgroundProcessView, ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate,
+    ComputerUpdate, SshAuthInput,
 };
 pub use extensions::{
     McpAdd, McpAppCall, McpAppResource, McpOAuthClientSource, McpOAuthClientView, McpSignInStart,

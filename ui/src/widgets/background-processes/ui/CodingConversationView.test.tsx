@@ -14,7 +14,7 @@ import {
 import { domRect, mockScrollIntoView } from "@/test/readingLayout";
 import CodingConversationView, { ViewConversationButton } from "./CodingConversationView";
 
-type Snapshot = CommandResultMap["process_session_inspect"];
+type Snapshot = CommandResultMap["background_process_inspect"];
 type Conversation = NonNullable<Snapshot["conversation"]>;
 type Turn = Conversation["turns"][number];
 
@@ -171,7 +171,7 @@ function element<T extends Element>(root: ParentNode, selector: string): T {
 }
 
 function inspectCalls(calls: Call[]) {
-  return calls.filter((call) => call.name === "process_session_inspect");
+  return calls.filter((call) => call.name === "background_process_inspect");
 }
 
 function pressEscape(): void {
@@ -258,7 +258,7 @@ describe("CodingConversationView header", () => {
 
     expect(inspectCalls(h.calls)).toEqual([
       {
-        name: "process_session_inspect",
+        name: "background_process_inspect",
         args: { computer: "p1", session_id: "session-1", view: "conversation" },
       },
     ]);
@@ -667,7 +667,7 @@ describe("CodingConversationView neutral ending", () => {
       }),
     });
     const command = vi.fn(async (name: string) => {
-      if (name !== "process_session_inspect") throw new Error(`unexpected ${name}`);
+      if (name !== "background_process_inspect") throw new Error(`unexpected ${name}`);
       if (!slow) return polling;
       await new Promise<void>((resolve) => {
         release = resolve;
@@ -1211,7 +1211,7 @@ describe("CodingConversationView stop", () => {
     expect(submit.textContent).toBe("Stop process");
     await waitFor(() => expect(document.activeElement).toBe(cancel));
     expect(document.body.querySelector(".coding-conv__info")).toBeNull();
-    expect(h.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    expect(h.command).not.toHaveBeenCalledWith("background_process_stop", expect.anything());
 
     pressEscape();
     await waitFor(() =>
@@ -1228,7 +1228,7 @@ describe("CodingConversationView stop", () => {
   it("stops exactly the confirmed process and waits for the authoritative read", async () => {
     let current = runningSnapshot();
     const h = setup((name) => {
-      if (name === "process_session_stop") return { session_id: "session-1", stopped: true };
+      if (name === "background_process_stop") return { session_id: "session-1", stopped: true };
       return current;
     });
     await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
@@ -1236,7 +1236,7 @@ describe("CodingConversationView stop", () => {
     const { confirm: submit } = stopButtons(element(document.body, ".coding-conv__stop-confirm"));
     fireEvent.click(submit);
     await waitFor(() =>
-      expect(h.command).toHaveBeenCalledWith("process_session_stop", {
+      expect(h.command).toHaveBeenCalledWith("background_process_stop", {
         computer: "p1",
         session_id: "session-1",
       }),
@@ -1258,9 +1258,9 @@ describe("CodingConversationView stop", () => {
       expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended"),
     );
     expect(document.body.querySelector(".coding-conv__live")).toBeNull();
-    expect(h.command.mock.calls.filter(([name]) => name === "process_session_stop")).toHaveLength(
-      1,
-    );
+    expect(
+      h.command.mock.calls.filter(([name]) => name === "background_process_stop"),
+    ).toHaveLength(1);
   });
 
   it("does not send a stop when the snapshot no longer matches the target", async () => {
@@ -1281,7 +1281,7 @@ describe("CodingConversationView stop", () => {
     await waitFor(() =>
       expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull(),
     );
-    expect(h.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    expect(h.command).not.toHaveBeenCalledWith("background_process_stop", expect.anything());
   });
 
   it("takes an armed stop away when the process ends on its own", async () => {
@@ -1296,12 +1296,12 @@ describe("CodingConversationView stop", () => {
     );
     expect(document.body.querySelector(".coding-conv__stop-error")).toBeNull();
     expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended");
-    expect(h.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    expect(h.command).not.toHaveBeenCalledWith("background_process_stop", expect.anything());
   });
 
   it("keeps a failed stop retryable and states the operation error as an alert", async () => {
     const h = setup((name) => {
-      if (name === "process_session_stop") throw new ProtocolError("unavailable", "offline");
+      if (name === "background_process_stop") throw new ProtocolError("unavailable", "offline");
       return runningSnapshot();
     });
     await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
@@ -1340,7 +1340,7 @@ describe("CodingConversationView stop", () => {
     const current = runningSnapshot();
     const h = setupReactive(
       (name, args) => {
-        if (name === "process_session_stop") throw new ProtocolError("unavailable", "offline");
+        if (name === "background_process_stop") throw new ProtocolError("unavailable", "offline");
         if (args?.session_id === "session-1") return current;
         return snapshot({
           computer: "p2",
@@ -2033,7 +2033,7 @@ describe("CodingConversationView failures", () => {
     await waitFor(() => expect(document.body.querySelector(".coding-conv__quiet")).toBeTruthy());
     expect(document.body.querySelector(".coding-conv__stop-confirm")).toBeNull();
     expect(document.body.querySelector(".coding-conv__stop-error")).toBeNull();
-    expect(h.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    expect(h.command).not.toHaveBeenCalledWith("background_process_stop", expect.anything());
   });
 });
 

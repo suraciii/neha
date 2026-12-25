@@ -69,7 +69,7 @@ pub fn recorded_computer(
         owner,
         kind,
         online: true,
-        workspace,
+        working_dir: workspace,
         name,
         sharing,
         space,
@@ -895,7 +895,7 @@ fn hydrate_hot_projections(
             description: row.description.clone(),
             starter_prompts,
             instructions: row.instructions.clone(),
-            workspace_dir: row.workspace_dir.clone(),
+            working_dir: row.workspace_dir.clone(),
             computer,
             chat,
             created,
@@ -2680,7 +2680,7 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
             .map(|(id, view)| {
                 let mut view = view.clone();
                 if view.kind == "hosted" {
-                    view.workspace.clear();
+                    view.working_dir.clear();
                 }
                 (*id, view)
             })

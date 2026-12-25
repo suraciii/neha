@@ -7,10 +7,10 @@
 import { locale, t } from "@/shared/i18n";
 import { dayLabel, isToday, timeOfDay } from "@/shared/lib/format";
 import {
+  type BackgroundProcessItem,
   type CodingAgentKind,
   codingAgentLabel,
   hasReadableConversation,
-  type ProcessSessionItem,
   resolveCodingAgent,
 } from "./processes";
 
@@ -42,7 +42,7 @@ export interface CodingEntry {
   startedAt: number | null;
   focusStartedAt: number | null;
   endedAt: number | null;
-  turns: ProcessSessionItem[];
+  turns: BackgroundProcessItem[];
   focusTurnId: string;
   focusIndex: number;
   focusOriginMessage: string | null;
@@ -91,10 +91,10 @@ type ExtraFields = {
   ended_at?: string | null;
 };
 
-type Item = ProcessSessionItem & ExtraFields;
+type Item = BackgroundProcessItem & ExtraFields;
 
 interface Row {
-  item: ProcessSessionItem;
+  item: BackgroundProcessItem;
   kind: CodingAgentKind;
   sessionId: string | null;
   startedAt: number | null;
@@ -134,13 +134,13 @@ function cleanText(value: string | null | undefined): string | null {
   return trimmed === "" ? null : trimmed;
 }
 
-function fields(item: ProcessSessionItem): ExtraFields {
+function fields(item: BackgroundProcessItem): ExtraFields {
   return item as Item;
 }
 
 // Only a row the reader may inspect can name the Message that started it, and
 // an older Space that never sent the field simply has no origin.
-function rowOrigin(item: ProcessSessionItem): string | null {
+function rowOrigin(item: BackgroundProcessItem): string | null {
   if (!item.can_inspect) return null;
   return cleanText(fields(item).origin_message);
 }
@@ -149,7 +149,7 @@ function rowOrigin(item: ProcessSessionItem): string | null {
 // skill prefixes it with its tool name; that exact prefix is redundant beside
 // the tool label, and nothing else is stripped. A command, path, or raw prompt
 // is never read as a title.
-function labelTitle(item: ProcessSessionItem, toolLabel: string): string | null {
+function labelTitle(item: BackgroundProcessItem, toolLabel: string): string | null {
   if (!item.can_inspect) return null;
   const label = item.label?.trim() ?? "";
   if (label === "") return null;
@@ -159,12 +159,12 @@ function labelTitle(item: ProcessSessionItem, toolLabel: string): string | null 
   return rest === "" ? label : rest;
 }
 
-function normalizedThread(item: ProcessSessionItem): string | null {
+function normalizedThread(item: BackgroundProcessItem): string | null {
   const thread = item.thread;
   return typeof thread === "string" && thread !== "" ? thread : null;
 }
 
-function rowEndedAt(item: ProcessSessionItem): number | null {
+function rowEndedAt(item: BackgroundProcessItem): number | null {
   if (item.status !== "exited") return null;
   return parseTime(fields(item).ended_at);
 }
@@ -172,7 +172,7 @@ function rowEndedAt(item: ProcessSessionItem): number | null {
 // One conversation's physical turn, with the parsed times its chain and
 // focus are decided from. Turns are kept sorted by start, then session id.
 function rowOf(
-  item: ProcessSessionItem,
+  item: BackgroundProcessItem,
   kind: CodingAgentKind,
   sessionId: string | null,
   index: number,
@@ -254,9 +254,9 @@ function splitChains(rows: Row[]): Row[][] {
 }
 
 function pickOriginHit(
-  turns: ProcessSessionItem[],
+  turns: BackgroundProcessItem[],
   origin: string,
-): { turn: ProcessSessionItem; index: number } | null {
+): { turn: BackgroundProcessItem; index: number } | null {
   let newest = -1;
   let running = -1;
   for (let index = 0; index < turns.length; index += 1) {
@@ -387,7 +387,7 @@ function disambiguate(entries: CodingEntry[]): void {
 }
 
 export function buildCodingDirectory(
-  items: readonly ProcessSessionItem[],
+  items: readonly BackgroundProcessItem[],
   options: CodingDirectoryOptions,
 ): CodingDirectory {
   // An empty scope value means "not scoped", the same as an absent one: a

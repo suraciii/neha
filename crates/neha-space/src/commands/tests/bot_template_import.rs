@@ -302,7 +302,7 @@ async fn an_import_creates_the_bot_with_guidelines_skills_and_no_extra_authority
         );
         assert_eq!(bot_view.chat, chat);
         assert_eq!(bot_view.computer, computer);
-        assert_eq!(bot_view.workspace_dir.as_deref(), Some("Cart"));
+        assert_eq!(bot_view.working_dir.as_deref(), Some("Cart"));
         assert_eq!(bot_view.starter_prompts, vec!["Find a laptop".to_owned()]);
         assert_eq!(state.chats[&chat].bot, bot);
         assert_eq!(state.chats[&chat].owner, owner.id);
@@ -846,7 +846,7 @@ async fn an_override_name_and_computer_are_used_and_validated() {
         assert_eq!(bot_view.computer, computer);
         assert_eq!(bot_view.description, None);
         assert_eq!(bot_view.instructions, None);
-        assert_eq!(bot_view.workspace_dir.as_deref(), Some("Shop-Bot"));
+        assert_eq!(bot_view.working_dir.as_deref(), Some("Shop-Bot"));
         assert!(matches!(bot_view.picture, Some(BotPicture::Gummy { .. })));
     }
 

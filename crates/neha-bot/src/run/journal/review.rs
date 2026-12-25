@@ -36,7 +36,7 @@ pub(super) fn minimal_prompts_skips_tainted_write(
 
 impl RunRecorder<'_, '_> {
     /// Reviews a tainted Automation write and waits when review asks.
-    pub(super) async fn tainted_standing_wait(
+    pub(super) async fn tainted_automation_wait(
         &mut self,
         step: u32,
         call: &LoopCall,

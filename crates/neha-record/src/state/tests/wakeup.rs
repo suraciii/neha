@@ -1819,7 +1819,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
 }
 
 #[test]
-fn next_standing_wake_omits_expiries_and_matches_standing_schedule() {
+fn next_automation_wake_omits_expiries_and_matches_standing_schedule() {
     let (mut state, owner, bot, private_chat) = replay_vault_state();
     let work = Id::new();
     let work_payload = automation(work, bot, private_chat, owner, "Check");
@@ -1866,7 +1866,7 @@ fn next_standing_wake_omits_expiries_and_matches_standing_schedule() {
         "global wakeup includes the earlier Approval expiry"
     );
     assert_eq!(
-        wakeup.next_standing_wake(state.hot(), Timestamp::UNIX_EPOCH),
+        wakeup.next_automation_wake(state.hot(), Timestamp::UNIX_EPOCH),
         Some(expected_standing),
         "standing wakeup omits Approval expiries and keeps the Standing schedule"
     );

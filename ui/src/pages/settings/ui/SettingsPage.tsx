@@ -217,7 +217,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     // promises a count it could not see.
     onRunningProcesses: async (computer: string) => {
       try {
-        const answer = await commands.command("process_session_list", { computer });
+        const answer = await commands.command("background_process_list", { computer });
         const sessions = Array.isArray(answer.sessions) ? answer.sessions : [];
         return sessions.filter((session) => session.status === "running").length;
       } catch {

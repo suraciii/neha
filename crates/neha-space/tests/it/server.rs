@@ -1738,7 +1738,7 @@ const MACHINE_WORKSPACE: &str = "/home/ada/.neha/workspace";
 /// Returns one Bot's directory inside its Hosted Computer's Workspace.
 async fn bot_folder(socket: &mut Socket, bot: Id) -> String {
     let shown = command(socket, Id::new(), CommandCall::BotShow { bot }).await;
-    shown["bot"]["workspace_dir"]
+    shown["bot"]["working_dir"]
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| bot.to_string())

@@ -15,7 +15,7 @@ pub(crate) fn keepalive_window_due(now: i64, last_inbound_at: Option<i64>) -> bo
 pub(crate) fn keepalive_run_qualifies(
     status: RunStatus,
     started_at_us: Option<i64>,
-    standing: bool,
+    automation: bool,
     now: i64,
 ) -> bool {
     if !matches!(
@@ -24,7 +24,7 @@ pub(crate) fn keepalive_run_qualifies(
     ) {
         return false;
     }
-    standing || started_at_us.is_some_and(|started| now.saturating_sub(started) > LONG_RUN_US)
+    automation || started_at_us.is_some_and(|started| now.saturating_sub(started) > LONG_RUN_US)
 }
 
 /// Whether one Automation is an upcoming Schedule due in the next day.
@@ -53,14 +53,14 @@ pub(super) fn keepalive_has_work(state: &State, user: Id, now: i64) -> bool {
         if run.acting != user || run.quiet || run.subagent.is_some() {
             return false;
         }
-        let standing = run.origin == RunOrigin::Automation || run.automation.is_some();
+        let automation = run.origin == RunOrigin::Automation || run.automation.is_some();
         let started = run.started_at.map(Timestamp::as_microseconds).or_else(|| {
             state
                 .run_activity
                 .get(&run.id)
                 .map(|at| at.as_microseconds())
         });
-        keepalive_run_qualifies(run.status, started, standing, now)
+        keepalive_run_qualifies(run.status, started, automation, now)
     });
     if runs {
         return true;

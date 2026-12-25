@@ -62,7 +62,7 @@ async fn handoff_to_bot(
             file: None,
         },
         Id::new(),
-        log.standing().limits.max_thread_handoffs,
+        log.automation().limits.max_thread_handoffs,
     )
     .await
     .map(|outcome| {

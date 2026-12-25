@@ -86,7 +86,7 @@ source network; its ingress policy still admits only the Edge source network
 on TCP 7337.
 
 Workspace archiving stays off until a deployment sets
-`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` to `7` or `14` on the `neha-space`
+`NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS` to `7` or `14` on the `neha-space`
 Deployment; the base default is `0`. The Supervisor RBAC already covers the
 archive and restore transfer Jobs and their one-shot Secrets, and the Supervisor
 holds no S3 or PostgreSQL credentials. The base `allow-transfer-https-ipv4` and

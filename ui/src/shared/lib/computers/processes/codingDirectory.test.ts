@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
 import { dayLabel, setTimeZonePreference, timeOfDay } from "@/shared/lib/format";
 import { buildCodingDirectory, type CodingDirectoryOptions } from "./codingDirectory";
-import type { ProcessSessionItem } from "./processes";
+import type { BackgroundProcessItem } from "./processes";
 
-type Item = ProcessSessionItem & {
+type Item = BackgroundProcessItem & {
   origin_message?: string;
   ended_at?: string;
 };

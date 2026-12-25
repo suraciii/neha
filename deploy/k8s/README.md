@@ -17,7 +17,7 @@ ReadWriteOnce PVC. The `cluster` overlay opts into multi-Space subdomains;
 Pods run in a separate namespace and receive one PVC per Computer from the
 Supervisor. The Supervisor also runs short-lived `neha.role=transfer` Jobs to
 archive a silent Workspace to S3 or restore it on wake. The default
-`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` is `0`; [Cluster operations](../../docs/cluster.md#archive-silent-working-directories)
+`NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS` is `0`; [Cluster operations](../../docs/cluster.md#archive-silent-working-directories)
 covers the switch, schema rollout, storage layout, and network policies.
 The Cluster overlays default to the single `default` compute pool; the
 `NEHA_COMPUTE_POOL`, `NEHA_COMPUTE_POOLS`, and `NEHA_LOCAL_COMPUTE_POOLS`

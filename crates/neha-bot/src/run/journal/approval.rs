@@ -383,7 +383,7 @@ fn plan_approval_bound_with_taint(
     // Computer's identity and kind, comes from the record.
     if let Some((config, workspace)) = bound {
         computer_view.ssh = Some(config.clone());
-        computer_view.workspace = workspace.to_owned();
+        computer_view.working_dir = workspace.to_owned();
     }
     // Phase 1 capability preflight: draining -> owner-only Local -> offline
     // Local. Runs strictly before `transfer_precheck` and before the
@@ -421,7 +421,7 @@ fn plan_approval_bound_with_taint(
         view.ssh.as_ref().map(|config| {
             log.plane
                 .computer
-                .ssh_settings_digest(config, &view.workspace)
+                .ssh_settings_digest(config, &view.working_dir)
         })
     });
     let style = log.links().path_style(computer);
@@ -521,8 +521,8 @@ fn plan_approval_bound_with_taint(
         // no absolute directory the Space could judge a path under, so a
         // relative path on that target is unnameable and no rule covers it.
         let workspace = style
-            .is_absolute(&computer_view.workspace)
-            .then(|| computer_view.workspace.clone());
+            .is_absolute(&computer_view.working_dir)
+            .then(|| computer_view.working_dir.clone());
         if computer == home {
             log.cwd.clone().or(workspace)
         } else {
@@ -814,7 +814,7 @@ fn plan_approval_bound_with_taint(
             computer_view.ssh.as_ref().map(|config| {
                 log.plane
                     .computer
-                    .ssh_settings_digest(config, &computer_view.workspace)
+                    .ssh_settings_digest(config, &computer_view.working_dir)
             })
         } else {
             None
@@ -1477,7 +1477,7 @@ fn plan_approval_bound_with_taint(
                     ssh_settings: computer_view.ssh.as_ref().map(|config| {
                         log.plane
                             .computer
-                            .ssh_settings_digest(config, &computer_view.workspace)
+                            .ssh_settings_digest(config, &computer_view.working_dir)
                     }),
                     transfer_from_settings: transfer_from_settings.clone(),
                     auto_review: true,
@@ -1665,7 +1665,7 @@ fn plan_approval_bound_with_taint(
         computer_view.ssh.as_ref().map(|config| {
             log.plane
                 .computer
-                .ssh_settings_digest(config, &computer_view.workspace)
+                .ssh_settings_digest(config, &computer_view.working_dir)
         })
     } else {
         None
@@ -1750,8 +1750,8 @@ pub fn explicit_ask_rule_matches(
     let style = log.links().path_style(computer);
     let base_cwd: Option<String> = if ssh {
         let workspace = style
-            .is_absolute(&computer_view.workspace)
-            .then(|| computer_view.workspace.clone());
+            .is_absolute(&computer_view.working_dir)
+            .then(|| computer_view.working_dir.clone());
         if computer == home {
             log.cwd.clone().or(workspace)
         } else {
@@ -1908,7 +1908,7 @@ fn transfer_precheck(
                 roots.push(cwd.to_owned());
             }
             if let Some(computer) = state.computers.get(&destination)
-                && !computer.workspace.is_empty()
+                && !computer.working_dir.is_empty()
             {
                 let separator = if style == neha::folder::PathStyle::Windows {
                     '\\'
@@ -1920,7 +1920,7 @@ fn transfer_precheck(
                 // folder names were locked.
                 roots.push(format!(
                     "{}{separator}{}",
-                    computer.workspace.trim_end_matches(['/', '\\']),
+                    computer.working_dir.trim_end_matches(['/', '\\']),
                     bot.effective_workspace_dir()
                 ));
             }

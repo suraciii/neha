@@ -18,12 +18,12 @@ import {
 import { type Commands, ProtocolError } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import {
+  type BackgroundProcessConversationTurn,
+  type BackgroundProcessItem,
+  type BackgroundProcessSnapshot,
   type CodingAgentKind,
   codingAgentKind,
   codingAgentLabel,
-  type ProcessSessionConversationTurn,
-  type ProcessSessionItem,
-  type ProcessSessionSnapshot,
   watchProcessChanges,
 } from "@/shared/lib/computers";
 import {
@@ -72,7 +72,7 @@ export interface CodingConversationViewProps {
   /** The turn to bring into view when the reader arrived from a Run. */
   focusProcessSessionId?: string | null;
   /** The row the reader opened, so its name and tool show while the first read is in flight. */
-  seed?: ProcessSessionItem | null;
+  seed?: BackgroundProcessItem | null;
   /** A host that keeps its own process list re-reads it after a stop. */
   onChanged?: () => void;
   /** Where focus returns when the dialog closes (a header pill, when it opened this view). */
@@ -199,7 +199,7 @@ function failureFor(error: unknown): ConversationFailure {
 }
 
 function liveStatusText(
-  live: ProcessSessionConversationTurn["live_status"],
+  live: BackgroundProcessConversationTurn["live_status"],
   hasReplies: boolean,
 ): string {
   switch (live) {
@@ -236,8 +236,8 @@ function parseTime(value: string | undefined): number | null {
 // The quiet timestamp between two turns: only when they are more than five
 // minutes apart or a calendar day divides them.
 function turnSeparator(
-  previous: ProcessSessionConversationTurn | undefined,
-  current: ProcessSessionConversationTurn,
+  previous: BackgroundProcessConversationTurn | undefined,
+  current: BackgroundProcessConversationTurn,
 ): string | null {
   const currentAt = current.started_at;
   if (previous === undefined || currentAt === undefined) return null;
@@ -264,7 +264,7 @@ function QuietState(props: { text: string; class?: string }) {
 }
 
 function ConversationTurn(props: {
-  turn: ProcessSessionConversationTurn;
+  turn: BackgroundProcessConversationTurn;
   botName: string | null;
   toolLabel: string;
   label: string;
@@ -364,7 +364,7 @@ type CopyTarget = { kind: "session" | "resume"; value: string };
 export default function CodingConversationView(props: CodingConversationViewProps) {
   const titleId = createUniqueId();
   const infoId = createUniqueId();
-  const [snapshot, setSnapshot] = createSignal<ProcessSessionSnapshot | null>(null);
+  const [snapshot, setSnapshot] = createSignal<BackgroundProcessSnapshot | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [failure, setFailure] = createSignal<ConversationFailure | null>(null);
   const [refreshFailed, setRefreshFailed] = createSignal(false);
@@ -674,7 +674,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
     setStoppingStop(true);
     setStopFailed(false);
     try {
-      await props.commands.command("process_session_stop", {
+      await props.commands.command("background_process_stop", {
         computer: targetComputer,
         session_id: targetSession,
       });
@@ -883,7 +883,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
       setRefreshing(true);
     }
     try {
-      const answer = await commands.command("process_session_inspect", {
+      const answer = await commands.command("background_process_inspect", {
         computer,
         session_id: sessionId,
         view: "conversation",

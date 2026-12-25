@@ -183,7 +183,7 @@ test("the daemon starts with the saved Workspace and follows a changed one", asy
     "run",
     "--space",
     LOCAL_KEY,
-    "--workspace",
+    "--working-dir",
     path.join(main.home, "workspaces", "local"),
   ]);
   assert.equal(fs.statSync(path.join(main.home, "workspaces", "local")).isDirectory(), true);
@@ -193,7 +193,7 @@ test("the daemon starts with the saved Workspace and follows a changed one", asy
 
   // A pairing saved by an older Desktop keeps its `userData/workspace` path
   // instead of moving to the new default. The daemon reads computer.json, so
-  // the shell neither creates the directory nor passes --workspace.
+  // the shell neither creates the directory nor passes --working-dir.
   const oldWorkspace = path.join(main.home, "workspace");
   savePairing(main, LOCAL_KEY, oldWorkspace);
   await main.ctx.startControllerDaemon(main.ctx.computerController("local"), LOCAL_ORIGIN);
@@ -269,9 +269,9 @@ test("pairing again keeps the Workspace already saved in computer.json", async (
 
   const args = cliArgs(calls[0]);
   assert.deepEqual(args.slice(0, 2), ["computer", "pair"]);
-  assert.equal(args[args.indexOf("--workspace") + 1], savedWorkspace);
+  assert.equal(args[args.indexOf("--working-dir") + 1], savedWorkspace);
   assert.notEqual(
-    args[args.indexOf("--workspace") + 1],
+    args[args.indexOf("--working-dir") + 1],
     path.join(main.home, "workspaces", "local"),
   );
   assert.equal(
@@ -301,7 +301,7 @@ test("runPairing does not create a missing or blocked Workspace before the CLI",
   assert.equal(await first, true, "normal pairing still succeeds");
   const firstArgs = cliArgs(calls[0]);
   assert.deepEqual(firstArgs.slice(0, 2), ["computer", "pair"]);
-  assert.equal(firstArgs[firstArgs.indexOf("--workspace") + 1], missing);
+  assert.equal(firstArgs[firstArgs.indexOf("--working-dir") + 1], missing);
   assert.equal(
     fs.existsSync(path.join(main.home, "missing-drive")),
     false,

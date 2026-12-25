@@ -690,7 +690,7 @@ async fn authenticator_enrollment_second_step_and_single_use_follow_the_control_
     assert_eq!(password.status(), StatusCode::OK);
     assert!(password.headers().get("set-cookie").is_none());
     let password: Value = password.json().await.expect("the second-step challenge");
-    assert_eq!(password["totp_required"], json!(true));
+    assert_eq!(password["authenticator_required"], json!(true));
     let challenge = password["challenge"]
         .as_str()
         .expect("the challenge")
@@ -698,7 +698,7 @@ async fn authenticator_enrollment_second_step_and_single_use_follow_the_control_
     let code = totp_code(&secret, 1);
     let signed_in = fixture
         .post(
-            "/api/host/login/totp",
+            "/api/host/login/authenticator",
             None,
             json!({"challenge": challenge, "code": code}),
         )
@@ -707,7 +707,7 @@ async fn authenticator_enrollment_second_step_and_single_use_follow_the_control_
     let second_cookie = session_cookie(&signed_in, "neha_host");
     let retried = fixture
         .post(
-            "/api/host/login/totp",
+            "/api/host/login/authenticator",
             None,
             json!({"challenge": challenge, "code": totp_code(&secret, 1)}),
         )
@@ -741,7 +741,7 @@ async fn issuing_an_authenticator_challenge_preserves_failed_totp_attempts() {
     for _ in 0..3 {
         let refused = fixture
             .post(
-                "/api/host/login/totp",
+                "/api/host/login/authenticator",
                 None,
                 json!({"challenge": first, "code": "not-a-code"}),
             )
@@ -763,7 +763,7 @@ async fn issuing_an_authenticator_challenge_preserves_failed_totp_attempts() {
     for _ in 0..2 {
         let refused = fixture
             .post(
-                "/api/host/login/totp",
+                "/api/host/login/authenticator",
                 None,
                 json!({"challenge": second, "code": "not-a-code"}),
             )
@@ -772,7 +772,7 @@ async fn issuing_an_authenticator_challenge_preserves_failed_totp_attempts() {
     }
     let limited = fixture
         .post(
-            "/api/host/login/totp",
+            "/api/host/login/authenticator",
             None,
             json!({"challenge": second, "code": "not-a-code"}),
         )

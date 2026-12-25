@@ -227,7 +227,7 @@ const commands = {
         return [];
       case "conversation_read":
         return { messages: [], next: null };
-      case "process_session_list":
+      case "background_process_list":
         return { sessions: [] };
       default:
         unknownCommands.push(name);

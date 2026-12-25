@@ -12,7 +12,7 @@ import { setLocale } from "@/shared/i18n";
 import BoardView from "./BoardView";
 import TaskDialog from "./TaskDialog";
 
-type Session = CommandResultMap["process_session_list"]["sessions"][number];
+type Session = CommandResultMap["background_process_list"]["sessions"][number];
 
 const account = { id: "u1", display_name: "Ada", is_admin: false, role: "owner" } as Account;
 
@@ -85,11 +85,11 @@ function commandsFor(sessions: () => Session[], onList?: (args: unknown) => void
         return [];
       case "conversation_read":
         return { messages: [], has_more: false };
-      case "process_session_list":
+      case "background_process_list":
         onList?.(args);
         // A fresh wire object per answer, as the Space sends one.
         return { sessions: sessions().map((entry) => ({ ...entry })) };
-      case "process_session_stop":
+      case "background_process_stop":
         return { session_id: args?.session_id, stopped: true };
       default:
         throw new Error(`unexpected command ${name}`);
@@ -186,7 +186,7 @@ describe("Board background processes", () => {
     const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
     expect(panel.querySelectorAll(".process-row")).toHaveLength(1);
     fireEvent.click(element<HTMLButtonElement>(panel, ".process-stop"));
-    expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    expect(commands.command).not.toHaveBeenCalledWith("background_process_stop", expect.anything());
     const confirm = await waitFor(() => {
       const found = panel.querySelector<HTMLButtonElement>(".process-confirm-stop");
       if (!found) throw new Error("the stop control did not arm");
@@ -194,7 +194,7 @@ describe("Board background processes", () => {
     });
     fireEvent.click(confirm);
     await waitFor(() =>
-      expect(commands.command).toHaveBeenCalledWith("process_session_stop", {
+      expect(commands.command).toHaveBeenCalledWith("background_process_stop", {
         computer: "p1",
         session_id: "s1",
       }),
@@ -205,7 +205,7 @@ describe("Board background processes", () => {
     const commands = commandsFor(() => [session({ status: "exited", exit_code: 2 })]);
     const screen = view(commands);
     await waitFor(() =>
-      expect(commands.command).toHaveBeenCalledWith("process_session_list", { chat: "board1" }),
+      expect(commands.command).toHaveBeenCalledWith("background_process_list", { chat: "board1" }),
     );
     expect(screen.container.querySelector(".chat__processes")).toBeNull();
   });
@@ -218,7 +218,7 @@ describe("Board background processes", () => {
       expect(document.querySelector(".task-dialog .chat__processes")).not.toBeNull(),
     );
     // A Task Thread's processes carry the Board container and its own Thread.
-    expect(commands.command).toHaveBeenCalledWith("process_session_list", {
+    expect(commands.command).toHaveBeenCalledWith("background_process_list", {
       chat: "board1",
       thread: "m1",
     });
@@ -242,12 +242,15 @@ describe("Board background processes", () => {
     await waitFor(
       () =>
         expect(
-          commands.command.mock.calls.filter(([name]) => name === "process_session_list").length,
+          commands.command.mock.calls.filter(([name]) => name === "background_process_list").length,
         ).toBeGreaterThanOrEqual(2),
       { timeout: 2000 },
     );
     expect(panel.querySelector(".process-confirm-stop")).not.toBeNull();
-    expect(commands.command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
+    expect(commands.command).not.toHaveBeenCalledWith(
+      "background_process_inspect",
+      expect.anything(),
+    );
   });
 
   it("shows process metadata and Stop in a Board Thread pill without terminal inspect", async () => {
@@ -263,6 +266,9 @@ describe("Board background processes", () => {
     expect(panel.querySelector(".process-stop")).not.toBeNull();
     expect(panel.querySelector(".process-expand")).toBeNull();
     expect(panel.querySelector(".process-dialog-open")).toBeNull();
-    expect(commands.command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
+    expect(commands.command).not.toHaveBeenCalledWith(
+      "background_process_inspect",
+      expect.anything(),
+    );
   });
 });

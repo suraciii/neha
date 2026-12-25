@@ -366,7 +366,7 @@ async fn the_credentials_offered_at_request_must_hold() {
             REQUEST,
             DOMAIN,
             Some(&root_cookie),
-            json!({"email": "next@example.com", "password": PASSWORD, "totp": "12345"}),
+            json!({"email": "next@example.com", "password": PASSWORD, "authenticator": "12345"}),
         )
         .await;
     refusal(
@@ -384,7 +384,7 @@ async fn the_credentials_offered_at_request_must_hold() {
             REQUEST,
             DOMAIN,
             Some(&root_cookie),
-            json!({"email": "next@example.com", "password": PASSWORD, "totp": spent_step}),
+            json!({"email": "next@example.com", "password": PASSWORD, "authenticator": spent_step}),
         )
         .await;
     assert_eq!(changed.status(), StatusCode::OK);
@@ -402,7 +402,7 @@ async fn the_credentials_offered_at_request_must_hold() {
             json!({
                 "email": "next-two@example.com",
                 "password": PASSWORD,
-                "totp": spent_step,
+                "authenticator": spent_step,
             }),
         )
         .await;

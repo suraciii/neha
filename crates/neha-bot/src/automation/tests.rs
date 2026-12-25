@@ -32,7 +32,7 @@ impl RecordingStore {
 }
 
 impl AutomationAppend for RecordingStore {
-    fn append_for_standing(
+    fn append_for_automation(
         &self,
         request: AppendRequest,
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
@@ -197,7 +197,7 @@ fn base_state() -> (neha_record::state::SharedState, Id, Id, Id) {
     state.bots.insert(
         bot,
         neha_record::state::BotView {
-            workspace_dir: None,
+            working_dir: None,
             description: None,
             id: bot,
             owner: user,
@@ -632,7 +632,7 @@ fn automation_fire_respects_the_host_reset_gate() {
 }
 
 impl AutomationAppend for FailingBaselineStore {
-    fn append_for_standing(
+    fn append_for_automation(
         &self,
         _request: AppendRequest,
     ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {

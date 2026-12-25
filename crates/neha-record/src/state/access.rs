@@ -160,7 +160,7 @@ impl ReadSet {
     }
 
     /// Allows one Automation firing-history point read without replacing the set.
-    pub fn insert_standing_firings(&mut self, work: Id) {
+    pub fn insert_automation_firings(&mut self, work: Id) {
         self.entities.insert(ReadEntity::AutomationFirings(work));
     }
 

@@ -169,7 +169,7 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
         let machine = machine_controls.clone();
         let store = workspace_store(&pairing_directory, &config.space_key);
         // A multi-Space daemon restarts one Space in place; reload a changed
-        // working directory before each attempt unless --workspace overrides it.
+        // working directory before each attempt unless --working-dir overrides it.
         let refresh = (!explicit_workspace).then(|| pairing_directory.clone());
         if total == 1 {
             tasks.spawn(async move {
@@ -597,7 +597,7 @@ pub fn pairings_apply(apply: PairingApply) -> Result<()> {
     let update = match operation {
         PairingOperation::Upsert => {
             let computer = computer.context("an upsert needs --computer")?;
-            let workspace = workspace.context("an upsert needs --workspace")?;
+            let workspace = workspace.context("an upsert needs --working-dir")?;
             pairing::PairingUpdate::Upsert {
                 space_key,
                 space_url: space_url.context("an upsert needs --space-url")?,
@@ -612,7 +612,7 @@ pub fn pairings_apply(apply: PairingApply) -> Result<()> {
         },
         PairingOperation::Migrate => {
             let from_key = from_key.context("a migrate needs --from-key")?;
-            let workspace = workspace.context("a migrate needs --workspace")?;
+            let workspace = workspace.context("a migrate needs --working-dir")?;
             pairing::PairingUpdate::Migrate {
                 space_key,
                 space_url: space_url.context("a migrate needs --space-url")?,
@@ -782,7 +782,7 @@ fn assert_desktop_origin(selected: &[Config], pairings: &Pairings, expected: &st
     Ok(())
 }
 
-/// Applies one `--workspace` override to the selected Space.
+/// Applies one `--working-dir` override to the selected Space.
 fn apply_workspace(
     configs: &mut [Config],
     pairings: &Pairings,
@@ -800,7 +800,7 @@ fn apply_workspace(
     )
 }
 
-/// Applies one `--workspace` override using `check_protected` before creating
+/// Applies one `--working-dir` override using `check_protected` before creating
 /// the directory and again after canonicalizing it.
 fn apply_workspace_with(
     configs: &mut [Config],
@@ -837,7 +837,7 @@ fn apply_workspace_with(
     Ok(())
 }
 
-/// Resolves a `--workspace` override without creating it.
+/// Resolves a `--working-dir` override without creating it.
 ///
 /// Service validation must not touch the filesystem: the service command
 /// creates the directory only after every check passes.
@@ -868,7 +868,7 @@ fn resolve_workspace_override(
     Ok(Some(workspace))
 }
 
-/// Refuses a `--workspace` override that would be shared by several Spaces.
+/// Refuses a `--working-dir` override that would be shared by several Spaces.
 fn refuse_workspace_override(
     explicit_space: bool,
     paired: usize,
@@ -878,7 +878,7 @@ fn refuse_workspace_override(
     // would be visible to every Space.
     if !explicit_space && paired > 1 {
         bail!(
-            "this machine is paired with {} Spaces; pass --space with --workspace to choose the \
+            "this machine is paired with {} Spaces; pass --space with --working-dir to choose the \
              Space that gets {}",
             paired,
             workspace.display()
@@ -890,7 +890,7 @@ fn refuse_workspace_override(
 
 /// Returns every saved Workspace with the selected Spaces' roots substituted.
 ///
-/// The final overlap check covers the whole table, so a `--workspace` override
+/// The final overlap check covers the whole table, so a `--working-dir` override
 /// for one Space cannot leave another pairing's root nested in it.
 fn pairing_table_workspaces(pairings: &Pairings, selected: &[Config]) -> Vec<PathBuf> {
     let mut table: Vec<PathBuf> = pairings
@@ -1741,13 +1741,13 @@ mod tests {
         let second_ws = dir.path().join("second-workspace");
         let one_ws = dir.path().join("one-workspace");
 
-        // Refusing one `--workspace` for every paired Space without `--space`.
+        // Refusing one `--working-dir` for every paired Space without `--space`.
         let error = refuse_workspace_override(false, 2, &one_ws)
             .unwrap_err()
             .to_string();
         assert!(
             error.contains("this machine is paired with 2 Spaces")
-                && error.contains("--space with --workspace"),
+                && error.contains("--space with --working-dir"),
             "{error}"
         );
         refuse_workspace_override(true, 2, &one_ws).unwrap();
@@ -1793,7 +1793,7 @@ mod tests {
             .to_string();
         assert!(error.contains("is used by more than one Space"), "{error}");
 
-        // A protected explicit `--workspace` is refused before `create_dir_all` creates it.
+        // A protected explicit `--working-dir` is refused before `create_dir_all` creates it.
         let inside_config = config_dir.join("chosen-workspace");
         let error = apply_workspace_with(
             &mut selected,

@@ -135,7 +135,7 @@ services:
       # volumes after this many days; `0` disables archiving. Only a Cluster
       # deployment with S3 storage and the Kubernetes Supervisor archives; the
       # Compose Supervisor has no archive or restore route.
-      NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS: ${NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS:-0}
+      NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS: ${NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS:-0}
       # The default hourly rate for Worker runtime on a Hosted deployment when
       # the Control Plane names no rate; `0` is Free, and a rate set on the
       # Control Plane takes precedence.

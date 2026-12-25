@@ -72,7 +72,7 @@ WORKER_LABEL = "neha.worker"
 WORKER_ROLE_LABEL = "neha.role"
 WORKER_ROLE = "worker"
 TRANSFER_ROLE = "transfer"
-ARCHIVE_IDLE_ENV = "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"
+ARCHIVE_IDLE_ENV = "NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS"
 MAX_ARCHIVE_IDLE_DAYS = 3650
 COMPUTE_POOL_ENV = "NEHA_COMPUTE_POOL"
 COMPUTE_POOLS_ENV = "NEHA_COMPUTE_POOLS"
@@ -2129,7 +2129,7 @@ def audit_archive_idle_negative_controls(cluster: list[dict[str, Any]]) -> None:
         ]
 
     assert_rejected(
-        "missing NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS",
+        "missing NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS",
         lambda: validate_archive_idle_option(mutated(remove_option), "cluster"),
     )
 

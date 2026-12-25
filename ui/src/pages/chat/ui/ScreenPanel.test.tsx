@@ -194,7 +194,7 @@ function processSession(overrides: Record<string, unknown> = {}) {
 
 function processCommands(sessions: ReturnType<typeof processSession>[] = []) {
   const command = vi.fn(async (name: string) => {
-    if (name === "process_session_list") return { sessions };
+    if (name === "background_process_list") return { sessions };
     throw new Error(`unexpected command ${name}`);
   });
   return { commands: { command } as unknown as Commands, command };
@@ -2452,7 +2452,7 @@ describe("the screen's Computer workbench", () => {
     ));
     live();
     await waitFor(() =>
-      expect(command).toHaveBeenCalledWith("process_session_list", { computer: "p1" }),
+      expect(command).toHaveBeenCalledWith("background_process_list", { computer: "p1" }),
     );
     fireEvent.click(button(view, "screen__workbench-toggle"));
     flush();

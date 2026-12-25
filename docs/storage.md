@@ -287,7 +287,7 @@ new owner created after that snapshot; an object without a usable
 `LastModified` is skipped and a LIST failure skips the whole round. Space
 Purge still removes the whole Space prefix.
 
-In-flight archive or restore transfers keep a 60-second resume deadline even if archiving is later disabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or `NEHA_WORKER_ALWAYS_ON=1`), so an in-progress transfer is never abandoned. Idle archive deadlines are refreshed automatically whenever a Space opens with archiving enabled.
+In-flight archive or restore transfers keep a 60-second resume deadline even if archiving is later disabled (`NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS=0` or `NEHA_WORKER_ALWAYS_ON=1`), so an in-progress transfer is never abandoned. Idle archive deadlines are refreshed automatically whenever a Space opens with archiving enabled.
 
 Bucket versioning keeps deleted objects as noncurrent versions until a
 lifecycle rule expires them, so account for those copies when sizing the
@@ -404,7 +404,7 @@ Set these variables for the migration:
 | `NEHA_PG_RUNTIME_ROLE` | Name of the runtime role. |
 | `NEHA_KEK` or `NEHA_KEK_FILE` | Target deployment KEK, when the target uses one. |
 | `NEHA_SOURCE_KEK` or `NEHA_SOURCE_KEK_FILE` | Source envelope KEK when it differs from the target KEK. |
-| `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | Days before a silent Hosted Computer's working directory is archived; default `0` disables archiving (`0` through `3650` accepted). |
+| `NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS` | Days before a silent Hosted Computer's working directory is archived; default `0` disables archiving (`0` through `3650` accepted). |
 | `NEHA_WORKER_ALWAYS_ON` | Set to `1` to keep Workers running and disable idle archiving (in-flight archive or restore transfers still resume cleanly). |
 
 `NEHA_SOURCE_KEK` defaults to `NEHA_KEK`. Set only the source override when you rotate the KEK. Do not put either key on the command line.

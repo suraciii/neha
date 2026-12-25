@@ -136,7 +136,7 @@ pub(crate) async fn computer_add(
         owner: account.id,
         kind: "local".to_owned(),
         online: false,
-        workspace,
+        working_dir: workspace,
         name: machine,
         sharing: ComputerSharing::Shared,
         space: false,

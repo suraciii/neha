@@ -1506,7 +1506,7 @@ async fn automation_wakeup_from_the_plan_matches_the_full_state() {
     base.bots.insert(
         bot,
         BotView {
-            workspace_dir: None,
+            working_dir: None,
             description: None,
             id: bot,
             owner: user,

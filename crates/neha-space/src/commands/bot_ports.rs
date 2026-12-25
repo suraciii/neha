@@ -74,7 +74,7 @@ pub(crate) fn plane_holder(plane: &Arc<CommandPlane>) -> Arc<PlaneHolder> {
         blobs: Arc::clone(plane) as Arc<dyn BotBlobPort>,
         secrets: Arc::clone(&plane.secrets) as Arc<dyn BotSecrets>,
         expiry: plane.expiry.clone(),
-        standing: Arc::clone(&plane.standing),
+        automation: Arc::clone(&plane.automation),
         closed: Arc::clone(&plane.closed),
         runtime: plane.bot_runtime.clone(),
         review_timeout: plane.config.approvals.review_timeout,
@@ -486,7 +486,7 @@ impl BotHost for CommandPlane {
                 self.locks.groups(),
                 &self.runs,
                 chat,
-                self.standing.limits.max_concurrent_runs_per_bot,
+                self.automation.limits.max_concurrent_runs_per_bot,
             )
             .await
             .map_err(|error| error.to_string())
@@ -501,7 +501,7 @@ impl BotHost for CommandPlane {
                 self.locks.groups(),
                 &self.runs,
                 bot,
-                self.standing.limits.max_concurrent_runs_per_bot,
+                self.automation.limits.max_concurrent_runs_per_bot,
             )
             .await
             .map_err(|error| error.to_string())
@@ -537,7 +537,7 @@ impl BotHost for CommandPlane {
                 let locks = Arc::clone(&self.locks);
                 let runs = Arc::clone(&self.runs);
                 let closed = Arc::clone(&self.closed);
-                let max_concurrent_runs = self.standing.limits.max_concurrent_runs_per_bot;
+                let max_concurrent_runs = self.automation.limits.max_concurrent_runs_per_bot;
                 tokio::spawn(crate::commands::command_root(async move {
                     if closed.load(std::sync::atomic::Ordering::SeqCst) {
                         return;

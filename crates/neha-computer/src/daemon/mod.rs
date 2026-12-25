@@ -632,7 +632,7 @@ pub async fn serve_space_with_work(
             }
             let unreachable = last_reached.elapsed();
             let background_running = processes
-                .background_sessions()
+                .background_processes()
                 .iter()
                 .any(|session| !session.exited);
             if orphaned(unreachable, orphan_after, background_running) {

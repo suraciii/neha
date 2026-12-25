@@ -92,7 +92,7 @@ async fn windows_shells_export_only_the_verified_office_python() {
                 "C:\\caller\\forged\\python.exe".to_owned(),
             ),
             (
-                "NEHA_WORKSPACE".to_owned(),
+                "NEHA_WORKING_DIR".to_owned(),
                 "C:\\caller\\forged\\workspace".to_owned(),
             ),
         ]);
@@ -100,7 +100,7 @@ async fn windows_shells_export_only_the_verified_office_python() {
         .execute(Action::Shell {
             command: r#"$office = $env:NEHA_OFFICE_PYTHON
 if ($null -eq $office) { Write-Output 'office-absent' } else { Write-Output ((Get-Item -LiteralPath $office).FullName) }
-Write-Output $env:NEHA_WORKSPACE"#
+Write-Output $env:NEHA_WORKING_DIR"#
                 .to_owned(),
         })
         .await;

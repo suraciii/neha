@@ -574,7 +574,7 @@ impl WakeupState {
     /// Reads live Automations and queued Runs directly from `state` while
     /// consulting this cache's bounded occurrence log instead of scanning
     /// `State::automation_firings`, and omits Approval/Question/Vault expiries.
-    pub fn next_standing_wake<S: StateCollections>(
+    pub fn next_automation_wake<S: StateCollections>(
         &self,
         state: &S,
         now: Timestamp,
@@ -600,7 +600,7 @@ impl WakeupState {
         state: &S,
         now: Timestamp,
     ) -> Option<Timestamp> {
-        let mut next = self.next_standing_wake(state, now);
+        let mut next = self.next_automation_wake(state, now);
         for entry in self.pending_expiries.values() {
             if let Some(run) = state.resident_run(&entry.run)
                 && run.status == RunStatus::Waiting

@@ -42,7 +42,7 @@ mod automation {
     }
 
     impl AutomationAppend for TestStandingStore {
-        fn append_for_standing(
+        fn append_for_automation(
             &self,
             request: AppendRequest,
         ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
@@ -100,7 +100,7 @@ mod automation {
         state.bots.insert(
             bot,
             neha_record::state::BotView {
-                workspace_dir: None,
+                working_dir: None,
                 description: None,
                 id: bot,
                 owner: user,
@@ -710,7 +710,7 @@ mod automation {
                     owner: user,
                     kind: "local".to_owned(),
                     online: false,
-                    workspace: "/tmp".to_owned(),
+                    working_dir: "/tmp".to_owned(),
                     name: "Local".to_owned(),
                     sharing: neha::record::ComputerSharing::Exclusive,
                     space: true,
@@ -2113,7 +2113,7 @@ mod process_events {
             owner: Id::new(),
             kind: kind.to_owned(),
             online: true,
-            workspace: "/deployment/specific".to_owned(),
+            working_dir: "/deployment/specific".to_owned(),
             name: kind.to_owned(),
             sharing: neha::record::ComputerSharing::Exclusive,
             space: false,
@@ -3474,7 +3474,7 @@ mod process_events {
             "a closed sync does not reconcile read windows"
         );
         assert_eq!(
-            sessions.active_background_sessions().len(),
+            sessions.active_background_processes().len(),
             1,
             "a closed sync leaves active background sessions unchanged"
         );
@@ -4363,7 +4363,7 @@ mod process_events {
         assert!(
             plane
                 .process_sessions()
-                .active_background_sessions()
+                .active_background_processes()
                 .is_empty(),
             "calibration cannot count the missing session during the grace"
         );

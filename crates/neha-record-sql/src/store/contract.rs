@@ -8692,7 +8692,7 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
     cold_read_req.sql_runs.insert(finished_run);
     cold_read_req.sql_questions.insert(question);
     cold_read_req
-        .sql_standing_firing_occurrences
+        .sql_automation_firing_occurrences
         .insert((work, sched_1));
     cold_read_req
         .sql_compactions

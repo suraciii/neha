@@ -36,7 +36,7 @@ const COMPUTER: Computer = {
   online: true,
   shared: false,
   owner: "acct-1",
-  workspace: "/workspace",
+  working_dir: "/workspace",
   capabilities: ["computer_mcp"],
   mcp_servers: [
     {

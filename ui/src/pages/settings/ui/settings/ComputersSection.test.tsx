@@ -86,7 +86,7 @@ function makeComputer(overrides: Partial<Computer> = {}): Computer {
     owner: "u1",
     kind: "hosted",
     online: true,
-    workspace: "/workspace/work",
+    working_dir: "/workspace/work",
     name: "Work",
     sharing: "exclusive",
     space: false,
@@ -109,7 +109,7 @@ function sshComputer(overrides: Partial<Computer> = {}): Computer {
     kind: "ssh",
     screen: false,
     name: "Build",
-    workspace: "/srv/app",
+    working_dir: "/srv/app",
     ssh: {
       host: "build.example.com",
       port: 2222,
@@ -531,7 +531,7 @@ describe("ComputersSection confirmations", () => {
           id: "space",
           name: "Space Computer",
           space: true,
-          workspace: "/workspace/default",
+          working_dir: "/workspace/default",
           awake_since: awakeSince,
         }),
       ],
@@ -2274,20 +2274,22 @@ describe("ComputersSection confirmations", () => {
   it("shows a Local Workspace once inside Advanced and keeps Hosted facts there", () => {
     // A Local Computer's path lives in the one Advanced fold, so the page
     // shows it once and the fold never repeats it as a fact row.
-    const local = renderSection({ computers: [makeComputer({ kind: "local", workspace: "/w" })] });
+    const local = renderSection({
+      computers: [makeComputer({ kind: "local", working_dir: "/w" })],
+    });
     const localDetail = openDetail(local, "Work");
     expect(within(localDetail).queryByText("/w")).toBeNull();
     openAdvanced(localDetail);
     expect(within(localDetail).getAllByText("/w")).toHaveLength(1);
     cleanup();
 
-    const named = renderSection({ computers: [makeComputer({ workspace: "/w" })] });
+    const named = renderSection({ computers: [makeComputer({ working_dir: "/w" })] });
     const namedDetail = openDetail(named, "Work");
     openAdvanced(namedDetail);
     expect(within(namedDetail).getByText("/w")).toBeTruthy();
     cleanup();
 
-    const quiet = renderSection({ computers: [makeComputer({ workspace: "" })] });
+    const quiet = renderSection({ computers: [makeComputer({ working_dir: "" })] });
     expect(within(openDetail(quiet, "Work")).queryByText("/w")).toBeNull();
   });
 
@@ -3045,7 +3047,7 @@ describe("ComputersSection SSH Computers", () => {
           name: "Down",
           ssh_status: { unreachable: "connection refused" },
         }),
-        sshComputer({ id: "s4", name: "Quiet", ssh_status: null, workspace: "" }),
+        sshComputer({ id: "s4", name: "Quiet", ssh_status: null, working_dir: "" }),
       ],
     });
     const downRow = [...view.container.querySelectorAll<HTMLElement>(".computers-row")].find(
@@ -3133,7 +3135,7 @@ describe("ComputersSection SSH Computers", () => {
 
     // A folder change needs no host-key confirmation and sends no credential.
     await waitFor(() =>
-      expect(onUpdateSsh).toHaveBeenCalledWith({ computer: "c1", workspace: "/srv/next" }),
+      expect(onUpdateSsh).toHaveBeenCalledWith({ computer: "c1", working_dir: "/srv/next" }),
     );
     expect(onProbeSsh).not.toHaveBeenCalled();
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.ssh.updated"));
@@ -3366,7 +3368,7 @@ describe("ComputersSection SSH Computers", () => {
         username: "deploy",
         auth: { private_key: { private_key: "PRIVATE KEY" } },
         host_key_fingerprint: "SHA256:fresh",
-        workspace: "",
+        working_dir: "",
         sharing: "exclusive",
         read_only: false,
       }),
@@ -4397,7 +4399,9 @@ describe("ComputersSection working directory", () => {
     const [computers, setComputers] = createSignal<Computer[]>([localComputer()]);
     const onSetWorkspace = vi.fn(async (computer: Computer, workspace: string) => {
       setComputers((current) =>
-        current.map((known) => (known.id === computer.id ? { ...known, workspace } : known)),
+        current.map((known) =>
+          known.id === computer.id ? { ...known, working_dir: workspace } : known,
+        ),
       );
       return { ok: true as const };
     });
@@ -4460,10 +4464,10 @@ describe("ComputersSection working directory", () => {
   });
 
   it("uses the concise note when the Computer had no previous path", async () => {
-    const computer = localComputer({ workspace: "" });
+    const computer = localComputer({ working_dir: "" });
     const onSetWorkspace = vi.fn(async (_computer: Computer, workspace: string) => {
       // The shared list may update the Computer object in place.
-      computer.workspace = workspace;
+      computer.working_dir = workspace;
       return { ok: true as const };
     });
     const onNote = vi.fn();
@@ -4858,7 +4862,7 @@ describe("ComputersSection transient detail state", () => {
 
   it("keeps the workspace draft, refusal error, and permission feedback across a list refresh", async () => {
     const machine = localComputer({
-      workspace: "/workspace/work",
+      working_dir: "/workspace/work",
       permissions: [{ kind: "accessibility", state: "denied" }],
     });
     const [computers, setComputers] = createSignal<Computer[]>([machine]);
@@ -4985,10 +4989,10 @@ describe("ComputersSection transient detail state", () => {
     const work = localComputer({
       id: "c1",
       name: "Work",
-      workspace: "/workspace/work",
+      working_dir: "/workspace/work",
       permissions: [{ kind: "accessibility", state: "denied" }],
     });
-    const studio = localComputer({ id: "c2", name: "Studio", workspace: "/workspace/studio" });
+    const studio = localComputer({ id: "c2", name: "Studio", working_dir: "/workspace/studio" });
     const onSetWorkspace = vi.fn(async () => ({
       ok: false as const,
       error: new ProtocolError("invalid_argument", "a working directory cannot contain `..`"),
@@ -5039,7 +5043,7 @@ describe("ComputersSection transient detail state", () => {
 describe("ComputersSection detail identity", () => {
   it("keeps the detail and an open Details fold mounted when the Computer is replaced", () => {
     const [computers, setComputers] = createSignal<Computer[]>([
-      makeComputer({ kind: "hosted", name: "Work", workspace: "/srv/one" }),
+      makeComputer({ kind: "hosted", name: "Work", working_dir: "/srv/one" }),
     ]);
     const props = defaults({});
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
@@ -5057,7 +5061,7 @@ describe("ComputersSection detail identity", () => {
         kind: "hosted",
         name: "Renamed Work",
         online: false,
-        workspace: "/srv/two",
+        working_dir: "/srv/two",
       }),
     ]);
     flush();
@@ -5078,7 +5082,7 @@ describe("ComputersSection detail identity", () => {
         name: "Work",
         screen: false,
         sandboxed: false,
-        workspace: "/workspace/first",
+        working_dir: "/workspace/first",
         ...overrides,
       });
     const [computers, setComputers] = createSignal<Computer[]>([local()]);
@@ -5092,7 +5096,7 @@ describe("ComputersSection detail identity", () => {
     input.focus();
     expect(document.activeElement).toBe(input);
 
-    setComputers([local({ online: false, workspace: "/workspace/second" })]);
+    setComputers([local({ online: false, working_dir: "/workspace/second" })]);
     flush();
 
     expect(view.container.querySelector(".computers-detail")).toBe(detail);

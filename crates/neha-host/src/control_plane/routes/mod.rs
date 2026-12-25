@@ -60,7 +60,7 @@ use admin::{
 
 use auth::{
     config, confirm_authenticator, finish_passkey_login, finish_passkey_registration,
-    list_passkeys, login, login_totp, register_open, remove_authenticator, remove_passkey,
+    list_passkeys, login, login_authenticator, register_open, remove_authenticator, remove_passkey,
     rename_passkey, request_email_otp, start_authenticator, start_passkey_login,
     start_passkey_registration, verify_email_otp, verify_space_domain,
 };
@@ -101,7 +101,7 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
         .route("/api/host/config", get(config))
         .route("/api/host/space-domain", get(verify_space_domain))
         .route("/api/host/login", post(login))
-        .route("/api/host/login/totp", post(login_totp))
+        .route("/api/host/login/authenticator", post(login_authenticator))
         .route("/api/host/login/code/request", post(request_email_otp))
         .route("/api/host/login/code/verify", post(verify_email_otp))
         .route("/api/host/register", post(register_open))

@@ -599,7 +599,7 @@ pub(super) fn worker_environment(
             }),
         },
         EnvVar {
-            name: "NEHA_WORKER_WORKSPACE".to_owned(),
+            name: "NEHA_WORKER_WORKING_DIR".to_owned(),
             value: Some("/workspace".to_owned()),
             ..EnvVar::default()
         },

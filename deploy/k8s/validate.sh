@@ -468,7 +468,7 @@ for documents in (kind, production):
         for volume in space_pod["volumes"]
     )
     space_settings = env(space_pod["containers"][0])
-    assert space_settings["NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"] == "0"
+    assert space_settings["NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS"] == "0"
     for probe_name in ("startupProbe", "readinessProbe", "livenessProbe"):
         headers = space_pod["containers"][0][probe_name]["httpGet"]["httpHeaders"]
         assert {"name": "Host", "value": space_settings["NEHA_DOMAIN"]} in headers
@@ -609,7 +609,7 @@ space_container = space["spec"]["template"]["spec"]["containers"][0]
 assert space_container["args"] == ["--role", "space"]
 space_env = {entry["name"]: entry for entry in space_container["env"]}
 assert space_env["NEHA_DEPLOYMENT_MODE"]["value"] == "cluster"
-assert space_env["NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"]["value"] == "0"
+assert space_env["NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS"]["value"] == "0"
 assert space_env["NEHA_COMPUTE_POOL"]["value"] == "default"
 assert space_env["NEHA_COMPUTE_POOLS"]["value"] == "default"
 assert space_env["NEHA_BOT_SPACE_URL"]["value"] == (
@@ -949,7 +949,7 @@ for name, role in (("neha-host", "host"), ("neha-space", "space")):
     assert "NEHA_MASTER_KEY" not in settings
 single_space = one(cluster_single, "Deployment", "neha-space", "neha-system")
 single_space_container = single_space["spec"]["template"]["spec"]["containers"][0]
-assert env(single_space_container)["NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"] == "0"
+assert env(single_space_container)["NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS"] == "0"
 assert_worker_policies(cluster_single)
 assert single_space_container["startupProbe"]["httpGet"]["path"] == "/healthz"
 assert single_space_container["readinessProbe"]["httpGet"]["path"] == "/readyz"

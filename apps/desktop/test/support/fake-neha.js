@@ -92,7 +92,7 @@ async function apply() {
       space_url: spaceUrl,
       computer: flag("--computer"),
       token: supplied,
-      workspace: flag("--workspace"),
+      workspace: flag("--working-dir"),
     };
     if (index >= 0) spaces[index] = record;
     else spaces.push(record);
@@ -110,7 +110,7 @@ async function apply() {
     }
   } else if (operation === "migrate") {
     const fromKey = flag("--from-key");
-    const workspace = flag("--workspace");
+    const workspace = flag("--working-dir");
     if (index < 0) {
       const old = spaces.findIndex(
         (space) => space.space_key === fromKey && space.workspace === workspace,

@@ -5608,7 +5608,7 @@ async fn postgres_ssh_computer_keeps_its_sealed_credential_across_a_restart() {
                     password: server.password().to_owned(),
                 },
                 host_key_fingerprint: server.fingerprint().to_owned(),
-                workspace: Some("/srv".to_owned()),
+                working_dir: Some("/srv".to_owned()),
                 sharing: ComputerSharing::Exclusive,
                 read_only: false,
             }),

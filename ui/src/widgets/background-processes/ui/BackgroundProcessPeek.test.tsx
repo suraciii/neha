@@ -8,7 +8,7 @@ import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { mobile, useView } from "@/test/view";
 import { BackgroundProcessPeek } from "./BackgroundProcessPeek";
 
-type Item = CommandResultMap["process_session_list"]["sessions"][number];
+type Item = CommandResultMap["background_process_list"]["sessions"][number];
 
 function item(overrides: Partial<Item> = {}): Item {
   return {
@@ -110,7 +110,7 @@ function conversationSnapshot(session: string) {
 
 function conversationCommands() {
   return commandOf((name, args) => {
-    if (name === "process_session_inspect") {
+    if (name === "background_process_inspect") {
       return conversationSnapshot(String(args?.session_id ?? ""));
     }
     throw new Error(`unexpected command ${name}`);
@@ -250,7 +250,7 @@ describe("BackgroundProcessPeek", () => {
   it("opens a row on demand and stops it through the shared two-step confirmation", async () => {
     const onChanged = vi.fn();
     const commands = commandOf((name, args) => {
-      if (name === "process_session_stop") {
+      if (name === "background_process_stop") {
         return { session_id: args?.session_id, stopped: true };
       }
       throw new Error(`unexpected command ${name}`);
@@ -303,13 +303,16 @@ describe("BackgroundProcessPeek", () => {
     );
     fireEvent.click(confirm);
     await waitFor(() =>
-      expect(commands.command).toHaveBeenCalledWith("process_session_stop", {
+      expect(commands.command).toHaveBeenCalledWith("background_process_stop", {
         computer: "p1",
         session_id: "session-2",
       }),
     );
     expect(onChanged).toHaveBeenCalled();
-    expect(commands.command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
+    expect(commands.command).not.toHaveBeenCalledWith(
+      "background_process_inspect",
+      expect.anything(),
+    );
   });
 
   it("shows another User's process as its resource line only", async () => {
@@ -387,7 +390,7 @@ describe("BackgroundProcessPeek", () => {
   it("keeps the card under a stop in flight", async () => {
     let release: (() => void) | undefined;
     const commands = commandOf((name) => {
-      if (name === "process_session_stop") {
+      if (name === "background_process_stop") {
         return new Promise((resolve) => {
           release = () => resolve({ session_id: "session-1", stopped: true });
         });
@@ -401,7 +404,7 @@ describe("BackgroundProcessPeek", () => {
     await armStop(dialog, "session-1");
     fireEvent.click(element<HTMLButtonElement>(dialog, ".process-confirm-stop"));
     await waitFor(() =>
-      expect(commands.command).toHaveBeenCalledWith("process_session_stop", expect.anything()),
+      expect(commands.command).toHaveBeenCalledWith("background_process_stop", expect.anything()),
     );
 
     // Escape moves nothing under the stop: not the card and not the confirmation.
@@ -454,7 +457,7 @@ describe("BackgroundProcessPeek", () => {
   it("keeps an open row and its armed Stop across an unrelated refresh", async () => {
     let sessions = [item()];
     const command = vi.fn(async (name: string) => {
-      if (name === "process_session_list") return { sessions };
+      if (name === "background_process_list") return { sessions };
       throw new Error(`unexpected command ${name}`);
     });
     const commands = { command } as unknown as Commands;
@@ -489,7 +492,7 @@ describe("BackgroundProcessPeek", () => {
     expect(document.contains(cancel)).toBe(true);
     expect(document.activeElement).toBe(cancel);
     expect(dialog.querySelector(".process-confirm-stop")).not.toBeNull();
-    expect(command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
+    expect(command).not.toHaveBeenCalledWith("background_process_inspect", expect.anything());
   });
 });
 
@@ -567,7 +570,7 @@ describe("BackgroundProcessPeek conversation entry", () => {
     const { dialog } = await openPeek(view);
     const { entry, conversation } = await openConversationFrom(dialog, "agent-1");
 
-    expect(commands.command).toHaveBeenCalledWith("process_session_inspect", {
+    expect(commands.command).toHaveBeenCalledWith("background_process_inspect", {
       computer: "p1",
       session_id: "agent-1",
       view: "conversation",

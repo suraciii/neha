@@ -773,7 +773,7 @@ pub struct PlaneHolder {
     /// The unattended wait clock and limits.
     pub expiry: Expiry,
     /// Automation limits and decision lock.
-    pub standing: Arc<AutomationControl>,
+    pub automation: Arc<AutomationControl>,
     /// Set once the Space begins closing.
     pub closed: Arc<AtomicBool>,
     /// The Space's ephemeral runtime state.

@@ -1272,7 +1272,7 @@ impl Recorder for RunRecorder<'_, '_> {
             // User did not ask for. A listing changes nothing and asks nobody.
             if call.tool != neha_loop::tools::AUTOMATION_LIST
                 && let Some(wait) = self
-                    .tainted_standing_wait(step, call, action, skipped, handoff)
+                    .tainted_automation_wait(step, call, action, skipped, handoff)
                     .await?
             {
                 return Ok(wait);

@@ -425,7 +425,7 @@ describe("App bots", () => {
 
   it("names a Local Computer the Space names no workspace for", async () => {
     // Its name, not a path or internal identifier, matches Settings.
-    space.computer.workspace = "";
+    space.computer.working_dir = "";
     const view = await openBotsList();
     await openNewBot(view, "");
 
@@ -469,8 +469,8 @@ describe("App bots", () => {
     space.otherComputer.id = "019a3f2c-2222-7aaa-8bbb-000000000002";
     space.computer.name = "Computer";
     space.otherComputer.name = "Computer";
-    space.computer.workspace = "";
-    space.otherComputer.workspace = "";
+    space.computer.working_dir = "";
+    space.otherComputer.working_dir = "";
     space.otherComputer.online = true;
     const view = await openBotsList();
     await openNewBot(view, "");
