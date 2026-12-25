@@ -257,7 +257,10 @@ function openChooser(options = {}) {
       update = { ...update, receiveBeta: enabled };
       return update;
     },
-    pushState: async () => pushState,
+    pushState: async () => {
+      if (options.pushStateError) throw options.pushStateError;
+      return pushState;
+    },
     setPushEnabled: async (args) => {
       calls.push.push({
         origin: args.origin,
@@ -882,8 +885,8 @@ test("settings with a saved Space and no distributor offers the notification gui
   assert.equal(chooser.el("push-spaces").children.length, 0);
   assert.equal(chooser.el("push-guide-action").hidden, false);
   const [browserLink] = chooser.el("push-guide-action").children;
+  assert.equal(browserLink.tagName, "a");
   assert.equal(browserLink.attributes.href, "https://studio.example.com");
-  assert.equal(browserLink.className, "action plain");
   assert.match(browserLink.textContent, /studio\.example\.com/);
   assert.match(chooser.el("push-guide-browser").textContent, /Web Push/);
   assert.match(chooser.el("push-guide-distributor").textContent, /UnifiedPush/);
@@ -915,6 +918,32 @@ test("the notification guide hides the browser action when only local or direct 
   assert.equal(chooser.el("push-guide-action").hidden, true);
   assert.equal(chooser.el("push-guide-action").children.length, 0);
   assert.match(chooser.el("push-guide-browser").textContent, /local or direct/);
+});
+
+test("a failed push-state read reports an error instead of claiming no distributor is installed", async () => {
+  const chooser = openChooser({
+    state: TWO_SPACES,
+    pushStateError: new Error("Native push state unavailable."),
+    pushState: {
+      distributors: [{ pkg: "io.heckel.ntfy", label: "ntfy" }],
+      defaultDistributor: "io.heckel.ntfy",
+      spaces: [
+        { origin: "https://studio.example.com", label: "studio.example.com", enabled: false },
+      ],
+    },
+  });
+  await settle();
+
+  chooser.el("settings-open").fire("click");
+  assert.equal(chooser.panel(), "settings");
+  chooser.el("settings-notifications").fire("click");
+  assert.equal(chooser.panel(), "notifications");
+  assert.equal(chooser.el("push-guide").hidden, true);
+  assert.equal(chooser.el("push-note").hidden, false);
+  assert.equal(
+    chooser.el("push-note").textContent,
+    "The notification setting could not be changed.",
+  );
 });
 
 test("settings lists Notifications with a distributor picker and per-Space switches", async () => {

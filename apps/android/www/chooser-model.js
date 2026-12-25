@@ -99,8 +99,36 @@
   }
 
   /**
+   * Whether a hostname is a loopback, private, link-local, or local-only name
+   * that a public Web Push origin can never be. IPv6 literals arrive bracketed
+   * from `URL.hostname`.
+   */
+  function isLocalHostName(rawHost) {
+    let host = rawHost.toLowerCase();
+    if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+    if (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal")
+    ) {
+      return true;
+    }
+    if (host === "::1" || host === "::" || host.startsWith("::ffff:")) return true;
+    const parts = host.split(".");
+    if (parts.length !== 4) return false;
+    if (!parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return false;
+    const [a, b] = parts.map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    return a === 100 && b >= 64 && b <= 127;
+  }
+
+  /**
    * The saved Space a browser Web Push link can open: a public HTTPS Hosted
-   * Space, never a direct peer origin or a loopback address. The active Space
+   * Space, never a direct peer origin or a local address. The active Space
    * wins when it qualifies; otherwise the first qualifying saved Space.
    */
   function browserPushSpace(spaces) {
@@ -115,8 +143,7 @@
       }
       if (url.protocol !== "https:") return false;
       const host = url.hostname.toLowerCase();
-      if (host === "localhost" || host.endsWith(".localhost")) return false;
-      if (host === "127.0.0.1" || host === "::1" || host === "[::1]") return false;
+      if (isLocalHostName(host)) return false;
       if (host.endsWith(".p2p.neha.invalid")) return false;
       return true;
     });

@@ -250,8 +250,17 @@ test("browserPushSpace prefers the active public HTTPS Space and excludes direct
       { origin: "http://127.0.0.1:7612", label: "127.0.0.1:7612" },
       { origin: "http://neha-abc123.localhost:7612", label: "neha-abc123.localhost:7612" },
       { origin: "https://abc.p2p.neha.invalid", label: "Direct" },
+      { origin: "https://192.168.1.5", label: "192.168.1.5" },
+      { origin: "https://10.0.0.8:8443", label: "10.0.0.8:8443" },
+      { origin: "https://[::1]:8443", label: "[::1]:8443" },
+      { origin: "https://nas.local", label: "nas.local" },
+      { origin: "https://space.internal", label: "space.internal" },
     ]),
     null,
+  );
+  assert.equal(
+    browserPushSpace([{ origin: "https://8.8.8.8", label: "8.8.8.8" }])?.origin,
+    "https://8.8.8.8",
   );
   assert.equal(browserPushSpace([]), null);
   assert.equal(browserPushSpace(null), null);

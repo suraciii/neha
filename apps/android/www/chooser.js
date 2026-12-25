@@ -294,6 +294,7 @@
     // failures the update state itself cannot express.
     let updateMessage = "";
     let pushBusy = false;
+    let pushFailed = false;
     const busy = { scanning: false, connecting: false, switching: null, removing: false };
     const rows = new Map();
 
@@ -943,6 +944,11 @@
       pushSpacesList.replaceChildren();
       if (!hasPush()) {
         pushDistributorRow.hidden = true;
+        if (pushFailed) {
+          pushGuide.hidden = true;
+          showPushMessage(copy.pushError);
+          return;
+        }
         renderPushGuide();
         return;
       }
@@ -1012,11 +1018,15 @@
     async function refreshPush() {
       const bridge = plugin();
       if (!bridge || pushBusy) return;
+      const recovered = pushFailed;
       try {
         pushInfo = await bridge.pushState();
+        pushFailed = false;
       } catch {
         pushInfo = null;
+        pushFailed = true;
       }
+      if (recovered && !pushFailed) hidePushMessage();
       renderPush();
     }
 
