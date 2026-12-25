@@ -1518,3 +1518,21 @@ jobs:
             --retention-days 14 \
             --min-keep 3 \
             --best-effort
+
+      - name: Notify optional deployment repository
+        if: vars.DEPLOY_DISPATCH_REPO != ''
+        continue-on-error: true
+        env:
+          DISPATCH_REPO: ${{ vars.DEPLOY_DISPATCH_REPO }}
+          DISPATCH_TOKEN: ${{ secrets.DEPLOY_DISPATCH_TOKEN }}
+          COMMIT_SHA: ${{ needs.changes.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DISPATCH_TOKEN" ]; then
+            echo "DEPLOY_DISPATCH_TOKEN is not configured; skipping deployment dispatch."
+            exit 0
+          fi
+          GH_TOKEN="$DISPATCH_TOKEN" gh api -X POST "repos/${DISPATCH_REPO}/dispatches" \
+            -f event_type=neha-nightly-published \
+            -f "client_payload[image_tag]=${IMAGE_TAG}" \
+            -f "client_payload[commit_sha]=${COMMIT_SHA}"

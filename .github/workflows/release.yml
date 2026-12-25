@@ -1564,6 +1564,7 @@ jobs:
           gh release upload "$TAG" "${assets[@]}" --repo "$GH_REPO" --clobber
 
       - name: Verify every draft asset and publish
+        id: publish_release
         env:
           SIGNED: ${{ steps.manifest_sign.outputs.signed }}
         run: |
@@ -1678,3 +1679,24 @@ jobs:
           published_prerelease="$(gh release view "$TAG" --repo "$GH_REPO" --json isPrerelease --jq '.isPrerelease')"
           test "$draft" = "false"
           test "$published_prerelease" = "$PRERELEASE"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+
+      - name: Notify optional deployment repository
+        if: vars.DEPLOY_DISPATCH_REPO != ''
+        continue-on-error: true
+        env:
+          DISPATCH_REPO: ${{ vars.DEPLOY_DISPATCH_REPO }}
+          DISPATCH_TOKEN: ${{ secrets.DEPLOY_DISPATCH_TOKEN }}
+          LATEST: ${{ steps.publish_release.outputs.latest }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DISPATCH_TOKEN" ]; then
+            echo "DEPLOY_DISPATCH_TOKEN is not configured; skipping deployment dispatch."
+            exit 0
+          fi
+          GH_TOKEN="$DISPATCH_TOKEN" gh api -X POST "repos/${DISPATCH_REPO}/dispatches" \
+            -f event_type=neha-release-published \
+            -f "client_payload[tag]=${TAG}" \
+            -f "client_payload[image_tag]=${VERSION}" \
+            -F "client_payload[prerelease]=${PRERELEASE}" \
+            -F "client_payload[latest]=${LATEST}"
