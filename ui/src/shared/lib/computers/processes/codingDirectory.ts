@@ -460,9 +460,6 @@ export function buildCodingDirectory(
       baseTitle = cleanText(options.messagePreview?.(focusOriginMessage));
     }
     if (baseTitle === null) baseTitle = toolLabel;
-    if (baseTitle === null) {
-      baseTitle = options.group ? t("chat.coding.groupFallback") : t("chat.coding.entry");
-    }
 
     const thread = first.thread;
     const entry: CodingEntry = {

@@ -93,6 +93,8 @@ export interface CodingConversationViewProps {
   positionKey?: string;
   /** True on phones, where the reader owns one history step for system Back. */
   mobile?: boolean;
+  /** The host asks this layer to step back over its own history entry. */
+  closing?: boolean;
 }
 
 // The one entry control shared by a background process row and a Run's
@@ -385,6 +387,10 @@ export default function CodingConversationView(props: CodingConversationViewProp
   let suppressScroll = false;
   let scrollTimer: number | undefined;
   let backToParent = false;
+  // The footer's return control leaves the whole reading stack for the source
+  // Message. It unwinds the reader's history step first, so a phone keeps no
+  // dead Back step, and the host is told from the dialog's own close.
+  let returnToOrigin = false;
   const positions = new Map<string, ReadingPosition>();
 
   const conversation = createMemo(() => snapshot()?.conversation);
@@ -714,13 +720,26 @@ export default function CodingConversationView(props: CodingConversationViewProp
       return false;
     },
     onClose: () => {
+      const toOrigin = returnToOrigin;
       const toParent = backToParent;
+      returnToOrigin = false;
       backToParent = false;
-      if (toParent && props.hasParent && props.onBack !== undefined) props.onBack();
+      if (toOrigin && props.onReturnToOrigin !== undefined) props.onReturnToOrigin();
+      else if (toParent && props.hasParent && props.onBack !== undefined) props.onBack();
       else props.onClose();
     },
   });
   onSettled(() => dialog.show());
+  createEffect(
+    () => props.closing === true,
+    (closing) => {
+      if (!closing) return;
+      // A layer that never recorded a step has nothing to step back over; its
+      // host is told directly so the unwind cannot stall.
+      if (untrack(() => dialog.open())) untrack(() => dialog.close());
+      else props.onClose();
+    },
+  );
 
   // Escape unwinds in LIFO order inside this dialog: the info popover owns its
   // own layer above this one; a stop confirmation gives up first; otherwise
@@ -1176,7 +1195,14 @@ export default function CodingConversationView(props: CodingConversationViewProp
                   variant="ghost"
                   icon="source"
                   class="coding-conv__return"
-                  onClick={() => props.onReturnToOrigin?.()}
+                  onClick={() => {
+                    if (!dialog.open()) {
+                      props.onReturnToOrigin?.();
+                      return;
+                    }
+                    returnToOrigin = true;
+                    dialog.close();
+                  }}
                 >
                   {returnText()}
                 </Button>

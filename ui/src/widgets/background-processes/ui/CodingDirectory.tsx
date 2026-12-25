@@ -46,6 +46,8 @@ export interface CodingDirectoryProps {
   restoreFocus?: HTMLElement | null | (() => HTMLElement | undefined);
   /** Phones give this modal one history step so system Back closes just it. */
   mobile?: boolean;
+  /** The host asks this layer to step back over its own history entry. */
+  closing?: boolean;
 }
 
 type Section = "active" | "ended";
@@ -282,11 +284,42 @@ export default function CodingDirectory(props: CodingDirectoryProps): JSX.Elemen
   );
   const [now, setNow] = createSignal(Date.now());
 
+  // Choosing a row in the switch picker replaces the reader underneath and
+  // closes the picker: the picker's history step steps back first, then the
+  // reader swaps. A browse directory stays under the reader it opens.
+  let pendingSelection: CodingEntry | null = null;
   const dialog = createHistoryDialog({
     isMobile: () => props.mobile === true,
     key: props.mode === "switch" ? "CodingSwitch" : "CodingDirectory",
-    onClose: () => props.onClose(),
+    onClose: () => {
+      const selection = pendingSelection;
+      pendingSelection = null;
+      if (selection !== null) props.onSelect(selection);
+      else props.onClose();
+    },
   });
+
+  createEffect(
+    () => props.closing === true,
+    (closing) => {
+      if (!closing) return;
+      // A layer that never recorded a step has nothing to step back over; its
+      // host is told directly so the unwind cannot stall.
+      if (untrack(() => dialog.open())) untrack(() => dialog.close());
+      else props.onClose();
+    },
+  );
+
+  function choose(entry: CodingEntry) {
+    // A picker that never took a history step has nothing to step back over;
+    // its selection lands directly.
+    if (props.mode !== "switch" || props.mobile !== true || !dialog.open()) {
+      props.onSelect(entry);
+      return;
+    }
+    pendingSelection = entry;
+    dialog.close();
+  }
 
   const rowEntry = createMemo(
     () => new Map(props.directory.entries.map((entry) => [entry.key, entry] as const)),
@@ -520,7 +553,7 @@ export default function CodingDirectory(props: CodingDirectoryProps): JSX.Elemen
                     now={now()}
                     historyOpen={historyOpen()}
                     botPicture={props.botPicture}
-                    onSelect={props.onSelect}
+                    onSelect={choose}
                     onToggleHistory={() => setHistoryOpen((open) => !open)}
                     registerRow={registerRow}
                     unregisterRow={unregisterRow}

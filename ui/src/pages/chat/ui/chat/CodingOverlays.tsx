@@ -39,6 +39,7 @@ export default function CodingOverlays(props: CodingOverlaysProps) {
               onSelect={(entry) => props.state.selectFromDirectory(entry)}
               onClose={() => props.state.closeDirectory()}
               mobile={props.mobile}
+              closing={props.state.closingLayer() === "directory"}
               restoreFocus={() => props.state.restoreFromDirectory() ?? props.fallbackFocus()}
             />
           )}
@@ -60,6 +61,7 @@ export default function CodingOverlays(props: CodingOverlaysProps) {
                 onSelect={(entry) => props.state.selectFromSwitcher(entry)}
                 onClose={() => props.state.closeSwitcher()}
                 mobile={props.mobile}
+                closing={props.state.closingLayer() === "switcher"}
                 restoreFocus={() => props.state.restoreFromSwitcher() ?? props.fallbackFocus()}
               />
             )}
@@ -82,6 +84,7 @@ export default function CodingOverlays(props: CodingOverlaysProps) {
             computerName={current().entry.computerName ?? undefined}
             positionKey={current().positionKey}
             mobile={props.mobile}
+            closing={props.state.closingLayer() === "reader"}
             hasParent={current().fromDirectory}
             onBack={current().fromDirectory ? () => props.state.backFromReader() : undefined}
             onClose={() => props.state.closeReader()}

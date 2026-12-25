@@ -24,6 +24,7 @@ import type {
   User,
   VaultRequest,
 } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import type { VoiceSessionCallbacks } from "@/shared/audio";
 import { t } from "@/shared/i18n";
 import type { ProcessSessionItem } from "@/shared/lib/computers";
@@ -6756,6 +6757,165 @@ describe("ChatView coding conversations", () => {
     await waitFor(() =>
       expect(document.body.querySelector(".coding-conv__title")?.textContent).toBe("Second check"),
     );
+  });
+
+  it("closes the open reader and directory when the list read is refused", async () => {
+    let refuse = false;
+    const sessions = [
+      codingItem({ session_id: "s1", label: "First work", agent_session_id: "a1" }),
+      codingItem({ session_id: "s2", label: "Second work", agent_session_id: "a2" }),
+    ];
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "process_session_list") {
+          if (refuse) throw new ProtocolError("forbidden", "grant revoked");
+          return { sessions };
+        }
+        if (name === "process_session_inspect") return codingSnapshot();
+        if (name === "group_threads_list" || name === "task_list") return [];
+        if (name === "conversation_read") return { messages: [], has_more: false };
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      chat: { id: "h1", bot: "b1" } as Chat,
+      messages: [message("Please fix the layout", "user", "2026-01-01T08:59:00.000Z", "m1")],
+      commands,
+    });
+    const summary = await waitFor(() =>
+      element<HTMLButtonElement>(screen.container, ".coding-summary"),
+    );
+    flush(() => fireEvent.click(summary));
+    const directory = await waitFor(() => element<HTMLElement>(document.body, ".coding-dir"));
+    fireEvent.click(element<HTMLButtonElement>(directory, ".coding-dir__row"));
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+
+    refuse = true;
+    wake(commands);
+    await waitFor(() => expect(document.body.querySelector(".coding-conv")).toBeNull());
+    expect(document.body.querySelector(".coding-dir")).toBeNull();
+    expect(screen.container.querySelector(".coding-summary")).toBeNull();
+    expect(document.body.querySelector(".coding-conv__prompt")).toBeNull();
+    // The refusal is a reading state on the chat, not a stale reader kept open.
+    expect(document.body.querySelector(".coding-conv__quiet")).toBeNull();
+  });
+
+  it("steps Back over a switched conversation in one press on a phone", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 560px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    }));
+    history.replaceState({ chat: "h1" }, "");
+    const sessions = [
+      codingItem({ session_id: "s1", label: "First work", agent_session_id: "a1" }),
+      codingItem({ session_id: "s2", label: "Second work", agent_session_id: "a2" }),
+    ];
+    const commands = codingCommands(() => sessions);
+    const screen = view({
+      mobile: true,
+      chat: { id: "h1", bot: "b1" } as Chat,
+      messages: [message("Please fix the layout", "user", "2026-01-01T08:59:00.000Z", "m1")],
+      commands,
+    });
+    const more = await waitFor(() => element<HTMLButtonElement>(screen.container, ".chat__more"));
+    flush(() => fireEvent.click(more));
+    const item = await waitFor(() =>
+      element<HTMLButtonElement>(screen.baseElement, '[data-phone-action="coding"]'),
+    );
+    flush(() => fireEvent.click(item));
+    const directory = await waitFor(() => element<HTMLElement>(document.body, ".coding-dir"));
+    await waitFor(() => expect(history.state).toMatchObject({ nehaCodingDirectory: true }));
+    const row = element<HTMLButtonElement>(directory, ".coding-dir__row");
+    fireEvent.click(row);
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await waitFor(() => expect(history.state).toMatchObject({ nehaCodingConversation: true }));
+
+    fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__switch"));
+    await waitFor(() => expect(history.state).toMatchObject({ nehaCodingSwitch: true }));
+    const picker = await waitFor(() => {
+      const all = [...document.querySelectorAll<HTMLElement>(".coding-dir")];
+      if (all.length < 2) throw new Error("the switch picker did not open");
+      return all[all.length - 1]!;
+    });
+    expect(element<HTMLElement>(picker, ".dialog__title").textContent).toBe("Switch conversation");
+    const rows = [...picker.querySelectorAll<HTMLButtonElement>(".coding-dir__row")];
+    fireEvent.click(rows.find((row) => row.textContent?.includes("Second work"))!);
+    await waitFor(() =>
+      expect(document.body.querySelector(".coding-conv__title")?.textContent).toBe("Second work"),
+    );
+    // The picker stepped back over its own entry before the swap, so the
+    // reader is the top of the stack again and one Back reaches it.
+    await waitFor(() => expect(history.state).toMatchObject({ nehaCodingConversation: true }));
+    await waitFor(() => expect(document.querySelectorAll(".coding-dir")).toHaveLength(1));
+
+    history.back();
+    await waitFor(() => expect(document.body.querySelector(".coding-conv")).toBeNull());
+    expect(document.body.querySelector(".coding-dir")).not.toBeNull();
+    await waitFor(() => expect(history.state).toMatchObject({ nehaCodingDirectory: true }));
+    history.back();
+    await waitFor(() => expect(document.body.querySelector(".coding-dir")).toBeNull());
+    history.replaceState({}, "");
+  });
+
+  it("leaves no dead Back step after returning to the source message on a phone", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 560px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    }));
+    history.replaceState({ chat: "h1" }, "");
+    history.pushState({ surface: "chat" }, "");
+    const sessions = [
+      codingItem({ session_id: "s1", label: "First work", agent_session_id: "a1" }),
+      codingItem({ session_id: "s2", label: "Second work", agent_session_id: "a2" }),
+    ];
+    const commands = codingCommands(() => sessions);
+    const screen = view({
+      mobile: true,
+      chat: { id: "h1", bot: "b1" } as Chat,
+      messages: [message("Please fix the layout", "user", "2026-01-01T08:59:00.000Z", "m1")],
+      commands,
+    });
+    const more = await waitFor(() => element<HTMLButtonElement>(screen.container, ".chat__more"));
+    flush(() => fireEvent.click(more));
+    const item = await waitFor(() =>
+      element<HTMLButtonElement>(screen.baseElement, '[data-phone-action="coding"]'),
+    );
+    flush(() => fireEvent.click(item));
+    const directory = await waitFor(() => element<HTMLElement>(document.body, ".coding-dir"));
+    await waitFor(() => expect(history.state).toMatchObject({ nehaCodingDirectory: true }));
+    fireEvent.click(element<HTMLButtonElement>(directory, ".coding-dir__row"));
+    await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
+    await waitFor(() => expect(history.state).toMatchObject({ nehaCodingConversation: true }));
+
+    flush(() => fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__return")));
+    await waitFor(() => expect(document.body.querySelector(".coding-conv")).toBeNull());
+    await waitFor(() => expect(document.body.querySelector(".coding-dir")).toBeNull());
+    // The reader and the directory under it both stepped back over their own
+    // entries, so the Chat's entry is current again.
+    await waitFor(() => expect(history.state).toEqual({ surface: "chat" }));
+    // One more Back reaches the Chat below, never a dead step the closed
+    // reader or directory used to own.
+    const landed = new Promise<void>((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
+    });
+    history.back();
+    await landed;
+    expect(history.state).toEqual({ chat: "h1" });
+    expect(document.body.querySelector(".coding-dir")).toBeNull();
+    expect(document.body.querySelector(".coding-conv")).toBeNull();
+    history.replaceState({}, "");
   });
 
   it("reaches ended coding history from the phone More menu with nothing running", async () => {

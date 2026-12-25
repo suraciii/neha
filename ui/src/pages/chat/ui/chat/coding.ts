@@ -4,7 +4,7 @@
 // in `shared/lib/computers/processes/codingDirectory.ts`; this module only
 // binds it to a Chat page's visible messages and layers.
 
-import { type Accessor, createEffect, createMemo, createSignal } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { Bot, Computer, Message, ThreadSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
@@ -123,6 +123,11 @@ export interface CodingSwitcherState {
   selectedKey: string;
 }
 
+// The three layers that own a phone history step, from the top of the stack
+// down. A dismissal that unmounts a layer must first let its dialog step back
+// over its own entry, or the Back button is left with a dead step to press.
+export type CodingLayer = "switcher" | "reader" | "directory";
+
 export interface CodingStateDeps {
   items: Accessor<ProcessSessionItem[]>;
   options: Accessor<CodingDirectoryOptions>;
@@ -139,6 +144,12 @@ export function createCodingState(deps: CodingStateDeps) {
   const [directoryState, setDirectoryState] = createSignal<CodingDirectoryState | null>(null);
   const [reader, setReader] = createSignal<CodingReaderState | null>(null);
   const [switcher, setSwitcher] = createSignal<CodingSwitcherState | null>(null);
+  // The layer whose dialog is being asked to step back right now. Layers close
+  // one at a time from the top: a history step belongs to whichever entry is
+  // current, so two dialogs must never call `history.back()` together.
+  const [closingLayer, setClosingLayer] = createSignal<CodingLayer | null>(null);
+  let closeQueue: CodingLayer[] = [];
+  let afterClose: (() => void) | null = null;
   let lastTrigger: HTMLElement | null = null;
   let lastReaderKey: string | null = null;
   let lastReaderFromDirectory = false;
@@ -181,6 +192,65 @@ export function createCodingState(deps: CodingStateDeps) {
     readerHasMessage()
       ? t("chat.coding.backToMessage")
       : deps.fallbackLabel(reader()?.entry ?? null);
+
+  function layerPresent(layer: CodingLayer): boolean {
+    if (layer === "switcher") return switcher() !== null;
+    if (layer === "reader") return reader() !== null;
+    return directoryState() !== null;
+  }
+
+  // Advance the close queue: the top layer still on screen is asked to step
+  // back; when the queue empties the follow-up action runs once. A layer that
+  // has already left is skipped.
+  function advanceClose(): void {
+    for (;;) {
+      const next = closeQueue[0];
+      if (next === undefined) break;
+      if (!layerPresent(next)) {
+        closeQueue.shift();
+        continue;
+      }
+      setClosingLayer(next);
+      return;
+    }
+    setClosingLayer(null);
+    const run = afterClose;
+    afterClose = null;
+    run?.();
+  }
+
+  // LIFO close request for layers that leave together (a return to the source
+  // Message over its directory, or a revoked grant clearing the whole stack).
+  // A request that arrives while another unwind is still landing joins it, so
+  // neither follow-up is lost.
+  function requestClose(layers: readonly CodingLayer[], andThen?: () => void): void {
+    if (closingLayer() !== null) {
+      for (const layer of layers) {
+        if (!closeQueue.includes(layer)) closeQueue.push(layer);
+      }
+      if (andThen !== undefined) {
+        const previous = afterClose;
+        afterClose =
+          previous === null
+            ? andThen
+            : () => {
+                previous();
+                andThen();
+              };
+      }
+      return;
+    }
+    closeQueue = [...layers];
+    afterClose = andThen ?? null;
+    advanceClose();
+  }
+
+  function layerClosed(layer: CodingLayer): void {
+    if (closingLayer() !== layer) return;
+    setClosingLayer(null);
+    closeQueue.shift();
+    advanceClose();
+  }
 
   function openReader(
     entry: CodingEntry,
@@ -263,6 +333,7 @@ export function createCodingState(deps: CodingStateDeps) {
 
   function selectFromSwitcher(entry: CodingEntry) {
     const current = reader();
+    setSwitcher(null);
     if (!current) return;
     lastReaderKey = entry.key;
     setReader({
@@ -271,15 +342,16 @@ export function createCodingState(deps: CodingStateDeps) {
       focusTurnId: entry.focusTurnId,
       positionKey: entry.key,
     });
-    setSwitcher(null);
   }
 
   function closeDirectory() {
     setDirectoryState(null);
+    layerClosed("directory");
   }
 
   function closeSwitcher() {
     setSwitcher(null);
+    layerClosed("switcher");
   }
 
   function backFromReader() {
@@ -290,6 +362,7 @@ export function createCodingState(deps: CodingStateDeps) {
   function closeReader() {
     setSwitcher(null);
     setReader(null);
+    layerClosed("reader");
   }
 
   function returnFromReader() {
@@ -299,9 +372,14 @@ export function createCodingState(deps: CodingStateDeps) {
     const hasMessage = origin !== null && deps.hasMessage(origin);
     setSwitcher(null);
     setReader(null);
-    setDirectoryState(null);
-    if (hasMessage && origin !== null) deps.onReturnMessage(origin, current.entry);
-    else deps.onReturnContainer(current.entry);
+    const locate = () => {
+      if (hasMessage && origin !== null) deps.onReturnMessage(origin, current.entry);
+      else deps.onReturnContainer(current.entry);
+    };
+    // A reader opened over its directory leaves two history steps; the
+    // directory steps back over its own entry first, then the Message shows.
+    if (layerPresent("directory")) requestClose(["directory"], locate);
+    else locate();
   }
 
   function directoryRowFor(key: string): HTMLElement | undefined {
@@ -333,18 +411,33 @@ export function createCodingState(deps: CodingStateDeps) {
 
   // A list that no longer carries the conversation being read (a revoked grant
   // cleared it, or the scope changed) takes the reader and its layers with it.
+  // The conversation is matched by the turn being read, not by the entry key:
+  // a chain that re-roots when an earlier turn's session id arrives keeps the
+  // reader, its position, and an armed stop.
   createEffect(
     () => {
       const current = reader();
       if (!current) return false;
       const model = readerScopeDirectory();
-      return model !== null && !model.entries.some((entry) => entry.key === current.entry.key);
+      if (model === null) return false;
+      return !model.entries.some((entry) =>
+        entry.turns.some(
+          (turn) =>
+            turn.computer === current.entry.computer && turn.session_id === current.focusTurnId,
+        ),
+      );
     },
     (gone) => {
       if (!gone) return;
-      setSwitcher(null);
-      setReader(null);
-      setDirectoryState(null);
+      // Every layer reading this conversation leaves with it, stepping back
+      // over its own history entry so no dead Back step is left behind.
+      untrack(() => {
+        const layers: CodingLayer[] = [];
+        if (switcher() !== null) layers.push("switcher");
+        if (reader() !== null) layers.push("reader");
+        if (directoryState() !== null) layers.push("directory");
+        requestClose(layers);
+      });
     },
   );
 
@@ -354,6 +447,7 @@ export function createCodingState(deps: CodingStateDeps) {
     directoryModel,
     switcherState: switcher,
     switcherModel,
+    closingLayer,
     reader,
     readerScopeDirectory,
     canSwitch,

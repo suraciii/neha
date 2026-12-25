@@ -1383,7 +1383,6 @@ const app = {
   "chat.coding.retry": "Read again",
   "chat.coding.running": "Running",
   "chat.coding.runningFor": "Running {duration}",
-  "chat.coding.scopeAria": "View coding chats in {scope}",
   "chat.coding.selected": "Currently reading",
   "chat.coding.stopConfirm": 'Stop "{name}"?',
   "chat.coding.stopItem": "Stop this conversation",
@@ -1394,7 +1393,6 @@ const app = {
   "chat.processes.confirmStop": "Stop process",
   "chat.processes.conversation.bot": "Bot",
   "chat.processes.conversation.collapse": "Collapse",
-  "chat.processes.conversation.empty": "There is no conversation text to show.",
   "chat.processes.conversation.expired":
     "This process has ended and its conversation record is no longer retained.",
   "chat.processes.conversation.expand": "Show full instruction",

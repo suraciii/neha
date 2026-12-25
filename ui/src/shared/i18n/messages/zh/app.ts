@@ -1320,7 +1320,6 @@ const app: Record<AppKey, string> = {
   "chat.coding.retry": "重新读取",
   "chat.coding.running": "进行中",
   "chat.coding.runningFor": "已运行 {duration}",
-  "chat.coding.scopeAria": "查看{scope}中的编程对话",
   "chat.coding.selected": "正在查看",
   "chat.coding.stopConfirm": "停止「{name}」？",
   "chat.coding.stopItem": "停止这段对话",
@@ -1331,7 +1330,6 @@ const app: Record<AppKey, string> = {
   "chat.processes.confirmStop": "停止进程",
   "chat.processes.conversation.bot": "Bot",
   "chat.processes.conversation.collapse": "收起",
-  "chat.processes.conversation.empty": "这段对话没有可展示的文本。",
   "chat.processes.conversation.expired": "该进程已结束，对话记录已过期。",
   "chat.processes.conversation.expand": "展开全部",
   "chat.processes.conversation.foot":
