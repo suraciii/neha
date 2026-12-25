@@ -55,9 +55,14 @@ async fn http_hello(
         .uri("/hello")
         .header("host", "peer.test")
         .body(Full::new(Bytes::new()))?;
-    let response = timeout(Duration::from_secs(10), sender.send_request(request)).await??;
+    let response = timeout(Duration::from_secs(10), sender.send_request(request))
+        .await
+        .context("HTTP/1.1 request timed out")??;
     assert_eq!(response.status(), 200);
-    let body = response.into_body().collect().await?.to_bytes();
+    let body = timeout(Duration::from_secs(10), response.into_body().collect())
+        .await
+        .context("HTTP/1.1 response body timed out")??
+        .to_bytes();
     Ok(String::from_utf8_lossy(&body).to_string())
 }
 
@@ -154,7 +159,20 @@ async fn plain_relay_v3_shared_token_park_semantics_and_bad_token() -> Result<()
         Duration::from_secs(10),
         client.dial(direct.clone(), ALPN_HTTP),
     )
-    .await??;
+    .await
+    .context("direct HTTP dial timed out")??;
+    // `client` previously reached `server` via the relay, so iroh retains the
+    // relay path and may win the QUIC Initial race over it before the 5s
+    // holepunch cooldown upgrades to UDP. Wait until a direct IP path is
+    // selected before running the first request and shutting the relay down.
+    let mut paths = http_conn.paths_stream();
+    timeout(
+        Duration::from_secs(15),
+        paths.wait_any(|path| path.is_selected() && path.is_ip()),
+    )
+    .await
+    .context("HTTP connection did not switch to a direct IP path before relay shutdown")?
+    .context("HTTP connection closed before selecting a direct IP path")?;
     let (send, recv) = http_conn.open_bi().await?;
     let (mut sender, driver) =
         hyper::client::conn::http1::handshake(TokioIo::new(BiStream::new(send, recv))).await?;

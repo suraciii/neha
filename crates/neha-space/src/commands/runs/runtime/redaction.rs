@@ -887,7 +887,6 @@ mod tests {
     /// Run, plus the ids those events created.
     async fn protocol_space() -> (TestSpace, Id, Id, Id, Id, Id) {
         let space = TestSpace::open().await;
-        space.plane.runs.stop();
         let owner = Id::new();
         let computer = Id::new();
         let bot = Id::new();

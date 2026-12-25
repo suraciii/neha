@@ -1061,9 +1061,6 @@ async fn a_read_only_ssh_snapshot_refuses_a_direct_shell() {
 /// started Run.
 async fn protocol_space() -> (TestSpace, Id, Id, Id, Id, Id) {
     let space = TestSpace::open().await;
-    // A live pump would consume the started Run; this test drives the
-    // runtime by hand.
-    space.plane.runs.stop();
     let owner = Id::new();
     let computer = Id::new();
     let bot = Id::new();

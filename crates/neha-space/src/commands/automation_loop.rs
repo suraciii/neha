@@ -1197,6 +1197,11 @@ mod tests {
             .expect("the queued Runs are recorded");
         assert_eq!(server.runs.bot_lanes_for_test(), 0);
 
+        // Hold `bot_a`'s admit lock so the woken providerless pump cannot
+        // immediately fail `run_a` and retire its lane before the lane-count
+        // assertions below.
+        let admit = server.runs.admit(bot_a).await;
+
         let mut tracker = AutomationRunTracker::new();
         let standing = event(
             EventKind::RunQueued,
@@ -1259,6 +1264,8 @@ mod tests {
             "an ordinary RunQueued does not wake a Bot"
         );
 
+        server.runs.stop();
+        drop(admit);
         server.runs.shutdown().await;
         server.store.drain().await;
         server.store.checkpoint().await.unwrap();

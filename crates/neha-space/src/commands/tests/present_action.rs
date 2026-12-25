@@ -385,8 +385,6 @@ async fn concurrent_present_action_calls_in_one_run_still_cap_at_two_cards() {
 #[tokio::test]
 async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_action() {
     let space = TestSpace::open().await;
-    // Keep the providerless test queue drained so no background Run pump runs.
-    space.plane.runs.begin_drain();
     let (owner, primary, primary_chat, primary_run, members) =
         primary_bot_fixture(&space, Id::new(), "Ada", true, &[("Grace", false)]).await;
     let other = members[0];
@@ -817,9 +815,6 @@ async fn non_primary_bot_in_owner_chat_creates_solo_board_group_and_presents_act
 #[tokio::test]
 async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery() {
     let space = TestSpace::open().await;
-    // Drain the providerless test queue so queued Draft/Claimed Runs stay
-    // Queued for inspection instead of racing a background failure and eviction.
-    space.plane.runs.begin_drain();
     let (owner, _primary, _primary_chat, _primary_run, _members) =
         primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
 
@@ -1146,9 +1141,6 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
 #[tokio::test]
 async fn primary_bot_cold_start_creates_group_with_canvas_draft_task_and_chat_card() {
     let space = TestSpace::open().await;
-    // Drain the providerless test queue so the queued Draft alignment Run
-    // stays Queued for inspection instead of racing a background failure and eviction.
-    space.plane.runs.begin_drain();
     let (owner, primary, primary_chat, primary_run, _members) =
         primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
     space
@@ -1551,6 +1543,24 @@ async fn hardening_forwards_files_fixes_self_root_enriches_cards_and_unifies_gro
         Some(neha_loop::Role::User),
         "self-authored Group Thread root must map to User role for Anthropic compatibility"
     );
+
+    // Finish the Draft alignment Run so moving the Task to Ready can claim it
+    // deterministically without relying on a background Run pump.
+    space
+        .record(
+            Id::new(),
+            "finish-draft-alignment-run",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(specialist),
+                    json!({"run": draft_run_id, "status": "succeeded", "subagents_pending": false}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
 
     // Move Task to Ready with a new title and verify `conversation_read` enriches
     // the 1:1 Chat `task_ref` Card in place with live state + title.

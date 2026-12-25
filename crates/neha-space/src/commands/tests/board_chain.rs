@@ -1430,7 +1430,6 @@ async fn archived_or_deleted_board_refuses_delivery_for_undelivered_subagent() {
 #[tokio::test]
 async fn enqueue_delivery_resolves_evicted_claim_chain_before_suppressing_ordinary_child() {
     let (mut scope, first, second, _working, _delivered) = second_delivery().await;
-    scope.space.plane.runs.stop();
     assert!(scope.evicted(scope.parent) && scope.evicted(first));
 
     // Park `second` in `Waiting` so it neither works nor queues as an active

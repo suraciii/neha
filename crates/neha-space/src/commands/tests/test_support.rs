@@ -344,9 +344,6 @@ pub(super) fn vault_runtime<'a>(
 /// Opens a Space with one owner, one Bot, one Chat, and one started run.
 pub(super) async fn vault_recorder_space() -> (TestSpace, Id, Id, Id, Id) {
     let space = TestSpace::open().await;
-    // These tests exercise the recorder itself; a live pump would consume the
-    // queued Runs each combined call enqueues, so the queue stays stopped.
-    space.plane.runs.stop();
     let owner = Id::new();
     let bot = Id::new();
     let computer = Id::new();
