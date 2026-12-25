@@ -222,6 +222,14 @@ impl<'a> Compactor<'a> {
         // native web-tool state inside the bounded flush/summary call.
         for message in &mut messages {
             message.continuation = None;
+            // A Model that reads no images receives the same non-vision text
+            // projection the Run itself sends, so `estimate_tokens` never
+            // counts dropped image tokens against `wire_max_output` and the
+            // flush turn keeps the warm prefix of the Run's own requests.
+            if !self.reads_images && !message.pictures.is_empty() {
+                message.pictures.clear();
+                message.content = Some(neha::model::non_vision_content(message.content.as_deref()));
+            }
         }
         // The reply limit stays inside the room the request leaves: a Model
         // declared with an output limit as large as its window would be
@@ -1750,6 +1758,52 @@ mod tests {
                 .iter()
                 .all(|message| message.continuation.is_none()),
             "private flush call must strip per-message continuations"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_vision_flush_strips_pictures_before_sizing_wire_max_output() {
+        let model = FakeModel::replying(Some("[]"));
+        let mut compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        compactor.reads_images = false;
+        // 5,000-token window: two 2000x2000 pictures each hit the 4,096-token
+        // image cap (8,192 tokens total), which would exceed the window and
+        // crush `wire_max_output` down to 1 if pictures were not stripped
+        // before `estimate_tokens`.
+        compactor.context_window = 5_000;
+        let picture = neha::computer::Picture {
+            media_type: "image/jpeg",
+            bytes: vec![1, 2, 3],
+            width: 2_000,
+            height: 2_000,
+            display_width: 2_000,
+            display_height: 2_000,
+        };
+        let conversation = vec![
+            LoopMessage::system("sys"),
+            LoopMessage::user("look at these").with_pictures(vec![picture.clone(), picture]),
+        ];
+
+        assert!(compactor.flush(&conversation, &[]).await.is_empty());
+        let calls = model.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].request.max_output,
+            Some(FLUSH_MAX_OUTPUT),
+            "dropped pictures must not consume wire_max_output budget on a non-vision Model"
+        );
+        assert!(
+            calls[0]
+                .request
+                .messages
+                .iter()
+                .all(|message| message.pictures.is_empty()),
+            "a non-vision flush sends no pictures"
+        );
+        assert_eq!(
+            calls[0].request.messages[1].content.as_deref(),
+            Some(neha::model::non_vision_content(Some("look at these")).as_str()),
+            "the stripped message carries the same non-vision note the Run sends"
         );
     }
 

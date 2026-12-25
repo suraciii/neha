@@ -3434,8 +3434,10 @@ async fn a_model_that_stays_silent_after_the_nudge_is_taken_at_its_word() {
 async fn a_run_that_may_not_end_silently_never_asks_for_a_nudge() {
     // Without `allow_silent` the Run owes a Message, and the existing
     // empty-reply failure is the answer. Asking for a nudge would be a second
-    // mechanism for one problem.
-    let model = FakeModel::with(vec![reply("done")]);
+    // mechanism for one problem; returning the `NO_REPLY` sentinel proves the
+    // `!allow_silent` gate itself suppresses the nudge rather than plain text
+    // bypassing the classifier.
+    let model = FakeModel::with(vec![silent_reply()]);
     let mut recorder = TestRecorder {
         silent_nudge: Some("Answer the User.".to_owned()),
         ..TestRecorder::default()
@@ -3451,11 +3453,312 @@ async fn a_run_that_may_not_end_silently_never_asks_for_a_nudge() {
         .await,
     );
 
-    assert_eq!(text, "done");
+    assert_eq!(text, crate::silent::NO_REPLY);
     assert!(succeeded);
     assert_eq!(
         recorder.silent_nudge_calls, 0,
         "a Run that must answer does not need a reminder to answer"
+    );
+}
+
+#[tokio::test]
+async fn a_silent_reply_nudge_fires_at_most_once_across_steps() {
+    // If the Model responds to a silent-reply nudge by calling a tool and then
+    // still writes `NO_REPLY` on the next step, the Run must take it at its
+    // word instead of nudging forever on every later step.
+    let delivered = Id::new();
+    let model = FakeModel::with(vec![
+        silent_reply(),
+        call_reply("read_file", json!({"path": "notes.md"})),
+        silent_reply(),
+    ]);
+    let mut recorder = TestRecorder {
+        deliveries: VecDeque::from([vec![delivery(delivered)], Vec::new()]),
+        silent_nudge: Some("Answer the User with the Subagent's outcome.".to_owned()),
+        ..TestRecorder::default()
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &FakeRuntime::default(),
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100)
+                .with_allow_silent(true)
+                .with_allow_empty(true),
+        )
+        .await,
+    );
+
+    assert_eq!(text, crate::silent::NO_REPLY);
+    assert!(succeeded);
+    assert_eq!(
+        recorder.silent_nudge_calls, 1,
+        "the nudge budget is per-Run, not reset on every step"
+    );
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].allow_empty, "initial request keeps allow_empty");
+    assert!(
+        !requests[1].allow_empty,
+        "the active silent-nudge retry requires a non-empty answer"
+    );
+    assert!(
+        requests[2].allow_empty,
+        "a later step restores allow_empty even though the per-Run nudge budget is spent"
+    );
+}
+
+#[tokio::test]
+async fn an_intervening_failure_resets_the_repeat_streak() {
+    // Two identical successes, a failing call, and another identical success
+    // are not three consecutive identical successes.
+    let model = FakeModel::with(vec![
+        shell_call("cat notes.md"),
+        shell_call("cat notes.md"),
+        shell_call("make test"),
+        shell_call("cat notes.md"),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            succeeded_with("the same notes"),
+            succeeded_with("the same notes"),
+            shell_result(ActionStatus::Failed),
+            succeeded_with("the same notes"),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(
+        model
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| !has_repeat_hint(request)),
+        "a failing call between identical successes resets the repeat streak"
+    );
+}
+
+#[tokio::test]
+async fn a_new_repeat_streak_after_changing_work_warns_again() {
+    // Switching to a different target resets `hinted` alongside the count
+    // (matching `FailureStreak`), so a second stuck streak in the same Run
+    // still gets its convergence warning at 3 rather than jumping silently to
+    // the breaker.
+    let model = FakeModel::with(vec![
+        call_reply("read_file", json!({"path": "a.md"})),
+        call_reply("read_file", json!({"path": "a.md"})),
+        call_reply("read_file", json!({"path": "a.md"})),
+        call_reply("read_file", json!({"path": "b.md"})),
+        call_reply("read_file", json!({"path": "b.md"})),
+        call_reply("read_file", json!({"path": "b.md"})),
+        reply("done"),
+    ]);
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &FakeRuntime::default(),
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 7);
+    assert!(
+        has_repeat_hint(&requests[3]),
+        "first streak warns after three identical reads of a.md"
+    );
+    assert!(
+        has_repeat_hint(&requests[6]),
+        "second streak warns again after three identical reads of b.md"
+    );
+}
+
+#[tokio::test]
+async fn live_mcp_calls_preserve_summary_argument_and_do_not_match_builtin_names() {
+    // On live steps `recorded.server` is None until approval; an MCP server
+    // owns its `summary` field (e.g. Jira/Calendar titles), so three live MCP
+    // calls with different `summary` values are distinct calls, not a repeat
+    // streak.
+    let mcp_tool = ToolSpec {
+        name: "mcp__jira__create_issue".to_owned(),
+        description: "Create an issue.".to_owned(),
+        parameters: json!({"type": "object"}),
+    };
+    let model = FakeModel::with(vec![
+        call_reply(
+            "mcp__jira__create_issue",
+            json!({"project": "ENG", "summary": "Fix login"}),
+        ),
+        call_reply(
+            "mcp__jira__create_issue",
+            json!({"project": "ENG", "summary": "Fix logout"}),
+        ),
+        call_reply(
+            "mcp__jira__create_issue",
+            json!({"project": "ENG", "summary": "Fix billing"}),
+        ),
+        reply("done"),
+    ]);
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &FakeRuntime::default(),
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100).with_tools(vec![mcp_tool]),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(
+        model
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| !has_repeat_hint(request)),
+        "MCP-owned `summary` arguments stay part of the call identity"
+    );
+    assert!(
+        !super::repeats_transparently(neha::tool::PLAN, true),
+        "MCP tools never match built-in transparent record tool names"
+    );
+    assert!(
+        !super::resets_repeat_on_success(neha::tool::ASK_USER, true),
+        "MCP tools never match built-in reset tool names"
+    );
+}
+
+#[tokio::test]
+async fn a_steer_clears_the_failure_streak_and_its_queued_reminder() {
+    // A Steer replaces what the Run was doing, so a queued failure convergence
+    // hint from the prior direction must not ride along with the steered
+    // request.
+    let steer = Steer {
+        message: Id::new(),
+        text: "skip the build and run fmt instead".to_owned(),
+        pictures: Vec::new(),
+    };
+    let model = FakeModel::with(vec![
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder {
+        steers: VecDeque::from([Vec::new(), Vec::new(), Vec::new(), vec![steer]]),
+        ..TestRecorder::default()
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(
+        model
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| !has_failure_hint(request)),
+        "the Steer cleared the failure streak before its queued hint could be sent"
+    );
+}
+
+#[tokio::test]
+async fn a_call_after_the_failure_breaker_trips_in_the_same_step_does_not_disarm_it() {
+    // The sixth consecutive failure of `npm run build` trips the failure
+    // breaker; a second batched call in the same step (even one that succeeds)
+    // must not wipe `tripped`, `signature`, or the wrap-up hint.
+    let mut replies: Vec<Result<ModelReply, ModelFailure>> =
+        (0..5).map(|_| shell_call("npm run build")).collect();
+    replies.push(calls_reply(vec![
+        call("call-a", "shell", json!({"command": "npm run build"})),
+        call("call-b", "shell", json!({"command": "echo ok"})),
+    ]));
+    replies.push(reply("cannot complete the build"));
+    let model = FakeModel::with(replies);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            succeeded_with("ok"),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100).with_tools(tools::specs()),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "cannot complete the build");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    let last = requests.last().expect("the wrap-up request");
+    assert!(
+        last.disable_tools,
+        "a later call in the same step must not disarm the tripped failure breaker"
+    );
+    assert!(
+        last.messages.iter().any(|message| {
+            message
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains("has failed 6 times in a row"))
+        }),
+        "the wrap-up turn still carries the failure breaker hint"
     );
 }
 
@@ -5609,16 +5912,19 @@ async fn the_overflow_slot_is_spent_once_so_a_refusal_cannot_loop() {
 
 #[tokio::test]
 async fn a_short_text_with_a_large_picture_is_slimmed_by_picture_bytes_alone() {
-    // A 12-character result with a megabyte-wide picture: its placeholder is
-    // strictly longer in characters, so the result keeps its text and the retry
-    // is accepted on the picture bytes alone. Replacing it unconditionally
-    // would have grown the refused request instead of shrinking it.
+    // A 12-character old result with a megabyte-wide picture (followed by a
+    // newer tool result so `call-a` actually enters the old-result prune set):
+    // its placeholder is strictly longer in characters, so the result keeps its
+    // text and the retry is accepted on the picture bytes alone. Replacing it
+    // unconditionally would have grown the refused request instead of shrinking
+    // it.
     let model = FakeModel::with(vec![too_large(), reply("done")]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();
     let history = vec![
         Message::user("look"),
         Message::tool_result_with_pictures("call-a", "12ch-results", vec![screenshot_picture()]),
+        Message::tool_result("call-b", "newer result"),
     ];
     let request = RunRequest::new("system", history, 100)
         .with_context_window(1_000_000)
@@ -5638,6 +5944,145 @@ async fn a_short_text_with_a_large_picture_is_slimmed_by_picture_bytes_alone() {
     assert!(
         requests[1].messages[2].pictures.is_empty(),
         "the picture bytes are what made the retry smaller"
+    );
+    assert_eq!(
+        requests[1].messages[3].content.as_deref(),
+        Some("newer result"),
+        "the newest tool result stays raw"
+    );
+}
+
+#[tokio::test]
+async fn a_successful_overflow_compaction_keeps_current_turn_pictures_and_does_not_slim() {
+    // When Overflow compaction succeeds and already shrinks the request, the
+    // last-resort `slim_for_overflow` must NOT run on top of it: current-turn
+    // pictures and retained tool results inside the compacted history survive.
+    let model = FakeModel::with(vec![too_large(), reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![
+            Message::user("summary of earlier turns"),
+            Message::user("inspect this screenshot").with_pictures(vec![screenshot_picture()]),
+        ]))]),
+        ..TestRecorder::default()
+    };
+    let history = vec![
+        Message::user("x".repeat(20_000)),
+        Message::user("inspect this screenshot").with_pictures(vec![screenshot_picture()]),
+    ];
+    let request = RunRequest::new("system", history, 100)
+        .with_context_window(1_000_000)
+        .with_reads_images(true);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1]
+            .messages
+            .iter()
+            .any(|message| !message.pictures.is_empty()),
+        "successful Overflow compaction preserves its current-turn picture without last-resort slimming"
+    );
+}
+
+#[tokio::test]
+async fn retry_compositions_preserve_overflow_slim_and_silent_nudge() {
+    // Composition A: an overflow last-resort slim drops pictures/old results,
+    // and that slimmed retry returns `NO_REPLY`. The subsequent silent-nudge
+    // retry must keep the slimmed shape rather than re-inflating the history.
+    let delivered = Id::new();
+    let model = FakeModel::with(vec![too_large(), silent_reply(), reply("report ready")]);
+    let mut recorder = TestRecorder {
+        deliveries: VecDeque::from([vec![delivery(delivered)], Vec::new()]),
+        silent_nudge: Some("Answer the User with the Subagent's outcome.".to_owned()),
+        ..TestRecorder::default()
+    };
+    let history = vec![
+        Message::user("check status"),
+        Message::tool_result_with_pictures(
+            "call-old",
+            "A".repeat(12_000),
+            vec![screenshot_picture()],
+        ),
+        Message::tool_result("call-new", "B".repeat(40)),
+    ];
+    let request = RunRequest::new("system", history, 100)
+        .with_context_window(1_000_000)
+        .with_reads_images(true)
+        .with_allow_silent(true);
+
+    let (text, _, succeeded) =
+        reply_outcome(run(&FakeRuntime::default(), &model, &mut recorder, request).await);
+
+    assert_eq!(text, "report ready");
+    assert!(succeeded);
+    {
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests[2]
+                .messages
+                .iter()
+                .all(|message| message.pictures.is_empty()),
+            "the silent-nudge retry keeps pictures dropped after overflow slimming"
+        );
+        assert!(
+            requests[2]
+                .messages
+                .iter()
+                .find(|message| message.tool_call_id.as_deref() == Some("call-old"))
+                .and_then(|message| message.content.as_deref())
+                .is_some_and(|content| content.starts_with("[tool result removed")),
+            "the silent-nudge retry keeps old tool results slimmed"
+        );
+        assert!(
+            requests[2].messages.iter().any(|message| {
+                message.content.as_deref().is_some_and(|content| {
+                    content.contains("Answer the User with the Subagent's outcome.")
+                })
+            }),
+            "the silent-nudge retry still carries the nudge"
+        );
+    }
+
+    // Composition B: a silent-nudge retry hits `Truncated`. The truncation
+    // retry must keep the active silent nudge alongside the truncation hint.
+    let truncated = Err(ModelFailure {
+        code: neha::error::ErrorCode::InvalidArgument,
+        detail: "the Provider cut the reply at its output limit".to_owned(),
+        partial_text: None,
+        error_code: Some(neha::model::RunFailureCode::Truncated),
+        usage: Usage::default(),
+        context_too_large: false,
+        budget_exceeded: false,
+        truncated_tool_call: false,
+    });
+    let model = FakeModel::with(vec![silent_reply(), truncated, reply("final answer")]);
+    let mut recorder = TestRecorder {
+        deliveries: VecDeque::from([vec![delivery(Id::new())], Vec::new()]),
+        silent_nudge: Some("Answer the User with the Subagent's outcome.".to_owned()),
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", Vec::new(), 100).with_allow_silent(true);
+
+    let (text, _, succeeded) =
+        reply_outcome(run(&FakeRuntime::default(), &model, &mut recorder, request).await);
+
+    assert_eq!(text, "final answer");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[2].messages.iter().any(|message| {
+            message.content.as_deref().is_some_and(|content| {
+                content.contains("Answer the User with the Subagent's outcome.")
+            })
+        }),
+        "a truncation retry after a silent nudge still carries the silent nudge"
     );
 }
 
@@ -5696,8 +6141,12 @@ async fn an_overflow_retry_drops_the_continuation_and_the_anchor() {
 async fn an_overflow_retry_never_loses_the_active_plan() {
     // The last-resort slim keeps one raw tool result; the Model's own checklist
     // is older than that, and losing it would leave the Run without the plan it
-    // is working through.
-    let plan_text = "plan recorded: 1/3 done";
+    // is working through. Keep `plan_text` strictly longer than its ~111-char
+    // placeholder so removing plan protection would genuinely replace it.
+    let plan_text = format!(
+        "plan recorded: 1/3 done — {}",
+        "verify every requirement before moving on; ".repeat(6)
+    );
     let model = FakeModel::with(vec![too_large(), reply("done")]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();
@@ -5711,7 +6160,7 @@ async fn an_overflow_retry_never_loses_the_active_plan() {
                 json!({"entries": [{"title": "step 1", "state": "done"}]}),
             )],
         ),
-        Message::tool_result("call-plan", plan_text),
+        Message::tool_result("call-plan", plan_text.clone()),
         Message::tool_result_with_pictures(
             "call-a",
             "A".repeat(12_000),
@@ -5741,7 +6190,7 @@ async fn an_overflow_retry_never_loses_the_active_plan() {
         .expect("the plan result is still there");
     assert_eq!(
         plan_result.content.as_deref(),
-        Some(plan_text),
+        Some(plan_text.as_str()),
         "the active checklist survives the slim"
     );
 }

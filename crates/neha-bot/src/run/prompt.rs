@@ -3878,11 +3878,11 @@ const DEFAULT_SKILL_INDEX_CHARS: usize = 8_000;
 ///
 /// A Model's window is measured in tokens while the index is measured in
 /// characters, so the two are converted here, in one place: four characters
-/// approximate one token, and the index may claim 8% of the window, which is
-/// `2 / 25` tokens of every token. A window of `0` means the caller knows no
-/// Model, and the historical budget applies. The cap keeps a large window from
-/// making every request pay for an arbitrarily long index; a tiny window
-/// degrades the index toward names only.
+/// approximate one token, and the index may claim 2% of the window, which is
+/// `context_window * 2 / 25` characters. A window of `0` means the caller
+/// knows no Model, and the historical budget applies. The cap keeps a large
+/// window from making every request pay for an arbitrarily long index; a tiny
+/// window degrades the index toward names only.
 fn skill_index_chars(context_window: u32) -> usize {
     if context_window == 0 {
         return DEFAULT_SKILL_INDEX_CHARS;
@@ -4085,11 +4085,11 @@ pub fn run_tools_and_skills_with_budget(
                 text.push_str(&format!("- {name}\n"));
             }
         }
-        if degraded {
-            text.push_str(SKILL_NAME_ONLY_HINT);
-        }
         for guide in &guides {
             text.push_str(&format!("- {}: {}\n", guide.name, guide.description));
+        }
+        if degraded {
+            text.push_str(SKILL_NAME_ONLY_HINT);
         }
         text.push_str(
             "Use the `skill` tool with a skill's name to read its body before you follow it.",
@@ -4836,7 +4836,7 @@ mod tests {
         assert_eq!(
             skill_index_chars(1_000),
             80,
-            "8% of a 1000-token window, converted at four characters per token"
+            "2% of a 1000-token window, converted at four characters per token"
         );
         assert_eq!(
             skill_index_chars(1_000_000),
@@ -4899,6 +4899,20 @@ mod tests {
             text.matches(SKILL_NAME_ONLY_HINT).count(),
             1,
             "the hint appears once however many entries degrade: {text}"
+        );
+        // Built-in guides (such as `neha:doc`) follow user skills; the
+        // degradation hint must follow the whole bulleted list rather than
+        // splitting it in the middle.
+        assert!(
+            text.contains("- neha:doc: "),
+            "fixture includes a built-in guide so the list-order check is non-vacuous: {text}"
+        );
+        let hint_offset = text
+            .find(SKILL_NAME_ONLY_HINT)
+            .expect("the degradation hint");
+        assert!(
+            !text[hint_offset..].contains("\n- "),
+            "the degradation hint appears after every bullet item, including guides: {text}"
         );
     }
 

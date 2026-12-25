@@ -419,6 +419,7 @@ fn fingerprint_of(
         call.name.hash(&mut hasher);
         call.arguments.hash(&mut hasher);
     }
+    pictures.len().hash(&mut hasher);
     for picture in pictures {
         picture.width.hash(&mut hasher);
         picture.height.hash(&mut hasher);
@@ -1586,6 +1587,16 @@ mod tests {
 
     #[test]
     fn the_overflow_slim_protects_the_newest_plan_result() {
+        // Strictly longer than the ~111-character placeholder so removing
+        // `latest_plan_result` protection genuinely replaces this result.
+        let plan_text = format!(
+            "plan recorded: 1/3 done — {}",
+            "verify every requirement before moving on; ".repeat(6)
+        );
+        assert!(
+            plan_text.chars().count() > super::placeholder_content("call-plan").chars().count(),
+            "the fixture must be longer than its placeholder to prove protection"
+        );
         let messages = vec![
             Message::system("system"),
             Message::user("finish three items"),
@@ -1597,7 +1608,7 @@ mod tests {
                     json!({"entries": [{"title": "step 1", "state": "done"}]}),
                 )],
             ),
-            Message::tool_result("call-plan", "plan recorded: 1/3 done"),
+            Message::tool_result("call-plan", plan_text.clone()),
             Message::tool_result("call-1", "A".repeat(12_000)),
             Message::tool_result("call-2", "B".repeat(40)),
         ];
@@ -1607,7 +1618,7 @@ mod tests {
 
         assert_eq!(
             projection.messages[3].content.as_deref(),
-            Some("plan recorded: 1/3 done"),
+            Some(plan_text.as_str()),
             "the active checklist survives the last-resort slim even though it \
              is older than the newest result"
         );

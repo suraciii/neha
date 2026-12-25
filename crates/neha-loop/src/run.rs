@@ -1202,12 +1202,17 @@ struct FailureStreak {
 impl FailureStreak {
     /// Records one dispatched action's result.
     ///
-    /// A success clears the streak, including a hint not yet read; a different
-    /// failure signature starts a new streak at one; the same signature
+    /// A tripped breaker already decided how this Run ends, so later calls in
+    /// the same step never clear or overwrite it. Otherwise, a success clears
+    /// the streak (including a hint not yet read), a different failure
+    /// signature starts a new streak at one, and the same signature
     /// accumulates. The streak's third failure queues the convergence hint for
     /// the next request, and the sixth consecutive failure trips the circuit
     /// breaker so the next request disables tools for one final wrap-up reply.
     fn observe(&mut self, tool: &str, arguments: &Value, status: ActionStatus) {
+        if self.tripped {
+            return;
+        }
         if status == ActionStatus::Succeeded {
             *self = Self::default();
             return;
@@ -1232,13 +1237,18 @@ impl FailureStreak {
         }
     }
 
+    /// Ends the active streak, including a hint not yet read.
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
     /// Takes the convergence or breaker hint the next Model request reads.
-    fn take_hint(&mut self) -> Option<String> {
+    pub(super) fn take_hint(&mut self) -> Option<String> {
         self.pending_hint.take()
     }
 
     /// Whether the circuit breaker has tripped for the active streak.
-    fn is_tripped(&self) -> bool {
+    pub(super) fn is_tripped(&self) -> bool {
         self.tripped
     }
 
@@ -1290,8 +1300,7 @@ struct RepeatKey {
 struct RepeatStreak {
     key: Option<RepeatKey>,
     count: u8,
-    /// Whether this Run already read its convergence hint. A changed key keeps
-    /// it: the Model was told once per Run, never once per streak.
+    /// Whether the active streak already queued its convergence hint.
     hinted: bool,
     /// Whether this Run already tripped its circuit breaker.
     tripped: bool,
@@ -1303,25 +1312,25 @@ struct RepeatStreak {
 }
 
 impl RepeatStreak {
-    /// Records one dispatched action's result when it succeeded.
+    /// Records one dispatched action's result against the repeated-success
+    /// streak.
     ///
-    /// A failure belongs to [`FailureStreak`] and leaves this streak alone; a
-    /// tool that cannot spin in place never feeds it; a tool whose answer is
-    /// new information (`ask_user`, a takeover or credential request) ends it.
+    /// A transparent record tool (`plan`, Memory) leaves the streak alone. Any
+    /// other non-succeeding action breaks an active consecutive success streak
+    /// so separated successes across an intervening failure never look
+    /// consecutive; a tool whose answer is new information (`ask_user`, a
+    /// takeover or credential request) also ends it.
     #[allow(clippy::too_many_arguments)]
     fn observe_success(
         &mut self,
         tool: &str,
-        server: Option<Id>,
+        is_mcp: bool,
         arguments: &Value,
         step: u32,
         status: ActionStatus,
         output_text: &str,
         pictures: &[Picture],
     ) {
-        if status != ActionStatus::Succeeded {
-            return;
-        }
         // A tripped breaker already decided how this Run ends. A call after it
         // in the same step must not overwrite the key the stop reply names, drop
         // the wrap-up hint, or re-arm the streak, so nothing is observed once
@@ -1329,29 +1338,34 @@ impl RepeatStreak {
         if self.tripped {
             return;
         }
-        if repeats_transparently(tool) {
+        if repeats_transparently(tool, is_mcp) {
             return;
         }
-        if resets_repeat_on_success(tool) {
+        if status != ActionStatus::Succeeded {
             self.clear();
             return;
         }
-        self.observe(tool, server, arguments, step, status, output_text, pictures);
+        if resets_repeat_on_success(tool, is_mcp) {
+            self.clear();
+            return;
+        }
+        self.observe(tool, is_mcp, arguments, step, status, output_text, pictures);
     }
 
     /// Records one successful call's result against the active streak.
     ///
     /// The same key in the same step counts once: a reply that batches five
     /// identical calls is one decision, not five, and counting each would trip
-    /// the breaker on a single step. A new key resets the count but not the
-    /// `hinted` flag, so the Run is reminded at most once however often the
-    /// Model changes what it repeats. The caller stops feeding this streak once
-    /// the breaker trips, so a later call cannot move the key it names.
+    /// the breaker on a single step. A new key starts a fresh streak (resetting
+    /// `hinted` alongside the count, matching [`FailureStreak`]), so a later
+    /// stuck streak in the same Run still receives its convergence reminder.
+    /// The caller stops feeding this streak once the breaker trips, so a later
+    /// call cannot move the key it names.
     #[allow(clippy::too_many_arguments)]
     fn observe(
         &mut self,
         tool: &str,
-        server: Option<Id>,
+        is_mcp: bool,
         arguments: &Value,
         step: u32,
         status: ActionStatus,
@@ -1360,7 +1374,7 @@ impl RepeatStreak {
     ) {
         let key = RepeatKey {
             tool: tool.to_owned(),
-            arguments: canonical_arguments(tool, server, arguments),
+            arguments: canonical_arguments(tool, is_mcp, arguments),
             fingerprint: result_fingerprint(status, output_text, pictures),
         };
         if self.key.as_ref() == Some(&key) {
@@ -1371,6 +1385,7 @@ impl RepeatStreak {
         } else {
             self.key = Some(key);
             self.count = 1;
+            self.hinted = false;
             self.pending_hint = None;
         }
         self.step = Some(step);
@@ -1409,11 +1424,28 @@ impl RepeatStreak {
     }
 
     /// Whether another call in the same step repeats the already-tripped call.
-    fn blocks(&self, tool: &str, server: Option<Id>, arguments: &Value) -> bool {
+    fn blocks(&self, tool: &str, is_mcp: bool, arguments: &Value) -> bool {
         self.tripped_key().is_some_and(|key| {
-            key.tool == tool && key.arguments == canonical_arguments(tool, server, arguments)
+            key.tool == tool && key.arguments == canonical_arguments(tool, is_mcp, arguments)
         })
     }
+}
+
+/// Returns whether a call targets an MCP server, whether known from the
+/// resumed record, the approved dispatch identity, or the parsed tool call.
+///
+/// On a live step `recorded.server` is still `None` before approval, so checking
+/// `dispatched.mcp` and the parsed `SpaceCall::Mcp` ensures live MCP arguments
+/// are never stripped as built-in `summary`/`label` display fields or matched
+/// against built-in tool names.
+fn is_mcp_call(
+    recorded_server: Option<Id>,
+    dispatched: Option<&Dispatched>,
+    parsed: &Result<tools::Call, String>,
+) -> bool {
+    recorded_server.is_some()
+        || dispatched.is_some_and(|dispatched| dispatched.mcp.is_some())
+        || matches!(parsed, Ok(tools::Call::Space(tools::SpaceCall::Mcp { .. })))
 }
 
 /// Returns the sentence a Model reads when a batched call targets a call whose
@@ -1426,44 +1458,49 @@ fn breaker_refusal(
     failure: &FailureStreak,
     repeat: &RepeatStreak,
     tool: &str,
-    server: Option<Id>,
+    is_mcp: bool,
     arguments: &Value,
 ) -> Option<String> {
     if failure.blocks(tool, arguments) {
         Some(BREAKER_BATCH_REFUSAL.to_owned())
-    } else if repeat.blocks(tool, server, arguments) {
+    } else if repeat.blocks(tool, is_mcp, arguments) {
         Some(REPEAT_BATCH_REFUSAL.to_owned())
     } else {
         None
     }
 }
 
-/// Whether a tool's success says nothing about progress, so it neither counts
-/// nor resets a repeat streak.
+/// Whether a built-in tool's success says nothing about progress, so it neither
+/// counts nor resets a repeat streak.
 ///
 /// These are the record tools that leave a durable note: writing or clearing a
 /// plan and remembering, forgetting, or reading the Memory list are how the
 /// Model records its own intent. Reading memories twice is not spinning in
 /// place, and a plan write between two identical reads must not hide them.
-fn repeats_transparently(tool: &str) -> bool {
-    matches!(
-        tool,
-        neha::tool::PLAN | neha::tool::REMEMBER | neha::tool::FORGET | neha::tool::LIST_MEMORIES
-    )
+fn repeats_transparently(tool: &str, is_mcp: bool) -> bool {
+    !is_mcp
+        && matches!(
+            tool,
+            neha::tool::PLAN
+                | neha::tool::REMEMBER
+                | neha::tool::FORGET
+                | neha::tool::LIST_MEMORIES
+        )
 }
 
-/// Whether a tool's successful answer is new information that ends a repeat
-/// streak.
+/// Whether a built-in tool's successful answer is new information that ends a
+/// repeat streak.
 ///
 /// A Question answers with the acting User's own words and a takeover or
 /// credential request hands control to them: after any of those the Run has new
 /// information to act on, so what it was repeating before is no longer idle
 /// spinning. Their failures still count through [`FailureStreak`].
-fn resets_repeat_on_success(tool: &str) -> bool {
-    matches!(
-        tool,
-        neha::tool::ASK_USER | neha::tool::REQUEST_TAKEOVER | neha::tool::REQUEST_CREDENTIAL
-    )
+fn resets_repeat_on_success(tool: &str, is_mcp: bool) -> bool {
+    !is_mcp
+        && matches!(
+            tool,
+            neha::tool::ASK_USER | neha::tool::REQUEST_TAKEOVER | neha::tool::REQUEST_CREDENTIAL
+        )
 }
 
 /// Returns the arguments that identify one call, with display-only text
@@ -1474,11 +1511,14 @@ fn resets_repeat_on_success(tool: &str) -> bool {
 /// Canonicalizing here lets the streak compare values rather than text, and
 /// gives the hint one stable spelling of what was repeated.
 ///
-/// `server` is the call's MCP server, when it has one. Only a built-in call
-/// carries display-only `summary`/`label` fields to strip; a server owns its
-/// arguments, so they stay whole.
-fn canonical_arguments(tool: &str, server: Option<Id>, arguments: &Value) -> Option<String> {
-    let identity = neha::tool::identity_arguments_for_tool(tool, server, arguments);
+/// Only a built-in call (`!is_mcp`) carries display-only `summary`/`label`
+/// fields to strip; an MCP server owns its arguments, so they stay whole.
+fn canonical_arguments(tool: &str, is_mcp: bool, arguments: &Value) -> Option<String> {
+    let identity = if is_mcp {
+        std::borrow::Cow::Borrowed(arguments)
+    } else {
+        neha::tool::identity_arguments_for_tool(tool, None, arguments)
+    };
     let Value::Object(_) = identity.as_ref() else {
         return None;
     };
@@ -1606,6 +1646,10 @@ where
     // Provider's context-too-large refusal. One never spends the other.
     let mut compacted = false;
     let mut overflow_compacted = false;
+    // A Run nudges a silent delivery reply at most once across all its steps:
+    // if the Model responds to the nudge with a tool call and still chooses
+    // `NO_REPLY` on a later step, it is taken at its word.
+    let mut silent_nudged = false;
     // Truncated tool calls and empty truncated replies get bounded in-run
     // self-recovery retries so the Model can split large writes into chunks.
     let mut truncation_retries = 0u8;
@@ -1674,7 +1718,6 @@ where
                     allow_empty,
                     allow_silent,
                     reads_images,
-                    failure_hint: failure_streak.take_hint(),
                     disable_tools: breaker_wrap_up,
                     native_web_search: step_web_search,
                 };
@@ -1684,8 +1727,10 @@ where
                     anchor: &mut anchor,
                     compacted: &mut compacted,
                     overflow_compacted: &mut overflow_compacted,
+                    silent_nudged: &mut silent_nudged,
                     truncation_retries: &mut truncation_retries,
                     continuation: &mut continuation,
+                    failure: &mut failure_streak,
                     repeat: &mut repeat_streak,
                 };
                 match request_step(runtime, model, recorder, config, state).await? {
@@ -1955,7 +2000,7 @@ where
                         &failure_streak,
                         &repeat_streak,
                         &call.recorded.tool,
-                        call.recorded.server,
+                        is_mcp_call(call.recorded.server, None, &call.parsed),
                         &call.recorded.arguments,
                     )
                 {
@@ -2116,11 +2161,13 @@ where
                 // Whether the call reached the Computer or the Space's server
                 // runtime. A call refused before that never feeds the streak.
                 let mut ran = false;
+                let mcp_call =
+                    is_mcp_call(call.recorded.server, Some(&dispatched), &effective_parsed);
                 let breaker_refused = breaker_refusal(
                     &failure_streak,
                     &repeat_streak,
                     &call.recorded.tool,
-                    call.recorded.server,
+                    mcp_call,
                     &effective_arguments,
                 );
                 let result = match (refused.or(breaker_refused), mismatch, effective_parsed) {
@@ -2196,7 +2243,7 @@ where
                     // failure one, and the two must not erase each other.
                     repeat_streak.observe_success(
                         &call.recorded.tool,
-                        call.recorded.server,
+                        mcp_call,
                         &effective_arguments,
                         step,
                         result.status,
@@ -2298,7 +2345,7 @@ fn observe_record_success(repeat: &mut RepeatStreak, call: &StepCall, step: u32,
     }
     repeat.observe_success(
         &call.recorded.tool,
-        call.recorded.server,
+        is_mcp_call(call.recorded.server, None, &call.parsed),
         &call.recorded.arguments,
         step,
         ActionStatus::Succeeded,
