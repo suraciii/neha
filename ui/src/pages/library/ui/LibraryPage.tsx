@@ -1,5 +1,5 @@
 import type { Accessor } from "solid-js";
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type {
   Account,
   Bot,
@@ -60,6 +60,8 @@ export interface LibraryPageProps {
   onOpenVaultSettings?: () => void;
   /** Start a package's setup in a Chat with the Primary Bot. */
   onStartBotPrompt?: (prompt: string) => void;
+  /** Open one Bot's Chat with a starter draft to try a newly connected tool. */
+  onTryWithBot?: (bot: Bot, prompt: string) => void;
   /** Optional Bot chosen before opening Plugins (for example from Bot settings). */
   targetBotId?: Accessor<string | null>;
 }
@@ -420,7 +422,15 @@ export default function LibraryPage(props: LibraryPageProps) {
     }
     if (manualOpen()) {
       if (library.personalUrlPreview() !== null) {
-        actions.closePersonalUrlPreview();
+        if (previewOrigin() === "catalog" || !allowCustomMcpUrls()) {
+          saveScroll();
+          actions.closePersonalUrlPreview();
+          setManualOpen(false);
+          setPreviewOrigin("catalog");
+          restoreFocus();
+        } else {
+          actions.closePersonalUrlPreview();
+        }
         return;
       }
       saveScroll();
@@ -486,6 +496,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     actions.closePersonalUrlPreview();
     session.actions.finish();
     setDetailOrigin(null);
+    setPreviewOrigin("manual");
     setBotsOpen(false);
     setManualOpen(true);
     focusHeaderBack();
@@ -727,10 +738,34 @@ export default function LibraryPage(props: LibraryPageProps) {
 
   // A directory result previews with the directory's published facts as hints;
   // the Space still probes the live server and states what it would install.
-  function previewDirectoryEntry(entry: DirectoryEntryView): Promise<boolean> {
-    remember(`[data-directory-open="${attribute(entry.mcp_url)}"]`);
-    const headers = entry.headers ?? {};
+  // An Admin previews as a Space package; a Member previews via `mcp_preview_url`
+  // so they can inspect the server and add it personally when deployment policy allows.
+  async function previewDirectoryEntry(entry: DirectoryEntryView): Promise<boolean> {
+    const selector = `[data-directory-open="${attribute(entry.mcp_url)}"]`;
     const directoryQuery = library.directorySearch()?.query.trim() ?? "";
+    if (!isAdmin()) {
+      const token = ++navigationGeneration;
+      saveScroll();
+      const opened = await actions.openPersonalUrlPreview({
+        url: entry.mcp_url,
+        from_public_directory: true,
+        ...(directoryQuery === "" ? {} : { directory_query: directoryQuery }),
+      });
+      if (disposed || token !== navigationGeneration) {
+        actions.closePersonalUrlPreview();
+        return false;
+      }
+      if (opened) {
+        remember(selector);
+        setPreviewOrigin("catalog");
+        setManualKind("mcp");
+        setManualOpen(true);
+        focusHeaderBack();
+      }
+      return opened;
+    }
+    remember(selector);
+    const headers = entry.headers ?? {};
     return openUrlPreview(
       {
         url: entry.mcp_url,
@@ -786,6 +821,8 @@ export default function LibraryPage(props: LibraryPageProps) {
         vaultLoading={props.vaultLoading === true}
         onOpenVaultSettings={props.onOpenVaultSettings}
         onStartBotPrompt={props.onStartBotPrompt}
+        onTryWithBot={props.onTryWithBot}
+        preferredBotId={session.automaticBot() ?? props.targetBotId?.() ?? null}
       />
     );
   }
@@ -1142,15 +1179,26 @@ export default function LibraryPage(props: LibraryPageProps) {
                 }}
                 onPreviewSource={previewSource}
                 onPreviewUrl={previewManualUrl}
-                onPreviewPersonalUrl={(input) =>
-                  actions.openPersonalUrlPreview({
+                onPreviewPersonalUrl={(input) => {
+                  setPreviewOrigin("manual");
+                  return actions.openPersonalUrlPreview({
                     url: input.url,
                     ...(input.name === undefined ? {} : { name: input.name }),
                     from_public_directory: false,
-                  })
-                }
+                  });
+                }}
                 personalPreview={library.personalUrlPreview()?.view ?? null}
-                onClearPersonalPreview={actions.closePersonalUrlPreview}
+                onClearPersonalPreview={() => {
+                  untrack(() => {
+                    actions.closePersonalUrlPreview();
+                    if (previewOrigin() === "catalog" || !allowCustomMcpUrls()) {
+                      saveScroll();
+                      setManualOpen(false);
+                      setPreviewOrigin("catalog");
+                      restoreFocus();
+                    }
+                  });
+                }}
                 kind={manualKind()}
                 onKind={setManualKind}
                 source={manualSource()}
@@ -1251,6 +1299,8 @@ export default function LibraryPage(props: LibraryPageProps) {
                     botFilter={addedBot()}
                     focusServer={focusServer()}
                     onFocusServerHandled={() => setFocusServer(null)}
+                    onTryWithBot={props.onTryWithBot}
+                    preferredBotId={props.targetBotId?.() ?? null}
                     onClearFilters={clearFilters}
                     onDiscover={() => selectTab("discover")}
                   />

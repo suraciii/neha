@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { McpServer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
@@ -26,7 +26,11 @@ export interface PluginConnectionProps {
   onSignIn: (server: string, scope: "space" | "user") => Promise<void>;
   onConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
   onRetry: (server: string) => Promise<void>;
-  onOAuthInfo: (server: string, refresh?: boolean) => Promise<ServerOAuthInfo | null>;
+  onOAuthInfo: (
+    server: string,
+    refresh?: boolean,
+    silent?: boolean,
+  ) => Promise<ServerOAuthInfo | null>;
   onOAuthClientSet: (
     server: string,
     clientId: string,
@@ -69,6 +73,22 @@ export default function PluginConnection(props: PluginConnectionProps) {
   // the default confidential method must not read as an error before they act.
   const [oauthInteracted, setOAuthInteracted] = createSignal(false);
   const [clearArmed, setClearArmed] = createSignal(false);
+  // Cached OAuth capability answers for unconnected auth_required servers so a
+  // server without dynamic registration or CIMD prioritizes Access Token first
+  // without forcing the user into folded OAuth client settings.
+  const [probedOAuth, setProbedOAuth] = createSignal<Record<string, ServerOAuthInfo>>({});
+  const lastProbedKey = new Map<string, string>();
+  const probeSeq = new Map<string, number>();
+  let oauthLoadSeq = 0;
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
+  const nextProbeSeq = (server: string): number => {
+    const next = (probeSeq.get(server) ?? 0) + 1;
+    probeSeq.set(server, next);
+    return next;
+  };
   const canChooseScope = () =>
     !props.soloLocal && props.isAdmin && props.servers.some((server) => server.scope === "space");
   const connectionScope = (server: McpServer): "space" | "user" =>
@@ -78,10 +98,13 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const connectable = (server: McpServer) =>
     server.scope === "space" || server.by === props.accountId;
   const http = (server: McpServer) => server.transport !== "stdio" && server.url !== null;
-  // The Admin configures Space servers; a personal server's owner configures
-  // its client, matching the command's authority.
   const oauthSettings = (server: McpServer) =>
     (props.isAdmin || (server.scope === "user" && server.by === props.accountId)) && http(server);
+  const tokenPreferred = (server: McpServer) => {
+    if (server.connected || server.reason !== "auth_required" || !http(server)) return false;
+    const info = probedOAuth()[server.server];
+    return info !== undefined && !info.sign_in_ready && info.reason === "client_required";
+  };
   // A sign-in can only start when discovery registers the client, an Admin
   // configured one, or the server accepts a Client ID Metadata Document on a
   // public HTTPS origin. Until the settings are read the hint stays away.
@@ -104,10 +127,35 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const showSecretRequired = () => !props.busy && needsSecret() && oauthInteracted();
 
   createEffect(
-    () => props.servers,
-    () => {
+    () => [props.servers, props.isAdmin, props.accountId] as const,
+    ([servers]) => {
       setConnecting(null);
       setToken("");
+      untrack(() => {
+        for (const server of servers) {
+          if (server.connected || server.reason !== "auth_required" || !oauthSettings(server)) {
+            continue;
+          }
+          const key = `${server.oauth_client?.client_id ?? ""}:${server.oauth_client?.source ?? ""}`;
+          if (lastProbedKey.get(server.server) === key) continue;
+          const forceRefresh = lastProbedKey.has(server.server);
+          lastProbedKey.set(server.server, key);
+          const seq = nextProbeSeq(server.server);
+          void props
+            .onOAuthInfo(server.server, forceRefresh, true)
+            .then((info) => {
+              if (disposed || probeSeq.get(server.server) !== seq) return;
+              if (info !== null) {
+                setProbedOAuth((existing) => ({ ...existing, [server.server]: info }));
+              } else {
+                lastProbedKey.delete(server.server);
+              }
+            })
+            .catch(() => {
+              if (probeSeq.get(server.server) === seq) lastProbedKey.delete(server.server);
+            });
+        }
+      });
     },
   );
 
@@ -138,6 +186,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
     setOAuthSecret("");
     setOAuthInfo(null);
     if (open) {
+      oauthLoadSeq += 1;
       setOAuthLoading(false);
       return;
     }
@@ -151,14 +200,22 @@ export default function PluginConnection(props: PluginConnectionProps) {
 
   async function loadOAuthInfo(server: string, refresh = false): Promise<void> {
     setOAuthLoading(true);
+    const panelSeq = ++oauthLoadSeq;
+    const seq = nextProbeSeq(server);
     try {
-      const info = await props.onOAuthInfo(server, refresh);
-      if (oauthOpen() === server) setOAuthInfo(info);
+      const info = await props.onOAuthInfo(server, refresh, false);
+      if (disposed) return;
+      if (info !== null && probeSeq.get(server) === seq) {
+        setProbedOAuth((existing) => ({ ...existing, [server]: info }));
+      }
+      if (panelSeq === oauthLoadSeq && oauthOpen() === server) setOAuthInfo(info);
     } catch {
       // The model reports the reason and this panel shows its fixed fallback.
-      if (oauthOpen() === server) setOAuthInfo(null);
+      if (!disposed && panelSeq === oauthLoadSeq && oauthOpen() === server) setOAuthInfo(null);
     } finally {
-      if (oauthOpen() === server) setOAuthLoading(false);
+      if (!disposed && panelSeq === oauthLoadSeq && oauthOpen() === server) {
+        setOAuthLoading(false);
+      }
     }
   }
 
@@ -222,7 +279,15 @@ export default function PluginConnection(props: PluginConnectionProps) {
   return (
     <div class="plugin-connections">
       <Show when={canChooseScope()}>
-        <Field label={t("plugins.connection.scope")} class="plugin-connections__scope">
+        <Field
+          label={t("plugins.connection.scope")}
+          hint={
+            props.scope === "space"
+              ? t("plugins.connection.scope.spaceHint")
+              : t("plugins.connection.scope.userHint")
+          }
+          class="plugin-connections__scope"
+        >
           <SegmentedControl<"space" | "user">
             label={t("plugins.connection.scope")}
             value={props.scope}
@@ -252,13 +317,17 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 </div>
                 <Show when={!server.connected}>
                   <p class="library__description">
-                    {server.reason === "auth_required"
-                      ? t("plugins.connection.authHint")
-                      : server.reason === "unreachable" || server.reason === "failed"
-                        ? t("plugins.connection.failedHint")
-                        : server.transport === "stdio" && server.reason
-                          ? server.reason
-                          : t("plugins.connection.notConnectedHint")}
+                    {tokenPreferred(server)
+                      ? t("plugins.connection.tokenPreferredHint")
+                      : server.reason === "auth_required"
+                        ? !props.isAdmin && server.scope === "space"
+                          ? t("plugins.connection.memberAuthHint")
+                          : t("plugins.connection.authHint")
+                        : server.reason === "unreachable" || server.reason === "failed"
+                          ? t("plugins.connection.failedHint")
+                          : server.transport === "stdio" && server.reason
+                            ? server.reason
+                            : t("plugins.connection.notConnectedHint")}
                   </p>
                 </Show>
                 <Show when={props.members > 1}>
@@ -337,8 +406,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 </Show>
                 <Show when={connectable(server) && http(server)}>
                   <Button
-                    variant="quiet"
+                    variant={tokenPreferred(server) ? "primary" : "quiet"}
                     size="sm"
+                    data-token-preferred={tokenPreferred(server) ? "" : undefined}
                     ariaExpanded={connecting() === server.server}
                     disabled={props.busy}
                     onClick={() => toggle(server.server)}

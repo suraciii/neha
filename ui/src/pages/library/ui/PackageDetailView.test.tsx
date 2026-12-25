@@ -674,4 +674,32 @@ describe("PackageDetailView", () => {
     const loading = setupPage({ vaultLoading: true });
     expect(element(loading.view, "[data-setup-checking]").textContent).toContain("正在检查凭证");
   });
+
+  it("offers Try with {Bot} once a package is connected and enabled for an owned Bot", () => {
+    const onTryWithBot = vi.fn();
+    const enabledBot = ownedBot("b1", ["s2", "s3"], ["k1"]);
+    const { view } = renderPage({
+      servers: [connectedServer, { ...stdioServer, connected: true }],
+      bots: [enabledBot],
+      onTryWithBot,
+    });
+    const tryBtn = element<HTMLButtonElement>(view, "[data-try-with-bot]");
+    expect(tryBtn.textContent?.trim()).toBe("Try with b1");
+    flush(() => fireEvent.click(tryBtn));
+    expect(onTryWithBot).toHaveBeenCalledWith(enabledBot, expect.stringContaining("Try using"));
+    view.unmount();
+
+    // Disabled packages and setup-pending packages hide Try with {Bot}.
+    const disabled = renderPage({
+      package: { ...page, enabled: false },
+      servers: [connectedServer, { ...stdioServer, connected: true }],
+      bots: [enabledBot],
+      onTryWithBot,
+    });
+    expect(disabled.view.container.querySelector("[data-try-with-bot]")).toBeNull();
+    disabled.view.unmount();
+
+    const pendingSetup = setupPage({ onTryWithBot });
+    expect(pendingSetup.view.container.querySelector("[data-try-with-bot]")).toBeNull();
+  });
 });

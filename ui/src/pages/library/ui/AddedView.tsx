@@ -11,6 +11,7 @@ import type {
   SkillUpdateInput,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botDisplayName } from "@/shared/lib/computers";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
@@ -56,7 +57,11 @@ export interface AddedViewProps {
   onServerSignIn: (server: string, scope: "space" | "user") => Promise<void>;
   onServerRetry: (server: string) => Promise<void>;
   onServerRemove: (server: string) => Promise<boolean>;
-  onServerOAuthInfo: (server: string, refresh?: boolean) => Promise<ServerOAuthInfo | null>;
+  onServerOAuthInfo: (
+    server: string,
+    refresh?: boolean,
+    silent?: boolean,
+  ) => Promise<ServerOAuthInfo | null>;
   onServerOAuthClientSet: (
     server: string,
     clientId: string,
@@ -82,6 +87,10 @@ export interface AddedViewProps {
   /** Newly added direct MCP server to expand in place, then clear. */
   focusServer?: string | null;
   onFocusServerHandled?: () => void;
+  /** Open one Bot's Chat with a starter draft to try a connected MCP server. */
+  onTryWithBot?: (bot: Bot, prompt: string) => void;
+  /** Preferred owned Bot (for example the originating Bot from Bot settings). */
+  preferredBotId?: string | null;
   onClearFilters: () => void;
   onDiscover: () => void;
 }
@@ -382,6 +391,17 @@ export default function AddedView(props: AddedViewProps) {
 
   function serverRow(server: McpServer) {
     const open = () => managing()?.kind === "server" && managing()?.id === server.server;
+    const tryBot = (): Bot | undefined => {
+      if (!server.connected || props.onTryWithBot === undefined) return undefined;
+      const enabledOwned = serverBots(server).filter((bot) => bot.owner === props.accountId);
+      if (enabledOwned.length === 0) return undefined;
+      const preferred = props.preferredBotId;
+      return (
+        (preferred != null ? enabledOwned.find((bot) => bot.id === preferred) : undefined) ??
+        enabledOwned.find((bot) => bot.primary === true) ??
+        enabledOwned[0]
+      );
+    };
     return (
       <>
         <div class="added__row" data-server={server.server}>
@@ -427,6 +447,28 @@ export default function AddedView(props: AddedViewProps) {
               busy={props.busy}
               onSet={(bot, enabled) => props.onBotServer(bot, server.server, enabled)}
             />
+            <Show when={tryBot()}>
+              {(bot) => (
+                <div class="added__try">
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    data-try-with-bot=""
+                    disabled={props.busy}
+                    onClick={() =>
+                      props.onTryWithBot?.(
+                        bot(),
+                        t("plugins.tryWithBot.prompt", { name: server.name }),
+                      )
+                    }
+                  >
+                    {t("plugins.tryWithBot.action", {
+                      bot: botDisplayName(bot(), props.bots, []),
+                    })}
+                  </Button>
+                </div>
+              )}
+            </Show>
             <Show when={removableServer(server)}>
               <InlineConfirm
                 armed={removeArmed()}

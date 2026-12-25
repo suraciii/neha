@@ -700,6 +700,12 @@
     font-weight: 500;
   }
 
+  .package-detail__try {
+    display: flex;
+    justify-content: flex-start;
+    padding-top: var(--sp-2);
+  }
+
   .package-detail__homepage {
     display: flex;
     align-items: center;

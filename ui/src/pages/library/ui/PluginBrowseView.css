@@ -210,10 +210,6 @@
     margin-top: var(--sp-1);
   }
 
-  .browse__open--static {
-    cursor: default;
-  }
-
   @media (max-width: 900px) {
     .browse__list {
       grid-template-columns: minmax(0, 1fr);

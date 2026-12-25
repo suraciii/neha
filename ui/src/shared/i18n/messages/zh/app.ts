@@ -2050,6 +2050,7 @@ const app: Record<AppKey, string> = {
   "plugins.connection.connected": "已连接",
   "plugins.connection.failed": "连接失败",
   "plugins.connection.failedHint": "无法连接服务器。检查地址后再试。",
+  "plugins.connection.memberAuthHint": "连接你的个人账号以使用这个插件的工具。",
   "plugins.connection.notConnected": "未连接",
   "plugins.connection.notConnectedHint": "这个服务器尚未连接。",
   "plugins.connection.oauth.clear": "清除客户端",
@@ -2100,9 +2101,13 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.titleNamed": "{name} 的 OAuth 客户端设置",
   "plugins.connection.scope": "连接使用范围",
   "plugins.connection.scope.space": "Space 全体成员",
+  "plugins.connection.scope.spaceHint": "使用一份 Space 共用凭证，Space 内所有成员均可使用。",
   "plugins.connection.scope.user": "仅自己",
+  "plugins.connection.scope.userHint": "使用你的个人账号连接，其他成员各自独立连接。",
   "plugins.connection.signInAgain": "重新登录",
   "plugins.connection.title": "连接",
+  "plugins.connection.tokenPreferredHint":
+    "此服务器需要先配置 OAuth 应用才能通过浏览器登录。建议使用访问令牌连接，或在 OAuth 客户端设置中配置。",
   "plugins.connection.useMyAccount": "使用我的账号",
   "plugins.connection.useToken": "使用访问令牌",
   "plugins.customMcp.removeHint":
@@ -2115,10 +2120,14 @@ const app: Record<AppKey, string> = {
   "plugins.directory.community": "公共仓库发布",
   "plugins.directory.empty": "公开目录没有匹配结果。",
   "plugins.directory.hint": "按需搜索公开目录；只有搜索时才会发出请求。",
-  "plugins.directory.memberNote": "目录中的插件由管理员添加到此 Space。",
+  "plugins.directory.memberNote":
+    "点击下方任意服务器可预览并添加到个人使用，或联系管理员安装到整个 Space。",
+  "plugins.directory.memberNoteAdminOnly":
+    "点击下方任意服务器可预览详情；目录中的插件由管理员添加到此 Space。",
   "plugins.directory.min": "至少输入 3 个字符才能搜索公开目录。",
   "plugins.directory.official": "发布方已验证",
   "plugins.directory.placeholder": "例如 图表、议题、文档",
+  "plugins.directory.preview": "预览",
   "plugins.directory.privacy": "Space 只把这次查询发送给所搜索的目录。",
   "plugins.directory.queryLabel": "搜索公开目录",
   "plugins.directory.results": "目录结果",
@@ -2145,6 +2154,8 @@ const app: Record<AppKey, string> = {
     "当前部署未开放自定义 MCP 地址；公开目录与索引中的插件仍可正常使用。",
   "plugins.manual.url.hint": "粘贴服务器的 MCP 地址；Space 会先读取它的名称、图标、说明和工具。",
   "plugins.manual.url.nameOptional": "名称（可选）",
+  "plugins.manual.personal.adminInstallRequired":
+    "当前部署未开放个人添加自定义 MCP 地址。请联系 Space 管理员为整个 Space 安装此插件。",
   "plugins.manual.personal.changeUrl": "更换地址",
   "plugins.manual.personal.hint":
     "粘贴服务器的 MCP 地址；Neha 会先读取它的名称、说明、工具以及是否需要登录，再为你添加。",
@@ -2199,6 +2210,8 @@ const app: Record<AppKey, string> = {
   "plugins.tools.title": "工具",
   "plugins.tools.truncated": "工具列表已省略部分内容",
   "plugins.tools.unreachable": "无法访问此服务器。请检查地址后重试",
+  "plugins.tryWithBot.action": "去和 {bot} 试试",
+  "plugins.tryWithBot.prompt": "试试使用「{name}」，展示一下你能用它帮我做什么。",
   "plugins.update": "更新",
   "plugins.update.changed": "插件在准备更新期间发生变化，请刷新后重试。",
   "plugins.update.notNewer": "索引声明的版本不是更新；请先移除或等待新版本。",

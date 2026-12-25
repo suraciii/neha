@@ -2156,6 +2156,7 @@ const app = {
   "plugins.connection.failed": "Connection failed",
   "plugins.connection.failedHint":
     "The server could not be reached. Check the address and try again.",
+  "plugins.connection.memberAuthHint": "Connect your own account to use this plugin's tools.",
   "plugins.connection.notConnected": "Not connected",
   "plugins.connection.notConnectedHint": "This server is not connected yet.",
   "plugins.connection.oauth.clear": "Clear client",
@@ -2209,9 +2210,15 @@ const app = {
   "plugins.connection.oauth.titleNamed": "OAuth client settings for {name}",
   "plugins.connection.scope": "Connection access",
   "plugins.connection.scope.space": "Everyone in this Space",
+  "plugins.connection.scope.spaceHint":
+    "Shared across everyone in this Space using one Space credential.",
   "plugins.connection.scope.user": "Only me",
+  "plugins.connection.scope.userHint":
+    "Connected with your own account. Other members keep their own credentials.",
   "plugins.connection.signInAgain": "Sign in again",
   "plugins.connection.title": "Connections",
+  "plugins.connection.tokenPreferredHint":
+    "Browser sign-in requires a preconfigured OAuth app on this server. Connect with an access token, or open OAuth client settings.",
   "plugins.connection.useMyAccount": "Use my account",
   "plugins.connection.useToken": "Use access token",
   "plugins.customMcp.removeHint":
@@ -2225,10 +2232,14 @@ const app = {
   "plugins.directory.empty": "The public directory returned no matches.",
   "plugins.directory.hint":
     "Search a public directory on demand. Nothing is sent until you search.",
-  "plugins.directory.memberNote": "An Admin adds directory plugins to this Space.",
+  "plugins.directory.memberNote":
+    "Preview any server below to add it for yourself, or ask an Admin to install it for the whole Space.",
+  "plugins.directory.memberNoteAdminOnly":
+    "Preview any server below; an Admin adds directory plugins to this Space.",
   "plugins.directory.min": "Enter at least 3 characters to search the public directory.",
   "plugins.directory.official": "Official publisher",
   "plugins.directory.placeholder": "e.g. diagrams, issues, docs",
+  "plugins.directory.preview": "Preview",
   "plugins.directory.privacy": "The Space sends only this query to the directory you search.",
   "plugins.directory.queryLabel": "Search the public directory",
   "plugins.directory.results": "Directory results",
@@ -2258,6 +2269,8 @@ const app = {
   "plugins.manual.url.hint":
     "Paste the server's MCP URL. The Space reads its name, icon, description, and tools before you add it.",
   "plugins.manual.url.nameOptional": "Name (optional)",
+  "plugins.manual.personal.adminInstallRequired":
+    "Custom personal MCP URLs are turned off in this deployment. Ask a Space Admin to install this plugin for the Space.",
   "plugins.manual.personal.changeUrl": "Change URL",
   "plugins.manual.personal.hint":
     "Paste the server's MCP URL. Neha reads its name, description, tools, and sign-in requirement before adding it for you.",
@@ -2312,6 +2325,8 @@ const app = {
   "plugins.tools.title": "Tools",
   "plugins.tools.truncated": "The tool list is shortened.",
   "plugins.tools.unreachable": "This server cannot be reached. Check the address and try again.",
+  "plugins.tryWithBot.action": "Try with {bot}",
+  "plugins.tryWithBot.prompt": "Try using {name} and show me what you can do with it.",
   "plugins.update": "Update",
   "plugins.update.changed":
     "The plugin changed while this update was being prepared. Refresh and try again.",

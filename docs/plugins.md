@@ -302,7 +302,13 @@ candidate queries: the search hint the browser carried, the address's host,
 and the plugin name — and finds an entry with the same normalized address and
 the same fixed headers. A URL or other headers the directory did not return
 are refused. Packages from configured indexes stay available, and the browser
-client hides the custom URL form.
+client hides the custom URL form. Members can still click any public directory
+result to preview its published tools and sign-in requirements; when
+`allow_custom_mcp_urls` is on they may add it personally, and when it is off
+the preview explains that an Admin installs directory plugins for the Space.
+Once a plugin or personal MCP server is connected and enabled for a Bot, its
+detail panel offers **Try with {Bot}** to open that Bot's Chat with a starter
+draft.
 
 ## Search the public MCP directory
 
@@ -339,14 +345,17 @@ and **Community registry** for a community publication such as `io.github.*`.
 The Space clips the entries it returns and drops any whose configured headers
 could carry a credential or that the client itself supplies.
 
-Every signed-in member may search the public directory; only an Admin may
-preview and install a result. Choosing a result previews it through the URL
-flow with the directory's published version, description, homepage, headers,
-and sign-in flag as hints, states the live probe's facts, and installs only
-the pinned digest the Admin confirmed. The installed package's source is the
-MCP address and its identity is `url:<normalized address>`. A directory entry
-stays installable while `allow_custom_mcp_urls` is off because the Space
-confirms it against a fresh directory search; a manual URL does not.
+Every signed-in member may search the public directory and preview a result.
+An Admin previews a result through the URL plugin flow with the directory's
+published version, description, homepage, headers, and sign-in flag as hints,
+states the live probe's facts, and installs only the pinned digest the Admin
+confirmed; the installed package's source is the MCP address and its identity
+is `url:<normalized address>`. A non-Admin Member previews a result through
+`mcp_preview_url` and may add it personally when `allow_custom_mcp_urls` is on,
+or reads an Admin-required notice when `allow_custom_mcp_urls` is off. A
+directory entry stays installable for an Admin while `allow_custom_mcp_urls` is
+off because the Space confirms it against a fresh directory search; a manual
+URL does not.
 
 ## What a Plugin brings
 
