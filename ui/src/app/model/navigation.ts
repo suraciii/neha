@@ -16,6 +16,7 @@ import { computerDisplayName } from "@/shared/lib/computers";
 import { type TaskOpenOptions, type TaskTarget, taskTargetFor } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { type ActionTarget, browserLocation } from "@/shared/lib/navigation";
+import type { TaskRefCardReference } from "@/widgets/answer-cards";
 import type { createRoute } from "./route";
 import type { ShellState } from "./store";
 import type { TaskCardController } from "./taskCard";
@@ -461,6 +462,35 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       });
   }
 
+  // Opens a 1:1 `task_ref` Card's Thread directly in its Group, or its
+  // standalone Board Task when the container is a Board.
+  async function openTaskRef(reference: TaskRefCardReference): Promise<string | null> {
+    if (chatState.groups.some((known) => known.id === reference.group)) {
+      await openGroupThreadTarget(reference.group, reference.thread);
+      return null;
+    }
+    if (allBoards().some((known) => known.board === reference.group)) {
+      openBoardTaskFromChat(reference.group, reference.task);
+      return null;
+    }
+    try {
+      const shown = await commands.command("group_show", { group: reference.group });
+      if (shown) {
+        await chatRuntime.refreshGroups();
+        await openGroupThreadTarget(reference.group, reference.thread);
+        return null;
+      }
+    } catch {
+      // Fall through to Board lookup if this ID belongs to a standalone Board.
+    }
+    const boardErr = await openBoardTarget(reference.group, { quiet: true });
+    if (boardErr === null && route.board() === reference.group) {
+      openBoardTaskFromChat(reference.group, reference.task);
+      return null;
+    }
+    return t("action.targetUnavailable");
+  }
+
   function openBoardRequest(
     boardId: string,
     request?: string | null,
@@ -510,6 +540,7 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     librarySection,
     openCreatedBot,
     openBoardTaskFromChat,
+    openTaskRef,
     openBoardRequest,
   };
 }

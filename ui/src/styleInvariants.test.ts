@@ -1687,7 +1687,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "space list row hit area",
   },
   {
-    path: "pages/boards/ui/BoardLanes.css",
+    path: "widgets/task-lanes/ui/BoardLanes.css",
     selector: ".board-lanes__card",
     prop: "min-height",
     value: "44px",
@@ -1695,7 +1695,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "lane card hit area",
   },
   {
-    path: "pages/boards/ui/BoardLanes.css",
+    path: "widgets/task-lanes/ui/BoardLanes.css",
     selector: ".board-lanes--sparse .board-lanes__card",
     prop: "min-height",
     value: "132px",

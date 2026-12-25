@@ -9,7 +9,7 @@ import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import TaskCardMenu, { taskMenuActionCount } from "@/widgets/task-card-menu";
+import { TaskCardMenu, taskMenuActionCount } from "@/widgets/task-lanes";
 import "./TaskCard.css";
 
 interface TaskCardProps {
@@ -53,6 +53,7 @@ export default function TaskCard(props: TaskCardProps) {
     }),
   );
   const manageable = () => permissions().canManageTask;
+  const settable = () => permissions().canSetState;
   const cancellable = () => permissions().canCancel;
   const reopenable = () => permissions().canReopen;
   const reopenLabel = () => (props.task.state === "failed" ? t("task.retry") : t("task.reopen"));
@@ -90,6 +91,20 @@ export default function TaskCard(props: TaskCardProps) {
     } catch (reason) {
       setError(messageFor(reason));
       return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function setState(state: "draft" | "ready"): Promise<void> {
+    if (busy()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await props.commands.command("task_set_state", { task: props.task.task, state });
+      props.onChanged();
+    } catch (reason) {
+      setError(messageFor(reason));
     } finally {
       setBusy(false);
     }
@@ -220,8 +235,13 @@ export default function TaskCard(props: TaskCardProps) {
           </p>
         )}
       </Show>
-      <Show when={manageable() || cancellable() || reopenable()}>
+      <Show when={manageable() || cancellable() || reopenable() || settable()}>
         <div class="task-card__actions">
+          <Show when={settable() && props.task.state === "draft"}>
+            <Button variant="primary" disabled={busy()} onClick={() => void setState("ready")}>
+              {t("task.setState.toReady")}
+            </Button>
+          </Show>
           <Show when={manageable()}>
             <Button disabled={busy()} onClick={() => props.onEdit(props.task)}>
               {t("task.edit")}

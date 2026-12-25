@@ -12,6 +12,7 @@ import {
   type TaskFilter,
   type TaskPermissions,
   type TaskRequestItem,
+  taskDisplayTitle,
   taskExecutor,
   taskFilterActive,
   taskFilterAssignees,
@@ -36,7 +37,8 @@ import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
-import TaskCardMenu, { type TaskMenuSource, taskMenuActionCount } from "@/widgets/task-card-menu";
+import { type TaskMenuSource, taskMenuActionCount } from "../model/taskMenu";
+import TaskCardMenu from "./TaskCardMenu";
 import "./BoardLanes.css";
 
 // The container a Task belongs to, as a card in the All Tasks overview names
@@ -60,6 +62,9 @@ interface BoardTaskLanesProps {
   requestEntries?: Record<string, TaskRequestItem[]>;
   // How many other Tasks directly wait on this one.
   dependentsByTask?: Record<string, number>;
+  // Optional Thread reply count per Task so active Draft discussions surface
+  // at the top of Backlog and carry their reply count.
+  threadReplyCountOf?: (task: TaskView) => number;
   // One reliable, already-authorized attachment hint; never a guess.
   attachmentOf?: (task: TaskView) => BoardTaskAttachment | null;
   // The All Tasks overview names each card's source instead of its labels; a
@@ -164,7 +169,7 @@ export function focusTaskFilterAfterClear(
 
 interface TaskReason {
   text: string;
-  tone: "waiting" | "ready" | "blocked" | "failed";
+  tone: "draft" | "waiting" | "ready" | "blocked" | "failed";
   icon: IconName | null;
 }
 
@@ -511,7 +516,13 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     return itemsFor(task).length;
   }
 
-  const ordered = createMemo(() => sortBoardTasks(visible(), requestCount));
+  const ordered = createMemo(() =>
+    sortBoardTasks(
+      visible(),
+      requestCount,
+      (task) => task.state === "draft" && (props.threadReplyCountOf?.(task) ?? 0) > 0,
+    ),
+  );
   const laneTasks = createMemo(() => {
     const groups = new Map<BoardTaskLane, TaskView[]>();
     for (const lane of [...BOARD_TASK_LANES, "canceled" as const]) groups.set(lane, []);
@@ -670,10 +681,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   );
 
   function titleOf(task: TaskView): string {
-    const preview = props.titles[task.root_message] ?? props.titles[task.thread];
-    // A Thread preview is the Task's readable name. While it is missing, a
-    // neutral label is honest; the internal Task ID is never shown.
-    return preview !== undefined && preview.trim() !== "" ? preview : t("boards.task.untitled");
+    // An explicit Task title wins, then its Thread preview; the internal Task
+    // ID is never shown.
+    return taskDisplayTitle(task, props.titles, t("boards.task.untitled"));
   }
 
   function botOf(id: string): { name: string; picture: BotPicture | null } | null {
@@ -687,6 +697,17 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   function reasonFor(task: TaskView): TaskReason | null {
     switch (task.state) {
+      case "draft": {
+        const replies = props.threadReplyCountOf?.(task) ?? 0;
+        return {
+          text:
+            replies > 0
+              ? t("boards.task.draftReplies", { count: replies })
+              : t("boards.task.draft"),
+          tone: "draft",
+          icon: "message",
+        };
+      }
       case "ready":
         return { text: t("boards.task.ready"), tone: "ready", icon: null };
       case "waiting": {

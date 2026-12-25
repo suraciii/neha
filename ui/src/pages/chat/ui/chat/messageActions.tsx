@@ -503,6 +503,7 @@ export interface MessageBubbleMenuFacts {
   root: boolean;
   hasTask: boolean;
   canPost: boolean;
+  canTrackFromChat?: boolean;
   hideReply: boolean;
   author: string;
   reply: () => void;
@@ -511,15 +512,15 @@ export interface MessageBubbleMenuFacts {
 }
 
 // The actions one Message bubble offers on right-click. A one-to-one User
-// Message has no menu (the plan excludes it); a Group or Thread bubble replies,
-// promotes its root, and copies; a Bot Message adds its Markdown source, a
-// one-to-one quote, read-aloud, and Run details when each is available. The
-// caller leaves a menu of fewer than two actions to the native context menu.
+// Message only opens a menu when tracking as a Task is available alongside
+// copy; a Group or Thread bubble replies, tracks its root as a Task, and
+// copies; a Bot Message adds its Markdown source, a one-to-one quote,
+// read-aloud, and Run details when each is available.
 export function messageBubbleMenuItems(
   facts: MessageBubbleMenuFacts,
   actions: MessageActionsController,
 ): MessageActionItem[] {
-  if (!facts.grouped && !facts.bot) return [];
+  if (!facts.grouped && !facts.bot && !facts.canTrackFromChat) return [];
   const items: MessageActionItem[] = [];
   if (facts.grouped) {
     if (!facts.hideReply) {
@@ -538,6 +539,13 @@ export function messageBubbleMenuItems(
         onSelect: facts.promote,
       });
     }
+  } else if (facts.canTrackFromChat) {
+    items.push({
+      action: "promote",
+      label: t("task.promote"),
+      icon: "kanban",
+      onSelect: facts.promote,
+    });
   }
   pushItem(items, actions.copyItem());
   if (facts.bot) {

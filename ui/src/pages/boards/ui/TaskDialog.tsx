@@ -34,6 +34,7 @@ import {
   canReadBoard,
   type TaskSourceKind,
   type TaskTarget,
+  taskDisplayTitle,
   taskExecutor,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
@@ -240,7 +241,9 @@ export default function TaskDialog(props: TaskDialogProps) {
   };
   const containerArchived = () => {
     const resolved = resolveContainer();
-    return resolved.kind === "board" && resolved.board.archived === true;
+    if (resolved.kind === "board") return resolved.board.archived === true;
+    if (resolved.kind === "group") return resolved.group.archived === true;
+    return false;
   };
   const deletedBots = (): BotTombstone[] => {
     const resolved = resolveContainer();
@@ -330,8 +333,8 @@ export default function TaskDialog(props: TaskDialogProps) {
     const current = shownTask();
     const list = titles();
     if (current !== null && current.task === target.task && current.group === target.container) {
-      const preview = list[current.root_message] ?? list[current.thread];
-      if (preview !== undefined && preview.trim() !== "") return preview;
+      const resolved = taskDisplayTitle(current, list, "");
+      if (resolved !== "") return resolved;
     }
     const known = tasks().find(
       (entry) => entry.task === target.task && entry.group === target.container,
@@ -1214,6 +1217,22 @@ export default function TaskDialog(props: TaskDialogProps) {
       : t("boards.dialog.backTo", { title: previous });
   };
 
+  async function setTaskState(state: "draft" | "ready"): Promise<void> {
+    const current = shownTask();
+    if (current === null || taskBusy()) return;
+    setTaskBusy(true);
+    setActionError(null);
+    try {
+      await props.commands.command("task_set_state", { task: current.task, state });
+      setRefreshTick((value) => value + 1);
+      props.onTaskChanged?.(resolvedTarget());
+    } catch (reason) {
+      setActionError(messageFor(reason));
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
   function menuItems(): Array<{
     id: string;
     label: string;
@@ -1241,6 +1260,23 @@ export default function TaskDialog(props: TaskDialogProps) {
       },
     ];
     if (current === null || policy === null) return items;
+    if (policy.canSetState && current.state === "draft") {
+      items.push({
+        id: "set-ready",
+        label: t("task.setState.toReady"),
+        icon: "play",
+        disabled: taskBusy(),
+        onSelect: () => void setTaskState("ready"),
+      });
+    } else if (policy.canSetState && current.state !== "canceled") {
+      items.push({
+        id: "set-draft",
+        label: t("task.setState.toDraft"),
+        icon: "edit",
+        disabled: taskBusy(),
+        onSelect: () => void setTaskState("draft"),
+      });
+    }
     if (policy.canManageTask) {
       items.push({
         id: "edit",
@@ -1533,6 +1569,9 @@ export default function TaskDialog(props: TaskDialogProps) {
                     onOpenComputers={props.onOpenComputers}
                     onOpenApprovalsSettings={props.onOpenApprovalsSettings}
                     onOpenAction={props.onOpenAction}
+                    onOpenTaskRef={props.onOpenTaskRef}
+                    groups={props.groups}
+                    boards={props.boards}
                     onOpenPage={openPage}
                     onOpenTask={openRelated}
                     onUsePrompt={promptAction()}

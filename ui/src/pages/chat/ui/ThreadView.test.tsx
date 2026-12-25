@@ -893,7 +893,7 @@ describe("ThreadView message bubble menu", () => {
     const rootEvent = rightClick(rootBubble);
     expect(rootEvent.defaultPrevented).toBe(true);
     await waitFor(() => expect(document.querySelector('[data-message-menu="t1"]')).toBeTruthy());
-    expect(labels()).toEqual(["Reply to Ada", "Promote to Board", "Copy message"]);
+    expect(labels()).toEqual(["Reply to Ada", "Track as Task", "Copy message"]);
     flush(() =>
       fireEvent.click(
         document.querySelector<HTMLButtonElement>('[data-message-menu-action="promote"]')!,
@@ -1060,5 +1060,91 @@ describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () =
     expect(view.container.textContent).not.toContain("Step 9");
     expect(view.container.textContent).not.toContain("cargo check thread-2");
     expect(view.container.textContent).not.toContain("Thread Two Token");
+  });
+});
+
+describe("ThreadView Task bar and archived Group", () => {
+  it("transitions a Draft Task to Ready from the Thread status bar", async () => {
+    const draftTask: TaskView = {
+      task: "task-1",
+      group: "g1",
+      root_message: "t1",
+      thread: "t1",
+      title: "Align rollout",
+      owner: "u1",
+      assignee: "b1",
+      tags: [],
+      needs: [],
+      state: "draft",
+      active_run: null,
+      claimed_by: null,
+      created: "2026-01-01T09:00:00.000Z",
+      changed_seq: "1",
+    };
+    const view = threadView({ tasks: [draftTask], background: [] });
+    view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "process_session_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "task_set_state") return { task: args?.task, state: args?.state };
+      throw new Error(`unexpected command ${name}`);
+    });
+    const bar = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
+      if (!found) throw new Error("no thread task bar");
+      return found;
+    });
+    expect(bar.textContent).toContain("Draft");
+    const readyButton = [...bar.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+      button.textContent?.includes("Ready"),
+    );
+    if (!readyButton) throw new Error("no Ready button on Draft Task bar");
+    flush(() => fireEvent.click(readyButton));
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith("task_set_state", {
+        task: "task-1",
+        state: "ready",
+      }),
+    );
+  });
+
+  it("hides composer and bubble Reply action when the Group is archived", async () => {
+    const botReply: Message = {
+      ...root,
+      id: "r1",
+      thread_id: "t1",
+      author: { kind: "bot", id: "b1" },
+      text: "Found it",
+      seq: "r1",
+      at: "2026-01-01T09:05:00.000Z",
+    };
+    const view = threadView({
+      group: { ...group, archived: true },
+      background: [],
+      messages: [root, botReply],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="r1"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector("textarea")).toBeNull();
+    expect(view.container.querySelector('[role="status"]')?.textContent).toContain("archived");
+    expect(view.container.querySelector('button[aria-label*="Reply"]')).toBeNull();
+
+    const botBubbleText = view.container.querySelector<HTMLElement>('article[data-message="r1"] p');
+    if (!botBubbleText) throw new Error("no bot message text inside article");
+    flush(() =>
+      botBubbleText.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: 24,
+          clientY: 36,
+        }),
+      ),
+    );
+    await waitFor(() => expect(document.querySelector('[data-message-menu="r1"]')).toBeTruthy());
+    expect(document.querySelector('[data-message-menu-action="copy"]')).toBeTruthy();
+    expect(document.querySelector('[data-message-menu-action="copyMarkdown"]')).toBeTruthy();
+    expect(document.querySelector('[data-message-menu-action="reply"]')).toBeNull();
   });
 });

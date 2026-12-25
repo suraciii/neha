@@ -36,7 +36,7 @@ import type {
 } from "@/shared/api";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import type { CredentialSubmission } from "@/shared/lib/vault";
-import type { QuestionDraft } from "@/widgets/answer-cards";
+import type { QuestionDraft, TaskRefCardReference } from "@/widgets/answer-cards";
 import type {
   CustomProviderInput,
   ProviderConnectFormProps,
@@ -170,6 +170,10 @@ export interface ChatViewProps {
   allowPersonalProviders?: boolean;
   // Opens an action Card's target. Absent leaves the bar without a handler.
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
+  // Opens a 1:1 `task_ref` Card's Thread or Board Task.
+  onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
+  // Restores an archived Group directly from its read-only banner or header menu.
+  onRestoreGroup?: () => Promise<string | null>;
   // A Group's Members sheet opened from outside the Chat.
   groupMembersRequest?: GroupMembersRequest | null;
   onClearGroupMembersRequest?: () => void;

@@ -44,6 +44,7 @@ export interface GroupState {
   threadReadDelay: null | (() => Promise<void>);
   groupLeaves: string[];
   groupDeletes: string[];
+  groupArchives: { group: string; archived: boolean }[];
 }
 
 export function groupState(): GroupState {
@@ -78,6 +79,7 @@ export function groupState(): GroupState {
     threadReadDelay: null as null | (() => Promise<void>),
     groupLeaves: [] as string[],
     groupDeletes: [] as string[],
+    groupArchives: [] as { group: string; archived: boolean }[],
   };
 }
 
@@ -364,6 +366,36 @@ export function groupAdminCommand(ctx: FakeContext, name: string, args: unknown)
         removed_by: account.id,
       });
       return { group: known.id, user: account.id } satisfies CommandResultMap["group_leave"];
+    }
+    case "group_archive": {
+      const asked = args as { group: string; archived: boolean };
+      const known = space.groups.find((group) => group.id === asked.group);
+      if (!known) throw refuseCommand("not_found", "no such Group");
+      if (groupRole(known) !== "manage") {
+        throw refuseCommand("forbidden", "only a Group manager changes its archive state");
+      }
+      space.groupArchives.push(asked);
+      known.archived = asked.archived;
+      if (asked.archived) {
+        known.status = "idle";
+        known.active_runs = [];
+        space.tasks = space.tasks.map((task) =>
+          task.group === known.id && (task.state === "claimed" || task.state === "blocked")
+            ? {
+                ...task,
+                state: "ready" as const,
+                active_run: null,
+                claimed_by: null,
+                changed_seq: String(space.seq + 1),
+              }
+            : task,
+        );
+      }
+      emit("neha.group.archived", { group: known.id, archived: asked.archived });
+      return {
+        group: known.id,
+        archived: asked.archived,
+      } satisfies CommandResultMap["group_archive"];
     }
     case "group_delete": {
       const asked = args as { group: string };

@@ -75,7 +75,10 @@ import {
   INVITATION_CARD_KIND,
   InvitationCard,
   QuestionCard,
+  TASK_CARD_KIND,
   TakeoverCard,
+  TaskRefCard,
+  type TaskRefCardReference,
 } from "@/widgets/answer-cards";
 import MessageFiles from "@/widgets/message-files";
 import { PageCard } from "@/widgets/page-viewer";
@@ -137,6 +140,8 @@ type MessageTimelineProps = Pick<
   | "hasEarlierMessages"
   | "loadingEarlierMessages"
   | "onLoadEarlierMessages"
+  | "groups"
+  | "boards"
   | "bot"
   | "chat"
   | "group"
@@ -243,12 +248,14 @@ type MessageTimelineProps = Pick<
   tasks?: TaskView[];
   titles?: Record<string, string>;
   onPromoteTask?: (root: Message) => void;
+  canTrackFromChat?: boolean;
   onEditTask?: (task: TaskView) => void;
   onTaskChanged?: () => void;
   threadDrafts?: Record<string, string>;
   activeThread?: string | null;
   peopleEvents?: number;
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
+  onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
   /**
    * The verified coding-conversation action for one Message, when the host
    * found readable work related to it (its origin, or its Group topic).
@@ -1901,6 +1908,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   root: isRoot(),
                   hasTask: rootTask() !== undefined,
                   canPost: props.group ? canPostGroup(props.group, props.account) : false,
+                  canTrackFromChat: props.canTrackFromChat === true && !props.group,
                   hideReply: props.hideReply === true,
                   author: author(),
                   reply: () => props.onReply(message),
@@ -1922,10 +1930,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               });
               return true;
             };
-            // A one-to-one User Message keeps its native menu: the handler
-            // returns before preventing anything. Every other bubble is a
-            // right-click target and a keyboard menu target when focused.
-            const bubbleMenuable = () => isBot() || Boolean(props.group);
+            // A one-to-one User Message keeps its native menu unless tracking
+            // into a Group is available alongside Copy. Every other bubble is
+            // a right-click target and a keyboard menu target when focused.
+            const bubbleMenuable = () =>
+              isBot() || Boolean(props.group) || props.canTrackFromChat === true;
             const onBubbleContextMenu = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
               if (!bubbleMenuable()) return;
               if (shouldYieldToNativeContextMenu(event)) return;
@@ -2360,6 +2369,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 view={skillSave()}
                                 commands={props.commands}
                                 onRefreshConversation={props.onRefreshConversation}
+                              />
+                            </Match>
+                            <Match when={card().kind === TASK_CARD_KIND}>
+                              <TaskRefCard
+                                card={card()}
+                                groupName={(groupId) =>
+                                  props.groups?.find((known) => known.id === groupId)?.name ??
+                                  props.boards?.find((known) => known.board === groupId)?.name ??
+                                  null
+                                }
+                                onOpen={props.onOpenTaskRef}
                               />
                             </Match>
                             <Match when={card().kind === VIEW_CARD_KIND}>

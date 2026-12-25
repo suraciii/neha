@@ -87,6 +87,7 @@ export {
   sortBoardTasks,
   TASK_STATES,
   type TaskFilter,
+  taskDisplayTitle,
   taskExecutor,
   taskFilterActive,
   taskFilterAssignees,

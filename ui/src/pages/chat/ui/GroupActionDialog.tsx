@@ -2,7 +2,7 @@ import { createSignal, createUniqueId } from "solid-js";
 import { t } from "@/shared/i18n";
 import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 
-export type GroupAction = "leave" | "delete";
+export type GroupAction = "leave" | "delete" | "archive";
 
 interface GroupActionDialogProps {
   action: GroupAction;
@@ -11,8 +11,9 @@ interface GroupActionDialogProps {
   onClose: () => void;
 }
 
-// Leaving and deleting end work, so both ask before sending the command. The
-// dialog keeps the refusal beside its controls and never closes over a failure.
+// Leaving, archiving, and deleting end active work, so each asks before
+// sending the command. The dialog keeps the refusal beside its controls and
+// never closes over a failure.
 export default function GroupActionDialog(props: GroupActionDialogProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -35,9 +36,15 @@ export default function GroupActionDialog(props: GroupActionDialogProps) {
   const title = () =>
     props.action === "leave"
       ? t("group.leave.title", { name: props.groupName })
-      : t("group.delete.title", { name: props.groupName });
+      : props.action === "archive"
+        ? t("group.archive.title", { name: props.groupName })
+        : t("group.delete.title", { name: props.groupName });
   const actionLabel = () =>
-    props.action === "leave" ? t("group.leave.action") : t("group.delete.action");
+    props.action === "leave"
+      ? t("group.leave.action")
+      : props.action === "archive"
+        ? t("group.archive.action")
+        : t("group.delete.action");
 
   return (
     <ConfirmDialog
@@ -57,7 +64,9 @@ export default function GroupActionDialog(props: GroupActionDialogProps) {
       <p class="dialog__text group-action__text" id={descriptionId}>
         {props.action === "leave"
           ? t("group.leave.confirm", { name: props.groupName })
-          : t("group.delete.confirm", { name: props.groupName })}
+          : props.action === "archive"
+            ? t("group.archive.confirm", { name: props.groupName })
+            : t("group.delete.confirm", { name: props.groupName })}
       </p>
     </ConfirmDialog>
   );

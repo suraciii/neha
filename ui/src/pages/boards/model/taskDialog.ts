@@ -13,6 +13,7 @@ import type {
 } from "@/shared/api";
 import type { TaskTarget } from "@/shared/lib/domain";
 import type { ActionTarget } from "@/shared/lib/navigation";
+import type { TaskRefCardReference } from "@/widgets/answer-cards";
 
 // The Task card's public boundary. It opens above whichever list the reader
 // was on and owns its own related-Task trail, page layer, and reply drafts.
@@ -53,6 +54,7 @@ export interface TaskDialogProps {
   // yet. Absent leaves the notice as guidance text.
   onOpenModelsSettings?: () => void;
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
+  onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
   // The reader chooses the source explicitly; closing never jumps.
   onOpenSource: (target: TaskTarget) => void;
   onClose: () => void;

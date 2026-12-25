@@ -85,6 +85,7 @@ export interface GroupRuntime {
   ): Promise<string | null>;
   leaveGroup(group: Group): Promise<string | null>;
   deleteGroup(group: Group): Promise<string | null>;
+  archiveGroup(group: Group, archived: boolean): Promise<string | null>;
   reconcileGroupAudience(run: string): void;
   /** Drops a pending coalesced read and retires the answers still on their
    * way, so a session switch cannot publish the previous session's Groups. */
@@ -442,6 +443,22 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     }
   }
 
+  async function archiveGroup(group: Group, archived: boolean): Promise<string | null> {
+    deps.updateShell({ error: null });
+    try {
+      await deps.commands.command("group_archive", { group: group.id, archived });
+      const shown = await deps.commands.command("group_show", { group: group.id });
+      deps.seedGroups([shown]);
+      deps.updateChat({
+        groups: deps.chat.groups.map((known) => (known.id === shown.id ? shown : known)),
+        ...(deps.chat.activeGroup?.id === shown.id ? { activeGroup: shown } : {}),
+      });
+      return null;
+    } catch (reason) {
+      return messageFor(reason);
+    }
+  }
+
   function reconcileGroupAudience(run: string): void {
     const owner = deps.chatOf(run);
     if (
@@ -474,6 +491,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     changeGroupMember,
     leaveGroup,
     deleteGroup,
+    archiveGroup,
     reconcileGroupAudience,
     reset,
   };

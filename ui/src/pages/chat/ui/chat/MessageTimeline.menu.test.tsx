@@ -503,7 +503,7 @@ describe("Message bubble context menu", () => {
     // Root User message: reply, promote, copy; no Bot-only actions.
     rightClick(bubble(view.container, "t1"));
     await waitFor(() => expect(menuFor("t1")).toBeTruthy());
-    expect(menuLabels()).toEqual(["Reply to Ada", "Promote to Board", "Copy message"]);
+    expect(menuLabels()).toEqual(["Reply to Ada", "Track as Task", "Copy message"]);
     flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="reply"]')!));
     expect(onReply).toHaveBeenCalledTimes(1);
     expect(onReply.mock.calls[0]?.[0]?.id).toBe("t1");

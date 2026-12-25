@@ -358,6 +358,7 @@ export class FakeCommands {
       case "task_create":
       case "task_promote":
       case "task_update":
+      case "task_set_state":
       case "task_list":
       case "task_show":
       case "task_cancel":
@@ -397,6 +398,7 @@ export class FakeCommands {
         return preferencesCommand(ctx, name, args);
       case "group_create":
       case "group_update":
+      case "group_archive":
       case "group_member_add":
       case "group_member_remove":
       case "group_leave":
@@ -703,6 +705,7 @@ export class FakeCommands {
           const group = space.groups.find((known) => known.id === sent.chat);
           const board = group ? undefined : space.boards.find((known) => known.board === sent.chat);
           if (group ?? board) {
+            if (group?.archived === true) throw refuseCommand("conflict", "the Group is archived");
             if (board?.archived) throw refuseCommand("conflict", "the Board is archived");
             const containerId = group ? group.id : board!.board;
             const members = group ? group.members : board!.members;
@@ -1342,10 +1345,8 @@ export class FakeCommands {
         // the assignment below fails to compile until the test either handles
         // it or names it explicitly here.
         type UnsupportedCommandName =
-          | "group_archive"
           | "group_threads_list"
           | "group_canvas_save"
-          | "task_set_state"
           | "space_info"
           | "chat_suggestions"
           | "computer_grant_add"

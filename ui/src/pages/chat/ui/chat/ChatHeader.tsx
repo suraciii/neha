@@ -24,6 +24,7 @@ import IconButton from "@/shared/ui/IconButton";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Popover from "@/shared/ui/Popover";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import { BackgroundProcessPill } from "@/widgets/background-processes";
@@ -116,6 +117,7 @@ type ChatHeaderProps = Pick<
   | "onBack"
   | "onBot"
   | "onGroupSettings"
+  | "onRestoreGroup"
 > & {
   status: ChatStatusView;
   groupNotifications: ReturnType<typeof createNotificationMuteToggle>;
@@ -127,6 +129,7 @@ type ChatHeaderProps = Pick<
   exportBusy?: boolean;
   groupView: GroupView;
   onGroupView: (view: GroupView) => void;
+  taskCount?: number;
   canvasOpen: boolean;
   onCanvasToggle: () => void;
   // The mounted single Chat's audio registry. Only players registered here
@@ -732,6 +735,22 @@ export default function ChatHeader(props: ChatHeaderProps) {
                 data-group-action="threads"
                 onSelect={() => props.onGroupView("threads")}
               />
+              <Show when={props.groupView !== "board"}>
+                <MenuItem
+                  icon="kanban"
+                  label={t("group.menu.board")}
+                  data-group-action="board"
+                  onSelect={() => props.onGroupView("board")}
+                />
+              </Show>
+              <Show when={props.groupView !== "stream"}>
+                <MenuItem
+                  icon="message"
+                  label={t("group.menu.chat")}
+                  data-group-action="stream"
+                  onSelect={() => props.onGroupView("stream")}
+                />
+              </Show>
               <Show when={compactActions() && available()}>
                 <MenuItem
                   icon="book"
@@ -818,6 +837,21 @@ export default function ChatHeader(props: ChatHeaderProps) {
                   label={t("group.settings.open")}
                   data-group-action="settings"
                   onSelect={() => props.onGroupSettings?.(group())}
+                />
+              </Show>
+              <Show when={canManageGroup(group(), props.account)}>
+                <MenuItem
+                  icon={group().archived === true ? "repeat" : "inbox"}
+                  label={
+                    group().archived === true
+                      ? t("group.archived.restore")
+                      : t("group.archive.action")
+                  }
+                  data-group-action={group().archived === true ? "restore" : "archive"}
+                  onSelect={() => {
+                    if (group().archived === true) void props.onRestoreGroup?.();
+                    else props.onGroupAction("archive");
+                  }}
                 />
               </Show>
               <Show when={group().owner === props.account.id || group().everyone === undefined}>
@@ -953,6 +987,24 @@ export default function ChatHeader(props: ChatHeaderProps) {
           headEndEl = element;
         }}
       >
+        <Show
+          when={
+            props.group &&
+            props.groupView !== "threads" &&
+            ((props.taskCount ?? 0) > 0 || props.groupView === "board")
+          }
+        >
+          <SegmentedControl<"stream" | "board">
+            class="chat__group-switch"
+            label={t("group.view.switch")}
+            value={props.groupView === "board" ? "board" : "stream"}
+            items={[
+              { value: "stream", label: t("group.view.chat") },
+              { value: "board", label: t("group.view.board") },
+            ]}
+            onChange={(next) => props.onGroupView(next)}
+          />
+        </Show>
         <Show when={!compactActions() && background().length > 0}>
           <SubagentPanel
             items={background()}

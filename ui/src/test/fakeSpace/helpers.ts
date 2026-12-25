@@ -581,6 +581,7 @@ export function fakeWaitingCount(space: FakeSpace): number {
 
 export function requireGroupPost(space: FakeSpace, group: Group): void {
   if (!readsGroup(space, group)) throw refuseCommand("not_found", "no such Group");
+  if (group.archived === true) throw refuseCommand("conflict", "the Group is archived");
   const role = groupRole(space, group);
   if (role !== "post" && role !== "manage") {
     throw refuseCommand("forbidden", "the User cannot post in the Group");

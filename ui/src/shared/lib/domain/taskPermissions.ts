@@ -11,6 +11,7 @@ export interface TaskPermissions {
   canPost: boolean;
   canManage: boolean;
   canManageTask: boolean;
+  canSetState: boolean;
   canStop: boolean;
   canCancel: boolean;
   canReopen: boolean;
@@ -40,35 +41,35 @@ export function taskPermissions(input: {
     const archived = board?.archived === true;
     const grantPost = board !== null && canPostBoard(board, account);
     const manage = board !== null && canManageBoard(board, account);
+    const manageTask = !archived && canManageBoardTask(board, account, task);
     return {
       archived,
       soloOwner: board !== null && isSoloOwnerBoard(board, account.id),
       canPost: grantPost && !archived,
       canManage: manage,
-      canManageTask: !archived && canManageBoardTask(board, account, task),
+      canManageTask: manageTask,
+      canSetState: manageTask && task.state !== "canceled",
       canStop: !archived && activeRun && (runOwner || manage),
-      canCancel:
-        !archived &&
-        canManageBoardTask(board, account, task) &&
-        task.state !== "completed" &&
-        task.state !== "canceled",
+      canCancel: manageTask && task.state !== "completed" && task.state !== "canceled",
       canReopen: !archived && grantPost && task.owner === account.id && reopenableState,
     };
   }
 
   const group = input.group ?? null;
-  const post = group !== null && canPostGroup(group, account);
+  const archived = group?.archived === true;
+  const post = group !== null && !archived && canPostGroup(group, account);
   const manage = group !== null && canManageGroup(group, account);
+  const manageTask = group !== null && !archived && canManageTask(group, account, task);
   return {
-    archived: false,
-    soloOwner: group !== null && isSoloOwnerGroup(group, account.id),
+    archived,
+    soloOwner: group !== null && !archived && isSoloOwnerGroup(group, account.id),
     canPost: post,
     canManage: manage,
-    canManageTask: group !== null && canManageTask(group, account, task),
-    canStop: activeRun && (runOwner || manage),
+    canManageTask: manageTask,
+    canSetState: manageTask && task.state !== "canceled",
+    canStop: !archived && activeRun && (runOwner || manage),
     canCancel:
-      group !== null &&
-      canManageTask(group, account, task) &&
+      manageTask &&
       task.state !== "completed" &&
       task.state !== "failed" &&
       task.state !== "canceled",

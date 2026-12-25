@@ -19,3 +19,9 @@ export { INVITATION_CARD_KIND, invitationCardReference } from "./ui/invitationCa
 export { default as OutgoingDraftCard } from "./ui/OutgoingDraftCard";
 export { default as QuestionCard } from "./ui/QuestionCard";
 export { default as TakeoverCard } from "./ui/TakeoverCard";
+export { default as TaskRefCard } from "./ui/TaskRefCard";
+export {
+  TASK_CARD_KIND,
+  type TaskRefCardReference,
+  taskRefCardReference,
+} from "./ui/taskRefCardReference";

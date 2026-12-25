@@ -120,7 +120,7 @@ describe("TaskCard quick menu", () => {
     flush(() => card.dispatchEvent(event));
     expect(event.defaultPrevented).toBe(true);
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["open", "edit", "cancel"]);
+    expect(actionIds()).toEqual(["open", "set-draft", "edit", "cancel"]);
     // The group source is not duplicated beside Open Task without a callback.
     expect(document.querySelector('[data-task-menu-action="source"]')).toBeNull();
     flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="open"]')!));
@@ -165,7 +165,7 @@ describe("TaskCard quick menu", () => {
       fireEvent.click(failedView.view.container.querySelector('[data-task-menu="t-failed"]')!),
     );
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["open", "source", "edit", "retry"]);
+    expect(actionIds()).toEqual(["open", "source", "set-draft", "edit", "retry"]);
     expect(document.querySelector('[data-task-menu-action="source"]')?.textContent).toContain(
       "Open Group Thread",
     );
@@ -196,7 +196,7 @@ describe("TaskCard quick menu", () => {
       ),
     );
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["open", "edit", "reopen"]);
+    expect(actionIds()).toEqual(["open", "set-draft", "edit", "reopen"]);
     expect(document.querySelector('[data-task-menu-action="reopen"]')?.textContent).toBe(
       "Reopen Task",
     );
@@ -214,7 +214,7 @@ describe("TaskCard quick menu", () => {
 
     flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="t-stop"]')!));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["open", "edit", "stop", "cancel"]);
+    expect(actionIds()).toEqual(["open", "set-draft", "edit", "stop", "cancel"]);
     flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="stop"]')!));
     await waitFor(() =>
       expect(view.container.querySelector(".task-card__error")?.textContent).toContain(

@@ -179,7 +179,7 @@ const CLASS_SELECTOR_CEILINGS: Readonly<Record<string, number>> = {
   "entities/vault/ui/VaultFieldForm/VaultFieldForm.test.tsx": 6,
   "pages/boards/ui/AllTasksView.test.tsx": 69,
   "pages/boards/ui/BoardCanvas.test.tsx": 9,
-  "pages/boards/ui/BoardLanes.test.tsx": 108,
+  "widgets/task-lanes/ui/BoardLanes.test.tsx": 108,
   "pages/boards/ui/BoardLibrary.test.tsx": 11,
   "pages/boards/ui/BoardProcesses.test.tsx": 26,
   "pages/boards/ui/BoardScopeMenu.test.tsx": 1,

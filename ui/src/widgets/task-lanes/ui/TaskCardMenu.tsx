@@ -79,6 +79,11 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
     void run(() => props.commands.command("task_reopen", { task: task.task }));
   }
 
+  function setState(state: "draft" | "ready"): void {
+    const task = props.task;
+    void run(() => props.commands.command("task_set_state", { task: task.task, state }));
+  }
+
   function closeConfirm(): void {
     if (busy()) return;
     setConfirmOpen(false);
@@ -118,6 +123,30 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
               onSelect={() => source().onOpen(props.task)}
             />
           )}
+        </Show>
+        <Show when={permissions()?.canSetState === true && props.task.state === "draft"}>
+          <MenuItem
+            label={t("task.setState.toReady")}
+            icon="play"
+            disabled={busy()}
+            data-task-menu-action="set-ready"
+            onSelect={() => setState("ready")}
+          />
+        </Show>
+        <Show
+          when={
+            permissions()?.canSetState === true &&
+            props.task.state !== "draft" &&
+            props.task.state !== "canceled"
+          }
+        >
+          <MenuItem
+            label={t("task.setState.toDraft")}
+            icon="edit"
+            disabled={busy()}
+            data-task-menu-action="set-draft"
+            onSelect={() => setState("draft")}
+          />
         </Show>
         <Show when={permissions()?.canManageTask === true && props.onEdit !== undefined}>
           <MenuItem

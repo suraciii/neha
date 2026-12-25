@@ -97,6 +97,7 @@ export default function ChatPage(props: ChatPageProps) {
     changeGroupSubscription,
     leaveGroup,
     deleteGroup,
+    archiveGroup,
     decideApproval,
     decideQuestion,
     saveCredential,
@@ -148,6 +149,7 @@ export default function ChatPage(props: ChatPageProps) {
     onCreatedBot,
     onCreateBoard,
     onOpenBoardTask,
+    onOpenTaskRef,
     onOpenRun,
     onOpenPlan,
     onOpenPlugins,
@@ -914,8 +916,16 @@ export default function ChatPage(props: ChatPageProps) {
                 onGroupAction={(action) => {
                   const shownGroup = group();
                   if (retiring() || shownGroup === null) return Promise.resolve(null);
-                  return action === "leave" ? leaveGroup(shownGroup) : deleteGroup(shownGroup);
+                  if (action === "leave") return leaveGroup(shownGroup);
+                  if (action === "archive") return archiveGroup(shownGroup, true);
+                  return deleteGroup(shownGroup);
                 }}
+                onRestoreGroup={() => {
+                  const shownGroup = group();
+                  if (retiring() || shownGroup === null) return Promise.resolve(null);
+                  return archiveGroup(shownGroup, false);
+                }}
+                onOpenTaskRef={onOpenTaskRef}
                 notificationBusy={notificationBusy}
                 notificationMuted={notificationMuted}
                 onNotificationMute={onNotificationMute}

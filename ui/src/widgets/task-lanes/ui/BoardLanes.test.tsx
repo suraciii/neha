@@ -1028,7 +1028,7 @@ describe("BoardTaskLanes quick menu", () => {
     flush(() => stopCard.dispatchEvent(event));
     expect(event.defaultPrevented).toBe(true);
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["open", "edit", "stop", "cancel"]);
+    expect(actionIds()).toEqual(["open", "set-draft", "edit", "stop", "cancel"]);
     expect(document.querySelector(".action-menu__sep")).toBeTruthy();
     // Choosing Open hands the Task to the dialog and returns focus to the card.
     flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="open"]')!));
@@ -1054,14 +1054,14 @@ describe("BoardTaskLanes quick menu", () => {
     flush(() => fireEvent.click(reopenTrigger));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
     expect(reopenTrigger.getAttribute("aria-expanded")).toBe("true");
-    expect(actionIds()).toEqual(["open", "edit", "reopen"]);
+    expect(actionIds()).toEqual(["open", "set-draft", "edit", "reopen"]);
     // Pressing the trigger again closes its menu.
     flush(() => fireEvent.click(reopenTrigger));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
 
     flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="retry-me"]')!));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["open", "edit", "retry", "cancel"]);
+    expect(actionIds()).toEqual(["open", "set-draft", "edit", "retry", "cancel"]);
     expect(document.querySelector('[data-task-menu-action="retry"]')?.textContent).toBe("Retry");
     expect(document.querySelector('[data-task-menu-action="reopen"]')).toBeNull();
   });

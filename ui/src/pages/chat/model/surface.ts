@@ -35,6 +35,7 @@ import {
   projectAttentionGroups,
 } from "@/shared/lib/domain";
 import type { ActionTarget } from "@/shared/lib/navigation";
+import type { TaskRefCardReference } from "@/widgets/answer-cards";
 import type { ProviderPreviewInput } from "@/widgets/provider-connect";
 import type { BotTemplateImportResult } from "./botTemplate";
 import type { GroupMembersRequest } from "./groupView";
@@ -139,6 +140,7 @@ export interface ChatShellPorts {
     onCreatedBot: (bot: Bot, destination: "chat" | "settings") => void;
     onCreateBoard: (onFinished: (created: string | null) => void) => void;
     onOpenBoardTask: (board: string, task: string) => void;
+    onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
     onOpenRun: (run: string, trigger: HTMLElement) => void;
     // Opens the current Run's plan quick look. The page hands it the live
     // plan and Stop permission for that same Run.
@@ -253,6 +255,7 @@ export interface ChatPageSurface {
     changeGroupSubscription: ChatRuntime["changeGroupSubscription"];
     leaveGroup: ChatRuntime["leaveGroup"];
     deleteGroup: ChatRuntime["deleteGroup"];
+    archiveGroup: ChatRuntime["archiveGroup"];
     decideApproval: ChatRuntime["decideApproval"];
     decideQuestion: ChatRuntime["decideQuestion"];
     saveCredential: ChatRuntime["saveCredential"];
@@ -411,6 +414,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       changeGroupSubscription: runtime.changeGroupSubscription,
       leaveGroup: runtime.leaveGroup,
       deleteGroup: runtime.deleteGroup,
+      archiveGroup: runtime.archiveGroup,
       decideApproval: runtime.decideApproval,
       decideQuestion: runtime.decideQuestion,
       saveCredential: runtime.saveCredential,

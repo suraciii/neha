@@ -860,6 +860,8 @@ describe("ChatView", () => {
       ),
     );
     flush(() => fireEvent.keyDown(document.activeElement ?? document, { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(element(screen.baseElement, '[data-group-action="board"]'));
+    flush(() => fireEvent.keyDown(document.activeElement ?? document, { key: "ArrowDown" }));
     expect(document.activeElement).toBe(element(screen.baseElement, '[data-group-action="mute"]'));
     flush(() => fireEvent.keyDown(document.activeElement ?? document, { key: "ArrowDown" }));
     expect(document.activeElement).toBe(

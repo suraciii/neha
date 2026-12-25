@@ -12,12 +12,14 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
 import { viewCardSummary } from "@/shared/lib/chat";
 import { type CodingScope, createProcessList } from "@/shared/lib/computers";
+import { taskBotOwner, taskPermissions } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { compareSeq } from "@/shared/lib/primitives";
+import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
@@ -83,6 +85,8 @@ export default function ThreadView(props: ThreadViewProps) {
   const [fallbackEdits, setFallbackEdits] = createSignal(0);
   const [sending, setSending] = createSignal(false);
   const [sendError, setSendError] = createSignal<string | null>(null);
+  const [taskBusy, setTaskBusy] = createSignal(false);
+  const [taskActionError, setTaskActionError] = createSignal<string | null>(null);
   let threadRoot: HTMLElement | undefined;
   let generation = 0;
   let visitGeneration = 0;
@@ -105,7 +109,57 @@ export default function ThreadView(props: ThreadViewProps) {
     if (edited) setFallbackEdits((count) => count + 1);
   }
 
+  const boundTask = createMemo(
+    () =>
+      props.tasks.find(
+        (task) => task.thread === props.thread || task.root_message === props.thread,
+      ) ?? null,
+  );
+  const boundTaskPermissions = createMemo(() => {
+    const task = boundTask();
+    if (task === null) return null;
+    return taskPermissions({
+      kind: "group",
+      group: props.group,
+      task,
+      account: props.account,
+      botOwner: taskBotOwner(task, props.bots ?? []),
+    });
+  });
+
+  async function changeBoundTaskState(state: "draft" | "ready") {
+    const task = boundTask();
+    if (!task || taskBusy()) return;
+    setTaskBusy(true);
+    setTaskActionError(null);
+    try {
+      await props.commands.command("task_set_state", { task: task.task, state });
+      props.onTaskChanged();
+    } catch (reason) {
+      setTaskActionError(messageFor(reason));
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
+  async function retryBoundTask() {
+    const task = boundTask();
+    if (!task || taskBusy()) return;
+    setTaskBusy(true);
+    setTaskActionError(null);
+    try {
+      await props.commands.command("task_reopen", { task: task.task });
+      props.onTaskChanged();
+    } catch (reason) {
+      setTaskActionError(messageFor(reason));
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
   const title = () => {
+    const explicit = boundTask()?.title?.trim();
+    if (explicit) return explicit;
     const preview = summary()?.thread.preview?.trim();
     if (preview) return preview;
     const root = messages().find((message) => message.id === props.thread);
@@ -760,6 +814,84 @@ export default function ThreadView(props: ThreadViewProps) {
           />
         </Show>
       </header>
+      <Show when={boundTask()}>
+        {(task) => (
+          <div class="thread-view__task-bar" data-thread-task={task().task}>
+            <Badge
+              tone={
+                task().state === "failed" || task().state === "blocked"
+                  ? "danger"
+                  : task().state === "completed"
+                    ? "success"
+                    : undefined
+              }
+              class={`thread-view__task-state thread-view__task-state--${task().state}`}
+            >
+              {t(`task.state.${task().state}` as MessageKey)}
+            </Badge>
+            <div class="thread-view__task-actions">
+              <Show when={boundTaskPermissions()?.canSetState === true && task().state === "draft"}>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={taskBusy()}
+                  onClick={() => void changeBoundTaskState("ready")}
+                >
+                  {t("task.setState.toReady")}
+                </Button>
+              </Show>
+              <Show when={boundTaskPermissions()?.canReopen === true && task().state === "failed"}>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={taskBusy()}
+                  onClick={() => void retryBoundTask()}
+                >
+                  {t("task.retry")}
+                </Button>
+              </Show>
+              <Show
+                when={
+                  boundTaskPermissions()?.canSetState === true &&
+                  task().state !== "draft" &&
+                  task().state !== "canceled"
+                }
+              >
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  disabled={taskBusy()}
+                  onClick={() => void changeBoundTaskState("draft")}
+                >
+                  {t("task.setState.toDraft")}
+                </Button>
+              </Show>
+              <Show when={boundTaskPermissions()?.canManageTask === true}>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  disabled={taskBusy()}
+                  onClick={() => props.onEditTask(task())}
+                >
+                  {t("task.edit")}
+                </Button>
+              </Show>
+            </div>
+          </div>
+        )}
+      </Show>
+      <Show when={taskActionError()}>
+        {(said) => (
+          <Banner tone="error" class="banner--inchat">
+            {said()}
+          </Banner>
+        )}
+      </Show>
+      <Show when={props.group.archived === true}>
+        <Banner tone="info" role="status" class="banner--inchat">
+          {t("group.archived.banner")}
+        </Banner>
+      </Show>
       <Show when={coding.hostDirectory().active.length > 0}>
         <div class="chat__coding-bar">
           <CodingSummaryBar
@@ -810,23 +942,25 @@ export default function ThreadView(props: ThreadViewProps) {
             : undefined
         }
         onReply={composer.replyTo}
-        hideReply={questionWait()}
+        hideReply={questionWait() || props.group.archived === true}
         codingAction={codingActionForThreadMessage}
       />
-      <div
-        class={`thread-view__composer${questionWait() ? " thread-view__composer--hidden" : ""}`}
-        inert={questionWait()}
-      >
-        <Composer
-          {...messageProps()}
-          draft={draft()}
-          submitting={sending()}
-          identity={identity}
-          status={status}
-          composer={composer}
-          placeholder={t("group.threads.reply")}
-        />
-      </div>
+      <Show when={props.group.archived !== true}>
+        <div
+          class={`thread-view__composer${questionWait() ? " thread-view__composer--hidden" : ""}`}
+          inert={questionWait()}
+        >
+          <Composer
+            {...messageProps()}
+            draft={draft()}
+            submitting={sending()}
+            identity={identity}
+            status={status}
+            composer={composer}
+            placeholder={t("group.threads.reply")}
+          />
+        </div>
+      </Show>
       <Show when={blockedQuestion()} keyed>
         {(question) => (
           <div class="thread-view__question-wait" role="status">
