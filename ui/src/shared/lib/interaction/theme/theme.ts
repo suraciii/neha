@@ -97,11 +97,50 @@ function openingTheme(): ResolvedTheme {
   return resolvedTheme();
 }
 
+type DesktopThemeBridge = {
+  setTheme?: (theme: ThemePreference) => Promise<unknown> | void;
+};
+
+function desktopBridge(): DesktopThemeBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as unknown as { nehaDesktop?: DesktopThemeBridge }).nehaDesktop;
+}
+
+function syncDesktopTheme(value: ThemePreference) {
+  const bridge = desktopBridge();
+  if (typeof bridge?.setTheme !== "function") return;
+  try {
+    const result = bridge.setTheme(value);
+    if (result && typeof (result as Promise<unknown>).catch === "function") {
+      void (result as Promise<unknown>).catch(() => {});
+    }
+  } catch {
+    // A browser, or an older shell without the channel, keeps this page's
+    // choice for as long as the origin lives.
+  }
+}
+
 // The choice applies at once, everywhere on the page.
 export function setTheme(next: ThemePreference) {
   setPreference(next);
   savePreference(next);
-  applyTheme(resolveTheme(next, devicePrefersDark()));
+  const dark = devicePrefersDark();
+  setSystemDark(dark);
+  applyTheme(resolveTheme(next, dark));
+  syncDesktopTheme(next);
+}
+
+// Applies the desktop shell's authoritative theme preference. This page never
+// writes it back: the shell already saved it, and answering would echo across
+// windows. The origin copy stays in step so theme-boot.js paints the same
+// theme on the next opening before any module runs.
+export function applyDesktopTheme(next: ThemePreference) {
+  const normalized = parseThemePreference(next);
+  setPreference(normalized);
+  savePreference(normalized);
+  const dark = devicePrefersDark();
+  setSystemDark(dark);
+  applyTheme(resolveTheme(normalized, dark));
 }
 
 // Follows a device preference change while System is chosen. A pinned choice

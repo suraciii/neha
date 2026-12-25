@@ -72,11 +72,13 @@ const CHANNELS = Object.freeze({
   // Hosted Space or subframe never reaches it.
   spaceOpenRemoteAccess: "desktop:space-open-remote-access",
 
-  // The shell's language and time-zone preferences, shared by the trusted
-  // pages and every Space page; a broadcast tells open pages that they changed.
+  // The shell's language, time-zone, and theme preferences, shared by the
+  // trusted pages and every Space page; a broadcast tells open pages that they
+  // changed.
   getPreferences: "desktop:get-preferences",
   setLocale: "desktop:set-locale",
   setTimeZone: "desktop:set-time-zone",
+  setTheme: "desktop:set-theme",
   preferencesChanged: "desktop:preferences-changed",
 
   // The desktop companion orb and quick composer windows, plus the narrow

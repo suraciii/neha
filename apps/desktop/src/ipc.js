@@ -1423,6 +1423,19 @@ function createIpc({ ctx, electron, lib }) {
       },
     );
 
+    ipcMain.handle(
+      CHANNELS.setTheme,
+      (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ theme) => {
+        if (!isPreferenceSender(/** @type {IpcInvokeEvent} */ event)) return { ok: false };
+        try {
+          return ctx.setTheme(theme);
+        } catch (error) {
+          ctx.log("the interface theme could not be saved:", messageOf(error));
+          return { ok: false };
+        }
+      },
+    );
+
     // A Space page's own narrow methods.
     ipcMain.handle(
       CHANNELS.spaceOpenPicker,

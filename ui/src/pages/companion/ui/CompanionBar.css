@@ -32,6 +32,16 @@
   }
 
   .companion-bar__chip {
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
     display: inline-flex;
     align-items: center;
     gap: var(--gap-detail);
@@ -58,31 +68,28 @@
     white-space: nowrap;
   }
 
-  .companion-bar__notice {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--gap-cluster);
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--r-lg);
-    background: var(--card-surface);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    box-shadow: var(--elev-card);
-  }
-
-  .companion-bar__notice-text {
-    min-width: 0;
-  }
-
   .companion-bar__pill {
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
     display: flex;
     align-items: center;
     gap: var(--gap-cluster);
     padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--r-bubble);
+    border-radius: var(--r-composer);
     background: var(--card-surface);
     box-shadow: var(--elev-composer);
+  }
+
+  .companion-bar__pill:has(.companion-bar__input:focus) {
+    box-shadow: var(--elev-composer-focus);
   }
 
   .companion-bar__bot-btn {
@@ -98,11 +105,6 @@
     flex: none;
   }
 
-  .companion-bar__bot-btn:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring);
-  }
-
   .companion-bar__bot-btn:hover:not(:disabled) {
     background: var(--ink-hover);
   }
@@ -116,7 +118,7 @@
     color: var(--ink);
     font-family: var(--font-sans);
     font-size: var(--text-lg);
-    line-height: 1.4;
+    line-height: var(--lh-snug);
     resize: none;
   }
 
@@ -126,6 +128,7 @@
 
   .companion-bar__input:focus {
     outline: none;
+    box-shadow: none;
   }
 
   .companion-bar__actions {
@@ -135,19 +138,6 @@
     flex: none;
   }
 
-  .companion-bar__voice,
-  .companion-bar__send {
-    border-radius: var(--r-pill);
-    background: var(--accent);
-    color: var(--attention-ink);
-  }
-
-  .companion-bar__voice:hover:not(:disabled),
-  .companion-bar__send:hover:not(:disabled) {
-    background: var(--accent-2);
-    color: var(--attention-ink);
-  }
-
   .companion-bar__meta {
     display: flex;
     justify-content: flex-end;
@@ -155,16 +145,27 @@
   }
 
   .companion-bar__space-btn {
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
     display: inline-flex;
     align-items: center;
     gap: var(--gap-detail);
     min-height: var(--h-ctl-sm);
     padding: 0 var(--sp-2);
-    border: 1px solid var(--line);
+    border: 0;
     border-radius: var(--r-pill);
     background: var(--card-surface);
     color: var(--ink-3);
     font-size: var(--text-sm);
+    box-shadow: var(--elev-card);
     cursor: pointer;
   }
 
@@ -172,47 +173,25 @@
     color: var(--ink);
   }
 
-  .companion-bar__menu {
-    display: grid;
-    gap: var(--gap-detail);
-    max-height: 240px;
-    overflow-y: auto;
-    padding: var(--inset-menu);
-    border-radius: var(--r-xl);
-    background: var(--card-surface);
-    box-shadow: var(--elev-popover);
-  }
-
-  .companion-bar__menu-item {
-    display: flex;
-    align-items: center;
-    gap: var(--gap-cluster);
-    width: 100%;
-    min-height: var(--h-ctl-md);
-    padding: var(--sp-1) var(--sp-2);
-    border: 0;
-    border-radius: var(--r-md);
-    background: transparent;
-    color: var(--ink);
-    font-size: var(--text-md);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .companion-bar__menu-item:hover,
-  .companion-bar__menu-item.is-active {
-    background: var(--ink-hover);
-  }
-
-  .companion-bar__menu-name {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  @media (forced-colors: none) {
+    .companion-bar__bot-btn:focus-visible,
+    .companion-bar__space-btn:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
   }
 
   .companion-bar__reply {
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
     display: grid;
     gap: var(--gap-cluster);
     max-height: 340px;
@@ -248,19 +227,26 @@
   .companion-bar__reply-text {
     margin: 0;
     font-size: var(--text-md);
-    line-height: 1.55;
+    line-height: var(--lh-base);
     white-space: pre-wrap;
     word-break: break-word;
-  }
-
-  .companion-bar__reply-error {
-    margin: 0;
-    color: var(--danger);
-    font-size: var(--text-sm);
   }
 
   .companion-bar__reply-foot {
     display: flex;
     justify-content: flex-start;
+  }
+
+  @media (forced-colors: active) {
+    .companion-bar__chip,
+    .companion-bar__pill,
+    .companion-bar__space-btn,
+    .companion-bar__reply {
+      outline: 1px solid CanvasText;
+    }
+
+    .companion-bar__pill:has(.companion-bar__input:focus) {
+      outline: 2px solid Highlight;
+    }
   }
 }

@@ -16,7 +16,23 @@ const WINDOW_HIDDEN_EVENT = "neha:window-hidden";
 /** The script that tells one Space page the window is hidden. */
 const WINDOW_HIDDEN_SCRIPT = `window.dispatchEvent(new Event(${JSON.stringify(WINDOW_HIDDEN_EVENT)}))`;
 const LIGHT_WINDOW_GROUND = "#ffffff";
-const DARK_WINDOW_GROUND = "#0d0d0d";
+const DARK_WINDOW_GROUND = "#0a0a0a";
+const ERROR_PAGE_PALETTE = Object.freeze({
+  light: Object.freeze({
+    ground: LIGHT_WINDOW_GROUND,
+    ink: "#0a0a0a",
+    muted: "#525252",
+    line: "#e8e8e8",
+    focus: "#0877e5",
+  }),
+  dark: Object.freeze({
+    ground: DARK_WINDOW_GROUND,
+    ink: "#f5f5f5",
+    muted: "#a3a3a3",
+    line: "#2a2a2a",
+    focus: "#65afff",
+  }),
+});
 const MAX_EXTERNAL_LINK_LENGTH = 4096;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ASCII control characters are the boundary this link rule rejects.
 const EXTERNAL_LINK_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
@@ -253,11 +269,11 @@ function loadErrorPage(copy, dark, locale = "en-US") {
   const lang = locale === "zh-CN" ? "zh-CN" : "en-US";
   const title = escapeHtml(copy.loadFailedTitle);
   const message = escapeHtml(copy.loadFailedMessage);
-  // Match BrowserWindow's dark/light surface (`#0d0d0d` / `#ffffff`) and the
-  // ink roles in tokens.css so there is no seam between window and error page.
-  const ground = dark ? DARK_WINDOW_GROUND : LIGHT_WINDOW_GROUND;
-  const ink = dark ? "#f5f5f5" : "#0a0a0a";
-  const muted = dark ? "#a3a3a3" : "#525252";
+  // Match BrowserWindow's dark/light surface (`#0a0a0a` / `#ffffff`) and the
+  // core palette roles in tokens.css so there is no seam between window and error page.
+  const initial = dark ? ERROR_PAGE_PALETTE.dark : ERROR_PAGE_PALETTE.light;
+  const lightTokens = ERROR_PAGE_PALETTE.light;
+  const darkTokens = ERROR_PAGE_PALETTE.dark;
   return `<!doctype html>
 <html lang="${lang}">
 <head>
@@ -266,7 +282,34 @@ function loadErrorPage(copy, dark, locale = "en-US") {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
   <style>
-    :root { color-scheme: ${dark ? "dark" : "light"}; --err-ground: ${ground}; --err-ink: ${ink}; --err-muted: ${muted}; }
+    :root {
+      color-scheme: ${dark ? "dark" : "light"};
+      --err-ground: ${initial.ground};
+      --err-ink: ${initial.ink};
+      --err-muted: ${initial.muted};
+      --err-line: ${initial.line};
+      --err-focus: ${initial.focus};
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --err-ground: ${lightTokens.ground};
+        --err-ink: ${lightTokens.ink};
+        --err-muted: ${lightTokens.muted};
+        --err-line: ${lightTokens.line};
+        --err-focus: ${lightTokens.focus};
+      }
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --err-ground: ${darkTokens.ground};
+        --err-ink: ${darkTokens.ink};
+        --err-muted: ${darkTokens.muted};
+        --err-line: ${darkTokens.line};
+        --err-focus: ${darkTokens.focus};
+      }
+    }
     html, body { height: 100%; margin: 0; }
     body {
       display: grid;
@@ -278,8 +321,11 @@ function loadErrorPage(copy, dark, locale = "en-US") {
       line-height: 1.5;
     }
     main { max-width: 420px; }
-    h1 { margin: 0 0 8px; font-size: 17px; font-weight: 600; }
+    h1 { margin: 0 0 8px; font-size: 17px; font-weight: 600; letter-spacing: -0.015em; }
     p { margin: 0; color: var(--err-muted); font-size: 14px; }
+    :focus-visible { outline: 2px solid var(--err-focus); outline-offset: 2px; }
+    html[lang="zh-CN"] body { line-height: 1.6; }
+    html[lang="zh-CN"] h1 { letter-spacing: 0; }
   </style>
   </head>
   <body>
@@ -2646,6 +2692,9 @@ function createWindows({ ctx, electron, lib }) {
 }
 
 module.exports = Object.assign(createWindows, {
+  DARK_WINDOW_GROUND,
+  ERROR_PAGE_PALETTE,
+  LIGHT_WINDOW_GROUND,
   WINDOW_HIDDEN_EVENT,
   audioOnlyMediaTypes,
   clipboardWriteAllowed,

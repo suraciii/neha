@@ -1,8 +1,9 @@
-import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 
 import { BotAvatar } from "@/entities/bot";
 import { type CompanionState, companionBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { watchSystemTheme } from "@/shared/lib/interaction";
 import "./CompanionOrb.css";
 
 const DRAG_THRESHOLD_PX = 5;
@@ -12,6 +13,8 @@ export default function CompanionOrb() {
   const [state, setState] = createSignal<CompanionState | null>(null);
   const [dragging, setDragging] = createSignal(false);
   let cleanupDrag: (() => void) | null = null;
+
+  onSettled(() => watchSystemTheme());
 
   onCleanup(() => {
     cleanupDrag?.();

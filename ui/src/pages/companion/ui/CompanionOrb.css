@@ -42,9 +42,11 @@
     transform: scale(1.06);
   }
 
-  .companion-orb__btn:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring);
+  @media (forced-colors: none) {
+    .companion-orb__btn:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
   }
 
   .companion-orb__btn.is-working {
