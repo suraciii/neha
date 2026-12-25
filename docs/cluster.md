@@ -388,7 +388,7 @@ updated in place and keeps its old environment until it is stopped or rebuilt.
 
 The Supervisor injects `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`,
 `https_proxy`, `NO_PROXY`, and `no_proxy` into regular Worker Pods and nowhere
-else: the shell, managed processes, and Chromium in the Worker container use
+else: the shell, managed processes, and Chromium in the Worker use
 the proxy, while `neha-archive-*` and `neha-restore-*` Transfer Jobs never
 receive the proxy environment and keep their direct TCP 443 object-store path.
 

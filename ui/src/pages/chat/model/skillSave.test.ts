@@ -345,10 +345,10 @@ describe("Skill save copy helpers", () => {
     expect(skillSaveTerminalLine("undone", "   ")).toBe("Undone");
 
     flush(() => setLocale("zh-CN"));
-    expect(skillSaveCardHeading(copyReference())).toBe("记住这套流程");
-    expect(skillSaveCardHeading(copyReference({ updated: true }))).toBe("更新已有流程");
-    expect(skillSaveSavedLine(copyReference())).toBe("已记住流程：Weekly report");
-    expect(skillSaveSavedLine(copyReference({ updated: true }))).toBe("已更新流程：Weekly report");
+    expect(skillSaveCardHeading(copyReference())).toBe("记住这项技能");
+    expect(skillSaveCardHeading(copyReference({ updated: true }))).toBe("更新已有技能");
+    expect(skillSaveSavedLine(copyReference())).toBe("已记住技能：Weekly report");
+    expect(skillSaveSavedLine(copyReference({ updated: true }))).toBe("已更新技能：Weekly report");
     expect(skillSaveTerminalLine("undone")).toBe("已撤销");
     expect(skillSaveTerminalLine("dismissed")).toBe("已取消");
     expect(skillSaveTerminalLine("replaced")).toBe("被新草稿替换");

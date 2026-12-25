@@ -240,9 +240,9 @@ When more than one main-lane reply runs at once, they are read one after
 another; a reply that finishes while another Run waits on screen is still
 read.
 
-When a Run waits for an Approval, a credential, or a takeover, the Dock shows
+When a Run waits for an Approval, a credential, or a Control request, the Dock shows
 **Voice input paused** with a short hint naming the card (**Approve or decline
-on the card**, **Fill in the credential on the card**, or **Take over on the
+on the card**, **Fill in the credential on the card**, or **Take control on the
 card**) and keeps only **Switch to keyboard** and **Hang up**. It never
 reviews or resolves that card for you; answer it with the button or form on the
 card. **View card** brings off-screen actions into view and focuses the card
@@ -255,7 +255,7 @@ can be answered aloud, and the Dock shows **Your turn** with **Answer aloud, or
 choose on the card** (or **Unmute to answer aloud, or choose on the card**
 while muted). When another wait is also waiting, the Dock says **Only a sole
 question can be answered aloud. Use the card.** and disables hold-to-talk;
-answer on the card instead. While an approval, credential, or takeover is
+answer on the card instead. While an Approval, credential, or Control request is
 waiting, interrupting only stops the Bot's speech, not the waiting Run.
 Opening or reconnecting the conversation while a card is already waiting shows
 that wait immediately and still sends no new spoken Message until the screen

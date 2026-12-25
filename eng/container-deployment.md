@@ -4,7 +4,7 @@ This page states how a containerized **Hosted Space** runs. It is an engineering
 
 ## Scope
 
-- A **Standalone Hosted Space** runs in one Space container behind a TLS proxy on a single Linux host. Its Hosted Computers run in Docker worker containers on the same host.
+- A **Standalone Hosted Space** runs in one Space container behind a TLS proxy on a single Linux host. Its Hosted Computers run in Docker Workers on the same host.
 - A **Local Space** remains the desktop app's native, non-containerized deployment. It keeps its process-local Hosted Computer runtime and needs `bubblewrap`.
 - A **Local Computer** remains a process on a machine its User controls. Remote Local Computers are a separate capability.
 - A Standalone deployment uses PostgreSQL (bundled in `deploy/compose.yml` via `postgres:17-alpine`) and supports local or S3 File storage ([Storage](../docs/storage.md)); SQLite is reserved for Local (single-machine) mode. Multi-node Kubernetes high availability is covered by [Architecture](architecture.md), [Cluster](../specs/space/cluster.md), and [Hosted Worker](../specs/computer/worker.md) rather than in this Docker Compose guide.
@@ -47,7 +47,7 @@ Only Caddy publishes host ports. The Space binds `0.0.0.0:7337` on a Docker netw
 | --- | --- | --- |
 | Space | Record, command surface, UI, Bot loop, Model calls, approvals, notifications, worker lifecycle | bwrap, Docker socket, direct Worker Workspace writes, a public port |
 | Caddy | TLS and the public origin | Computer access |
-| Supervisor | Ensure, reset, and remove Workspaces; create, start, stop, and remove worker containers; inject the Computer token and Workspace mount | Record, Vault, or provider keys; a public port |
+| Supervisor | Ensure, reset, and remove Workspaces; create, start, stop, and remove Workers; inject the Computer token and Workspace mount | Record, Vault, or provider keys; a public port |
 | Computer worker | Run one Hosted Computer's tools, files, and shell; answer the Computer channel | The record, the Vault, the Space home, another Computer's Workspace, or a network listener |
 
 The Supervisor is a control-plane process, not a Computer. A worker is a Computer: it connects out to the Space over the Computer channel and listens on no network port.
@@ -79,7 +79,7 @@ Keep PostgreSQL data and Worker Workspaces on a local filesystem or Docker named
 
 ## Worker security
 
-A worker container runs with:
+A Worker runs with:
 
 - a non-root user;
 - a read-only root filesystem;
@@ -91,7 +91,7 @@ A worker container runs with:
 
 In Standalone `auto` egress mode the start has one exception: the Worker image's entry point installs the network policy described under [Network](#network), then drops to UID/GID 10001 and empties its capability sets before the daemon runs. The container is created as `0:0` with `cap-drop=ALL` and the guard's four capabilities (`NET_ADMIN` to write the rules, `SETUID` and `SETGID` to become the Worker user, and `SETPCAP` to clear the capability sets), so the guard is the only privileged step; the process serving Bots is the same unprivileged one as in every other mode.
 
-The Worker container runs with Docker's `init` (`Init: true`), so PID 1 is the small `docker-init` reaper running as root; the Worker daemon is its child and is the process that drops to `10001:10001`. The capability check and the guard both apply to the daemon process, not to the reaper. The image carries `org.neha.egress-guard=1`; the Supervisor refuses an `auto` Worker image without that label, so a Supervisor upgraded ahead of its Worker image fails the create or start with a readable `502` instead of starting an image that would ignore the guard.
+The Worker runs with Docker's `init` (`Init: true`), so PID 1 is the small `docker-init` reaper running as root; the Worker daemon is its child and is the process that drops to `10001:10001`. The capability check and the guard both apply to the daemon process, not to the reaper. The image carries `org.neha.egress-guard=1`; the Supervisor refuses an `auto` Worker image without that label, so a Supervisor upgraded ahead of its Worker image fails the create or start with a readable `502` instead of starting an image that would ignore the guard.
 
 A worker also carries the desktop each Bot sees: a headless X server, a window
 manager, one browser, and CJK fonts. The X server serves pixels only — it
@@ -138,7 +138,7 @@ A Hosted Computer is provisioned the first time work needs it, in this order:
 
 1. The Space records the Computer and any Bot it was created for.
 2. The lifecycle manager reads or creates one sealed Computer token in `space_secrets` and records it in identity with `INSERT OR IGNORE`.
-3. Work that needs the Computer — a Run using it, a wake, a screen watch or control, an active managed background process, or `NEHA_WORKER_ALWAYS_ON` — makes the manager ask the Supervisor to ensure a worker container with the relative Workspace path and the token. The Supervisor ensures the Workspace root exists and creates the container stopped.
+3. Work that needs the Computer — a Run using it, a wake, a screen watch or control, an active managed background process, or `NEHA_WORKER_ALWAYS_ON` — makes the manager ask the Supervisor to ensure a Worker with the relative Workspace path and the token. The Supervisor ensures the Workspace root exists and creates the container stopped.
 4. The manager starts the worker.
 5. The worker connects out, greets with its Computer id, and the Space marks the Computer online. A wake-up already waiting then starts.
 
@@ -150,7 +150,7 @@ A worker that no Run holds demand on, no screen watches or holds, no managed bac
 
 A failure before step 3 leaves an offline Computer that the manager retries. A failure after step 3 leaves an offline Computer with a token and a stopped or unreachable container; the manager retries the start when work arrives. A space restart reuses the sealed token and asks the Supervisor to ensure the same container, so an existing worker is adopted rather than duplicated.
 
-Reset clears every entry in the Computer's Workspace and keeps the root, and only when the Computer has no queued, running, or waiting run. The Space reads the reset generation and sends a reset request. The Supervisor returns `202 Accepted` with the generation it runs. The Space polls until that generation reports `complete`. The Docker Supervisor rejects a reset while the Worker container is running with `409`; the operator stops the Worker first. Removing a Bot removes its directory when that removal is implemented; the worker and Workspace root stay while another Bot uses them. Only the owner can delete an empty Hosted Computer other than the Default Computer. Deletion asks the Supervisor to remove the worker and its Workspace root.
+Reset clears every entry in the Computer's Workspace and keeps the root, and only when the Computer has no queued, running, or waiting run. The Space reads the reset generation and sends a reset request. The Supervisor returns `202 Accepted` with the generation it runs. The Space polls until that generation reports `complete`. The Docker Supervisor rejects a reset while the Worker is running with `409`; the operator stops the Worker first. Removing a Bot removes its directory when that removal is implemented; the worker and Workspace root stay while another Bot uses them. Only the owner can delete an empty Hosted Computer other than the Default Computer. Deletion asks the Supervisor to remove the worker and its Workspace root.
 
 The Supervisor does not delete orphan containers on its own. An operator who deletes the Space's data directory must remove `neha-worker-*` containers explicitly; the guide says how.
 
@@ -184,7 +184,7 @@ The Supervisor (`neha-supervisor-docker --mode standalone` in the container; the
 - Multi-node Kubernetes scheduling in Docker Compose (covered by the Cluster topology in [Architecture](architecture.md) and [Hosted Worker](../specs/computer/worker.md)).
 - Remote Local Computers.
 - Provider-backed Hosted Computers.
-- Treating a Docker worker container on a shared host kernel as a trusted boundary between mutually hostile Users.
+- Treating a Docker Worker on a shared host kernel as a trusted boundary between mutually hostile Users.
 - A configurable per-destination worker egress policy on Docker bridge networks beyond the fixed `auto` set.
 
 ## References

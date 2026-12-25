@@ -2242,8 +2242,8 @@ fn the_memory_tool_guidance_names_the_conversation() {
         "the owner's Chat says so"
     );
     assert!(
-        prompt(other_chat, other).contains("another User's private Chat"),
-        "a private Chat says so"
+        prompt(other_chat, other).contains("another User's Chat"),
+        "another User's Chat says so"
     );
     assert!(
         prompt(group, owner).contains("This is a Group"),

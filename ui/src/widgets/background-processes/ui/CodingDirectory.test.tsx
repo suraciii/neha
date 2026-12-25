@@ -209,7 +209,7 @@ describe("CodingDirectory", () => {
     });
     renderDirectory({ directory: fallbackThread, group: true });
     await waitFor(() => expect(dialog()).toBeTruthy());
-    expect(dialog().querySelector(".dialog__title")?.textContent).toBe("Topic");
+    expect(dialog().querySelector(".dialog__title")?.textContent).toBe("Thread");
 
     cleanup();
     const sourceDirectory = directoryOf(

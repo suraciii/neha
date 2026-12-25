@@ -629,9 +629,9 @@ describe("App management", () => {
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
     await waitFor(() => expect(anyPanelText(view, "Approval rules")).toContain("No rule is set."));
 
-    flush(() => fireEvent.click(button(view, "Manage in Permissions")));
+    flush(() => fireEvent.click(button(view, "Manage in Approvals")));
     await waitFor(() =>
-      expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Permissions"),
+      expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals"),
     );
   });
 
@@ -2807,7 +2807,7 @@ describe("App management", () => {
     // The Bot page keeps no form; the one rule form lives in Permissions.
     expect(view.baseElement.querySelector('fieldset[aria-label="Effect"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="rule_tool"]')).toBeNull();
-    expect(button(view, "Manage in Permissions")).toBeTruthy();
+    expect(button(view, "Manage in Approvals")).toBeTruthy();
   });
 
   it("offers no grant or full access a Computer's daemon refuses", async () => {

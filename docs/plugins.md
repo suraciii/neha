@@ -350,7 +350,7 @@ An Admin previews a result through the URL plugin flow with the directory's
 published version, description, homepage, headers, and sign-in flag as hints,
 states the live probe's facts, and installs only the pinned digest the Admin
 confirmed; the installed package's source is the MCP address and its identity
-is `url:<normalized address>`. A non-Admin Member previews a result through
+is `url:<normalized address>`. A Member previews a result through
 `mcp_preview_url` and may add it personally when `allow_custom_mcp_urls` is on,
 or reads an Admin-required notice when `allow_custom_mcp_urls` is off. A
 directory entry stays installable for an Admin while `allow_custom_mcp_urls` is
@@ -393,7 +393,7 @@ Plugin whose `mcp.json` holds only `stdio` entries therefore installs its Skills
 (if any) and no servers. A record that already holds a `stdio` server still
 opens: the server is listed as not connected, its discovery and calls are
 refused with that sentence, and `neha mcp add` requires an HTTP address.
-[Computers](computer.md#computer-local-mcp-servers) covers local tools.
+[Computers](computer.md#computer-mcp-servers) covers Computer MCP tools.
 
 Each Skill in `skills/` is added for the Space. Its name, its description,
 its body, and its scripts are recorded; its scripts run only as a Bot's
@@ -529,7 +529,7 @@ It requires both `credential` and `prompt` and accepts no other field:
   most 1024 bytes after trimming, non-empty, with no control characters.
 
 The client uses the declaration to show whether the credential is configured
-and to offer an action that opens the prompt in the User's main Bot chat. A
+and to offer an action that opens the prompt in the User's Primary Bot Chat. A
 `setup` on a package that carries MCP servers is reported as a skipped part and
 ignored, since those connections use their own settings. A
 `setup` that is not an object, misses a field, has an unknown field, or carries
@@ -851,7 +851,7 @@ one of these paths instead:
    redirect URL.
 2. Make sure Node.js and `npx` are installed on the Computer. A Hosted Worker
    already includes Node; a Local Computer needs Node installed.
-3. Configure a Computer-local MCP server on the machine's `mcp.json` (mode
+3. Configure a Computer MCP server on the machine's `mcp.json` (mode
    `0600` on Unix, owned by the daemon's user). Keep the App Secret in `env`,
    not in `args`, so it does not appear in a process list:
 
@@ -878,9 +878,9 @@ one of these paths instead:
    writes the command and args for you; add `env` entries on the
    Computer's Settings page or by editing `mcp.json` directly, because no CLI
    flag accepts environment values.
-   [Computers](computer.md#computer-local-mcp-servers) covers the file path,
+   [Computers](computer.md#computer-mcp-servers) covers the file path,
    CLI, and timeouts. Only the Computer's owner can see and call its
-   Computer-local servers, and they never receive a Space Vault credential.
+   Computer MCP servers, and they never receive a Space Vault credential.
 4. For user-identity access to personal documents, calendars, or messages,
    run the tool's login on that Computer once, then add
    `"--oauth", "--token-mode", "user_access_token"` to `args`:
@@ -923,5 +923,5 @@ Deployment OAuth clients, or `[[mcp.oauth_clients]]` in a startup config) or wit
 `neha operator oauth-client set <url> --client-id <id> --scopes "<scope>"`
 from [MCP servers](mcp.md#oauth-clients). The tool's own `--oauth` Streamable
 mode is alpha and, per its documentation, supports localhost only; use
-Computer-local MCP or an application-identity HTTPS server rather than
+Computer MCP or an application-identity HTTPS server rather than
 exposing that mode to a shared Space.

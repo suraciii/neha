@@ -101,7 +101,7 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.voiceDock.answerSoleHint": "只有一个问题时才可口头回答。请用卡片回答。",
   "chatActions.voiceDock.waitingApproval": "在卡片上允许或拒绝",
   "chatActions.voiceDock.waitingCredential": "在卡片上填写凭证",
-  "chatActions.voiceDock.waitingTakeover": "在卡片上接管屏幕",
+  "chatActions.voiceDock.waitingTakeover": "在卡片上控制屏幕",
   "chatActions.voiceDock.goToCard": "查看卡片",
   "chatActions.voiceDock.noSpeech": "没有听到说话声，请靠近麦克风再试一次。",
   "chatActions.voiceDock.noModel": "还没有可用的语音识别模型，请到设置 → 模型里添加。",

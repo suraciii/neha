@@ -643,7 +643,7 @@ describe("the installed shell worker", () => {
     });
     expect(chinese.showNotification).toHaveBeenCalledWith(
       "Scout",
-      expect.objectContaining({ body: "等待你接管屏幕。" }),
+      expect.objectContaining({ body: "等待你控制屏幕。" }),
     );
   });
 

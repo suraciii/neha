@@ -633,7 +633,7 @@ describe("SkillSaveCard", () => {
         commands={{ command: vi.fn() } as unknown as Commands}
       />
     ));
-    expect(text(view.container)).toContain("已记住流程：Weekly report");
+    expect(text(view.container)).toContain("已记住技能：Weekly report");
     expect(buttons(view.container)).toEqual(["查看", "撤销"]);
     const pending = render(() => (
       <SkillSaveCard
@@ -642,7 +642,7 @@ describe("SkillSaveCard", () => {
         commands={{ command: vi.fn() } as unknown as Commands}
       />
     ));
-    expect(text(pending.container)).toContain("更新已有流程");
+    expect(text(pending.container)).toContain("更新已有技能");
     expect(text(pending.container)).toContain("将保存到当前 Space");
     expect(buttons(pending.container)).toEqual(["更新", "取消"]);
     const shown = `${text(view.container)} ${text(pending.container)}`;

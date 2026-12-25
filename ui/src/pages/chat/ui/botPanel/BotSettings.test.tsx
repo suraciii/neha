@@ -1395,7 +1395,7 @@ describe("the Bot's Home Computer", () => {
       if (!found) throw new Error("no local tools group");
       return found;
     });
-    expect(group.textContent).toContain("Local tools from Studio Laptop");
+    expect(group.textContent).toContain("Computer MCP from Studio Laptop");
     expect(group.textContent).toContain("alpha");
     expect(group.textContent).toContain("Running");
     expect(group.textContent).toContain("3 tools");
@@ -1433,9 +1433,9 @@ describe("the Bot's Home Computer", () => {
       if (!found) throw new Error("no local tools group");
       return found;
     });
-    expect(group.textContent).toContain("Local tools from Studio Laptop");
+    expect(group.textContent).toContain("Computer MCP from Studio Laptop");
     expect(group.textContent).toContain(
-      "No local MCP servers are configured on Studio Laptop yet.",
+      "No Computer MCP servers are configured on Studio Laptop yet.",
     );
     flush(() =>
       fireEvent.click(within(group).getByRole("button", { name: "Open Studio Laptop settings" })),

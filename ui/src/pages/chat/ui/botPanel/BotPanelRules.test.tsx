@@ -117,7 +117,7 @@ describe("the Bot's rules page", () => {
     expect(view.container.querySelector('select[name="rule_computer"]')).toBeNull();
     expect(view.container.querySelector('select[name="rule_tool"]')).toBeNull();
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage in Permissions" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage in Approvals" })));
     expect(view.onOpenApprovals).toHaveBeenCalledOnce();
   });
 
@@ -134,7 +134,7 @@ describe("the Bot's rules page", () => {
 
   it("keeps the memory page's own add form and hides the rules section", () => {
     const view = renderPanel({ initialTab: "memory", memories: memories() });
-    expect(view.queryByRole("button", { name: "Manage in Permissions" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Manage in Approvals" })).toBeNull();
     expect(view.container.querySelector("form.bot-form")).toBeTruthy();
   });
 });

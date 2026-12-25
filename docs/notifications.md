@@ -18,7 +18,7 @@ Progress, steps, stopped runs, and ordinary Group posts send no notification. Th
 
 The desktop app's native path sends only the completion and waiting events. It never sends an `@` or `@all` notice, and it never reports progress, a stopped run, or an ordinary Group post.
 
-The native completion notice follows the Run's acting User rather than the Group address rule: an unaddressed Group reply your own Message started can still appear as a native notice, while Web Push sends none. The Group, Bot, and Space mutes still apply.
+The native completion notice follows the Run's acting User rather than the Group address rule: an unaddressed Group reply your own Message started can still appear as a native notice, while Web Push sends none. Mute settings for a Group, Bot, or the whole Space still apply.
 
 ## When a client cannot receive notifications
 
@@ -66,7 +66,7 @@ A Space that is not running cannot send a notification. By default the Space con
 The Electron desktop app does not use Web Push and asks for no browser push permission. While its window is not focused, it draws one native notification for a Bot result or a waiting request that this client receives.
 
 - The title names the Bot and the body says what happened, never work content.
-- The User's Bot, Group, and Space mutes apply before the notice is drawn.
+- The User's Mute settings for a Bot, Group, or the whole Space apply before the notice is drawn.
 - Choosing the notice focuses the app. A completion opens the reply Message; a failure and a waiting request open their Chat, where a Card waits when one does.
 - The notice names the Run's own Bot, including a Run in a background Chat or Group.
 - A native notice appears only while the app runs. Closing the app ends this path.
@@ -159,11 +159,11 @@ Subscriptions and the VAPID signing key stay in the Space's database. The key is
 | Notifications says the browser cannot receive them | The browser does not support Web Push; try a current Chrome, Edge, Firefox, or Safari. |
 | Notifications says to use UnifiedPush or Home Screen on Android | Enable UnifiedPush per Space in the Android app's Space chooser (requires a UnifiedPush distributor), or add the Space to your browser's Home Screen. |
 | Notifications says the desktop app shows native notices | Expected: the Electron shell does not subscribe to Web Push. |
-| The desktop app shows no native notice | The window is focused, a Bot, Group, or Space mute applies, the app is not running, or the operating system blocks its notifications. |
+| The desktop app shows no native notice | The window is focused, Mute applies to the Bot, Group, or whole Space, the app is not running, or the operating system blocks its notifications. |
 | A native notice opens the Chat but not a Card | A waiting notice opens the Chat; the request Card waits there. A completion notice opens its reply Message. |
 | Add to Home Screen hint on iPhone | Add the current Space from Safari's Share menu and open it from the Home Screen. |
 | Notifications are blocked | Allow notifications for this site in the browser's settings. |
-| Nothing arrives | Check the Bot, Group, and Space mutes, this device's notification setting, and whether the Space is running. |
+| Nothing arrives | Check Mute settings for the Bot, Group, and whole Space, this device's notification setting, and whether the Space is running. |
 | `push.fail` reports `dns_non_public` | Configure `NEHA_PUSH_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, or set `NEHA_PUSH_ALLOW_BENCHMARK_IP=1` only when the network uses the `198.18.0.0/15` Fake-IP range. |
 | `push.fail` reports `timeout`, `connect`, or `tls` | Check outbound firewall, proxy, DNS, and TLS reachability to the browser vendor's push service. |
 | One device stops trying after repeated failures | Its in-memory cooldown is active. Wait for the cooldown or restart the Space; a successful delivery clears it immediately. |

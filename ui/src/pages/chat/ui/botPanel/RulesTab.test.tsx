@@ -93,7 +93,7 @@ describe("RulesTab rule list", () => {
     expect(view.container.querySelector("form")).toBeNull();
     expect(view.container.querySelector('select[name="rule_tool"]')).toBeNull();
     expect(view.container.querySelector('input[name="rule_command"]')).toBeNull();
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage in Permissions" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage in Approvals" })));
     expect(view.onOpenApprovals).toHaveBeenCalledOnce();
   });
 
@@ -101,7 +101,7 @@ describe("RulesTab rule list", () => {
     const view = renderTab([], { parts: "rules" });
     expect(view.getByText("No rule is set.")).toBeTruthy();
     expect(view.container.querySelector("form")).toBeNull();
-    expect(view.getByRole("button", { name: "Manage in Permissions" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Manage in Approvals" })).toBeTruthy();
   });
 
   it("names a rule's built-in tool in the reader's language", () => {

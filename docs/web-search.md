@@ -39,7 +39,7 @@ Check the effective source when your Personal setting or a Deployment default di
 **Where to set it:**
 
 - **Space**: **Settings → Models** on the **Space** scope, in **Web search**, for every Bot in the Space. The Space Owner and Admins can save it.
-- **Personal**: **Settings → Models → My models**, in **Web search**, for your own Bots in your private chats, when the Space allows Personal Providers. A shared Group or shared Board never uses your Personal setting or key.
+- **Personal**: **Settings → Models → My models**, in **Web search**, for your own Bots in your Chats, when the Space allows Personal Providers. A shared Group or shared Board never uses your Personal setting or key.
 - **Deployment**: **Console → Administration → Models**, in **Deployment Web search**. An Operator chooses the **Mode** (Automatic, Prefer the Model's built-in search, or Off), chooses the backend, enters the SearXNG Base URL when needed, saves a dedicated API key for DeepSeek Search, Tavily, or Brave, sets a price in USD per 1,000 searches (`0` means Free), and can **Test** the saved configuration. A Space without its own Web search setting uses the Deployment's. Under **Automatic**, a Deployment backend set to Automatic reuses an enabled official DeepSeek Deployment Provider and ignores a dedicated Deployment key. The page says when the backend reuses the connected DeepSeek Deployment Provider key and offers **Clear key** only when a dedicated Deployment key is saved. **Test** reports that web search is off when the saved Mode is Off.
 
 The `neha web-search` CLI reads and writes the same Space and Personal settings:
@@ -115,7 +115,7 @@ Search results and page text come from the open web. Neha treats them as untrust
 - **Vault secrets stay out of URLs.** A `web_fetch` URL that contains a Vault secret — as written or percent-encoded — is refused, and a URL with embedded credentials is refused. Only `http://` and `https://` are accepted.
 - **Loopback and cloud metadata stay unreachable.** Page reads refuse loopback, link-local, and cloud metadata addresses (including their IPv4-mapped IPv6 forms) in every deployment mode, even when the Space allows private endpoints. A hosted multi-Space deployment also refuses private and LAN addresses; a Local Space keeps private, LAN, and Clash Fake-IP addresses reachable for local services. Page reads follow redirects one hop at a time with the same checks (at most five hops), and stop on a cross-host redirect in a tainted Run until you approve the new host.
 - **Bounded reads.** A page read stops at 15 seconds and 5 MiB, asks for text only, and declines binary files and PDFs with a clear message (use the Computer's browser or shell tools instead). Long pages are returned in chunks with an offset.
-- **Internal calls never search.** Conversation compaction, auto review, and assistant-side model calls run with search disabled, and a search context is never passed to them.
+- **Internal calls never search.** Conversation compaction, auto review, and internal Bot-side model calls run with search disabled, and a search context is never passed to them.
 - **The Model is told to cite.** Search results carry a note to use only the returned URLs and never invent links; the Chat's folded activity and the Run details show the query or URL and the source links. A source opens in a new tab only for an `https` URL or an `http` loopback address, so a plain public `http` URL stays visible as text and never becomes a clickable link.
 
 ## Read the folded web activity

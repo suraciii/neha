@@ -359,7 +359,7 @@ const core = {
   "clientApps.desktop.openInstalled": "Open in the desktop app",
   "clientApps.desktop.remoteAccess": "Open Remote Access settings",
   "clientApps.desktop.plainHttp":
-    "A client can reach a remote Space only over HTTPS or LAN direct access. This plain-HTTP address cannot be entered in the desktop or Android app.",
+    "A client can reach a Hosted Space only over HTTPS or LAN direct access. This plain-HTTP address cannot be entered in the desktop or Android app.",
   "clientApps.desktop.preview": "Preview",
   "clientApps.desktop.previewHint":
     "The preview may trigger a system security prompt. Continue once you have confirmed where it came from.",
@@ -1181,7 +1181,7 @@ const core = {
   "task.filter.resultCount": "{count} shown",
   "task.filter.tags": "Filter by tags",
   "task.list.empty": "No Tasks yet.",
-  "companion.bar.attachRemove": "Remove attachment",
+  "companion.bar.attachRemove": "Remove file",
   "companion.bar.close": "Close",
   "companion.bar.contextRemove": "Remove screen context",
   "companion.bar.dictate": "Voice input",

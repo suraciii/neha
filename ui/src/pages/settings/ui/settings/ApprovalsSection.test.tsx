@@ -226,8 +226,8 @@ describe("ApprovalsSection mode and payment", () => {
     const view = render(() => (
       <ApprovalsSection {...defaults({ approvalMode: mode(), onApprovalMode })} />
     ));
-    expect(view.getByText("Permissions")).toBeTruthy();
     expect(view.getByRole("heading", { name: "Approvals" })).toBeTruthy();
+    expect(view.getByRole("heading", { name: "General" })).toBeTruthy();
 
     flush(() => fireEvent.click(view.getByRole("button", { name: /^Approval mode: / })));
     await waitFor(() => expect(within(document.body).getAllByRole("menuitemradio").length).toBe(3));
@@ -414,9 +414,9 @@ describe("ApprovalsSection exception rules", () => {
   it("adds an Ask rule inline with Enter", async () => {
     const onAddException = vi.fn(async () => true);
     const view = renderSection({ onAddException });
-    const ask = boxWithTitle(view, "Always ask me");
+    const ask = boxWithTitle(view, "Ask first");
     flush(() =>
-      fireEvent.click(within(ask).getByRole("button", { name: "Add rule: Always ask me" })),
+      fireEvent.click(within(ask).getByRole("button", { name: "Add exception: Ask first" })),
     );
     const input = ask.querySelector<HTMLTextAreaElement>('textarea[name="approval_exception_ask"]');
     if (!input) throw new Error("no Ask draft");
@@ -438,9 +438,9 @@ describe("ApprovalsSection exception rules", () => {
       ],
       onAddException,
     });
-    const ask = boxWithTitle(view, "Always ask me");
+    const ask = boxWithTitle(view, "Ask first");
     flush(() =>
-      fireEvent.click(within(ask).getByRole("button", { name: "Add rule: Always ask me" })),
+      fireEvent.click(within(ask).getByRole("button", { name: "Add exception: Ask first" })),
     );
     const input = ask.querySelector<HTMLTextAreaElement>('textarea[name="approval_exception_ask"]');
     if (!input) throw new Error("no Ask draft");
@@ -460,7 +460,7 @@ describe("ApprovalsSection exception rules", () => {
 
     fireEvent.input(input, { target: { value: "Delete photos" } });
     flush();
-    expect(ask.textContent).toContain("This rule already exists.");
+    expect(ask.textContent).toContain("This exception already exists.");
     expect((within(ask).getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
@@ -469,7 +469,7 @@ describe("ApprovalsSection exception rules", () => {
     flush();
     flush(() => fireEvent.click(within(ask).getByRole("button", { name: "Add" })));
     await waitFor(() => expect(onAddException).toHaveBeenCalledWith("ask", "Send invoices"));
-    await waitFor(() => expect(view.getByText("The rule was not saved.")).toBeTruthy());
+    await waitFor(() => expect(view.getByText("The exception was not saved.")).toBeTruthy());
     expect(input.value).toBe("Send invoices");
   });
 
@@ -481,11 +481,9 @@ describe("ApprovalsSection exception rules", () => {
         exception({ id: "e1", effect: "ask", text: "Delete photos", created_at: 1 }),
       ],
     });
-    const allow = boxWithTitle(view, "Can be auto-approved");
+    const allow = boxWithTitle(view, "Never ask");
     flush(() =>
-      fireEvent.click(
-        within(allow).getByRole("button", { name: "Add rule: Can be auto-approved" }),
-      ),
+      fireEvent.click(within(allow).getByRole("button", { name: "Add exception: Never ask" })),
     );
     const input = allow.querySelector<HTMLTextAreaElement>(
       'textarea[name="approval_exception_allow"]',
@@ -493,7 +491,7 @@ describe("ApprovalsSection exception rules", () => {
     if (!input) throw new Error("no Allow draft");
     fireEvent.input(input, { target: { value: "Delete photos" } });
     flush();
-    expect(allow.textContent).toContain("This rule is already under Always ask me.");
+    expect(allow.textContent).toContain("This exception is already under Ask first.");
     expect((within(allow).getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
@@ -514,11 +512,9 @@ describe("ApprovalsSection exception rules", () => {
         })}
       />
     ));
-    const allow = boxWithTitle(view, "Can be auto-approved");
+    const allow = boxWithTitle(view, "Never ask");
     flush(() =>
-      fireEvent.click(
-        within(allow).getByRole("button", { name: "Add rule: Can be auto-approved" }),
-      ),
+      fireEvent.click(within(allow).getByRole("button", { name: "Add exception: Never ask" })),
     );
     const input = allow.querySelector<HTMLTextAreaElement>(
       'textarea[name="approval_exception_allow"]',
@@ -529,7 +525,7 @@ describe("ApprovalsSection exception rules", () => {
 
     await chooseMode(view, "Standard");
     await waitFor(() => expect(mode()).toBe("standard"));
-    const paused = boxWithTitle(view, "Can be auto-approved");
+    const paused = boxWithTitle(view, "Never ask");
     expect(paused.textContent).toContain("Paused");
     expect(paused.textContent).toContain("Takes effect after you switch back to Auto review.");
     expect(paused.textContent).toContain("Tidy downloads");
@@ -537,7 +533,7 @@ describe("ApprovalsSection exception rules", () => {
 
     await chooseMode(view, "Auto review");
     await waitFor(() => expect(mode()).toBe("auto"));
-    const restored = boxWithTitle(view, "Can be auto-approved");
+    const restored = boxWithTitle(view, "Never ask");
     const restoredInput = restored.querySelector<HTMLTextAreaElement>(
       'textarea[name="approval_exception_allow"]',
     );
@@ -546,11 +542,9 @@ describe("ApprovalsSection exception rules", () => {
 
   it("keeps a draft when the other exception editor opens", () => {
     const view = renderSection({ approvalMode: "auto" });
-    const allow = boxWithTitle(view, "Can be auto-approved");
+    const allow = boxWithTitle(view, "Never ask");
     flush(() =>
-      fireEvent.click(
-        within(allow).getByRole("button", { name: "Add rule: Can be auto-approved" }),
-      ),
+      fireEvent.click(within(allow).getByRole("button", { name: "Add exception: Never ask" })),
     );
     const allowInput = allow.querySelector<HTMLTextAreaElement>(
       'textarea[name="approval_exception_allow"]',
@@ -559,16 +553,14 @@ describe("ApprovalsSection exception rules", () => {
     fireEvent.input(allowInput, { target: { value: "Tidy downloads" } });
     flush();
 
-    const ask = boxWithTitle(view, "Always ask me");
+    const ask = boxWithTitle(view, "Ask first");
     flush(() =>
-      fireEvent.click(within(ask).getByRole("button", { name: "Add rule: Always ask me" })),
+      fireEvent.click(within(ask).getByRole("button", { name: "Add exception: Ask first" })),
     );
-    expect(boxWithTitle(view, "Can be auto-approved").textContent).toContain("Tidy downloads");
-    expect(boxWithTitle(view, "Can be auto-approved").textContent).toContain("Draft, not saved");
+    expect(boxWithTitle(view, "Never ask").textContent).toContain("Tidy downloads");
+    expect(boxWithTitle(view, "Never ask").textContent).toContain("Draft, not saved");
     expect(
-      boxWithTitle(view, "Can be auto-approved").querySelector(
-        'textarea[name="approval_exception_allow"]',
-      ),
+      boxWithTitle(view, "Never ask").querySelector('textarea[name="approval_exception_allow"]'),
     ).toBeNull();
   });
 
@@ -581,10 +573,10 @@ describe("ApprovalsSection exception rules", () => {
       ],
       onRemoveException,
     });
-    const ask = boxWithTitle(view, "Always ask me");
+    const ask = boxWithTitle(view, "Ask first");
     const row = within(ask).getByText("Delete photos").closest<HTMLElement>(".approvals-rule-row");
     if (!row) throw new Error("no custom Ask row");
-    flush(() => fireEvent.click(within(row).getByRole("button", { name: "Remove rule" })));
+    flush(() => fireEvent.click(within(row).getByRole("button", { name: "Remove exception" })));
     expect(onRemoveException).not.toHaveBeenCalled();
     expect(row.textContent).toContain("may act without asking you first");
     flush(() => fireEvent.click(within(row).getByRole("button", { name: "Remove" })));
@@ -594,16 +586,16 @@ describe("ApprovalsSection exception rules", () => {
   it("clears drafts when the shell confirms a discard", () => {
     const [token, setToken] = createSignal(0);
     const view = render(() => <ApprovalsSection {...defaults({ discardToken: token() })} />);
-    const ask = boxWithTitle(view, "Always ask me");
+    const ask = boxWithTitle(view, "Ask first");
     flush(() =>
-      fireEvent.click(within(ask).getByRole("button", { name: "Add rule: Always ask me" })),
+      fireEvent.click(within(ask).getByRole("button", { name: "Add exception: Ask first" })),
     );
     const input = ask.querySelector<HTMLTextAreaElement>('textarea[name="approval_exception_ask"]');
     if (!input) throw new Error("no Ask draft");
     fireEvent.input(input, { target: { value: "Draft" } });
     flush();
     flush(() => setToken(1));
-    expect(boxWithTitle(view, "Always ask me").querySelector("textarea")).toBeNull();
+    expect(boxWithTitle(view, "Ask first").querySelector("textarea")).toBeNull();
   });
 });
 
@@ -893,7 +885,7 @@ describe("ApprovalsSection computers", () => {
     });
     expect(
       asking.getByText(
-        "With Minimal prompts, routine actions in personal chats skip this computer's confirmation.",
+        "With Minimal prompts, routine actions in your Chats skip this computer's confirmation.",
       ),
     ).toBeTruthy();
     asking.unmount();
@@ -904,7 +896,7 @@ describe("ApprovalsSection computers", () => {
     });
     expect(
       direct.queryByText(
-        "With Minimal prompts, routine actions in personal chats skip this computer's confirmation.",
+        "With Minimal prompts, routine actions in your Chats skip this computer's confirmation.",
       ),
     ).toBeNull();
   });
@@ -944,9 +936,9 @@ describe("ApprovalsSection shell contract", () => {
     flush(() => fireEvent.click(view.getByRole("button", { name: /^Approval mode: / })));
     await waitFor(() => expect(onLayerChange).toHaveBeenLastCalledWith(false));
 
-    const ask = boxWithTitle(view, "Always ask me");
+    const ask = boxWithTitle(view, "Ask first");
     flush(() =>
-      fireEvent.click(within(ask).getByRole("button", { name: "Add rule: Always ask me" })),
+      fireEvent.click(within(ask).getByRole("button", { name: "Add exception: Ask first" })),
     );
     const input = ask.querySelector<HTMLTextAreaElement>('textarea[name="approval_exception_ask"]');
     if (!input) throw new Error("no Ask draft");

@@ -806,7 +806,7 @@ describe("SettingsDialog section boundaries", () => {
     // The scope switch sits on the lists alone, so the detail page leaves its
     // Back first; changing scope disarms the reset confirmation left behind.
     previous();
-    scope("Space computers");
+    scope("Hosted Computers");
     expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
     fireEvent.click(button(view.baseElement, "Change limits"));
@@ -830,7 +830,7 @@ describe("SettingsDialog section boundaries", () => {
     // Leave the add flow back to the list before the scope switch returns.
     previous();
     previous();
-    scope("Space computers");
+    scope("Hosted Computers");
     expect(field(view.baseElement, "desktop_quotas_per_user").value).toBe("4");
     expect(field(view.baseElement, "desktop_quotas_per_space").value).toBe("8");
     expect(button(view.baseElement, "Stop")).toBeTruthy();
@@ -1235,7 +1235,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label")).toBe(
       "Computers",
     );
-    expect(screen.queryByRole("button", { name: "Space computers" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Hosted Computers" })).toBeNull();
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
   });
 
@@ -2220,7 +2220,7 @@ describe("SettingsDialog Permissions shell", () => {
 
     flush(() => fireEvent.click(button(view.baseElement, "Manage rules")));
     expect(view.baseElement.querySelector(".settings__heading")?.textContent).toBe(
-      "Tool permissions",
+      "Approval rules",
     );
     expect(view.baseElement.querySelector(".approvals-tools")).toBeTruthy();
     expect(view.baseElement.querySelector(".settings__page-title")).toBeNull();
@@ -2228,17 +2228,15 @@ describe("SettingsDialog Permissions shell", () => {
     flush(() => fireEvent.click(element(view.baseElement, ".settings__back")));
     expect(view.baseElement.querySelector(".settings__heading")).toBeNull();
     expect(view.baseElement.querySelector(".settings__permissions-head")?.textContent).toBe(
-      "Permissions",
+      "Approvals",
     );
-    expect(view.baseElement.querySelector(".settings__page-title")?.textContent).toBe(
-      "Permissions",
-    );
+    expect(view.baseElement.querySelector(".settings__page-title")?.textContent).toBe("Approvals");
   });
 
   it("pins the wide Permissions title only after the page scrolls", () => {
     const view = renderDialog("approvals");
     expect(view.baseElement.querySelector(".settings__permissions-head")?.textContent).toBe(
-      "Permissions",
+      "Approvals",
     );
     expect(view.baseElement.querySelector(".settings__permissions-head--lifted")).toBeNull();
 
@@ -2251,7 +2249,7 @@ describe("SettingsDialog Permissions shell", () => {
 
   it("returns the keyboard to a typed rule after Keep editing", async () => {
     const view = renderDialog("approvals");
-    flush(() => fireEvent.click(button(view.baseElement, "Add rule: Always ask me")));
+    flush(() => fireEvent.click(button(view.baseElement, "Add exception: Ask first")));
     const input = view.baseElement.querySelector<HTMLTextAreaElement>(
       '[name="approval_exception_ask"]',
     );
@@ -2264,7 +2262,7 @@ describe("SettingsDialog Permissions shell", () => {
         view.baseElement.querySelector<HTMLButtonElement>('[data-section="models"]') as HTMLElement,
       ),
     );
-    expect(screen.getByText("Discard this rule?")).toBeTruthy();
+    expect(screen.getByText("Discard this exception?")).toBeTruthy();
 
     const confirm = view.baseElement.querySelector(".dialog--sm");
     if (!confirm) throw new Error("no discard confirmation");
@@ -2291,19 +2289,19 @@ describe("SettingsDialog Permissions shell", () => {
     flush(() => fireEvent.click(button(view.baseElement, "Computer settings: Nova's Computer")));
     expect(view.baseElement.querySelector(".computers-detail")).toBeTruthy();
     expect(view.baseElement.querySelector(".settings__back")?.getAttribute("aria-label")).toBe(
-      "Back to permissions",
+      "Back to Approvals",
     );
 
     flush(() => fireEvent.click(element(view.baseElement, ".settings__back")));
     expect(view.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label")).toBe(
-      "Permissions",
+      "Approvals",
     );
     expect(view.baseElement.querySelector(".computers-detail")).toBeNull();
 
     flush(() => fireEvent.click(button(view.baseElement, "Computer settings: Nova's Computer")));
     flush(() => expect(closeShortcutLayer()).toBe(true));
     expect(view.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label")).toBe(
-      "Permissions",
+      "Approvals",
     );
   });
 });

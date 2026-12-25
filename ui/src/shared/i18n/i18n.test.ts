@@ -457,6 +457,7 @@ describe("i18n", () => {
     const end = source.indexOf("\n};", start);
     const copy = start >= 0 && end > start ? source.slice(start, end) : "";
     expect(copy).not.toMatch(/Standing Work/);
+    expect(copy).not.toMatch(/接管/);
     expect(copy).not.toMatch(/凭据/);
     expect(copy).not.toMatch(/models\.dev/i);
     expect(copy).not.toMatch(/\b(?:workers?|daemons?)\b/i);
@@ -537,8 +538,32 @@ describe("i18n", () => {
     for (const [key, value] of Object.entries(chinese)) {
       if (!diskSpaceKeys.has(key)) expect(value, key).not.toContain("空间");
       if (!outsideGroupChatKeys.has(key)) expect(value, key).not.toContain("群聊");
-      // A Subagent is 子任务, the Operator is 部署管理员, and the Board is 看板.
-      expect(value, key).not.toMatch(/子代理|运维|候选名单/);
+      // A Subagent is 子智能体, the Operator is 部署管理员, and the Board is 看板.
+      expect(value, key).not.toMatch(/子任务|子代理|运维|候选名单/);
+      // Take control / Control request uses 控制 rather than the retired 接管 wording.
+      expect(value, key).not.toContain("接管");
+      // External coding agents are 智能体 rather than 该代理 (which collides with HTTP 代理).
+      expect(value, key).not.toContain("该代理");
+      // Guard retired Chinese translations so splits cannot creep back in.
+      expect(value, key).not.toMatch(
+        /主电脑|本机 MCP|本机命令型|远程 Space|Space 电脑|Space 上限|云端托管算力|云端容器|例外规则|每次都问我|可自动通过|工具权限|讨论串|成果库|接力|单聊|单人对话|关闭通知|动态码/,
+      );
+    }
+    const telegramPrivateChatKeys = new Set([
+      "settings.channels.telegram.pair.instructions",
+      "settings.channels.telegram.pair.waiting",
+      "settings.channels.telegram.steps",
+    ]);
+    for (const key of telegramPrivateChatKeys) {
+      expect(english[key], key).toMatch(/\bprivate chats?\b/i);
+    }
+    for (const [key, value] of Object.entries(english)) {
+      if (!telegramPrivateChatKeys.has(key)) {
+        expect(value, key).not.toMatch(/\bprivate chats?\b/i);
+      }
+      expect(value, key).not.toMatch(
+        /\b(?:take ?overs?|Space Computers?|Personal Computers?|local MCP|local command MCP|remote Spaces?|Max Spaces|Exception rules|Always ask me|Can be auto-approved|Tool permissions|Hosted container|Back to topic|Copy invite link)\b/i,
+      );
     }
     // An English "solo Groups or Boards" keeps its Board in Chinese, and the
     // Board settings name the Board they change.

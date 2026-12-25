@@ -256,7 +256,7 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.system.mail.sent": "已发送测试邮件至 {to}。",
   "console.admin.system.mail.title": "邮件发送测试",
   "console.admin.system.mail.unconfigured": "当前部署未配置邮件通道。",
-  "console.admin.system.maxSpaces": "Space 上限",
+  "console.admin.system.maxSpaces": "Space 配额",
   "console.admin.system.mode": "部署模式",
   "console.admin.system.mode.cluster": "多机部署",
   "console.admin.system.mode.local": "本地",

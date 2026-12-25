@@ -87,7 +87,7 @@ Neha ignores any `/start` or message sent in a group, supergroup, or channel cha
 | A photo album | Batched briefly (up to 10 items) into a single User Message carrying all Files |
 | A voice note or audio file | Saved as a File attachment for the Bot, with a short localized duration echo |
 | A document or video (up to 20 MiB inbound / 50 MiB outbound) | A File in the Chat |
-| A waiting Approval, Question, Control, or Credential card | Native inline buttons (`Allow once`, `Always allow`, `Deny`, single-choice option buttons, `Skip`, or `Decline` plus a secure client link for Vault or takeover) |
+| A waiting Approval, Question, Control, or Credential card | Native inline buttons (`Allow once`, `Always allow`, `Deny`, single-choice option buttons, `Skip`, or `Decline` plus a secure client link for Vault or Control requests) |
 | A multiple-choice Question or a short form | Plain text with numbered choices or fields; reply in your own words, with no inline option buttons |
 | Tapping an inline button | Executes the decision once and updates the card in place, removing settled buttons |
 | Settling a card in Web, Desktop, or CLI | Automatically clears the stale Telegram inline buttons in place |
@@ -115,7 +115,7 @@ A Question can offer one choice, several choices, or a short form of 2 to 4 fiel
 
 Delivered waiting cards are persisted in the Space database, so bare replies to a lone delivered card continue to work even after a Space restart or Cluster passivation. On Telegram, you can tap the card's native Inline Keyboard buttons directly instead of typing tags.
 
-A Board or Group card asks for its tag. A bare reply still settles its item only under two rules. When exactly one item waits in your Chat with the target Bot, a bare number, synonym, or answer text settles it, even when a Board or Group also waits. When that Chat has nothing waiting, a bare reply settles the single item waiting for you in a Board or Group; another Bot's private Chat never takes a bare reply, and with two or more waiting items include the tag. A Credential or Control request is bare-answerable only in the target Bot's Chat.
+A Board or Group card asks for its tag. A bare reply still settles its item only under two rules. When exactly one item waits in your Chat with the target Bot, a bare number, synonym, or answer text settles it, even when a Board or Group also waits. When that Chat has nothing waiting, a bare reply settles the single item waiting for you in a Board or Group; another Bot's Chat never takes a bare reply, and with two or more waiting items include the tag. A Credential or Control request is bare-answerable only in the target Bot's Chat.
 
 `yes` and `no` are not accepted. Only `2`, `总是允许`, or `always` creates a lasting rule its scope names. `全部允许` applies only to pending Approvals in the target Bot's Chat and never settles a Board or Group card.
 

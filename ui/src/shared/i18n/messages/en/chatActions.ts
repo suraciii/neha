@@ -116,7 +116,7 @@ const chatActions = {
     "Only a sole question can be answered aloud. Use the card.",
   "chatActions.voiceDock.waitingApproval": "Approve or decline on the card",
   "chatActions.voiceDock.waitingCredential": "Fill in the credential on the card",
-  "chatActions.voiceDock.waitingTakeover": "Take over on the card",
+  "chatActions.voiceDock.waitingTakeover": "Take control on the card",
   "chatActions.voiceDock.goToCard": "View card",
   "chatActions.voiceDock.noSpeech":
     "No speech was picked up. Try again a little closer to the microphone.",

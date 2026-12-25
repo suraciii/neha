@@ -1060,15 +1060,15 @@ describe("CodingConversationView info popover", () => {
     const cases = [
       ["The run ended without a completion event", "没有收到完成事件就结束了。"],
       ["The agent was denied permission for an action", "该动作没有获得授权。"],
-      ["The agent reported an error", "该代理报告了错误。"],
-      ["The run reported an error", "该代理报告了错误。"],
+      ["The agent reported an error", "该智能体报告了错误。"],
+      ["The run reported an error", "该智能体报告了错误。"],
       ["The run failed", "执行失败。"],
-      ["The agent stopped: print_timeout", "该代理已停止：print_timeout。"],
-      ['The agent stopped with reason "error"', "该代理因 error 停止。"],
-      ['The agent ended with status "ERROR"', "该代理以状态 ERROR 结束。"],
-      ['The run ended with reason "cancelled"', "该代理因 cancelled 结束。"],
-      ["The agent did not report a successful status", "该代理没有报告成功状态。"],
-      ["The run ended without a reason", "该代理没有给出原因就结束了。"],
+      ["The agent stopped: print_timeout", "该智能体已停止：print_timeout。"],
+      ['The agent stopped with reason "error"', "该智能体因 error 停止。"],
+      ['The agent ended with status "ERROR"', "该智能体以状态 ERROR 结束。"],
+      ['The run ended with reason "cancelled"', "该智能体因 cancelled 结束。"],
+      ["The agent did not report a successful status", "该智能体没有报告成功状态。"],
+      ["The run ended without a reason", "该智能体没有给出原因就结束了。"],
       ["The process exited with code 1", "进程以退出码 1 结束。"],
     ] as const;
     for (const [raw, expected] of cases) {

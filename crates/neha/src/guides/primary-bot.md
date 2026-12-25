@@ -1,7 +1,7 @@
 # Primary Bot
 
 Only the acting User's Primary Bot gets these; other Bots/Subagents never do;
-private Chats and Memory stay hidden.
+other Users' Chats and Memory stay hidden.
 
 ## Load the tools first
 
@@ -106,7 +106,7 @@ Hosted to collaborate.
 
 ## Approval boundary
 
-Reads (`space_list_members`, etc.) run unasked. In a clean, attended private
+Reads (`space_list_members`, etc.) run unasked. In a clean, attended owner
 Chat, routine organization may run unasked: creating a Bot, solo Group, or
 solo Board; updating a Bot's name, description, Model, or thinking level;
 renaming a Group; subscribing a Group Bot; moving your Bot between Groups;
@@ -121,14 +121,14 @@ creating a multi-person/public Group or Board, or adding/removing a person
 always asks once and never becomes a lasting rule. So does
 `space_create_invite`: Never Ask, Allow rules, and Auto review cannot skip it.
 Installing an official Plugin, binding a Plugin with an MCP server or a Skill
-with a script, binding outside that clean private Chat, or changing an
+with a script, binding outside that clean owner Chat, or changing an
 existing Bot's Plugins/Skills ask once without lasting rules or Auto review.
 Adding a Computer or SSH Computer, creating/granting/moving a Bot on an Allow
 Local Computer, and ungranting ask once without Auto review. Model/thinking
 changes never last. For SSH Computers, call `request_credential(template="ssh",
 ephemeral_only=true)`; never put secrets in Chat or arguments.
 
-`space_update_computer` asks unless Auto in a clean, attended private Chat; lasting sets the policy, not a rule.
+`space_update_computer` asks unless Auto in a clean, attended owner Chat; lasting sets the policy, not a rule.
 
 These tools cannot change Space roles, Bot sharing (never share the Primary Bot
 directly), folder Grants, or full access; cannot install third-party

@@ -14,10 +14,10 @@ The same `compose.yml` runs the stack on `linux/amd64` and `linux/arm64`, pullin
 | Postgres | PostgreSQL 17 database (`neha_owner` schema owner + `neha_runtime` RLS role) | Only the Space on the private `database` network; Workers cannot reach it |
 | Caddy | TLS and the public origin | The internet on ports 80 and 443 |
 | Space | The record, API, browser client, Bot loop, notifications, worker lifecycle | Caddy and workers on private Docker networks |
-| Supervisor | Manages Workspaces and creates, starts, stops, and removes worker containers through the Docker API | The Space on a private network; it publishes no port |
+| Supervisor | Manages Workspaces and creates, starts, stops, and removes Workers through the Docker API | The Space on a private network; it publishes no port |
 | Computer worker | One Hosted Computer's files, tools, and shell; connects out to the Space | No network listener |
 
-The Space creates one worker container per Hosted Computer. A Computer's Bots share its worker and its working directory, each in a folder of its own. The worker mounts only that Computer's working directory root at `/workspace`.
+The Space creates one Worker per Hosted Computer. A Computer's Bots share its Worker and its working directory, each in a folder of its own. The Worker mounts only that Computer's working directory root at `/workspace`.
 
 The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=caddy` in `compose.yml`), so sign-in limits count each client's forwarded address. Caddy shares only the internal network with the Space and has a fixed address there, outside the dynamic range; a proxy container recreated on its own does not leave the Space naming a stale address. Restart the Space if you replace the proxy outside this stack.
 
@@ -141,7 +141,7 @@ Edit `.env`:
 | `NEHA_ENV` | The `deployment_environment` value on each line; `production` by default |
 | `NEHA_METRICS_TOKEN` | A 32+ character token that enables `GET /metrics`; empty keeps it closed |
 
-`NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` set the deployment defaults; an Admin may override both in Settings → Computers → Space computers. `NEHA_WORKER_IMAGE` is the image the Space asks the Supervisor to run.
+`NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` set the deployment defaults; an Admin may override both in Settings → Computers → Hosted Computers. `NEHA_WORKER_IMAGE` is the image the Space asks the Supervisor to run.
 
 The Supervisor's `GET /metrics` serves Prometheus text to an Operator holding its Bearer token: `neha_supervisor_workers_active`, `neha_supervisor_workers_limit` (0 means unlimited), `neha_supervisor_queue_depth{priority}`, `neha_supervisor_queue_wait_seconds`, and `neha_supervisor_queue_rejections_total`. The Space's own `GET /metrics` (enabled by `NEHA_METRICS_TOKEN`) reports `neha_space_worker_pressure_evictions_total` for hot-idle Workers it stopped under capacity pressure.
 
@@ -314,7 +314,7 @@ A worker-backed Hosted Computer has a Screen and a browser of its own; [Screen](
 
 On this deployment every Hosted Computer is a worker-backed Hosted Computer. The browser client's Settings → Computers list creates one up to the quota, wakes or stops it, and deletes one that holds no Bot. [Computer](computer.md#while-the-machine-is-offline) covers the controls.
 
-The env values above are defaults. An Admin can override the per-User and per-Space quotas in Settings → Computers → Space computers; the effective values govern every creation path. An Admin also reads every Hosted Computer there and can force-stop a worker that must go down. A force stop first ends the Runs working on that Computer (recording them cancelled), releases its screens and reconnect grace, then clears its background processes and stops the Worker, so the stop is not undone by demand. A Worker that reconnects after a Space restart is adopted rather than replaced, and follows the same idle stop.
+The env values above are defaults. An Admin can override the per-User and per-Space quotas in Settings → Computers → Hosted Computers; the effective values govern every creation path. An Admin also reads every Hosted Computer there and can force-stop a worker that must go down. A force stop first ends the Runs working on that Computer (recording them cancelled), releases its screens and reconnect grace, then clears its background processes and stops the Worker, so the stop is not undone by demand. A Worker that reconnects after a Space restart is adopted rather than replaced, and follows the same idle stop.
 
 ## Container MCP servers over internal TLS
 
@@ -513,7 +513,7 @@ The Space's public entry is intentionally published on ports 80 and 443; clients
 
 ## Run a Local Computer beside the containers
 
-The same machine that runs the container stack can also join its Space as the Owner's Local Computer. The Space and Worker containers never mount a host work directory: the Local Computer is a separate `neha computer` process that connects out through the Pairing code flow and the Computer Channel. Worker-backed Hosted Computers and the Local Computer then run side by side.
+The same machine that runs the container stack can also join its Space as the Owner's Local Computer. The Space and its Workers never mount a host work directory: the Local Computer is a separate `neha computer` process that connects out through the Pairing code flow and the Computer Channel. Worker-backed Hosted Computers and the Local Computer then run side by side.
 
 Use the CLI from the same release as the Space, then pair:
 
@@ -527,7 +527,7 @@ neha computer pair --space https://neha.local --pairing-code
 
 `--pairing-code` forces the Pairing code flow for a loopback or local name. A containerized Space sees the request arrive through Caddy and the Docker bridge, never from the host's loopback address, so the Local ticket flow answers `403`.
 
-Sign in to the Space as the Owner and open **Settings → Computers** (if the page offers **My computers** and **Space computers**, choose **My computers**). Choose **Add your own computer** (or **+** on a wide screen), then **Pair via command line**. Enter the code the CLI prints and choose **Add computer**. Use **Choose a Bot** in the Computer's details to grant access. A Local Computer belongs to the User who paired it; other members, including Admins, cannot list, wake, or schedule it.
+Sign in to the Space as the Owner and open **Settings → Computers** (if the page offers **My computers** and **Hosted Computers**, choose **My computers**). Choose **Add your own computer** (or **+** on a wide screen), then **Pair via command line**. Enter the code the CLI prints and choose **Add computer**. Use **Choose a Bot** in the Computer's details to grant access. A Local Computer belongs to the User who paired it; other members, including Admins, cannot list, wake, or schedule it.
 
 Start the channel in the foreground, or under your process supervisor:
 
@@ -601,9 +601,9 @@ docker compose exec -T postgres pg_restore --no-owner -U "${NEHA_POSTGRES_OWNER_
 docker compose up -d
 ```
 
-Keep `data.before-restore` until the restored Space answers `healthz`, then remove it. A Worker is recreated on its next wake; deleting the old Worker containers makes that replacement immediate and drops their old sealed tokens.
+Keep `data.before-restore` until the restored Space answers `healthz`, then remove it. A Worker is recreated on its next wake; deleting the old Workers makes that replacement immediate and drops their old sealed tokens.
 
-Use `neha deployment backup` and `neha deployment restore` for a deployment-wide backup; they verify every digest and end old credentials. A manual directory copy keeps the sealed Worker tokens, so an existing Worker container keeps its token. The deployment restore clears those tokens, so delete the old Worker containers and let the Supervisor recreate them.
+Use `neha deployment backup` and `neha deployment restore` for a deployment-wide backup; they verify every digest and end old credentials. A manual directory copy keeps the sealed Worker tokens, so an existing Worker keeps its token. The deployment restore clears those tokens, so delete the old Workers and let the Supervisor recreate them.
 
 On macOS the non-database data lives in the named volumes while the database lives in the `postgres_data` volume. Stop the Space and Supervisor and every Worker, dump PostgreSQL, and archive each volume from a throwaway container:
 
@@ -680,7 +680,7 @@ connection and `NEHA_PG_RUNTIME_ROLE` before starting the new image.
 `docker compose pull` fetches the Space, Supervisor, and Caddy images but not
 `neha-worker`, which is not a Compose service. Pull the Worker image explicitly
 as above so an upgrade does not depend on the Supervisor's on-demand pull, and
-remove the old Worker containers described under [Every upgrade](#every-upgrade)
+remove the old Workers described under [Every upgrade](#every-upgrade)
 so the next wake starts from the new image.
 
 Set `NEHA_IMAGE_TAG` before pulling when the deployment follows a channel
@@ -771,10 +771,10 @@ The lifecycle manager can then create a fresh worker for each recorded Computer.
 
 - The Supervisor controls the host's Docker daemon and manages the working directory trees. Anyone who can reach its token can create containers with host authority. Keep the token in `.env`, keep the Supervisor on the internal network, and do not publish port 8787.
 - The named-volume mode mounts only one Computer's verified subpath into a Worker; the Supervisor refuses a Docker API below 1.45 rather than mount a volume root. The shared volume still holds every Computer's files, so back it up and restrict access to the Docker socket accordingly.
-- Workers share the host kernel. The worker container is the isolation boundary this release provides; a stronger per-Computer boundary such as a VM or gVisor is not part of this release.
+- Workers share the host kernel. The Worker is the isolation boundary this release provides; a stronger per-Computer boundary such as a VM or gVisor is not part of this release.
 - The public origin is Caddy's; do not publish the Space's port 7337.
 - Bots on one Computer share its working directory and are not isolated from each other.
-- A Local Computer paired to the Space belongs to its Owner and is invisible to other members, including Admins; the Space and Worker containers never mount a host work directory, and the Local Computer reaches the Space only through its outbound channel.
+- A Local Computer paired to the Space belongs to its Owner and is invisible to other members, including Admins; the Space and its Workers never mount a host work directory, and the Local Computer reaches the Space only through its outbound channel.
 - Caddy's internal root CA is a deployment credential: keep the `caddy_data` volume private, and distribute only the root certificate to clients, never its private key.
 
 ## What this deployment does not do

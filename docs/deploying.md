@@ -8,7 +8,7 @@ A Local Space also accepts an external HTTPS origin beside its loopback origin. 
 
 The proxy is the only public port. The Space never opens one itself.
 
-This guide runs the Space directly on the host, with its Hosted Computers in the Space process. To run the Space, its Caddy proxy, and one worker container per Hosted Computer under Docker Compose instead, see [Run a Space in containers](container.md).
+This guide runs the Space directly on the host, with its Hosted Computers in the Space process. To run the Space, its Caddy proxy, and one Worker per Hosted Computer under Docker Compose instead, see [Run a Space in containers](container.md).
 
 ## Requirements
 
@@ -286,7 +286,7 @@ This file is an Operator control, not a product Settings surface. The Admin-wide
 
 ### Auto review
 
-Auto review needs no `[approvals]` entry. A Space Admin or Owner chooses the Space's review Model in Settings → Permissions → Approvals or with `neha space review-model set <model-id>` (and `neha space review-model clear` to return to the automatic order). A Space Operator can name a fallback review Model in the same `config.toml`:
+Auto review needs no `[approvals]` entry. A Space Admin or Owner chooses the Space's review Model in Settings → Approvals → General or with `neha space review-model set <model-id>` (and `neha space review-model clear` to return to the automatic order). A Space Operator can name a fallback review Model in the same `config.toml`:
 
 ```toml
 [approvals]

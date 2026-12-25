@@ -3,7 +3,7 @@
 Use this reference when the User asks you to remember a repeatable routine as
 a Skill ("save this as a skill", "do it this way from now on"), or when you
 recognize such a routine and the User agrees to save it. The `skill_save` tool
-is offered only in the Bot's 1:1 Chat with its owner on an attended Run; a
+is offered only in the Bot's Chat with its owner on an attended Run; a
 Group, Board, Subagent, or Automation Run never gets it. If the tool is
 missing, say a Skill can only be saved in the Chat with the Bot's owner.
 
@@ -59,11 +59,11 @@ missing, say a Skill can only be saved in the Chat with the Bot's owner.
    `name`, `title`, `description`, `body`, optional `summary_steps` (3 to 5
    short steps), `scope` (`bot` by default, or `space`), and optional
    `scripts`.
-2. A plain routine saved to the Bot's own library (`scope` `bot`) with no
+2. A plain routine saved to the Bot's own Skills (`scope` `bot`) with no
    scripts and no content read from outside the conversation saves quietly and
    appears as a short note the owner can review or undo.
 3. A Skill with scripts, saved after the Run read outside content, or saved to
-   the shared Space library (`scope` `space`, Admin only) becomes a draft Card
+   the Space's Skills (`scope` `space`, Admin only) becomes a draft Card
    the owner confirms. Tell the User a draft is waiting; do not claim it is
    saved before the result says so.
 4. A `space` Skill is shared with the Space; use it only when the User asks for

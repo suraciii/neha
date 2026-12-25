@@ -426,7 +426,7 @@ function buildEnglishMessages(appName) {
     monitorWaitVault: (/** @type {string} */ bot) =>
       bot ? `${bot} requested a credential` : "Credential requested",
     monitorWaitTakeover: (/** @type {string} */ bot) =>
-      bot ? `${bot} requested screen takeover` : "Screen takeover requested",
+      bot ? `${bot} requested screen control` : "Screen control requested",
     monitorWaitDefault: (/** @type {string} */ bot) =>
       bot ? `${bot} is waiting for you` : "Waiting for you",
   });
@@ -581,7 +581,7 @@ function buildChineseMessages(appName) {
     monitorWaitVault: (/** @type {string} */ bot) =>
       bot ? `${bot} 请求提供凭证` : "有待处理凭证请求",
     monitorWaitTakeover: (/** @type {string} */ bot) =>
-      bot ? `${bot} 请求接管屏幕` : "有待处理屏幕接管请求",
+      bot ? `${bot} 请求控制屏幕` : "有待处理的屏幕控制请求",
     monitorWaitDefault: (/** @type {string} */ bot) =>
       bot ? `${bot} 正在等你回复` : "有待处理事项",
   });

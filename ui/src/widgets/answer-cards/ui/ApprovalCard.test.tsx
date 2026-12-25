@@ -1437,7 +1437,7 @@ describe("ApprovalCard", () => {
       machineOwnerFirstUse: true,
     });
     expect(element(shared.container, ".approval__scope").textContent).toBe(
-      "「允许所有 Bot 使用 pluto」仅对你自己的私聊与个人群组生效，共享群仍会每次确认。",
+      "「允许所有 Bot 使用 pluto」仅对你自己的聊天与个人群组生效，共享群仍会每次确认。",
     );
     expect(buttons(shared.container).map((button) => button.textContent)).toEqual([
       "仅允许这一次",
@@ -1747,7 +1747,7 @@ describe("ApprovalCard", () => {
         }}
       />
     ));
-    const settingsBtn = withLink.getByRole("button", { name: "Permission settings" });
+    const settingsBtn = withLink.getByRole("button", { name: "Approval settings" });
     flush(() => fireEvent.click(settingsBtn));
     expect(opened).toBe(1);
     // The shortcut answers nothing: the waiting card keeps its actions.

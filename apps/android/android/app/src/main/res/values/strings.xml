@@ -26,7 +26,7 @@
     <string name="error_address_empty">Enter the address of your Space.</string>
     <string name="error_address_invalid">Enter a Space address such as https://space.example.com.</string>
     <string name="error_address_credentials">The Space address must not carry credentials.</string>
-    <string name="error_address_scheme">Remote Spaces require an encrypted https:// address; only a local address on this device may use http://.</string>
+    <string name="error_address_scheme">Hosted Spaces require an encrypted https:// address; only a local address on this device may use http://.</string>
     <string name="error_address_host">That address does not name a Space host.</string>
     <string name="error_space_not_saved">That Space is not saved on this device.</string>
     <string name="error_scan_bundled_only">Scanning is available only in the Neha app.</string>

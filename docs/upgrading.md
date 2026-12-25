@@ -53,7 +53,7 @@ NEHA_HOME/
 
 Always protect `host/host.key` (or `NEHA_HOST_KEY` in a Cluster) and every Space's `master.key` (or your deployment KEK). Without the matching key, sealed Provider keys, Vault credentials, and Worker secrets cannot be decrypted and recovery will fail.
 
-A Local Computer stores its pairing file (`computer.json`), local MCP configuration (`mcp.json`), and working directory root separately on its own machine—back those up independently if needed.
+A Local Computer stores its pairing file (`computer.json`), Computer MCP configuration (`mcp.json`), and working directory root separately on its own machine—back those up independently if needed.
 
 ## Compatibility rules
 
@@ -67,7 +67,7 @@ A Local Computer stores its pairing file (`computer.json`), local MCP configurat
 
 With the Deployment stopped, update using the same method you used to install ([Install Neha](install.md)):
 
-- **Docker Compose**: update `NEHA_IMAGE_TAG` in `deploy/.env` if pinned, pull the stack images, and also pull the matching `neha-worker` image explicitly (because existing stopped Worker containers keep their previous image until replaced):
+- **Docker Compose**: update `NEHA_IMAGE_TAG` in `deploy/.env` if pinned, pull the stack images, and also pull the matching `neha-worker` image explicitly (because existing stopped Workers keep their previous image until replaced):
 
   ```bash
   cd deploy
@@ -75,7 +75,7 @@ With the Deployment stopped, update using the same method you used to install ([
   (set -a && . ./.env && set +a && docker pull "${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG:-latest}")
   ```
 
-  See [Run a Space in containers](container.md#upgrade) for cleaning up old Worker containers before restarting.
+  See [Run a Space in containers](container.md#upgrade) for cleaning up old Workers before restarting.
 - **Linux archive**: replace the `neha` binary and its sibling `ui/` directory from the new release tarball.
 - **From source**: pull the target release tag and run `just install` (or rebuild `neha` and `ui/dist`).
 
@@ -130,7 +130,7 @@ A Desktop-managed Computer names the Neha Desktop app instead. The Space refuses
 
 ### Hosted Worker
 
-1. Pull the matching `neha-worker` image and remove stale stopped Worker containers so the Supervisor creates fresh Workers on the new image ([Clean up orphan workers](container.md#clean-up-orphan-workers)).
+1. Pull the matching `neha-worker` image and remove stale stopped Workers so the Supervisor creates fresh Workers on the new image ([Clean up orphan workers](container.md#clean-up-orphan-workers)).
 
 ## Roll back with a snapshot
 
@@ -144,7 +144,7 @@ With `--force`, Neha moves the current directory aside to `<data>.before-restore
 
 A restore invalidates all active Sessions, invitations, Worker tokens, and Local Computer pairings for security; Users sign in again and Local Computers pair again after startup.
 
-For Docker Compose deployments, restore file ownership to UID `10001` and remove old Worker containers ([Clean up orphan workers](container.md#clean-up-orphan-workers)) before bringing the stack back up:
+For Docker Compose deployments, restore file ownership to UID `10001` and remove old Workers ([Clean up orphan workers](container.md#clean-up-orphan-workers)) before bringing the stack back up:
 
 ```bash
 sudo chown -R 10001:10001 data

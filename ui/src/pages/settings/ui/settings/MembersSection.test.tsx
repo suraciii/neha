@@ -228,7 +228,7 @@ describe("MembersSection", () => {
     flush(() => fireEvent.click(screen.getByRole("menuitem", { name: "Make Admin Grace" })));
     await waitFor(() => expect(view.getByRole("button", { name: "Confirm change" })).toBeTruthy());
     expect(onSetRole).not.toHaveBeenCalled();
-    expect(view.getByText(/will be able to manage member invitations/)).toBeTruthy();
+    expect(view.getByText(/will be able to manage Space invitations/)).toBeTruthy();
 
     flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm change" })));
     await waitFor(() => expect(onSetRole).toHaveBeenCalledWith("u2", "admin"));

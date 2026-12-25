@@ -1761,10 +1761,10 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(element(view, ".task-dialog__requests .approval")).toBeTruthy());
 
     flush(() =>
-      fireEvent.click(within(document.body).getByRole("button", { name: "Permission settings" })),
+      fireEvent.click(within(document.body).getByRole("button", { name: "Approval settings" })),
     );
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Permissions");
+    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals");
     expect(space.decisions).toEqual([]);
     // The Task card closes before Settings opens over the Board.
     expect(document.querySelector(".task-dialog")).toBeNull();

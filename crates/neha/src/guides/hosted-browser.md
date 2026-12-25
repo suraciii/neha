@@ -5,7 +5,7 @@ Use this reference when working with `browser_navigate`, `browser_snapshot`,
 
 ## Escalate in order
 
-1. Start with existing conversation context, Workspace files, and connected MCP
+1. Start with existing conversation context, Working directory files, and connected MCP
    tools before opening the browser.
 2. For public pages, try `web_search` and `web_fetch` first. Only if a public
    site blocks `web_fetch` or needs interactive rendering, open that URL in the

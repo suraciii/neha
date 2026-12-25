@@ -90,7 +90,7 @@ neha task get "$TASK" --tail 20     # the Task and the tail of its Thread
 neha thread read "$THREAD" --tail 20
 ```
 
-These commands read the Board or Group the run token is bound to and nothing else: another Board's Task, a Thread of another Container, or a private Chat answers `not found`. `--json` prints the same answer for a script.
+These commands read the Board or Group the run token is bound to and nothing else: another Board's Task, a Thread of another Container, or a Chat answers `not found`. `--json` prints the same answer for a script.
 
 ## Canvas and Library
 

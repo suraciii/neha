@@ -143,9 +143,26 @@ AVOID_TERMS = (
     ("space client", "Space view or Client"),
     ("board outputs", "Library"),
     ("background session", "Background process"),
+    ("space computer", "Hosted Computer or Default Computer"),
+    ("personal computer", "Local Computer"),
+    ("computer-local", "Computer MCP"),
+    ("exception rule", "Approval exception"),
+    ("tool permission", "Approval rule"),
 )
 AVOID_PATTERNS = tuple(
-    (alias, preferred, re.compile(r"\b" + re.escape(alias) + r"\b", re.IGNORECASE))
+    (
+        alias,
+        preferred,
+        re.compile(r"(?<![A-Za-z0-9-])" + re.escape(alias) + r"\b", re.IGNORECASE),
+    )
+    for alias, preferred in AVOID_TERMS
+)
+DOCS_AVOID_PATTERNS = tuple(
+    (
+        alias,
+        preferred,
+        re.compile(r"(?<![A-Za-z0-9-])" + re.escape(alias) + r"s?\b", re.IGNORECASE),
+    )
     for alias, preferred in AVOID_TERMS
 )
 
@@ -769,6 +786,14 @@ def check_transient(root: Path, files: list[Path]) -> list[tuple[str, int, str]]
     return problems
 
 
+# External third-party product phrases exempt from `AVOID_PATTERNS` in `docs/`.
+DOCS_AVOID_EXEMPTIONS = (
+    re.compile(r"\bTailscale admin console\b", re.IGNORECASE),
+)
+# Telegram's own chat model is named "private chat" in `docs/channels.md`.
+DOCS_PRIVATE_CHAT_EXEMPT_FILES = {"docs/channels.md"}
+
+
 def check_context_terms(root: Path, files: list[Path]) -> list[tuple[str, int, str]]:
     context = root / "CONTEXT.md"
     terms = (
@@ -779,22 +804,41 @@ def check_context_terms(root: Path, files: list[Path]) -> list[tuple[str, int, s
     problems = []
     for path in files:
         relative = path.relative_to(root)
-        if relative.parts[0] != "specs":
+        in_specs = relative.parts[0] == "specs"
+        in_docs = (
+            relative.parts[0] == "docs"
+            and relative.name != "AGENTS.md"
+            and (len(relative.parts) < 2 or relative.parts[1] != "zh-CN")
+        )
+        if not in_specs and not in_docs:
             continue
+        rel_posix = relative.as_posix()
         fence = ""
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             fence, skip = update_fence(fence, line)
             if skip:
                 continue
-            for term in terms:
-                pattern = r"\*\*" + re.escape(term) + r"\*\*\s*(?::|\bis\b|\bare\b|\bmeans\b)"
-                if re.search(pattern, line):
-                    problems.append((
-                        str(relative), number,
-                        f"term also defined in CONTEXT.md: {term}",
-                    ))
+            if in_specs:
+                for term in terms:
+                    pattern = r"\*\*" + re.escape(term) + r"\*\*\s*(?::|\bis\b|\bare\b|\bmeans\b)"
+                    if re.search(pattern, line):
+                        problems.append((
+                            str(relative), number,
+                            f"term also defined in CONTEXT.md: {term}",
+                        ))
             prose = strip_inline_code(line)
-            for alias, preferred, pattern in AVOID_PATTERNS:
+            if in_docs:
+                for exemption in DOCS_AVOID_EXEMPTIONS:
+                    prose = exemption.sub(" ", prose)
+            patterns = DOCS_AVOID_PATTERNS if in_docs else AVOID_PATTERNS
+            for alias, preferred, pattern in patterns:
+                if (
+                    in_docs
+                    and alias == "private chat"
+                    and rel_posix in DOCS_PRIVATE_CHAT_EXEMPT_FILES
+                    and re.search(r"\bTelegram\b|t\.me/", line, re.IGNORECASE)
+                ):
+                    continue
                 if pattern.search(prose):
                     problems.append((
                         str(relative), number,

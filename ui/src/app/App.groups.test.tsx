@@ -1130,7 +1130,7 @@ describe("App Groups", () => {
     expect(sheet.textContent).toContain("3 replies");
     expect(sheet.textContent).toContain("The latest reply preview");
     expect(sheet.textContent).toContain("Working");
-    expect(sheet.textContent).toContain("2 participants");
+    expect(sheet.textContent).toContain("2 members");
   });
 
   it("opens a Thread and reads its replies without flattening the Group stream", async () => {
@@ -2866,7 +2866,7 @@ describe("App Groups", () => {
       expect(element(view, "section.chat").classList.contains("chat--thread-wide")).toBe(true),
     );
     expect(element(view, ".thread-view__layout").getAttribute("aria-label")).toBe(
-      "Show this Thread beside the Group chat",
+      "Show this Thread beside the Group",
     );
     expect(element(view, ".chat__conversation").getAttribute("aria-hidden")).toBe("true");
     // The same editor node moves through the layout change with its draft.

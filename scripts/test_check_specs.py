@@ -628,6 +628,38 @@ def test_llms_txt_links_and_product_doc_hygiene() -> None:
         assert ok.returncode == 0, ok.stdout + ok.stderr
 
 
+def test_docs_avoid_terms_enforced() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_fixture(root)
+        write(root, "docs/guide.md", "# Guide\n\nRun Hosted Computers in worker containers.\n")
+        bad = run(root, "--strict", "--all")
+        assert bad.returncode == 1, bad.stdout
+        assert "docs/guide.md:3: avoided term 'worker container' (use Worker)" in bad.stdout
+
+        write(
+            root,
+            "docs/channels.md",
+            "# Channels\n\nA Bot replies in a private chat.\n",
+        )
+        bad_channels = run(root, "--strict", "--all")
+        assert bad_channels.returncode == 1, bad_channels.stdout
+        assert "docs/channels.md:3: avoided term 'private chat' (use Chat)" in bad_channels.stdout
+
+        write(
+            root,
+            "docs/channels.md",
+            "# Channels\n\nTap Start in a Telegram 1:1 private chat.\n",
+        )
+        write(
+            root,
+            "docs/guide.md",
+            "# Guide\n\nRun each Hosted Computer in a Worker and check the Tailscale admin console.\n",
+        )
+        ok = run(root, "--strict", "--all")
+        assert ok.returncode == 0, ok.stdout + ok.stderr
+
+
 def main() -> int:
     tests = (
         test_clean,
@@ -652,6 +684,7 @@ def main() -> int:
         test_product_doc_hygiene,
         test_localized_zh_cn_product_docs,
         test_llms_txt_links_and_product_doc_hygiene,
+        test_docs_avoid_terms_enforced,
     )
     for test in tests:
         test()
