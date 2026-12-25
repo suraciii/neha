@@ -3181,8 +3181,6 @@ const app = {
   "settings.computers.workspace.changeHint": "Changing the location does not move existing files.",
   "settings.computers.workspace.error":
     "The working directory was not saved. Check the path and try again.",
-  "settings.computers.workspace.hint":
-    "Bots each keep their own folder here. Changing the location does not move existing files.",
   "settings.computers.workspace.offline": "You can change this when the computer is online.",
   "settings.computers.workspace.open": "Open",
   "settings.computers.workspace.openFailed":

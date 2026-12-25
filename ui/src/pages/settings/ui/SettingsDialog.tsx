@@ -239,6 +239,12 @@ export interface SettingsSectionHead {
    * detail or create page, 2 for a page opened from one of those.
    */
   subpageDepth?: 1 | 2;
+  /**
+   * Centre the title between its Back and action slots, the way a detail page
+   * reads its subject. The directory and the other Settings sections keep
+   * their left-aligned title.
+   */
+  centered?: boolean;
 }
 
 export interface SettingsDialogActions {
@@ -1407,7 +1413,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         shown() === "approvals" && approvals.toolsOpen() ? " settings--tools" : ""
       }${shown() === "approvals" && !props.mobile ? " settings--approvals-wide" : ""}${
         approvalsLifted() ? " settings--lifted" : ""
-      }`}
+      }${sectionHead()?.centered ? " settings--centered" : ""}`}
       busy={props.state.busy}
       closeDisabled={shown() === "approvals" && (approvals.saving() || discardOpen())}
       rawBody
@@ -1441,7 +1447,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               fallback={
                 <PageHeader
                   variant="subpage"
-                  class="settings__head"
+                  class={`settings__head${
+                    sectionHead()?.centered ? " settings__head--centered" : ""
+                  }`}
                   title={sectionHead()?.title ?? titleOf(active() ?? shown())}
                   titleClass="settings__heading"
                   onBack={sectionHead()?.onBack}

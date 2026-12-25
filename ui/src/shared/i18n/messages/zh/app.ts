@@ -3018,7 +3018,6 @@ const app: Record<AppKey, string> = {
   "settings.computers.workspace.change": "更改",
   "settings.computers.workspace.changeHint": "更改位置不会移动已有文件。",
   "settings.computers.workspace.error": "工作目录未保存。请检查路径后重试。",
-  "settings.computers.workspace.hint": "Bot 在这里各自拥有独立文件夹。更改位置不会移动已有文件。",
   "settings.computers.workspace.offline": "电脑在线后可更改。",
   "settings.computers.workspace.open": "打开",
   "settings.computers.workspace.openFailed": "无法打开文件夹。请在文件管理器中打开。",

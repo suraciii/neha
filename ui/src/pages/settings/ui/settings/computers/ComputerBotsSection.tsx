@@ -258,9 +258,11 @@ export default function ComputerBotsSection(props: {
   const total = () => home().length + granted().length;
 
   return (
-    <div class="computer-bots">
+    <section class="computer-bots" aria-labelledby="computer-bots-title">
       <div class="computer-bots__titlebar">
-        <h3 class="computer-bots__title">{t("settings.computers.bots.title")}</h3>
+        <h3 class="computer-bots__title" id="computer-bots-title">
+          {t("settings.computers.bots.title")}
+        </h3>
         <Show when={canGrant(props.computer())}>
           <Button
             variant="quiet"
@@ -280,64 +282,69 @@ export default function ComputerBotsSection(props: {
         </Show>
       </div>
 
-      <Show
-        when={total() > 0}
-        fallback={<p class="computer-bots__empty">{t("settings.computers.bots.none")}</p>}
-      >
-        <For each={home()}>{(known) => renderBotRow(props.computer, known, false)}</For>
-        <For each={granted()}>{(known) => renderBotRow(props.computer, known, true)}</For>
-      </Show>
+      {/* The rows share one surface under the group title, with hairlines
+          between them: an empty list, a note, an error, and the open grant
+          picker all belong to that same group. */}
+      <div class="computer-bots__surface">
+        <Show
+          when={total() > 0}
+          fallback={<p class="computer-bots__empty">{t("settings.computers.bots.none")}</p>}
+        >
+          <For each={home()}>{(known) => renderBotRow(props.computer, known, false)}</For>
+          <For each={granted()}>{(known) => renderBotRow(props.computer, known, true)}</For>
+        </Show>
 
-      <Show
-        when={
-          props.computer().sharing === "exclusive" && total() > 0 && !canGrant(props.computer())
-        }
-      >
-        <p class="computer-bots__note">{t("settings.computers.bots.exclusive")}</p>
-      </Show>
-      <Show when={revokeError()}>
-        {(message) => (
-          <p class="computer-bots__error" role="alert">
-            {message()}
-          </p>
-        )}
-      </Show>
+        <Show
+          when={
+            props.computer().sharing === "exclusive" && total() > 0 && !canGrant(props.computer())
+          }
+        >
+          <p class="computer-bots__note">{t("settings.computers.bots.exclusive")}</p>
+        </Show>
+        <Show when={revokeError()}>
+          {(message) => (
+            <p class="computer-bots__error" role="alert">
+              {message()}
+            </p>
+          )}
+        </Show>
 
-      <Show when={canGrant(props.computer()) && grantComputer() === props.computer().id}>
-        <div class="computer-grant">
-          <span class="row__meta">{t("settingsGrants.grant.choose")}</span>
-          <div class="computer-grant__choices">
-            <For each={grantCandidatesOf(props.computer())}>
-              {(known) => (
-                <Button
-                  ref={(element) => {
-                    firstGrant ??= element;
-                  }}
-                  variant="soft"
-                  size="sm"
-                  ariaLabel={t("settingsGrants.grant.label", {
-                    name: botName(known),
-                    computer: displayName(props.computer()),
-                  })}
-                  disabled={sectionProps.busy}
-                  onClick={() => void grantBot(props.computer().id, known.id)}
-                >
-                  <BotAvatar name={known.name} picture={known.picture} size="sm" />
-                  {botName(known)}
-                </Button>
-              )}
-            </For>
-            <Button
-              variant="quiet"
-              size="sm"
-              disabled={sectionProps.busy}
-              onClick={() => cancelGrant()}
-            >
-              {t("common.cancel")}
-            </Button>
+        <Show when={canGrant(props.computer()) && grantComputer() === props.computer().id}>
+          <div class="computer-grant">
+            <span class="row__meta">{t("settingsGrants.grant.choose")}</span>
+            <div class="computer-grant__choices">
+              <For each={grantCandidatesOf(props.computer())}>
+                {(known) => (
+                  <Button
+                    ref={(element) => {
+                      firstGrant ??= element;
+                    }}
+                    variant="soft"
+                    size="sm"
+                    ariaLabel={t("settingsGrants.grant.label", {
+                      name: botName(known),
+                      computer: displayName(props.computer()),
+                    })}
+                    disabled={sectionProps.busy}
+                    onClick={() => void grantBot(props.computer().id, known.id)}
+                  >
+                    <BotAvatar name={known.name} picture={known.picture} size="sm" />
+                    {botName(known)}
+                  </Button>
+                )}
+              </For>
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={sectionProps.busy}
+                onClick={() => cancelGrant()}
+              >
+                {t("common.cancel")}
+              </Button>
+            </div>
           </div>
-        </div>
-      </Show>
-    </div>
+        </Show>
+      </div>
+    </section>
   );
 }

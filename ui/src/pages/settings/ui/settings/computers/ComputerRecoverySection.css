@@ -3,6 +3,10 @@
     display: grid;
     gap: var(--gap-cluster);
     min-width: 0;
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
   }
 
   /* The two terminal paths stack with the same rhythm as the sections above

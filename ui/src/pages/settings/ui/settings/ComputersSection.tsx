@@ -303,6 +303,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
         onBack: closeDetail,
         backDisabled: headBusy(),
         subpageDepth: 1,
+        centered: true,
       };
     }
     return props.onHead && !props.mobile ? { action: listAddAction() } : null;

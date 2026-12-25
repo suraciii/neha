@@ -1875,12 +1875,15 @@ describe("SettingsDialog Computer pages", () => {
     fireEvent.click(view.baseElement.querySelector(".computers-row") as HTMLButtonElement);
     flush();
     expect(view.baseElement.querySelector(".dialog__title")?.textContent).toBe("Computer details");
+    // The phone's Computer page centres the title between Back and Close.
+    expect(view.baseElement.querySelector(".settings--centered")).toBeTruthy();
     const detailBack = view.baseElement.querySelector(".settings__back");
     expect(detailBack?.getAttribute("aria-label")).toBe("Back to Computers");
 
     fireEvent.click(detailBack as HTMLButtonElement);
     flush();
     expect(view.baseElement.querySelector(".computers-detail")).toBeNull();
+    expect(view.baseElement.querySelector(".settings--centered")).toBeNull();
     expect(view.baseElement.querySelector(".dialog__title")?.textContent).toBe("Computers");
     await waitFor(() =>
       expect(document.activeElement).toBe(view.baseElement.querySelector(".computers-row")),
@@ -1909,9 +1912,16 @@ describe("SettingsDialog Computer pages", () => {
     expect(view.baseElement.querySelector(".settings__heading")?.textContent).toBe(
       "Computer details",
     );
+    // The Computer page centres its title between Back and the action slot;
+    // the directory and every other Settings section keep the left title.
+    expect(view.baseElement.querySelector(".settings__head--centered")).toBeTruthy();
     expect(view.baseElement.querySelector(".dialog__head .settings__back")).toBeTruthy();
     expect(view.baseElement.querySelector(".computers-detail .settings__back")).toBeNull();
     expect(view.baseElement.querySelector(".settings__pane .page__head--inline")).toBeNull();
+
+    const back = view.baseElement.querySelector(".settings__back") as HTMLButtonElement;
+    flush(() => fireEvent.click(back));
+    expect(view.baseElement.querySelector(".settings__head--centered")).toBeNull();
   });
 });
 
