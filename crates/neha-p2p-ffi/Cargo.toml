@@ -42,7 +42,7 @@ uniffi = { version = "0.33", default-features = false, features = ["macro-scaffo
 url.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
+jni = "0.22"
 ndk-context = "0.1"
 
 [dev-dependencies]
