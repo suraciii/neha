@@ -467,15 +467,17 @@ async fn apply_with_role(
                 !host_v15_schema_present(connection).await?
                     || !host_v16_schema_present(connection).await?
                     || !host_v17_schema_present(connection).await?
+                    || !host_v18_schema_present(connection).await?
             } else {
                 !host_v15_schema_present(connection).await?
                     || !host_v16_schema_present(connection).await?
                     || !host_v17_schema_present(connection).await?
                     || !host_v18_schema_present(connection).await?
+                    || !host_v19_schema_present(connection).await?
             };
             if host_version < HOST_SCHEMA_VERSION && missing_host_baseline {
                 return Err(PostgresError::Config(format!(
-                    "the PostgreSQL Host schema {} baseline has no schema 15/16/17/18 objects; upgrade through Host {} (with its schema 18 objects) before expanding to Host {}",
+                    "the PostgreSQL Host schema {} baseline has no schema 15/16/17/18/19 objects; upgrade through Host {} (with its schema 19 objects) before expanding to Host {}",
                     host_version,
                     HOST_SCHEMA_VERSION - 1,
                     HOST_SCHEMA_VERSION
