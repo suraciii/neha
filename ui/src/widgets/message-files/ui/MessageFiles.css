@@ -289,6 +289,15 @@
     border-radius: var(--r-xl);
     background: var(--card-surface);
     box-shadow: var(--elev-card);
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
   }
 
   .message-docs__head {
@@ -311,7 +320,7 @@
   }
 
   .message-docs__head:hover {
-    background: var(--sunken);
+    background: var(--card-pill-active);
   }
 
   .message-docs__folder {

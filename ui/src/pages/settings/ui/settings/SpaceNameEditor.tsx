@@ -83,7 +83,7 @@ export default function SpaceNameEditor(props: {
           disabled={props.busy}
           onInput={(event) => props.onDraft(event.currentTarget.value)}
         />
-        <Button variant="ghost" disabled={props.busy} onClick={finishRename}>
+        <Button variant="quiet" disabled={props.busy} onClick={finishRename}>
           {t("common.cancel")}
         </Button>
         <Button variant="primary" type="submit" disabled={props.busy || !changed()}>

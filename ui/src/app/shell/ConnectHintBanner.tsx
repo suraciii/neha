@@ -79,7 +79,7 @@ export default function ConnectHintBanner(props: {
       </p>
       <IconButton
         icon="x"
-        size="sm"
+        size="xs"
         class="connect-hint__dismiss"
         label={t("connect.homeScreen.dismiss")}
         onClick={props.onDismiss}

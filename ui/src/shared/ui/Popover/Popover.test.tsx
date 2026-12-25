@@ -5,6 +5,7 @@ import Popover from "./Popover";
 
 const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
 const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+const originalVisualViewport = Object.getOwnPropertyDescriptor(window, "visualViewport");
 
 afterEach(() => {
   cleanup();
@@ -13,6 +14,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
   if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
   if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
+  if (originalVisualViewport) {
+    Object.defineProperty(window, "visualViewport", originalVisualViewport);
+  } else {
+    Reflect.deleteProperty(window, "visualViewport");
+  }
 });
 
 function rect(width: number, height: number, top: number, left: number): DOMRect {
@@ -306,5 +312,54 @@ describe("Popover", () => {
     await waitFor(() => expect(document.querySelector(".popover")).toBeTruthy());
     trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
     expect(anchorClosed).not.toHaveBeenCalled();
+  });
+
+  it("clamps inside window.visualViewport when a mobile keyboard shrinks the visible height", async () => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    const listeners = new Map<string, Set<() => void>>();
+    const vv = {
+      width: 390,
+      height: 460,
+      offsetTop: 0,
+      offsetLeft: 0,
+      addEventListener: (type: string, cb: () => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(cb);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, cb: () => void) => {
+        listeners.get(type)?.delete(cb);
+      },
+    };
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: vv });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.className.includes("popover") ? rect(220, 160, 0, 0) : rect(40, 40, 380, 12);
+    });
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    render(() => (
+      <Popover anchor={anchor} open={true} onClose={() => undefined}>
+        <div>Menu</div>
+      </Popover>
+    ));
+    // Anchor bottom is 420; belowSpace inside 460px visualViewport is only 22px,
+    // so the 160px panel must flip above (380 - 6 - 160 = 214) instead of hiding
+    // behind the soft keyboard.
+    await waitFor(() => {
+      const panel = document.querySelector<HTMLElement>(".popover");
+      expect(panel && Number.parseFloat(panel.style.top)).toBe(214);
+    });
+
+    // When the soft keyboard closes and visualViewport grows again, the resize
+    // listener repositions the panel below the anchor (420 + 6 = 426).
+    vv.height = 844;
+    for (const cb of listeners.get("resize") ?? []) cb();
+    await waitFor(() => {
+      const panel = document.querySelector<HTMLElement>(".popover");
+      expect(panel && Number.parseFloat(panel.style.top)).toBe(426);
+    });
   });
 });

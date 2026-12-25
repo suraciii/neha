@@ -51,7 +51,7 @@ export default function VisualFrame(props: VisualFrameProps) {
         <div class="md-visual__actions">
           <IconButton
             class="md-visual__toggle"
-            size="sm"
+            size="xs"
             icon={showSource() ? "chart" : "terminal"}
             label={toggleLabel()}
             ariaPressed={showSource()}
@@ -59,7 +59,7 @@ export default function VisualFrame(props: VisualFrameProps) {
           />
           <IconButton
             class="md-code__copy"
-            size="sm"
+            size="xs"
             icon={
               copyFeedback.state() === "copied"
                 ? "check"

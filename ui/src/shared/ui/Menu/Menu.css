@@ -5,7 +5,7 @@
     display: grid;
     gap: var(--gap-detail);
     padding: var(--inset-menu);
-    max-height: calc(100vh - 24px);
+    max-height: calc(var(--viewport-height, 100dvh) - 24px);
     overflow-y: auto;
     overscroll-behavior: contain;
   }

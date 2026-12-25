@@ -984,7 +984,7 @@ export default function BoardView(props: BoardViewProps) {
                   items={menuItems()}
                   disabled={actionBusy()}
                   actionShape={narrow() ? "circle" : undefined}
-                  actionVariant={narrow() ? "outline" : undefined}
+                  actionVariant={narrow() ? "quiet" : undefined}
                   actionClass="board-head__more"
                   onTrigger={(trigger) => {
                     moreTrigger = trigger;

@@ -72,7 +72,7 @@ export default function Banner(props: BannerProps) {
           <IconButton
             icon="x"
             label={dismissLabel()}
-            size="sm"
+            size="xs"
             class="banner__dismiss"
             onClick={() => onDismiss()()}
           />

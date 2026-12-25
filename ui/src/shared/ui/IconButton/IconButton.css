@@ -1,7 +1,7 @@
 @layer primitives {
-  /* One icon target: dense inline (`--h-pill-bar`), standard square
-     (`--h-ctl-sm`), input-adjacent (`--h-ctl-md`), and a navigation circle
-     (`--h-ctl-lg`, 44px on a phone) from the shared height tokens. */
+  /* One icon target aligned with Button's control height scale:
+     xs (`--h-pill-bar` 28px), sm/default (`--h-ctl-sm` 32px, `--r-sm`),
+     md (`--h-ctl-md` 36px, `--r-md`), and lg (`--h-ctl-lg` 40px, `--r-md`). */
   .icon-btn {
     display: inline-grid;
     place-items: center;
@@ -39,19 +39,38 @@
     opacity: 0.55;
   }
 
-  .icon-btn--sm {
+  .icon-btn--xs {
     width: var(--h-pill-bar);
     height: var(--h-pill-bar);
+    border-radius: var(--r-sm);
   }
 
-  .icon-btn--sm .icon {
+  .icon-btn--xs .icon {
     width: 15px;
     height: 15px;
   }
 
-  .icon-btn--lg {
+  .icon-btn--sm {
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    border-radius: var(--r-sm);
+  }
+
+  .icon-btn--md {
     width: var(--h-ctl-md);
     height: var(--h-ctl-md);
+    border-radius: var(--r-md);
+  }
+
+  .icon-btn--md .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .icon-btn--lg {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    border-radius: var(--r-md);
   }
 
   .icon-btn--lg .icon {
@@ -63,13 +82,13 @@
     border-radius: var(--r-pill);
   }
 
-  .icon-btn--outline {
+  .icon-btn--quiet {
     border-color: var(--line-strong);
     background: var(--raised);
     color: var(--ink-2);
   }
 
-  .icon-btn--outline:hover:not(:disabled, [aria-disabled="true"]) {
+  .icon-btn--quiet:hover:not(:disabled, [aria-disabled="true"]) {
     border-color: var(--ink-4);
     background: var(--sunken);
     color: var(--ink);
@@ -128,10 +147,16 @@
 
   @media (max-width: 900px) {
     .icon-btn,
+    .icon-btn--xs,
     .icon-btn--sm,
-    .icon-btn--lg {
+    .icon-btn--md {
       width: var(--h-ctl-md);
       height: var(--h-ctl-md);
+    }
+
+    .icon-btn--lg {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
     }
 
     .icon-btn--badged {

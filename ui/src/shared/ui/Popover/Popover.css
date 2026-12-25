@@ -3,7 +3,7 @@
   .popover {
     position: fixed;
     z-index: var(--z-portal);
-    max-height: calc(100vh - 24px);
+    max-height: calc(var(--viewport-height, 100dvh) - 24px);
     overflow: auto;
     border-radius: var(--r-lg);
     background: var(--raised);

@@ -654,7 +654,7 @@
     flex: none;
     padding: 0 var(--sp-2);
     border-radius: var(--r-sm);
-    color: var(--danger);
+    color: var(--ink-2);
   }
 
   .run-details__page {

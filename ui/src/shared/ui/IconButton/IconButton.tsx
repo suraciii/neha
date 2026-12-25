@@ -7,10 +7,15 @@ import Spinner from "@/shared/ui/Spinner";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import "./IconButton.css";
 
-// One square or round icon target. A 28px square handles dense row triggers,
-// a 32px square is the desktop page Back, dialog Close, and row action, and
-// 36px aligns beside single-line inputs. On a phone a navigation circle grows
-// to 44px, and other icon controls keep 40px.
+// One square or round icon target sharing Button's exact size scale:
+// xs (28px `--h-pill-bar`) for dense inline row/badge triggers,
+// sm (32px `--h-ctl-sm`, default) for headers, dialogs, and compact toolbars,
+// md (36px `--h-ctl-md`) beside single-line inputs and default Buttons, and
+// lg (40px `--h-ctl-lg`) beside large submits. On phones, xs/sm/md rise to
+// 40px (`--h-ctl-md`) and lg rises to 44px (`--h-ctl-lg`).
+export type IconButtonSize = "xs" | "sm" | "md" | "lg";
+export type IconButtonVariant = "ghost" | "quiet" | "primary" | "soft";
+
 export interface IconButtonProps {
   icon: IconName;
   label: string;
@@ -20,9 +25,9 @@ export interface IconButtonProps {
   tooltip?: boolean;
   /** Optional compact numeric indicator (such as an active filter or running count). */
   badge?: JSX.Element;
-  size?: "sm" | "md" | "lg";
+  size?: IconButtonSize;
   shape?: "square" | "circle";
-  variant?: "ghost" | "outline" | "quiet" | "primary" | "soft";
+  variant?: IconButtonVariant;
   tone?: "neutral" | "danger" | "danger-hover";
   loading?: boolean;
   ariaBusy?: boolean;
@@ -49,10 +54,12 @@ export interface IconButtonProps {
 function iconButtonClass(props: IconButtonProps, hasBadge: boolean): string {
   return [
     "icon-btn",
+    props.size === "xs" ? "icon-btn--xs" : "",
     props.size === "sm" ? "icon-btn--sm" : "",
+    props.size === "md" ? "icon-btn--md" : "",
     props.size === "lg" ? "icon-btn--lg" : "",
     props.shape === "circle" ? "icon-btn--circle" : "",
-    props.variant === "outline" || props.variant === "quiet" ? "icon-btn--outline" : "",
+    props.variant === "quiet" ? "icon-btn--quiet" : "",
     props.variant === "primary" ? "icon-btn--primary" : "",
     props.variant === "soft" ? "icon-btn--soft" : "",
     props.tone === "danger" ? "icon-btn--danger" : "",

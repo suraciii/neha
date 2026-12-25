@@ -2,7 +2,7 @@
   /* The Task card: a 680px reading dialog over the list, with the header and
      reply bar fixed and the sections scrolling between them. */
   .dialog.task-dialog {
-    --task-pad: var(--sp-6);
+    --task-pad: var(--inset-dialog-inline);
     --task-surface: var(--raised);
     --task-sheet: var(--sidebar);
     position: relative;
@@ -669,7 +669,7 @@
 
   @media (max-width: 360px) {
     .dialog.task-dialog {
-      --task-pad: var(--sp-3);
+      --task-pad: var(--inset-dialog-inline);
     }
   }
 }

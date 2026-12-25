@@ -1383,8 +1383,10 @@ export default function ConsoleApp() {
         </Show>
         <main
           class={`host__main console__main${chrome() ? " console__main--chrome" : ""}${
-            section() === "admin" ? " host__main--admin" : ""
-          }${!account() ? " host__main--entry" : ""}${device() ? " host__main--device" : ""}`}
+            section() === "admin" && !hasOwnEntryHeader() ? " host__main--admin" : ""
+          }${!account() ? " host__main--entry" : ""}${
+            hasOwnEntryHeader() ? " host__main--own-header" : ""
+          }${device() ? " host__main--device" : ""}`}
         >
           <Show
             when={!loading() && !returning() && config()}

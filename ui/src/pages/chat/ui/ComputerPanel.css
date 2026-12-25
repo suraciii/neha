@@ -314,7 +314,7 @@
   .computer > [role="tabpanel"]:not([hidden]) {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-4);
+    gap: var(--gap-section);
     padding-top: var(--sp-2);
   }
 

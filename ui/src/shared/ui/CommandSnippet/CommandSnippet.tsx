@@ -43,7 +43,7 @@ export default function CommandSnippet(props: CommandSnippetProps) {
         <CopyButton
           class="command-snippet__copy"
           variant="quiet"
-          size="lg"
+          size="md"
           value={props.command}
           label={t("settings.command.copy")}
           copiedLabel={t("settings.command.copied")}

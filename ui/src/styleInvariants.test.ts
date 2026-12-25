@@ -4256,3 +4256,98 @@ describe("the Bot overview's identity head", () => {
     expect(spacer.find((decl) => decl.prop === "width")?.value).toBe("var(--h-ctl-lg)");
   });
 });
+
+describe("design-system convergence invariants", () => {
+  it("keeps Button and IconButton aligned on the same control height and radius steps", () => {
+    const readDecls = (path: string, selector: string): Map<string, string> => {
+      const decls = new Map<string, string>();
+      for (const entry of findFlatRules(selector, { path })) {
+        if (entry.media.length > 0) continue;
+        for (const decl of entry.declarations) decls.set(decl.prop, decl.value.trim());
+      }
+      return decls;
+    };
+
+    const btnMd = readDecls("shared/ui/Button/Button.css", ".btn");
+    const btnSm = readDecls("shared/ui/Button/Button.css", ".btn--sm");
+    const btnLg = readDecls("shared/ui/Button/Button.css", ".btn--lg");
+
+    const iconXs = readDecls("shared/ui/IconButton/IconButton.css", ".icon-btn--xs");
+    const iconSm = readDecls("shared/ui/IconButton/IconButton.css", ".icon-btn--sm");
+    const iconMd = readDecls("shared/ui/IconButton/IconButton.css", ".icon-btn--md");
+    const iconLg = readDecls("shared/ui/IconButton/IconButton.css", ".icon-btn--lg");
+
+    expect(iconXs.get("height")).toBe("var(--h-pill-bar)");
+    expect(iconSm.get("height")).toBe(btnSm.get("min-height"));
+    expect(iconSm.get("border-radius")).toBe(btnSm.get("border-radius"));
+    expect(iconMd.get("height")).toBe(btnMd.get("min-height"));
+    expect(iconMd.get("border-radius")).toBe(btnMd.get("border-radius"));
+    expect(iconLg.get("height")).toBe(btnLg.get("min-height"));
+    expect(iconLg.get("border-radius")).toBe(btnMd.get("border-radius"));
+  });
+
+  it("remaps internal hairline and sunken tokens on every elevated card surface", () => {
+    const requiredCardContainers: [string, string][] = [
+      ["widgets/answer-cards/ui/ApprovalCard.css", ".approval"],
+      ["widgets/answer-cards/ui/InvitationCard.css", ".invitation-card"],
+      ["widgets/answer-cards/ui/ActionBarCard.css", ".action-bar"],
+      ["widgets/view-card/ui/ViewCard.css", ".view-card"],
+      ["widgets/page-viewer/ui/PageViewer.css", ".page-card"],
+      ["widgets/message-files/ui/MessageFiles.css", ".message-docs"],
+      ["widgets/message-files/ui/AudioPlayer/AudioPlayer.css", ".audio-player"],
+      ["entities/file/ui/FileCard/FileCard.css", ".file-card"],
+      ["pages/chat/ui/chat/DigestCard.css", ".digest-card"],
+      ["pages/chat/ui/chat/CreatedBotCard.css", ".created-bot"],
+      ["pages/chat/ui/chat/BotTemplateCard.css", ".bot-template-card"],
+      ["pages/chat/ui/chat/SkillSaveCard.css", ".skill-save-card"],
+      ["pages/chat/ui/TaskCard/TaskCard.css", ".task-card"],
+      ["app/shell/BoardRequestsSheet.css", ".board-requests-sheet__list"],
+    ];
+    for (const [path, selector] of requiredCardContainers) {
+      const decls = new Map<string, string>();
+      for (const entry of findFlatRules(selector, { path })) {
+        if (entry.media.length > 0) continue;
+        for (const decl of entry.declarations) decls.set(decl.prop, decl.value.trim());
+      }
+      expect(decls.get("--line"), `${path} ${selector} remaps --line`).toBe("var(--card-line)");
+      expect(decls.get("--line-strong"), `${path} ${selector} remaps --line-strong`).toBe(
+        "var(--control-line)",
+      );
+      expect(decls.get("--sunken"), `${path} ${selector} remaps --sunken`).toBe(
+        "var(--card-surface-subtle)",
+      );
+    }
+  });
+
+  it("never overrides --focus-ring to a non-blue focus colour", () => {
+    const violations: string[] = [];
+    for (const entry of flat) {
+      for (const decl of entry.declarations) {
+        if (decl.prop !== "--focus-ring") continue;
+        if (!decl.value.includes("var(--focus)")) {
+          violations.push(
+            `${entry.path}: ${entry.selectors.join(", ")} ${decl.prop}: ${decl.value}`,
+          );
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("keeps mobile bottom sheets flush without double safe-bottom and SegmentedControl at >= 40px inner height", () => {
+    const dialogLayerMobile = findFlatRules(".dialog-layer", {
+      path: "shared/ui/DialogShell/DialogShell.css",
+      media: /max-width:\s*900px/,
+    }).flatMap((entry) => entry.declarations);
+    const padding = dialogLayerMobile.find((decl) => decl.prop === "padding")?.value.trim() ?? "";
+    expect(padding).not.toContain("--safe-bottom");
+
+    const segmentedMobile = findFlatRules(".segmented", {
+      path: "shared/ui/SegmentedControl/SegmentedControl.css",
+      media: /max-width:\s*900px/,
+    }).flatMap((entry) => entry.declarations);
+    expect(segmentedMobile.find((decl) => decl.prop === "height")?.value.trim()).toBe(
+      "var(--h-ctl-lg)",
+    );
+  });
+});

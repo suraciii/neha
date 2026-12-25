@@ -186,22 +186,22 @@
 
   .usage-daily__swatch--deployment,
   .usage-daily__seg--deployment {
-    background: var(--ink);
+    background: var(--chart-1);
   }
 
   .usage-daily__swatch--space,
   .usage-daily__seg--space {
-    background: var(--ink-3);
+    background: var(--chart-3);
   }
 
   .usage-daily__swatch--personal,
   .usage-daily__seg--personal {
-    background: var(--line-strong);
+    background: var(--chart-4);
   }
 
   .usage-daily__swatch--compute,
   .usage-daily__seg--compute {
-    background: var(--control-line);
+    background: var(--chart-5);
   }
 
   .usage-daily__rows {

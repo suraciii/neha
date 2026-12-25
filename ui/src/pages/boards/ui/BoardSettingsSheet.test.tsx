@@ -672,7 +672,7 @@ describe("BoardSettingsSheet", () => {
     const quillSwitch = () =>
       [...document.querySelectorAll<HTMLElement>(".board-settings__choice")]
         .find((row) => row.textContent?.includes("Quill"))
-        ?.querySelector<HTMLInputElement>('input[role="switch"]');
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     await waitFor(() => expect(quillSwitch()).toBeTruthy());
     // An unsaved claimant edit on the settings tab must not reach the Board.
     flush(() => fireEvent.click(quillSwitch()!));
@@ -753,7 +753,7 @@ describe("BoardSettingsSheet", () => {
     const sageSwitch = () =>
       [...document.querySelectorAll<HTMLElement>(".board-settings__choice")]
         .find((row) => row.textContent?.includes("Sage"))
-        ?.querySelector<HTMLInputElement>('input[role="switch"]');
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     await waitFor(() => expect(sageSwitch()).toBeTruthy());
     expect(sageSwitch()?.checked).toBe(true);
     // With no other unsaved edit, Close needs no discard confirmation.
@@ -810,7 +810,7 @@ describe("BoardSettingsSheet", () => {
     const sageSwitch = () =>
       [...document.querySelectorAll<HTMLElement>(".board-settings__choice")]
         .find((row) => row.textContent?.includes("Sage"))
-        ?.querySelector<HTMLInputElement>('input[role="switch"]');
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     await waitFor(() => expect(sageSwitch()).toBeTruthy());
     expect(sageSwitch()?.checked).toBe(true);
     const save = within(document.body).getByRole<HTMLButtonElement>("button", {
@@ -1027,7 +1027,7 @@ describe("BoardSettingsSheet", () => {
     const sageSwitch = () =>
       [...document.querySelectorAll<HTMLElement>(".board-settings__choice")]
         .find((row) => row.textContent?.includes("Sage"))
-        ?.querySelector<HTMLInputElement>('input[role="switch"]');
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     await waitFor(() => expect(sageSwitch()).toBeTruthy());
     expect(sageSwitch()?.checked).toBe(false);
     flush(() => fireEvent.click(sageSwitch()!));
@@ -1072,7 +1072,7 @@ describe("BoardSettingsSheet", () => {
     const quillSwitch = () =>
       [...document.querySelectorAll<HTMLElement>(".board-settings__choice")]
         .find((row) => row.textContent?.includes("Quill"))
-        ?.querySelector<HTMLInputElement>('input[role="switch"]');
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     flush(() => fireEvent.click(quillSwitch()!));
     expect(quillSwitch()?.checked).toBe(false);
     flush(() =>
@@ -1446,7 +1446,7 @@ describe("BoardSettingsSheet", () => {
     expect(summary.textContent?.trim()).toBe(t("boards.advanced.title"));
     flush(() => fireEvent.click(summary));
     const switches = choices.map(
-      (choice) => choice.querySelector<HTMLInputElement>('input[role="switch"]')!,
+      (choice) => choice.querySelector<HTMLInputElement>('input[type="checkbox"]')!,
     );
     expect(switches.every((input) => input.checked)).toBe(true);
     // The same-named Bots get distinct accessible names, each naming its claim
@@ -1880,7 +1880,7 @@ describe("BoardSettingsSheet", () => {
     const sageSwitch = () =>
       [...document.querySelectorAll<HTMLElement>(".board-settings__choice")]
         .find((row) => row.textContent?.includes("Sage"))
-        ?.querySelector<HTMLInputElement>('input[role="switch"]');
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     await waitFor(() => expect(sageSwitch()).toBeTruthy());
     expect(sageSwitch()?.checked).toBe(true);
     expect(sageSwitch()?.disabled).toBe(false);

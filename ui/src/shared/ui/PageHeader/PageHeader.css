@@ -147,13 +147,12 @@
       padding-inline: var(--gutter-page);
     }
 
-    /* The page Back stays a square on a phone, matching its shape prop; it
-       grows to the 40px touch floor with the raised ground the old circle had. */
+    /* The page Back matches the shared phone header chrome: 44px raised circle. */
     .page__back {
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
       border: 1px solid var(--line);
-      border-radius: var(--r-sm);
+      border-radius: var(--r-pill);
       background: var(--raised);
       color: var(--ink);
     }
