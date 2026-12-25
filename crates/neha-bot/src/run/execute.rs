@@ -35,7 +35,7 @@ use neha_record::store::{AppendRequest, ProjectedStore};
 use super::RunQueue;
 use super::journal::{
     CallIndex, Compactor, InstructionState, McpCatalog, ReasoningRedactor, RunLog, RunRecorder,
-    ToolCatalog, TrustedMcp,
+    ToolCatalog, TrustedMcp, append_compacted_references,
 };
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
@@ -287,6 +287,19 @@ pub async fn compact_history(
     let Some(summary) = summary else {
         return (history, history_cursors, initial_memory_cutoff);
     };
+    if cancel.is_cancelled() {
+        return (history, history_cursors, initial_memory_cutoff);
+    }
+    let summary = Box::pin(append_compacted_references(
+        store,
+        state,
+        pending.chat.id(),
+        plan.thread,
+        pending.acting,
+        plan.up_to_seq,
+        summary,
+    ))
+    .await;
     if cancel.is_cancelled() {
         return (history, history_cursors, initial_memory_cutoff);
     }

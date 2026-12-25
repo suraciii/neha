@@ -10771,6 +10771,900 @@ async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
 }
 
 #[tokio::test]
+async fn compaction_anchors_preserve_single_background_block_record_refs_and_recovery_prefix() {
+    use neha::record::{PlanEntry, PlanState};
+    use neha_loop::Recorder as _;
+    use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+    struct FixedSummaryModel;
+
+    impl neha_bot::ports::BotModelPort for FixedSummaryModel {
+        fn complete<'a>(
+            &'a self,
+            _call: &'a neha_bot::ports::PrivateModelCall<'a>,
+            _request: neha_loop::ModelRequest,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<neha_loop::ModelReply, neha_loop::ModelFailure>,
+        > {
+            Box::pin(async {
+                Ok(neha_loop::ModelReply {
+                    content: Some("Model handoff summary.".to_owned()),
+                    tool_calls: Vec::new(),
+                    usage: Default::default(),
+                    reasoning: None,
+                    continuation: None,
+                    web_activities: Vec::new(),
+                })
+            })
+        }
+
+        fn resolve_review<'a>(
+            &'a self,
+            _acting: Id,
+        ) -> futures_util::future::BoxFuture<'a, neha_bot::run::auto_review::ReviewResolution>
+        {
+            Box::pin(async {
+                neha_bot::run::auto_review::ReviewResolution {
+                    configured: None,
+                    effective: None,
+                    target: None,
+                }
+            })
+        }
+
+        fn review_chat<'a>(
+            &'a self,
+            _target: &'a neha_bot::run::auto_review::ReviewTarget,
+            _system: &'a str,
+            _user: &'a str,
+            _max_output: u32,
+            _budget: &'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a),
+            _meter: Option<&'a dyn neha::billing::UsageMeter>,
+        ) -> futures_util::future::BoxFuture<'a, Result<String, ()>> {
+            Box::pin(async { Err(()) })
+        }
+
+        fn resolve_run_model<'a>(
+            &'a self,
+            _store: Option<&'a dyn neha_record::store::RecordBackend>,
+            _state: neha_record::state::StateRef<'a>,
+            _bot: &'a neha_record::state::BotView,
+            _chat: Id,
+            _acting: Id,
+            _thinking: Option<neha::surface::ThinkingLevel>,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<neha_bot::ports::ResolvedRunModel, neha_bot::error::BotError>,
+        > {
+            Box::pin(async { Err(neha_bot::error::BotError::internal("unused in test")) })
+        }
+    }
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
+    let model = FixedSummaryModel;
+
+    // Insert one running and one exited background process for this conversation.
+    let owner_key = neha_bot::process_events::owner_key(chat, None, owner);
+    let mk_proc = |session_id: &str, label: &str, status: BackgroundProcessStatus, ts: i64| {
+        BackgroundProcessRow {
+            computer_id: computer,
+            session_id: session_id.to_owned(),
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            acting_user_id: owner,
+            owner_key: owner_key.clone(),
+            label: label.to_owned(),
+            command_summary: "cargo test".to_owned(),
+            cwd: "/tmp".to_owned(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status,
+            exit_code: (status == BackgroundProcessStatus::Exited).then_some(0),
+            created_at: ts,
+            updated_at: ts,
+            exited_at: (status == BackgroundProcessStatus::Exited).then_some(ts),
+            expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
+        }
+    };
+    space
+        .plane
+        .store
+        .insert_background_process(mk_proc(
+            "sess-live",
+            "integration build",
+            BackgroundProcessStatus::Running,
+            200,
+        ))
+        .await
+        .unwrap();
+    space
+        .plane
+        .store
+        .insert_background_process(mk_proc(
+            "sess-old",
+            "done build",
+            BackgroundProcessStatus::Exited,
+            100,
+        ))
+        .await
+        .unwrap();
+
+    // `start_instruction` and `refresh_instruction` stay 100% shape-identical
+    // with no dual background-process block in the system prompt.
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    let frozen = recorder.start_instruction().await;
+    assert!(!frozen.contains("Active background processes in this conversation:"));
+    assert!(!frozen.contains("[Background processes & coding sessions in this conversation]"));
+
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .plan = vec![PlanEntry {
+        title: "Wait for CI".to_owned(),
+        state: PlanState::Doing,
+    }];
+    let refreshed = recorder.refresh_instruction().await;
+    assert!(refreshed.contains("- doing: Wait for CI"));
+    assert!(!refreshed.contains("Active background processes in this conversation:"));
+    assert!(!refreshed.contains("[Background processes & coding sessions in this conversation]"));
+
+    // Deterministic compacted artifact pointers: Pages and Files at or before `up_to_seq`
+    // are appended from the Record, while newer Files after `up_to_seq` are excluded.
+    let file_in_span = Id::new();
+    let file_after_span = Id::new();
+    let page_in_span = Id::new();
+    let msg_with_file = Id::new();
+    let msg_with_page = Id::new();
+    let msg_after = Id::new();
+    space
+        .record(
+            Id::new(),
+            "compaction-refs-in-span",
+            vec![
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": file_in_span,
+                        "chat": chat,
+                        "name": "metrics.csv",
+                        "media_type": "text/csv",
+                        "size": 42,
+                        "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": msg_with_file,
+                        "chat": chat,
+                        "text": "attached metrics",
+                        "file": file_in_span,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page_in_span,
+                        "source_chat": chat,
+                        "owner": owner,
+                        "bot": bot,
+                        "title": "Q4 Launch Dashboard",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::PageSaved,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page_in_span,
+                        "version": 1,
+                        "media_type": "text/html",
+                        "size": 100,
+                        "sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::PageSaved,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page_in_span,
+                        "version": 2,
+                        "media_type": "text/html",
+                        "size": 120,
+                        "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": msg_with_page,
+                        "chat": chat,
+                        "text": "",
+                        "card": {
+                            "kind": neha::record::PAGE_CARD_KIND,
+                            "input": { "page": page_in_span, "version": 2 },
+                        },
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let file_msg = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(msg_with_file)
+        .await
+        .unwrap()
+        .expect("file message committed");
+    let page_msg = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(msg_with_page)
+        .await
+        .unwrap()
+        .expect("page message committed");
+    space
+        .record(
+            Id::new(),
+            "compaction-refs-after-span",
+            vec![
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": file_after_span,
+                        "chat": chat,
+                        "name": "later.csv",
+                        "media_type": "text/csv",
+                        "size": 10,
+                        "sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": msg_after,
+                        "chat": chat,
+                        "text": "after cut",
+                        "file": file_after_span,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let after_msg = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(msg_after)
+        .await
+        .unwrap()
+        .expect("after message committed");
+
+    // Mid-run compaction (deep cut stripping the opening User turn's background
+    // sessions note) restores the single authoritative background-sessions block
+    // AND embeds deterministic Record Page/File references in the summary.
+    let mut deep_cut_recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    deep_cut_recorder.tainted = true;
+    deep_cut_recorder.log.history_cursors = vec![
+        neha_bot::run::HistoryCursor {
+            seq: file_msg.seq,
+            at: file_msg.at,
+        },
+        neha_bot::run::HistoryCursor {
+            seq: page_msg.seq,
+            at: page_msg.at,
+        },
+        neha_bot::run::HistoryCursor {
+            seq: after_msg.seq,
+            at: after_msg.at,
+        },
+    ];
+    let deep_messages = vec![
+        neha_loop::model::Message::system("sys"),
+        neha_loop::model::Message::user(
+            "attached metrics\n\n[Background processes & coding sessions in this conversation]\n- running | session: sess-live",
+        ),
+        neha_loop::model::Message::assistant("saved dashboard"),
+        neha_loop::model::Message::user("after cut"),
+    ];
+    let compacted = deep_cut_recorder
+        .compact(
+            1,
+            &deep_messages,
+            &[],
+            neha_loop::CompactionMode::Pressure,
+            1,
+        )
+        .await
+        .expect("compact succeeds")
+        .expect("compaction produced projection");
+    let summary_text = compacted.messages[0].content.as_deref().unwrap_or_default();
+    assert!(
+        summary_text.contains("Key references in compacted history (from Record):"),
+        "{summary_text}"
+    );
+    assert!(
+        summary_text.contains(&format!(
+            "- page:{page_in_span} (v2) \"Q4 Launch Dashboard\""
+        )),
+        "{summary_text}"
+    );
+    assert!(
+        summary_text.contains(&format!("- file:{file_in_span} \"metrics.csv\"")),
+        "{summary_text}"
+    );
+    assert!(
+        !summary_text.contains(&file_after_span.to_string()),
+        "files after up_to_seq must stay out: {summary_text}"
+    );
+    let combined_projection: String = compacted
+        .messages
+        .iter()
+        .filter_map(|m| m.content.as_deref())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        combined_projection
+            .matches("[Background processes & coding sessions in this conversation]")
+            .count(),
+        1,
+        "deep mid-run compaction restores exactly one authoritative background-sessions block: {combined_projection}"
+    );
+    assert!(
+        combined_projection.contains("running | session: sess-live | label: integration build")
+    );
+    assert!(combined_projection.contains("exited(0) | session: sess-old | label: done build"));
+
+    // Mid-run compaction where the retained tail already carries the
+    // background-sessions block must NOT duplicate it (advancing the boundary
+    // to `after_msg.seq`).
+    let msg_after_2 = Id::new();
+    space
+        .record(
+            Id::new(),
+            "compaction-refs-after-span-2",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({
+                    "message": msg_after_2,
+                    "chat": chat,
+                    "text": "final turn",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let after_msg_2 = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(msg_after_2)
+        .await
+        .unwrap()
+        .expect("second after message committed");
+    let mut retained_recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    retained_recorder.tainted = true;
+    retained_recorder.log.history_cursors = vec![
+        neha_bot::run::HistoryCursor {
+            seq: after_msg.seq,
+            at: after_msg.at,
+        },
+        neha_bot::run::HistoryCursor {
+            seq: after_msg_2.seq,
+            at: after_msg_2.at,
+        },
+    ];
+    let retained_messages = vec![
+        neha_loop::model::Message::system("sys"),
+        neha_loop::model::Message::user("prior summary"),
+        neha_loop::model::Message::user("after cut"),
+        neha_loop::model::Message::user(
+            "final turn\n\n[Background processes & coding sessions in this conversation]\n- running | session: sess-live | label: integration build",
+        ),
+    ];
+    // Update `run.started` above the prior compaction's `up_to_seq` so the
+    // prior compaction is recognized as `first = 1`.
+    let latest_seq = after_msg_2.seq;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .started = Some(latest_seq);
+    let compacted_retained = retained_recorder
+        .compact(
+            1,
+            &retained_messages,
+            &[],
+            neha_loop::CompactionMode::Overflow,
+            1,
+        )
+        .await
+        .expect("compact succeeds")
+        .expect("compaction produced projection");
+    let combined_retained: String = compacted_retained
+        .messages
+        .iter()
+        .filter_map(|m| m.content.as_deref())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        combined_retained
+            .matches("[Background processes & coding sessions in this conversation]")
+            .count(),
+        1,
+        "retained background-sessions block must never be duplicated: {combined_retained}"
+    );
+
+    // Recovery consistency: a fresh Run with 0 recorded steps attaches live
+    // background sessions; once Step 1 is recorded, recovery must NOT mutate
+    // the pre-Step-1 turn with processes created after Step 1.
+    let fresh_run = space.plane.state.read().unwrap().runs[&run].clone();
+    let fresh_plan = neha_bot::run::prepare_recovery_snapshot_with_memory_cutoff(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &fresh_run,
+        &recorder.mcp,
+        &std::collections::HashMap::new(),
+        None,
+    )
+    .await
+    .expect("fresh recovery succeeds");
+    match fresh_plan {
+        neha_bot::run::RecoveryPlan::Continue(plan) => {
+            assert!(
+                plan.history.iter().any(|m| m
+                    .content
+                    .as_deref()
+                    .is_some_and(|c| c.contains("sess-live"))),
+                "0-step recovery attaches active background sessions"
+            );
+        }
+        _ => panic!("expected Continue plan for 0-step Run"),
+    }
+
+    // Record Step 1 reply + completion and add a brand-new process created
+    // after Step 1.
+    space
+        .record(
+            Id::new(),
+            "recovery-step-1",
+            vec![
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "content": "step 1 reply",
+                        "calls": [],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStep,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "tool_calls": 0,
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    space
+        .plane
+        .store
+        .insert_background_process(mk_proc(
+            "sess-after-step1",
+            "post-step-1 job",
+            BackgroundProcessStatus::Running,
+            300,
+        ))
+        .await
+        .unwrap();
+    // Queue a steer so recovery produces Continue (replaying Step 1).
+    let steer_id = Id::new();
+    space
+        .record(
+            Id::new(),
+            "recovery-steer",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": steer_id,
+                        "chat": chat,
+                        "text": "keep going",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(owner),
+                    json!({
+                        "run": run,
+                        "message": steer_id,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let stepped_run = space.plane.state.read().unwrap().runs[&run].clone();
+    let stepped_plan = neha_bot::run::prepare_recovery_snapshot_with_memory_cutoff(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &stepped_run,
+        &recorder.mcp,
+        &std::collections::HashMap::new(),
+        None,
+    )
+    .await
+    .expect("stepped recovery succeeds");
+    match stepped_plan {
+        neha_bot::run::RecoveryPlan::Continue(plan) => {
+            assert!(
+                !plan.history.iter().any(|m| m
+                    .content
+                    .as_deref()
+                    .is_some_and(|c| c.contains("sess-after-step1"))),
+                "recovery with recorded steps must not anachronistically mutate pre-Step-1 history: {:?}",
+                plan.history
+            );
+        }
+        _ => panic!("expected Continue plan for steered Run"),
+    }
+}
+
+#[tokio::test]
+async fn group_compaction_references_enforce_container_page_acl() {
+    let (space, owner, bot, _chat, _run) = vault_recorder_space().await;
+    let member = Id::new();
+    let outsider = Id::new();
+    let group_a = Id::new();
+    let group_b = Id::new();
+    let thread_root = Id::new();
+
+    let owner_only_page = Id::new();
+    let people_page = Id::new();
+    let other_group_page = Id::new();
+    let this_group_page = Id::new();
+    let space_page = Id::new();
+
+    let msg_owner_only = Id::new();
+    let msg_people = Id::new();
+    let msg_other_group = Id::new();
+    let msg_this_group = Id::new();
+    let msg_space = Id::new();
+
+    let save_page = |page: Id, tag: u8| {
+        EventDraft::new(
+            EventKind::PageSaved,
+            Author::Bot(bot),
+            json!({
+                "page": page,
+                "version": 1,
+                "media_type": "text/html",
+                "size": 10,
+                "sha256": format!("{tag:064x}"),
+            }),
+        )
+        .acting(owner)
+    };
+    space
+        .record(
+            Id::new(),
+            "group-compaction-acl-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Bob", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(outsider),
+                    json!({"display_name": "Carol", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group_a, "owner": owner, "name": "Alpha"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    json!({"group": group_a, "member": {"kind": "user", "id": member}, "added_by": owner}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    json!({"group": group_a, "member": {"kind": "bot", "id": bot}, "added_by": owner}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group_b, "owner": owner, "name": "Beta"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    json!({"group": group_b, "member": {"kind": "bot", "id": bot}, "added_by": owner}),
+                ),
+                // 1. OwnerOnly Page owned by User A (readable by User A, NOT by User B).
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": owner_only_page,
+                        "source_chat": group_a,
+                        "owner": owner,
+                        "bot": bot,
+                        "title": "Secret Owner Notes",
+                    }),
+                )
+                .acting(owner),
+                save_page(owner_only_page, 1),
+                EventDraft::new(
+                    EventKind::PageAccessChanged,
+                    Author::User(owner),
+                    json!({
+                        "page": owner_only_page,
+                        "previous": {"kind": "group"},
+                        "access": {"kind": "owner_only"},
+                    }),
+                ),
+                // 2. People Page shared only with `outsider` (NOT `member`).
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": people_page,
+                        "source_chat": group_a,
+                        "owner": owner,
+                        "bot": bot,
+                        "title": "Named People Only",
+                    }),
+                )
+                .acting(owner),
+                save_page(people_page, 2),
+                EventDraft::new(
+                    EventKind::PageAccessChanged,
+                    Author::User(owner),
+                    json!({
+                        "page": people_page,
+                        "previous": {"kind": "group"},
+                        "access": {"kind": "people", "users": [outsider]},
+                    }),
+                ),
+                // 3. Group Page belonging to a DIFFERENT Group (`group_b`).
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": other_group_page,
+                        "source_chat": group_b,
+                        "owner": owner,
+                        "bot": bot,
+                        "title": "Beta Group Roadmap",
+                    }),
+                )
+                .acting(owner),
+                save_page(other_group_page, 3),
+                // 4. Group Page belonging to THIS Group (`group_a`).
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": this_group_page,
+                        "source_chat": group_a,
+                        "owner": owner,
+                        "bot": bot,
+                        "title": "Alpha Shared Spec",
+                    }),
+                )
+                .acting(owner),
+                save_page(this_group_page, 4),
+                // 5. Space-wide Page.
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": space_page,
+                        "source_chat": group_b,
+                        "owner": owner,
+                        "bot": bot,
+                        "title": "Company Handbook",
+                    }),
+                )
+                .acting(owner),
+                save_page(space_page, 5),
+                EventDraft::new(
+                    EventKind::PageAccessChanged,
+                    Author::User(owner),
+                    json!({
+                        "page": space_page,
+                        "previous": {"kind": "group"},
+                        "access": {"kind": "space"},
+                    }),
+                ),
+                // Thread root and page-card messages in `group_a`.
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": thread_root,
+                        "chat": group_a,
+                        "text": "kickoff",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": msg_owner_only,
+                        "chat": group_a,
+                        "reply_to": thread_root,
+                        "text": "",
+                        "card": {"kind": neha::record::PAGE_CARD_KIND, "input": {"page": owner_only_page, "version": 1}},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": msg_people,
+                        "chat": group_a,
+                        "reply_to": thread_root,
+                        "text": "",
+                        "card": {"kind": neha::record::PAGE_CARD_KIND, "input": {"page": people_page, "version": 1}},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": msg_other_group,
+                        "chat": group_a,
+                        "reply_to": thread_root,
+                        "text": "",
+                        "card": {"kind": neha::record::PAGE_CARD_KIND, "input": {"page": other_group_page, "version": 1}},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": msg_this_group,
+                        "chat": group_a,
+                        "reply_to": thread_root,
+                        "text": "",
+                        "card": {"kind": neha::record::PAGE_CARD_KIND, "input": {"page": this_group_page, "version": 1}},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": msg_space,
+                        "chat": group_a,
+                        "reply_to": thread_root,
+                        "text": "",
+                        "card": {"kind": neha::record::PAGE_CARD_KIND, "input": {"page": space_page, "version": 1}},
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let up_to_seq = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(msg_space)
+        .await
+        .unwrap()
+        .expect("space page message committed")
+        .seq;
+
+    // Even when User A (`owner`, who can read all 5 Pages) is `acting`, only
+    // container-shared (`PageAccess::Group` in `group_a`) and `PageAccess::Space`
+    // Pages may enter the shared Group compaction summary.
+    let enriched = neha_bot::run::journal::append_compacted_references(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        group_a,
+        Some(thread_root),
+        owner,
+        up_to_seq,
+        "Group summary.".to_owned(),
+    )
+    .await;
+    assert!(
+        enriched.contains(&format!(
+            "- page:{this_group_page} (v1) \"Alpha Shared Spec\""
+        )),
+        "{enriched}"
+    );
+    assert!(
+        enriched.contains(&format!("- page:{space_page} (v1) \"Company Handbook\"")),
+        "{enriched}"
+    );
+    assert!(
+        !enriched.contains(&owner_only_page.to_string())
+            && !enriched.contains("Secret Owner Notes"),
+        "OwnerOnly page must not leak into shared Group compaction: {enriched}"
+    );
+    assert!(
+        !enriched.contains(&people_page.to_string()) && !enriched.contains("Named People Only"),
+        "People page must not leak into shared Group compaction: {enriched}"
+    );
+    assert!(
+        !enriched.contains(&other_group_page.to_string())
+            && !enriched.contains("Beta Group Roadmap"),
+        "other-Group page must not leak into shared Group compaction: {enriched}"
+    );
+
+    // Missing thread in a threaded container fails closed.
+    let failed_closed = neha_bot::run::journal::append_compacted_references(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        group_a,
+        None,
+        owner,
+        up_to_seq,
+        "Group summary.".to_owned(),
+    )
+    .await;
+    assert_eq!(failed_closed, "Group summary.");
+}
+
+#[tokio::test]
 async fn web_search_unavailable_note_survives_flush_and_mid_run_compaction_refresh() {
     use neha::record::{PlanEntry, PlanState};
     use neha::surface::WebSearchProviderKind;

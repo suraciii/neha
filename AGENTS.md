@@ -6,7 +6,7 @@ Neha is a Rust workspace. Human-ratified product context (vision, user stories, 
 
 - [specs/](specs/AGENTS.md#topic-index) — slow-variable product context and authoring rules; default PRs do not edit `specs/`.
 - [docs/](docs/README.md) — user-facing product documentation and [authoring rules](docs/AGENTS.md).
-- [eng/](eng/) — engineering practices: [architecture](eng/architecture.md), [feature lifecycle](eng/feature-lifecycle.md), [testing](eng/testing.md), [documentation language](eng/documentation-language.md).
+- [eng/](eng/) — engineering practices: [architecture](eng/architecture.md), [context engineering](eng/context-engineering.md), [feature lifecycle](eng/feature-lifecycle.md), [testing](eng/testing.md), [documentation language](eng/documentation-language.md).
 - [CODING_STANDARDS.md](CODING_STANDARDS.md) — reviewer judgment rules.
 
 ## Engineering
@@ -17,6 +17,7 @@ Neha is a Rust workspace. Human-ratified product context (vision, user stories, 
 - Require measured evidence for numerical and performance claims.
 - Keep plans, research, probes, logs, build artifacts, session state, and every other transient artifact outside the repository, ignored or not; durable non-contract conclusions go in the relevant Issue or pull request.
 - Before adding or changing a test, read [eng/testing.md](eng/testing.md).
+- For product design, Bot capabilities, prompts, tools, Skills, Memory, or compaction, read [eng/context-engineering.md](eng/context-engineering.md).
 - When proposing a new feature, splitting unfinished work across pull requests, or changing a feature flag, read [eng/feature-lifecycle.md](eng/feature-lifecycle.md).
 - For Web UI or user-facing copy work, read [design-system.md](specs/client/design-system.md), [client](specs/client/README.md), and [tokens.css](ui/src/shared/styles/tokens.css); for Electron or Android shell work, read [desktop.md](specs/client/desktop.md) or [android.md](specs/client/android.md) in addition to [design-system.md](specs/client/design-system.md) and [tokens.css](ui/src/shared/styles/tokens.css).
 

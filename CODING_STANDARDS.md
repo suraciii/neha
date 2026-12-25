@@ -25,6 +25,7 @@ A review is complete only when it names the authoritative owner, the affected wi
 - A public type must express a domain concept. A wrapper that only forwards calls is a shallow layer; remove it or deepen it.
 - Keep error messages stable when a specification or caller contract depends on their text; a message change on a contracted error is a behavior change. When only a test matches incidental wording, update the test to assert the typed error or error code instead.
 - Before adding or renaming a built-in Bot tool, check the fixed-Kernel boundary in [Bot](specs/bot/README.md) and the naming/prefix-stability tests in `crates/neha-loop/src/tools.rs`. Prefer Skills + CLI or MCP unless a capability needs a built-in Run or Record boundary.
+- Review Model-visible changes (prompts, tools, Skills, Memory, compaction) from the Model's perspective against [eng/context-engineering.md](eng/context-engineering.md).
 
 ## UI review
 

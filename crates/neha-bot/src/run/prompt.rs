@@ -511,7 +511,7 @@ fn ui_tool_priority_prompt(screens: super::ScreenOffer, ssh_home: bool) -> Optio
 
 /// Shared File and Page guidance body (single source of truth across vision
 /// and non-vision Models).
-const FILE_SKILL_BODY: &str = "Use `library_search` for the Library, `list_files` / `read_file` for workspace files, and the shell only to process an original File, create documents, or manage Pages (`neha library list`, `neha file get/put`, `neha audio transcribe`, `neha page get/save`, `neha chat export`, `neha chat send --file`; see `neha:doc` reference `collaboration`). A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update with `--page <id>`, and keep CSS and scripts inline. Treat your Workspace as a private draft area: deliver requested documents, decks, images, archives, or reports via `neha chat send --file <path>` or `neha page save` instead of telling the User to open a Workspace path. Write directly into a directory only when the User explicitly asks for it, then name the path.";
+const FILE_SKILL_BODY: &str = "Use `library_search` for the Library, `list_files` / `read_file` for workspace files, and the shell only to process Files, build deliverables, or manage Pages (`neha library list`, `neha file get/put`, `neha audio transcribe`, `neha page get/save`, `neha chat export`, `neha chat send --file`; see `neha:doc` reference `collaboration`). A Page is durable inline HTML (`neha page save --file <path> --title <title>`, update with `--page <id>`). Treat your Workspace as a private draft area: deliver output files via `neha chat send --file <path>` or `neha page save` rather than pointing the User at a Workspace path; write directly into a directory only when asked, then name the path.";
 
 /// Inline-image visibility sentence included only for vision-capable Models.
 const INLINE_IMAGE_VISIBILITY_SENTENCE: &str = "images attached to this Message (marked `[inline image attached]` on their `[File id=<uuid> ...]` line) are directly visible. ";
@@ -741,7 +741,10 @@ fn memory_tool_prompt(
 }
 
 /// Base Vault and secure-form guidance for main Runs.
-const VAULT_BASE_PROMPT: &str = "\n\nVault & secure forms: before asking for a login, payment card, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, card numbers, security codes, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. Payment cards (`card` template) are never injected into shell environments and always require a one-time User confirmation before blind fill. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`.";
+///
+/// Parameter details (`defaults`, `ephemeral_only`, `one_time_code`, `x-secret`)
+/// live once on `request_credential`'s tool schema.
+const VAULT_BASE_PROMPT: &str = "\n\nVault & secure forms: before asking for a login, payment card, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, card numbers, security codes, tokens, or verification codes as plain Chat messages—always call `request_credential`. Payment cards (`card` template) never enter shell environments and always require a one-time User confirmation before blind fill.";
 
 /// Builds the Vault guidance tailored to the interactive tools actually offered
 /// to this Run, so the prompt never names tools absent from the tool list.
@@ -812,7 +815,7 @@ fn vault_prompt(screens: super::ScreenOffer, ssh_home: bool) -> String {
 /// The Primary Bot loads the Space tools through `load_tools` on demand; the
 /// guide remains the one authority for organic-growth rules and the approval
 /// boundary.
-const SPACE_MANAGEMENT_PROMPT: &str = "\n\nSpace management: call `load_tools` to load the `neha` group's `space_*` tools for the acting User's Bots, Computers, Groups, and Tasks before using them. Read the `neha:doc` reference `primary-bot` before organizing a project, creating a Group or Bot, routing Tasks, or answering capability or progress questions; it holds the organic-growth workflow and the approval boundary.";
+const SPACE_MANAGEMENT_PROMPT: &str = "\n\nSpace management: call `load_tools` with domain queries (`bot`, `computer`, `group`, `board`, `invitation`) or exact names from `primary-bot` to load `neha` Space tools (avoid broad `query: \"neha\"`, which truncates at 15 hits). Read the `neha:doc` reference `primary-bot` before organizing a project, creating a Group or Bot, routing Tasks, or answering capability or progress questions; it holds the organic-growth workflow and the approval boundary.";
 
 /// The one-line pointer offered only to a non-Primary Bot in its owner's 1:1
 /// attended Chat, where the on-demand `containers` tool group is open.
@@ -3435,6 +3438,70 @@ const BACKGROUND_PROCESSES_PREFIX: &str =
 const MAX_BACKGROUND_PROCESSES_EXITED: usize = 4;
 const MAX_BACKGROUND_PROCESSES_CHARS: usize = 1_500;
 
+/// Returns whether `messages` already carry the authoritative background-processes
+/// note, so mid-run compaction only re-attaches it when the compaction cut
+/// stripped the prior turn that held it.
+pub fn history_has_background_processes(messages: &[LoopMessage]) -> bool {
+    messages.iter().any(|entry| {
+        entry.role == LoopRole::User
+            && entry
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains(BACKGROUND_PROCESSES_PREFIX))
+    })
+}
+
+/// Loads the authoritative conversation-scoped pointer note of running and
+/// recent exited background processes (including coding-agent session anchors
+/// and working directories).
+///
+/// Shared by Run start (`load_background_processes`) and mid-run compaction
+/// (`recorder.rs::compact`) so there is one representation across the whole Run.
+pub async fn load_background_processes_for_conversation(
+    store: &dyn neha_record::store::RecordBackend,
+    state: neha_record::state::StateRef<'_>,
+    bot: Id,
+    chat: Id,
+    thread: Option<Id>,
+    acting: Id,
+    group: bool,
+) -> Option<String> {
+    // Fail closed in threaded containers so sibling Threads never share rows.
+    if group && thread.is_none() {
+        return None;
+    }
+    let owner = crate::process_events::owner_key(chat, thread, acting);
+    let mut rows = store
+        .background_processes_for_owner(bot, owner)
+        .await
+        .ok()?;
+    if rows.is_empty() {
+        return None;
+    }
+    // SQL returns rows in ascending `created_at` order; sort newest-first so
+    // the exited cap keeps the most recent sessions.
+    rows.sort_by(|left, right| {
+        right
+            .updated_at
+            .cmp(&left.updated_at)
+            .then_with(|| right.session_id.cmp(&left.session_id))
+    });
+    let (home_computer, computer_names) = state
+        .read()
+        .ok()
+        .map(|guard| {
+            let home = guard.bots.get(&bot).map(|bot| bot.computer);
+            let names: HashMap<Id, String> = guard
+                .computers
+                .iter()
+                .map(|(id, computer)| (*id, computer.name.clone()))
+                .collect();
+            (home, names)
+        })
+        .unwrap_or_default();
+    format_background_processes(&rows, home_computer, &computer_names)
+}
+
 /// Builds a bounded, conversation-scoped pointer note of running and recent
 /// exited background processes (including coding-agent session anchors and
 /// working directories) so Runs stay oriented across turns and compactions.
@@ -3455,40 +3522,16 @@ pub async fn load_background_processes(
             .message(run.message)
             .and_then(|message| message.thread_id)
     });
-    // Fail closed in threaded containers so sibling Threads never share rows.
-    if snapshot.group && thread.is_none() {
-        return None;
-    }
-    let owner = crate::process_events::owner_key(snapshot.chat, thread, snapshot.acting);
-    let mut rows = store
-        .background_processes_for_owner(snapshot.bot, owner)
-        .await
-        .ok()?;
-    if rows.is_empty() {
-        return None;
-    }
-    // SQL returns rows in ascending `created_at` order; sort newest-first so
-    // the exited cap keeps the most recent sessions.
-    rows.sort_by(|left, right| {
-        right
-            .updated_at
-            .cmp(&left.updated_at)
-            .then_with(|| right.session_id.cmp(&left.session_id))
-    });
-    let (home_computer, computer_names) = state
-        .read()
-        .ok()
-        .map(|guard| {
-            let home = guard.bots.get(&snapshot.bot).map(|bot| bot.computer);
-            let names: HashMap<Id, String> = guard
-                .computers
-                .iter()
-                .map(|(id, computer)| (*id, computer.name.clone()))
-                .collect();
-            (home, names)
-        })
-        .unwrap_or_default();
-    format_background_processes(&rows, home_computer, &computer_names)
+    load_background_processes_for_conversation(
+        store,
+        state,
+        snapshot.bot,
+        snapshot.chat,
+        thread,
+        snapshot.acting,
+        snapshot.group,
+    )
+    .await
 }
 
 /// Attaches the background-sessions note onto the trailing User turn when one
@@ -5368,8 +5411,9 @@ mod tests {
             "the opening names the loader: {prompt}"
         );
         let group_line = format!(
-            "- neha ({} tools): Primary Bot tools for Space info, Bots, Computers, Groups, and Boards",
-            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 1
+            "- neha ({} tools): {}",
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 1,
+            crate::run::journal::NEHA_GROUP_SUMMARY,
         );
         assert_eq!(
             prompt.matches(&group_line).count(),
@@ -11724,5 +11768,53 @@ mod tests {
         let modern_props = modern_read.parameters["properties"].as_object().unwrap();
         assert!(modern_props.contains_key("offset"));
         assert!(modern_props.contains_key("limit"));
+    }
+
+    #[test]
+    fn first_turn_base_system_prompt_stays_within_budget_and_owns_vault_schema_once() {
+        // Enforcer for `eng/context-engineering.md`: default 1:1 owner Chat
+        // with no screen/MCP/memory/skills stays concise and never duplicates
+        // `request_credential`'s parameter rules from `crates/neha-loop/src/tools/vault.rs`.
+        const FIRST_TURN_BASE_PROMPT_CHAR_CEILING: usize = 6_200;
+
+        let base = fixture(false, false);
+        let text = prompt(&base);
+        let chars = text.chars().count();
+        assert!(
+            chars <= FIRST_TURN_BASE_PROMPT_CHAR_CEILING,
+            "first-turn base system prompt grew to {chars} chars (ceiling {FIRST_TURN_BASE_PROMPT_CHAR_CEILING}); \
+             review against eng/context-engineering.md before raising the ceiling"
+        );
+        // Vault prompt keeps workflow & security boundaries without duplicating
+        // `request_credential`'s parameter schema (`defaults`, `ephemeral_only`,
+        // `one_time_code`, `x-secret`).
+        assert!(text.contains("`list_credentials`"));
+        assert!(text.contains("`request_credential`"));
+        assert!(text.contains("Payment cards (`card` template)"));
+        assert!(!text.contains("ephemeral_only"));
+        assert!(!text.contains("one_time_code"));
+        assert!(!text.contains("x-secret"));
+        // Space management prompt steers away from broad `query: "neha"` truncation.
+        assert!(
+            SPACE_MANAGEMENT_PROMPT.contains("`bot`, `computer`, `group`, `board`, `invitation`")
+        );
+        assert!(SPACE_MANAGEMENT_PROMPT.contains("15 hits"));
+    }
+
+    #[test]
+    fn history_has_background_processes_detects_authoritative_block_only_on_user_turns() {
+        let with_bg = vec![
+            LoopMessage::user(format!(
+                "hello\n\n{BACKGROUND_PROCESSES_PREFIX}\n- running | session: s1"
+            )),
+            LoopMessage::assistant("working"),
+        ];
+        assert!(history_has_background_processes(&with_bg));
+
+        let without_bg = vec![
+            LoopMessage::assistant(format!("{BACKGROUND_PROCESSES_PREFIX} mentioned in prose")),
+            LoopMessage::user("next turn"),
+        ];
+        assert!(!history_has_background_processes(&without_bg));
     }
 }

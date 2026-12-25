@@ -2001,7 +2001,7 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
     } else {
         Vec::new()
     };
-    let (snapshot, run, mut history, history_cursors, has_summary) = {
+    let (snapshot, run, mut history, history_cursors, has_summary, has_recorded_steps) = {
         let (snapshot, state_guard) = super::prompt::load_history_snapshot(store, state, run.id)
             .await
             .map_err(|error| error.to_string())?;
@@ -2010,6 +2010,8 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
             .get(&run.id)
             .cloned()
             .ok_or_else(|| "the Run is gone".to_owned())?;
+        let has_recorded_steps =
+            !run.steps.is_empty() || !state_guard.run_replies(run.id).is_empty();
         let (history, history_cursors, has_summary) = if run.subagent.is_some() {
             (
                 super::prompt::subagent_history_from_snapshot(&snapshot, &run),
@@ -2030,7 +2032,14 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
                 has_summary,
             )
         };
-        (snapshot, run, history, history_cursors, has_summary)
+        (
+            snapshot,
+            run,
+            history,
+            history_cursors,
+            has_summary,
+            has_recorded_steps,
+        )
     };
     if run.subagent.is_none()
         && let Some(cutoff) = memory_cutoff_seq
@@ -2048,6 +2057,20 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
         );
     }
     if run.subagent.is_none() {
+        // Only attach live background sessions to the pre-Step-1 turn when no
+        // step has been recorded yet; mutating the pre-Step-1 turn after
+        // completed Steps 1..N would bust their KV-cache prefix and inject
+        // processes started/exited during Steps 1..N anachronistically.
+        if !has_recorded_steps {
+            let background_processes = Box::pin(super::prompt::load_background_processes(
+                store, state, &snapshot,
+            ))
+            .await;
+            super::prompt::append_background_processes(
+                &mut history,
+                background_processes.as_deref(),
+            );
+        }
         let task_context = Box::pin(super::prompt::load_task_context(store, &snapshot)).await;
         super::prompt::append_task_context(&mut history, task_context.as_deref());
     }

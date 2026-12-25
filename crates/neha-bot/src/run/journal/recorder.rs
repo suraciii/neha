@@ -36,7 +36,9 @@ use super::approval_card::{
     ApprovalCardCall, ApprovalCardDraft, AutoReviewOutcome, AutoReviewPolicy, ReasoningRedactor,
     allow_for_approval, record_approval_requested, record_arguments, run_auto_review,
 };
-use super::compaction::{Compactor, cap_mid_run_cut, mid_run_cut, summary_message};
+use super::compaction::{
+    Compactor, append_compacted_references, cap_mid_run_cut, mid_run_cut, summary_message,
+};
 use super::mcp::{ToolCatalog, mcp_call_identity_matches};
 use super::state::{ActionIdentity, CallIndex, InstructionState, TrustedMcp};
 
@@ -288,7 +290,7 @@ impl RunRecorder<'_, '_> {
 
     /// Rebuilds the frozen instruction after a compaction replaced history.
     pub async fn refresh_instruction(&mut self) -> String {
-        let refreshed = self.fresh_instruction().await;
+        let refreshed = Box::pin(self.fresh_instruction()).await;
         self.instruction.replace(refreshed)
     }
 
@@ -2759,6 +2761,16 @@ impl Recorder for RunRecorder<'_, '_> {
         else {
             return Ok(None);
         };
+        let summary = Box::pin(append_compacted_references(
+            self.log.store(),
+            self.log.state(),
+            chat,
+            thread,
+            self.log.acting,
+            up_to_seq,
+            summary,
+        ))
+        .await;
         let compaction_seq = self
             .log
             .record_compaction(thread, up_to_seq, summary.clone())
@@ -2778,6 +2790,28 @@ impl Recorder for RunRecorder<'_, '_> {
         let mut projection = Vec::with_capacity(messages.len() - cut + 2);
         projection.push(summary_message(&summary, up_to_seq, up_to_at));
         projection.extend_from_slice(&messages[cut..]);
+        // Only when the compaction cut removed the retained turn carrying the
+        // authoritative background-processes note, re-attach it so the Model
+        // retains session/agent/cwd anchors without duplicating them.
+        if !crate::run::prompt::history_has_background_processes(&messages[cut..])
+            && let Some(background_processes) = Box::pin(
+                crate::run::prompt::load_background_processes_for_conversation(
+                    self.log.store(),
+                    self.log.state(),
+                    bot,
+                    chat,
+                    thread,
+                    self.log.acting,
+                    group,
+                ),
+            )
+            .await
+        {
+            crate::run::prompt::append_background_processes(
+                &mut projection,
+                Some(&background_processes),
+            );
+        }
 
         Ok(Some(neha_loop::Compaction {
             system: Some(system),
