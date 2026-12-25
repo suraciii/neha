@@ -79,6 +79,9 @@ export interface AddedViewProps {
   // only applies them, so the two tabs narrow through the same controls.
   query: string;
   botFilter: string;
+  /** Newly added direct MCP server to expand in place, then clear. */
+  focusServer?: string | null;
+  onFocusServerHandled?: () => void;
   onClearFilters: () => void;
   onDiscover: () => void;
 }
@@ -236,6 +239,16 @@ export default function AddedView(props: AddedViewProps) {
     () => [props.capabilityRevision, editing(), props.onLoadSkill] as const,
     ([, skill, loadSkill], previous) => {
       if (skill !== null) void loadSkill(skill, previous !== undefined);
+    },
+  );
+
+  createEffect(
+    () => [props.focusServer ?? null, directServers()] as const,
+    ([target, listed]) => {
+      if (target === null) return;
+      if (!listed.some((server) => server.server === target)) return;
+      setManaging({ kind: "server", id: target });
+      props.onFocusServerHandled?.();
     },
   );
 

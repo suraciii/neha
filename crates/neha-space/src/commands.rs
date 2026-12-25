@@ -253,7 +253,9 @@ use computers::{
 pub(crate) use file_quota::{FileQuota, FileReservation};
 #[cfg(test)]
 use mcp::mcp_view;
-use mcp::{bot_mcp, mcp_add, mcp_connect, mcp_list, mcp_reader_reachable, mcp_remove};
+use mcp::{
+    bot_mcp, mcp_add, mcp_connect, mcp_list, mcp_preview_url, mcp_reader_reachable, mcp_remove,
+};
 pub(crate) use mcp_tools::McpToolsCache;
 use mcp_tools::mcp_tools;
 #[cfg(test)]
@@ -1587,6 +1589,7 @@ async fn execute_inner(
         CommandCall::McpAdd(arguments) => {
             mcp_add(context, account, command_id, fingerprint, arguments).await
         }
+        CommandCall::McpPreviewUrl(request) => mcp_preview_url(context, account, request).await,
         CommandCall::McpList => mcp_list(context, account).await,
         CommandCall::McpTools { server } => mcp_tools(context, account, server).await,
         CommandCall::McpAppCall(arguments) => {

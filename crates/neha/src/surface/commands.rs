@@ -1039,6 +1039,12 @@ pub enum CommandCall {
     SkillSaveUndo(SkillSaveUndo),
     /// Connects an MCP server.
     McpAdd(McpAdd),
+    /// Probes one remote Streamable HTTP MCP server URL without recording it.
+    ///
+    /// Any signed-in member may probe a URL when custom MCP URLs are enabled
+    /// (or when the URL is verified against the enabled public directory), so
+    /// personal MCP setup sees the server's name, tools, and sign-in need first.
+    McpPreviewUrl(crate::plugin::McpUrlPreviewRequest),
     /// Lists the MCP servers the caller may see.
     McpList,
     /// Lists the tools one visible MCP server offers with the caller's credential.

@@ -143,7 +143,19 @@ const MAX_PREVIEW_TOOL_NAME_CHARS: usize = 128;
 /// The most characters one previewed tool description may carry.
 const MAX_PREVIEW_TOOL_DESCRIPTION_CHARS: usize = 200;
 /// The most characters one previewed description or resource name may carry.
-const MAX_PREVIEW_TEXT_CHARS: usize = 500;
+pub(super) const MAX_PREVIEW_TEXT_CHARS: usize = 500;
+
+/// Clips probed public tools to the preview frame budget.
+pub(super) fn preview_url_tools(tools: &[crate::discovery::RemoteTool]) -> Vec<UrlToolView> {
+    tools
+        .iter()
+        .take(MAX_PREVIEW_TOOLS)
+        .map(|tool| UrlToolView {
+            name: clip_chars(&tool.name, MAX_PREVIEW_TOOL_NAME_CHARS),
+            description: clip_chars(&tool.description, MAX_PREVIEW_TOOL_DESCRIPTION_CHARS),
+        })
+        .collect()
+}
 /// The most bytes a plugin version may carry, matching the record's bound.
 const MAX_PLUGIN_VERSION_BYTES: usize = 128;
 
@@ -1077,7 +1089,7 @@ fn clip_chars(text: &str, max_chars: usize) -> String {
 /// the text is clipped to `max_chars`; empty text is `None`. The server's own
 /// discovery applies the same rule, so a directory hint and a probe answer read
 /// the same way.
-fn clean_preview_text(text: &str, max_chars: usize) -> Option<String> {
+pub(super) fn clean_preview_text(text: &str, max_chars: usize) -> Option<String> {
     let stripped: String = text
         .chars()
         .filter(|character| !character.is_control() || character.is_whitespace())
@@ -1099,7 +1111,7 @@ fn clean_preview_text(text: &str, max_chars: usize) -> Option<String> {
 /// `from_public_directory` claim is checked against a fresh directory search
 /// by [`verify_directory_provenance`], and only while the directory itself is
 /// enabled.
-fn check_url_policy(
+pub(super) fn check_url_policy(
     plugins: &crate::config::PluginsConfig,
     from_public_directory: bool,
 ) -> Result<(), ApiError> {
@@ -1194,7 +1206,7 @@ pub(super) async fn verify_directory_provenance(
 }
 
 /// Maps one discovery refusal to the answer its caller sees.
-fn discovery_error(error: crate::discovery::DiscoveryError) -> ApiError {
+pub(super) fn discovery_error(error: crate::discovery::DiscoveryError) -> ApiError {
     use crate::discovery::DiscoveryError;
 
     match error {
@@ -1468,15 +1480,7 @@ pub(super) async fn plugin_preview_url(
     let read = read_url_plugin(&plugin)?;
     let package = planned_view(context, read)?;
     let tool_count = details.tools.len();
-    let tools = details
-        .tools
-        .iter()
-        .take(MAX_PREVIEW_TOOLS)
-        .map(|tool| UrlToolView {
-            name: clip_chars(&tool.name, MAX_PREVIEW_TOOL_NAME_CHARS),
-            description: clip_chars(&tool.description, MAX_PREVIEW_TOOL_DESCRIPTION_CHARS),
-        })
-        .collect();
+    let tools = preview_url_tools(&details.tools);
     let view = UrlPreviewView {
         package,
         plugin,

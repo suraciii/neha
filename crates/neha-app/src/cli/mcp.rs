@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
+use neha::plugin::{McpUrlPreviewRequest, McpUrlPreviewView};
 use neha::record::{McpScope, McpTransport, OAuthTokenAuthMethod};
 use neha::surface::{CommandCall, McpAdd, VaultSecret};
 use neha_space::commands::responses::{
@@ -48,6 +49,18 @@ pub(super) enum McpCommand {
         /// the scope, which only the Admin may add to.
         #[arg(long, value_parser = parse_mcp_scope)]
         scope: Option<McpScope>,
+    },
+    /// Probe a remote Streamable HTTP MCP server URL without adding it.
+    Preview {
+        /// The address it speaks Streamable HTTP at: https, or http on the
+        /// Space's own loopback.
+        url: String,
+        /// Optional server name override: letters, digits, or hyphens.
+        #[arg(long)]
+        name: Option<String>,
+        /// Print the preview as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// List the MCP servers you may see.
     List {
@@ -238,6 +251,32 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 }
             }
         }
+        McpCommand::Preview { url, name, json } => {
+            let url = url.trim().to_owned();
+            if url.is_empty() {
+                bail!(
+                    "an MCP server's address is required: an https address, or http on the \
+                     Space's own loopback"
+                );
+            }
+            let view: McpUrlPreviewView = client::command_typed(
+                &credential,
+                CommandCall::McpPreviewUrl(McpUrlPreviewRequest {
+                    url,
+                    name,
+                    from_public_directory: false,
+                    directory_query: None,
+                }),
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&view)?);
+                return Ok(());
+            }
+            for line in mcp_preview_lines(&view) {
+                println!("{line}");
+            }
+        }
         McpCommand::List { json } => {
             let list: Vec<McpServer> =
                 client::command_typed(&credential, CommandCall::McpList).await?;
@@ -355,6 +394,62 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
 /// still owes or has finished.
 fn mcp_remove_lines(result: &McpRemoveResult) -> Vec<String> {
     vec![format!("Removed MCP server {}.", result.name)]
+}
+
+/// Formats one remote MCP URL preview for terminal output.
+fn mcp_preview_lines(view: &McpUrlPreviewView) -> Vec<String> {
+    let mut lines = Vec::new();
+    match view.title.as_deref().filter(|title| !title.is_empty()) {
+        Some(title) if title != view.name => {
+            lines.push(format!(
+                "{} ({})",
+                escape_text(title),
+                escape_text(&view.name)
+            ));
+        }
+        _ => lines.push(escape_text(&view.name)),
+    }
+    lines.push(format!("url: {}", escape_text(&view.url)));
+    if let Some(version) = view.version.as_deref().filter(|v| !v.is_empty()) {
+        lines.push(format!("version: {}", escape_text(version)));
+    }
+    if let Some(description) = view.description.as_deref().filter(|d| !d.is_empty()) {
+        lines.push(format!("description: {}", escape_text(description)));
+    }
+    if let Some(homepage) = view.homepage.as_deref().filter(|h| !h.is_empty()) {
+        lines.push(format!("homepage: {}", escape_text(homepage)));
+    }
+    lines.push(format!(
+        "sign-in: {}",
+        if view.auth_required {
+            "required"
+        } else {
+            "not required"
+        }
+    ));
+    if let Some(resource) = view.resource_name.as_deref().filter(|r| !r.is_empty()) {
+        lines.push(format!("resource: {}", escape_text(resource)));
+    }
+    if let Some(doc) = view
+        .resource_documentation
+        .as_deref()
+        .filter(|d| !d.is_empty())
+    {
+        lines.push(format!("documentation: {}", escape_text(doc)));
+    }
+    lines.push(format!("tools: {}", view.tool_count));
+    for tool in &view.tools {
+        if tool.description.is_empty() {
+            lines.push(format!("  - {}", escape_text(&tool.name)));
+        } else {
+            lines.push(format!(
+                "  - {}: {}",
+                escape_text(&tool.name),
+                escape_text(&tool.description)
+            ));
+        }
+    }
+    lines
 }
 
 /// Formats `neha mcp tools` output lines.
@@ -961,6 +1056,7 @@ fn oauth_client_secret(secret: String) -> Option<VaultSecret> {
 mod tests {
     use clap::{CommandFactory as _, Parser as _};
     use neha::id::Id;
+    use neha::plugin::{McpUrlPreviewView, UrlToolView};
     use neha::record::{McpScope, McpTransport, OAuthTokenAuthMethod};
     use neha::surface::{CommandCall, McpAdd, McpSignInStart};
     use neha_space::commands::responses::{
@@ -977,8 +1073,8 @@ mod tests {
         OAuthClientAuthMethod, OAuthCommand, anonymous_mcp_add, existing_mcp_add, existing_server,
         existing_server_row, loopback_sign_in_error, mcp_add_lines, mcp_add_plan,
         mcp_existing_lines, mcp_oauth_clear_lines, mcp_oauth_client_secret, mcp_oauth_set_lines,
-        mcp_oauth_show_lines, mcp_remove_lines, mcp_row, mcp_rows, oauth_client_secret,
-        oauth_client_secret_for,
+        mcp_oauth_show_lines, mcp_preview_lines, mcp_remove_lines, mcp_row, mcp_rows,
+        oauth_client_secret, oauth_client_secret_for,
     };
 
     /// Parses a CLI command line.
@@ -986,6 +1082,68 @@ mod tests {
         Cli::try_parse_from(std::iter::once("neha").chain(args.iter().copied()))
             .unwrap()
             .command
+    }
+
+    #[test]
+    fn mcp_preview_parses_and_formats_public_and_protected_servers() {
+        let Top::Mcp {
+            command: McpCommand::Preview { url, name, json },
+        } = parse(&[
+            "mcp",
+            "preview",
+            "https://mcp.example.com/mcp",
+            "--name",
+            "docs",
+            "--json",
+        ])
+        else {
+            panic!("expected mcp preview");
+        };
+        assert_eq!(url, "https://mcp.example.com/mcp");
+        assert_eq!(name.as_deref(), Some("docs"));
+        assert!(json);
+
+        let lines = mcp_preview_lines(&McpUrlPreviewView {
+            url: "https://mcp.example.com/mcp".to_owned(),
+            name: "docs".to_owned(),
+            title: Some("Example Docs".to_owned()),
+            description: Some("Read documentation.".to_owned()),
+            version: Some("1.0.0".to_owned()),
+            homepage: Some("https://example.com".to_owned()),
+            auth_required: false,
+            tools: vec![UrlToolView {
+                name: "search".to_owned(),
+                description: "Search docs".to_owned(),
+            }],
+            tool_count: 1,
+            resource_name: None,
+            resource_documentation: None,
+        });
+        assert!(lines.contains(&"Example Docs (docs)".to_owned()));
+        assert!(lines.contains(&"sign-in: not required".to_owned()));
+        assert!(lines.contains(&"tools: 1".to_owned()));
+        assert!(lines.contains(&"  - search: Search docs".to_owned()));
+
+        let protected_lines = mcp_preview_lines(&McpUrlPreviewView {
+            url: "https://private.example.com/mcp".to_owned(),
+            name: "private-api".to_owned(),
+            title: None,
+            description: None,
+            version: None,
+            homepage: None,
+            auth_required: true,
+            tools: Vec::new(),
+            tool_count: 0,
+            resource_name: Some("Private MCP".to_owned()),
+            resource_documentation: Some("https://private.example.com/docs".to_owned()),
+        });
+        assert!(protected_lines.contains(&"private-api".to_owned()));
+        assert!(protected_lines.contains(&"sign-in: required".to_owned()));
+        assert!(protected_lines.contains(&"resource: Private MCP".to_owned()));
+        assert!(
+            protected_lines.contains(&"documentation: https://private.example.com/docs".to_owned())
+        );
+        assert!(protected_lines.contains(&"tools: 0".to_owned()));
     }
 
     /// One MCP server with every field a row reads, in the HTTP state.

@@ -82,6 +82,8 @@ function read(id = "b1", note = 0, models: Model[] = [model]): BotPageRead {
       pageUsers: [],
       pageSkills: [],
       pageMcps: [],
+      pagePackages: [],
+      pageComputeSupported: false,
     },
     memories: memories(note),
   };
@@ -975,6 +977,52 @@ describe("Bot page reads and writes", () => {
 
     opening.resolve(read("b2"));
     await next;
+    expect(settings.managing).toBe(false);
+  });
+
+  it("toggles Bot MCP and Skill bindings together and ignores stale rereads", async () => {
+    const writes: Array<{ name: string; args: unknown }> = [];
+    const reread = deferred<BotPageRead>();
+    const fresher = deferred<BotPageRead>();
+    let readCount = 0;
+    const commands: Partial<BotPageCommands> = {
+      read: vi.fn((id) => {
+        readCount += 1;
+        if (readCount === 1) return Promise.resolve(read(id));
+        if (readCount === 2) return reread.promise;
+        return fresher.promise;
+      }),
+      write: vi.fn(async (name, args) => {
+        writes.push({ name, args });
+        return {};
+      }),
+    };
+    const { page, state, settings } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const toggling = page.setBotTools(["s1"], ["k1"], true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(writes).toEqual([
+      { name: "bot_mcp_enable", args: { bot: "b1", server: "s1" } },
+      { name: "bot_skill_enable", args: { bot: "b1", skill: "k1" } },
+    ]);
+
+    // A newer event-driven reload starts while setBotTools's own reread is still in flight.
+    const reload = page.reloadPageBot("b1");
+    fresher.resolve({
+      ...read("b1"),
+      page: { ...read("b1").page, pageBot: { ...bot, mcps: ["s1"], skills: ["k1"] } },
+    });
+    await reload;
+    // The older reread from setBotTools resolves late and must not overwrite the fresher state.
+    reread.resolve({
+      ...read("b1"),
+      page: { ...read("b1").page, pageBot: { ...bot, mcps: [], skills: [] } },
+    });
+    await expect(toggling).resolves.toBe(true);
+    expect(state.pageBot?.mcps).toEqual(["s1"]);
+    expect(state.pageBot?.skills).toEqual(["k1"]);
     expect(settings.managing).toBe(false);
   });
 });

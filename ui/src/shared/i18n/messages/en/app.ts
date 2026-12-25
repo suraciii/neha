@@ -591,6 +591,9 @@ const app = {
   "bot.settings.computer": "Run Computer",
   "bot.settings.tools": "Tools & credentials",
   "bot.settings.tools.note": "Accounts and tools {name} may use while it works.",
+  "bot.tools.empty": "No plugins, MCP servers, or Skills are installed yet.",
+  "bot.tools.computer.empty":
+    "No local MCP servers are configured on {computer} yet. Add them in its settings.",
   "bot.tools.computer.note": "These MCP servers run on that Computer. Manage them in its settings.",
   "bot.tools.computer.open": "Open {computer} settings",
   "bot.tools.computer.title": "Local tools from {computer}",
@@ -2255,6 +2258,14 @@ const app = {
   "plugins.manual.url.hint":
     "Paste the server's MCP URL. The Space reads its name, icon, description, and tools before you add it.",
   "plugins.manual.url.nameOptional": "Name (optional)",
+  "plugins.manual.personal.changeUrl": "Change URL",
+  "plugins.manual.personal.hint":
+    "Paste the server's MCP URL. Neha reads its name, description, tools, and sign-in requirement before adding it for you.",
+  "plugins.manual.personal.optionalAuth": "Use an access token or sign in",
+  "plugins.manual.personal.public": "No sign-in needed",
+  "plugins.manual.personal.resource": "Sign-in service: {name}",
+  "plugins.manual.personal.toolsCount.many": "{count} public tools available",
+  "plugins.manual.personal.toolsCount.one": "1 public tool available",
   "plugins.manual.url.preview": "Preview & Add",
   "plugins.memberAdd": "Added by an Admin",
   "plugins.memberNote": "An Admin adds plugins to this Space; you can read what is installed.",

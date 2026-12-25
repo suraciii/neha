@@ -8,9 +8,12 @@ import type {
   ChannelSummary,
   Commands,
   Computer,
+  InstalledPackage,
+  McpServer,
   MemoryList,
   Model,
   ResponseMode,
+  Skill,
   User,
 } from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
@@ -59,6 +62,11 @@ interface Options {
   standingSupported?: boolean;
   channelsEnabled?: boolean;
   onOpenChannels?: () => void;
+  packages?: InstalledPackage[];
+  mcps?: McpServer[];
+  skills?: Skill[];
+  computeSupported?: boolean;
+  onToggleTools?: (serverIds: string[], skillIds: string[], enabled: boolean) => Promise<boolean>;
 }
 
 const TEMPLATE_FILE = "a".repeat(64);
@@ -130,8 +138,10 @@ function renderPanel(options: Options = {}) {
       rules={[]}
       memories={options.memories ?? memories()}
       users={users()}
-      skills={[]}
-      mcps={[]}
+      skills={options.skills ?? []}
+      mcps={options.mcps ?? []}
+      packages={options.packages}
+      computeSupported={options.computeSupported}
       status="idle"
       activity={null}
       busy={options.getBusy ? options.getBusy() : (options.busy ?? false)}
@@ -143,6 +153,7 @@ function renderPanel(options: Options = {}) {
       onPicture={answer}
       onAccess={options.onAccess ?? accessAnswer}
       onResponseMode={options.onResponseMode ?? answer}
+      onToggleTools={options.onToggleTools}
       onManagePlugins={() => {}}
       onOpenComputerSettings={options.onOpenComputerSettings}
       onRequestDelete={options.onRequestDelete ?? (() => {})}
@@ -1399,12 +1410,128 @@ describe("the Bot's Home Computer", () => {
     expect(onOpenComputerSettings).toHaveBeenCalledWith("p1");
   });
 
-  it("keeps the local-tools group hidden when the Computer reported no MCP servers", async () => {
+  it("shows an empty local-tools entry with a settings link for an owned Local Computer, and hides it for SSH", async () => {
+    const onOpenComputerSettings = vi.fn();
     const computer = localComputer({ mcp_servers: [] });
     const view = renderPanel({
       bot: { ...space.bot, computer: "p1" },
       computer,
       computers: [computer],
+      onOpenComputerSettings,
+    });
+    flush(() =>
+      fireEvent.click(view.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-bot-tab="tools"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(view.container.querySelector('[data-bot-tab="tools"]') as HTMLButtonElement),
+    );
+    const group = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>(".bot-tools-computer");
+      if (!found) throw new Error("no local tools group");
+      return found;
+    });
+    expect(group.textContent).toContain("Local tools from Studio Laptop");
+    expect(group.textContent).toContain(
+      "No local MCP servers are configured on Studio Laptop yet.",
+    );
+    flush(() =>
+      fireEvent.click(within(group).getByRole("button", { name: "Open Studio Laptop settings" })),
+    );
+    expect(onOpenComputerSettings).toHaveBeenCalledWith("p1");
+
+    cleanup();
+    const sshComputer = {
+      ...localComputer({ mcp_servers: [] }),
+      id: "ssh-1",
+      kind: "ssh" as const,
+      name: "Remote Box",
+    };
+    const sshView = renderPanel({
+      bot: { ...space.bot, computer: "ssh-1" },
+      computer: sshComputer,
+      computers: [sshComputer],
+      onOpenComputerSettings,
+    });
+    flush(() =>
+      fireEvent.click(sshView.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
+    );
+    await waitFor(() =>
+      expect(sshView.container.querySelector('[data-bot-tab="tools"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        sshView.container.querySelector('[data-bot-tab="tools"]') as HTMLButtonElement,
+      ),
+    );
+    await waitFor(() =>
+      expect(sshView.container.querySelector(".bot-panel")?.getAttribute("data-bot-section")).toBe(
+        "tools",
+      ),
+    );
+    expect(sshView.container.querySelector(".bot-tools-computer")).toBeNull();
+  });
+
+  it("toggles installed packages whole and standalone MCP servers directly in Bot tools", async () => {
+    const onToggleTools = vi.fn(async () => true);
+    const view = renderPanel({
+      bot: { ...space.bot, mcps: ["s1"], skills: [] },
+      packages: [
+        {
+          plugin: "g1",
+          name: "Reports",
+          version: "1.0.0",
+          commit: null,
+          digest: "d1",
+          source: "https://index.example.com",
+          enabled: true,
+          servers: [{ server: "s3", name: "reports-mcp" }],
+          skills: [{ skill: "k1", name: "weekly-report" }],
+          icon: null,
+        },
+      ],
+      mcps: [
+        {
+          server: "s1",
+          name: "Search",
+          transport: "streamable-http",
+          url: "https://search.example.com/mcp",
+          scope: "space",
+          user: null,
+          by: "u1",
+          by_name: "Ada",
+          connected: true,
+          credential: "space",
+        },
+        {
+          server: "s3",
+          name: "reports-mcp",
+          transport: "streamable-http",
+          url: "https://reports.example.com/mcp",
+          scope: "space",
+          user: null,
+          by: "u1",
+          by_name: "Ada",
+          connected: true,
+          credential: "space",
+          plugin: "g1",
+        },
+      ],
+      skills: [
+        {
+          id: "k1",
+          name: "weekly-report",
+          description: "Weekly report",
+          body: "",
+          scripts: [],
+          library: "space",
+          bot: null,
+          plugin: "g1",
+        },
+      ],
+      onToggleTools,
     });
     flush(() =>
       fireEvent.click(view.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
@@ -1416,12 +1543,149 @@ describe("the Bot's Home Computer", () => {
       fireEvent.click(view.container.querySelector('[data-bot-tab="tools"]') as HTMLButtonElement),
     );
     await waitFor(() =>
-      expect(view.container.querySelector(".bot-panel")?.getAttribute("data-bot-section")).toBe(
-        "tools",
+      expect(view.container.querySelector('[data-bot-tool-package="g1"]')).toBeTruthy(),
+    );
+    const pkgSwitch = view.container.querySelector<HTMLInputElement>(
+      '[data-bot-tool-package="g1"] input[type="checkbox"]',
+    );
+    if (!pkgSwitch) throw new Error("missing package switch");
+    expect(pkgSwitch.checked).toBe(false);
+    flush(() => fireEvent.click(pkgSwitch));
+    expect(onToggleTools).toHaveBeenCalledWith(["s3"], ["k1"], true);
+
+    const serverSwitch = view.container.querySelector<HTMLInputElement>(
+      '[data-bot-tool-server="s1"] input[type="checkbox"]',
+    );
+    if (!serverSwitch) throw new Error("missing server switch");
+    expect(serverSwitch.checked).toBe(true);
+    flush(() => fireEvent.click(serverSwitch));
+    expect(onToggleTools).toHaveBeenCalledWith(["s1"], [], false);
+  });
+
+  it("distinguishes Worker-backed vs Process-local Hosted Computers, disabled packages, and failed package servers", async () => {
+    const onOpenComputerSettings = vi.fn();
+    const hosted = {
+      ...localComputer({ mcp_servers: [] }),
+      id: "h1",
+      kind: "hosted" as const,
+      name: "Cloud Box",
+    };
+    // Process-local Hosted (computeSupported = false) hides empty local-tools section.
+    const processLocal = renderPanel({
+      bot: { ...space.bot, computer: "h1" },
+      computer: hosted,
+      computers: [hosted],
+      computeSupported: false,
+      onOpenComputerSettings,
+    });
+    flush(() =>
+      fireEvent.click(
+        processLocal.container.querySelector("[data-bot-advanced]") as HTMLButtonElement,
       ),
     );
-    expect(view.container.querySelector(".bot-tools-computer")).toBeNull();
-    expect(view.container.textContent).not.toContain("Local tools from");
+    await waitFor(() =>
+      expect(processLocal.container.querySelector('[data-bot-tab="tools"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        processLocal.container.querySelector('[data-bot-tab="tools"]') as HTMLButtonElement,
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        processLocal.container.querySelector(".bot-panel")?.getAttribute("data-bot-section"),
+      ).toBe("tools"),
+    );
+    expect(processLocal.container.querySelector(".bot-tools-computer")).toBeNull();
+
+    cleanup();
+    // Worker-backed Hosted (computeSupported = true) shows empty local-tools entry + failed package state pill.
+    const workerBacked = renderPanel({
+      bot: { ...space.bot, computer: "h1" },
+      computer: hosted,
+      computers: [hosted],
+      computeSupported: true,
+      onOpenComputerSettings,
+      onToggleTools: vi.fn(async () => true),
+      packages: [
+        {
+          plugin: "g-fail",
+          name: "BrokenPkg",
+          version: "1.0.0",
+          commit: null,
+          digest: "d1",
+          source: "https://index.example.com",
+          enabled: true,
+          servers: [{ server: "s-fail", name: "broken-mcp" }],
+          skills: [],
+          icon: null,
+        },
+        {
+          plugin: "g-off",
+          name: "DisabledPkg",
+          version: "1.0.0",
+          commit: null,
+          digest: "d2",
+          source: "https://index.example.com",
+          enabled: false,
+          servers: [{ server: "s-off", name: "off-mcp" }],
+          skills: [],
+          icon: null,
+        },
+      ],
+      mcps: [
+        {
+          server: "s-fail",
+          name: "broken-mcp",
+          transport: "streamable-http",
+          url: "https://broken.example.com/mcp",
+          scope: "space",
+          user: null,
+          by: "u1",
+          by_name: "Ada",
+          connected: false,
+          reason: "unreachable",
+          credential: "none",
+          plugin: "g-fail",
+        },
+        {
+          server: "s-off",
+          name: "off-mcp",
+          transport: "streamable-http",
+          url: "https://off.example.com/mcp",
+          scope: "space",
+          user: null,
+          by: "u1",
+          by_name: "Ada",
+          connected: true,
+          credential: "space",
+          plugin: "g-off",
+        },
+      ],
+    });
+    flush(() =>
+      fireEvent.click(
+        workerBacked.container.querySelector("[data-bot-advanced]") as HTMLButtonElement,
+      ),
+    );
+    await waitFor(() =>
+      expect(workerBacked.container.querySelector('[data-bot-tab="tools"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        workerBacked.container.querySelector('[data-bot-tab="tools"]') as HTMLButtonElement,
+      ),
+    );
+    await waitFor(() =>
+      expect(workerBacked.container.querySelector(".bot-tools-computer")).toBeTruthy(),
+    );
+    expect(
+      workerBacked.container.querySelector('[data-bot-tool-package="g-fail"]')?.textContent,
+    ).toContain("Connection failed");
+    const disabledSwitch = workerBacked.container.querySelector<HTMLInputElement>(
+      '[data-bot-tool-package="g-off"] input[type="checkbox"]',
+    );
+    expect(disabledSwitch?.disabled).toBe(true);
   });
 
   it("shows a refused local MCP configuration with a link into the Computer's settings", async () => {

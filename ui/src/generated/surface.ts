@@ -1284,7 +1284,7 @@ bot: string,
 /**
  * The skill.
  */
-skill: string, } } | { "name": "skill_draft_confirm", "args": SkillDraftConfirm } | { "name": "skill_draft_dismiss", "args": SkillDraftDismiss } | { "name": "skill_draft_show", "args": SkillDraftShow } | { "name": "skill_save_undo", "args": SkillSaveUndo } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_list" } | { "name": "mcp_tools", "args": {
+skill: string, } } | { "name": "skill_draft_confirm", "args": SkillDraftConfirm } | { "name": "skill_draft_dismiss", "args": SkillDraftDismiss } | { "name": "skill_draft_show", "args": SkillDraftShow } | { "name": "skill_save_undo", "args": SkillSaveUndo } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_preview_url", "args": McpUrlPreviewRequest } | { "name": "mcp_list" } | { "name": "mcp_tools", "args": {
 /**
  * The server whose tools to read.
  */
@@ -2203,6 +2203,77 @@ scope?: McpScope | null,
  * `http://127.0.0.1:4711`; any path the caller writes is ignored.
  */
 redirect_uri?: string | null, };
+
+/**
+ * Inputs for probing a remote Streamable HTTP MCP server URL before adding a
+ * personal server connection.
+ */
+export type McpUrlPreviewRequest = {
+/**
+ * The Streamable HTTP MCP endpoint to probe.
+ */
+url: string,
+/**
+ * Optional server name override, validated against MCP server name rules.
+ */
+name?: string | null,
+/**
+ * Whether this address came from a public MCP directory search.
+ */
+from_public_directory: boolean,
+/**
+ * Optional search hint when the entry came from a public directory.
+ */
+directory_query?: string | null, };
+
+/**
+ * What a live probe read from one remote Streamable HTTP MCP server URL.
+ */
+export type McpUrlPreviewView = {
+/**
+ * The trimmed Streamable HTTP MCP endpoint that was probed.
+ */
+url: string,
+/**
+ * Clean suggested MCP server name (1 to 32 ASCII letters, digits, or hyphens).
+ */
+name: string,
+/**
+ * Display title stated by the server, server card, or homepage, when valid.
+ */
+title: string | null,
+/**
+ * Description stated by the server, server card, or homepage, clipped.
+ */
+description: string | null,
+/**
+ * Server version stated by the handshake or server card, when valid.
+ */
+version: string | null,
+/**
+ * Validated homepage URL stated by the server or server card, when valid.
+ */
+homepage: string | null,
+/**
+ * Whether the server refused anonymous discovery with 401 or 403.
+ */
+auth_required: boolean,
+/**
+ * Bounded public tool summaries read by the probe.
+ */
+tools: Array<UrlToolView>,
+/**
+ * Total number of public tools read by the probe.
+ */
+tool_count: number,
+/**
+ * RFC 9728 protected resource name, when published after an auth refusal.
+ */
+resource_name: string | null,
+/**
+ * RFC 9728 protected resource documentation link, when valid.
+ */
+resource_documentation: string | null, };
 
 /**
  * The parameters of `message_send`.

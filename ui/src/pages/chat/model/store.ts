@@ -12,6 +12,7 @@ import type {
   FileSummary,
   Group,
   GroupApproval,
+  InstalledPackage,
   McpServer,
   MemoryList,
   Message,
@@ -221,6 +222,8 @@ export interface ChatState {
   pageUsers: User[];
   pageSkills: Skill[];
   pageMcps: McpServer[];
+  pagePackages: InstalledPackage[];
+  pageComputeSupported: boolean;
   // The Standing work tab's rows and the recent Firings it has read.
   standing: StandingWorkState;
   // The Space policies that change while a Chat is open: Personal Providers
@@ -302,6 +305,8 @@ export function emptyChatState(): ChatState {
     pageUsers: [],
     pageSkills: [],
     pageMcps: [],
+    pagePackages: [],
+    pageComputeSupported: false,
     standing: emptyStandingWork(),
     spacePolicy: emptySpacePolicy(),
   };

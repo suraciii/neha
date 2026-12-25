@@ -95,6 +95,7 @@ import {
   type BoardView,
   type Bot,
   Commands,
+  computerComputeSupported,
   type Group,
   isLocalDeployment,
 } from "@/shared/api";
@@ -316,6 +317,7 @@ export default function App() {
     isMobile,
     view,
     pluginsTab,
+    pluginsTargetBot,
     setView,
     settingsOpen,
     searchOpen,
@@ -713,6 +715,7 @@ export default function App() {
     vendors,
     loadMutes,
     moveBotTo,
+    setBotTools,
     notificationBusy,
     notificationMuted,
     setNotificationMuted,
@@ -1988,6 +1991,11 @@ export default function App() {
                                   users={chatState.pageUsers}
                                   skills={chatState.pageSkills}
                                   mcps={chatState.pageMcps}
+                                  packages={chatState.pagePackages}
+                                  computeSupported={
+                                    chatState.pageComputeSupported ||
+                                    computerComputeSupported(settingsState.computersCapability)
+                                  }
                                   status={
                                     chatState.activeChat?.bot === chatState.pageBot?.id
                                       ? chatStatus()
@@ -2009,7 +2017,12 @@ export default function App() {
                                     updateBotAccess(access, { surfaceError: false })
                                   }
                                   onResponseMode={(mode) => setResponseMode(mode)}
-                                  onManagePlugins={() => openPluginsTab("added")}
+                                  onToggleTools={(serverIds, skillIds, enabled) =>
+                                    setBotTools(serverIds, skillIds, enabled)
+                                  }
+                                  onManagePlugins={(tab) =>
+                                    openPluginsTab(tab ?? "added", chatState.pageBot?.id ?? null)
+                                  }
                                   onShareAsTemplate={shareAsTemplate}
                                   templateLink={
                                     chatState.pageBot === null
@@ -2157,6 +2170,7 @@ export default function App() {
                                 onRefreshVault={() => void refreshVault()}
                                 onOpenVaultSettings={() => openSettingsLink("vault")}
                                 onStartBotPrompt={(prompt) => void startBotPrompt(prompt)}
+                                targetBotId={pluginsTargetBot}
                               />
                             </Loading>
                           </Show>

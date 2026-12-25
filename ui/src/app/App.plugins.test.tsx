@@ -9,8 +9,12 @@ import {
   button,
   element,
   maybeButton,
+  openBotPanel,
+  openBotTab,
+  openChat,
   openPlugins,
   renderApp,
+  rosterRow,
   useView,
   type View,
 } from "@/test/view";
@@ -98,20 +102,39 @@ describe("Plugins Added and Manual add", () => {
     );
   });
 
-  it("adds a Member's own MCP server and hides Space scope in a one-member Space", async () => {
+  it("previews and adds a Member's own MCP server, expands it, and auto-enables for a sole Bot", async () => {
     space.account.is_admin = false;
     space.account.role = "member";
     space.users = [{ id: "u1", display_name: "Ada", role: "member", authenticator: false }];
     const view = renderApp();
-    await openManual(view);
+    await openPlugins(view);
+    // The explicit header add button opens Manual add directly without entering More.
+    click(element(view, "[data-plugins-add]"));
+    await waitFor(() => expect(view.baseElement.querySelector("[data-manual-add]")).toBeTruthy());
 
     expect(view.baseElement.textContent).not.toContain("From a repository or URL");
     expect(view.baseElement.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
-    type(element<HTMLInputElement>(view, 'input[name="server_name"]'), "Docs");
     type(
-      element<HTMLInputElement>(view, 'input[name="server_url"]'),
+      element<HTMLInputElement>(
+        view,
+        'form[data-form="mcp-personal-preview"] input[name="server_url"]',
+      ),
       "https://mcp.example.com/docs",
     );
+    type(
+      element<HTMLInputElement>(
+        view,
+        'form[data-form="mcp-personal-preview"] input[name="server_name"]',
+      ),
+      "Docs",
+    );
+    flush(() => fireEvent.submit(element(view, 'form[data-form="mcp-personal-preview"]')));
+
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-personal-mcp-preview]")).toBeTruthy(),
+    );
+    expect(space.asked).toContain("mcp_preview_url");
+
     const token = element<HTMLInputElement>(view, 'input[name="server_token"]');
     type(token, "member-secret");
     flush(() => fireEvent.submit(element(view, 'form[data-form="mcp-add"]')));
@@ -125,6 +148,11 @@ describe("Plugins Added and Manual add", () => {
     });
     expect(token.value).toBe("");
     expect(view.baseElement.innerHTML).not.toContain("member-secret");
+    // Lands on Added with the new personal server expanded and auto-enabled for the sole Bot.
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-manage-server]")).toBeTruthy(),
+    );
+    await waitFor(() => expect(space.asked).toContain("bot_mcp_enable"));
   });
 
   it("creates a custom Skill in the Member's Bot library", async () => {
@@ -600,17 +628,29 @@ describe("Plugins Added and Manual add", () => {
   });
 
   it("keeps a blocked browser sign-in reachable while it polls", async () => {
-    // The legacy sign-in-with-the-server path belongs to a Member's personal
-    // server; an Admin's Space package uses the URL preview and Add flow.
+    // A Member previews a personal server URL first, then starts browser sign-in.
     space.account.is_admin = false;
     space.account.role = "member";
     vi.spyOn(window, "open").mockReturnValue(null);
     const view = renderApp();
     await openManual(view);
-    type(element<HTMLInputElement>(view, 'input[name="server_name"]'), "Docs");
     type(
-      element<HTMLInputElement>(view, 'input[name="server_url"]'),
+      element<HTMLInputElement>(
+        view,
+        'form[data-form="mcp-personal-preview"] input[name="server_url"]',
+      ),
       "https://mcp.example.com/docs",
+    );
+    type(
+      element<HTMLInputElement>(
+        view,
+        'form[data-form="mcp-personal-preview"] input[name="server_name"]',
+      ),
+      "Docs",
+    );
+    flush(() => fireEvent.submit(element(view, 'form[data-form="mcp-personal-preview"]')));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-personal-mcp-preview]")).toBeTruthy(),
     );
     vi.useFakeTimers();
     try {
@@ -623,6 +663,12 @@ describe("Plugins Added and Manual add", () => {
       expect(space.asked).toContain("mcp_sign_in_status");
       expect(space.servers.some((server) => server.name === "Docs")).toBe(true);
       expect(view.baseElement.querySelector("[data-sign-in-fallback]")).toBeNull();
+      // Completing personal OAuth sign-in closes Manual add, expands the new server in Added,
+      // and auto-enables it for a sole owned Bot.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(view.baseElement.querySelector("[data-manual-add]")).toBeNull();
+      expect(view.baseElement.querySelector("[data-manage-server]")).toBeTruthy();
+      expect(space.asked).toContain("bot_mcp_enable");
     } finally {
       vi.useRealTimers();
     }
@@ -768,7 +814,7 @@ describe("Plugins Added and Manual add", () => {
     expect(view.baseElement.querySelector('form[data-form="mcp-add"]')).toBeNull();
   });
 
-  it("keeps an Admin's personal choice on the legacy token form", async () => {
+  it("previews an Admin's personal MCP URL before connecting with a token", async () => {
     const url = "https://mcp.example.com/personal";
     const view = renderApp();
     await openManual(view);
@@ -776,15 +822,26 @@ describe("Plugins Added and Manual add", () => {
     const personal = Array.from(scopeGroup.querySelectorAll<HTMLButtonElement>("button"))[1];
     flush(() => fireEvent.click(personal as HTMLButtonElement));
     expect(view.baseElement.querySelector('form[data-form="mcp-url-preview"]')).toBeNull();
-    const form = element(view, 'form[data-form="mcp-add"]');
+    const previewForm = element(view, 'form[data-form="mcp-personal-preview"]');
     type(
-      element<HTMLInputElement>(view, 'form[data-form="mcp-add"] input[name="server_name"]'),
-      "Personal",
-    );
-    type(
-      element<HTMLInputElement>(view, 'form[data-form="mcp-add"] input[name="server_url"]'),
+      element<HTMLInputElement>(
+        view,
+        'form[data-form="mcp-personal-preview"] input[name="server_url"]',
+      ),
       url,
     );
+    type(
+      element<HTMLInputElement>(
+        view,
+        'form[data-form="mcp-personal-preview"] input[name="server_name"]',
+      ),
+      "Personal",
+    );
+    flush(() => fireEvent.submit(previewForm));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-personal-mcp-preview]")).toBeTruthy(),
+    );
+    const form = element(view, 'form[data-form="mcp-add"]');
     type(
       element<HTMLInputElement>(view, 'form[data-form="mcp-add"] input[name="server_token"]'),
       "personal-token",
@@ -797,5 +854,108 @@ describe("Plugins Added and Manual add", () => {
       scope: "user",
       credential: "personal-token",
     });
+  });
+
+  it("auto-enables a newly added personal MCP for the Bot that opened Plugins when owning multiple Bots", async () => {
+    space.chats = [space.chat, space.otherChat];
+    space.extraBots = [space.otherBot];
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.personalUrlPreviews["https://public.example.com/mcp"] = {
+      url: "https://public.example.com/mcp",
+      name: "public-tool",
+      title: "Public Tool",
+      description: "Read-only public tool.",
+      version: "1.0.0",
+      homepage: null,
+      auth_required: false,
+      tools: [{ name: "lookup", description: "Look up data" }],
+      tool_count: 1,
+      resource_name: null,
+      resource_documentation: null,
+    };
+    const view = await openChat();
+    click(rosterRow(view, space.otherBot.name));
+    await waitFor(() =>
+      expect(element(view, ".chat__name-text").textContent).toBe(space.otherBot.name),
+    );
+    await openBotPanel(view);
+    await openBotTab(view, "tools");
+    click(button(view, "Manage plugins"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+    );
+    await waitFor(() => expect(view.baseElement.querySelector("[data-plugins-add]")).toBeTruthy());
+    click(element(view, "[data-plugins-add]"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('form[data-form="mcp-personal-preview"]')).toBeTruthy(),
+    );
+    type(
+      element<HTMLInputElement>(
+        view,
+        'form[data-form="mcp-personal-preview"] input[name="server_url"]',
+      ),
+      "https://public.example.com/mcp",
+    );
+    await waitFor(() =>
+      expect(
+        element<HTMLButtonElement>(
+          view,
+          'form[data-form="mcp-personal-preview"] button[type="submit"]',
+        ).disabled,
+      ).toBe(false),
+    );
+    flush(() => fireEvent.submit(element(view, 'form[data-form="mcp-personal-preview"]')));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-personal-mcp-preview]")).toBeTruthy(),
+    );
+    click(element(view, "[data-personal-mcp-preview] summary"));
+    type(
+      element<HTMLInputElement>(view, 'form[data-form="mcp-add"] input[name="server_token"]'),
+      "ok-token",
+    );
+    flush(() => fireEvent.submit(element(view, 'form[data-form="mcp-add"]')));
+    await waitFor(() =>
+      expect(
+        space.frames.some(
+          (frame) =>
+            frame.name === "bot_mcp_enable" &&
+            (frame.args as { bot?: string }).bot === space.otherBot.id,
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("keeps URL preview and synthesized plugin install in a personal Local Deployment", async () => {
+    const url = "https://mcp.draw.io/mcp";
+    space.users = [{ id: "u1", display_name: "Ada", role: "owner", authenticator: false }];
+    space.urlPreviews[url] = urlPluginPreview({
+      plugin: { url, name: "drawio", auth_required: false },
+    });
+    const view = renderApp({
+      deployment: { deployment_mode: "local", address_mode: "single_origin" },
+    });
+    await openPlugins(view);
+    click(element(view, "[data-plugins-add]"));
+    await waitFor(() => expect(view.baseElement.querySelector("[data-manual-add]")).toBeTruthy());
+    // Single-owner Local hides the Space/Only me toggle while keeping the full URL preview flow.
+    expect(view.baseElement.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
+    const form = element(view, 'form[data-form="mcp-url-preview"]');
+    type(
+      element<HTMLInputElement>(view, 'form[data-form="mcp-url-preview"] input[name="server_url"]'),
+      url,
+    );
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(space.asked).toContain("plugin_preview_url"));
+    await waitFor(() => expect(button(view, "Install")).toBeTruthy());
+    click(button(view, "Install"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeTruthy(),
+    );
+    click(button(view, "Confirm install"));
+    await waitFor(() => expect(space.asked).toContain("plugin_install_url"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
+    );
   });
 });

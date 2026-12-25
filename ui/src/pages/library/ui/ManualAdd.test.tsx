@@ -39,13 +39,13 @@ afterEach(() => {
 });
 
 describe("ManualAdd name limits", () => {
-  it("caps a Space package name at 28 and a personal raw MCP name at 32", () => {
+  it("caps a Space package name at 28 and a personal MCP name at 32", () => {
     const view = renderManual();
     // An Admin's Space package synthesizes `<name>-mcp` for its server.
     expect(nameInput(view, "mcp-url-preview").maxLength).toBe(28);
 
     flush(() => fireEvent.click(button(view, "Only me")));
-    // The personal raw MCP name is the server key itself.
+    // The personal MCP name is the server key itself.
     expect(nameInput(view, "mcp-add").maxLength).toBe(32);
   });
 
@@ -56,35 +56,123 @@ describe("ManualAdd name limits", () => {
 });
 
 describe("ManualAdd credential scope", () => {
-  it("hides the scope choice and adds a personal server in a personal Local Deployment", async () => {
-    const onAddIntegration = vi.fn(async () => true);
-    const view = renderManual({ soloLocal: true, onAddIntegration });
+  it("hides the scope choice and keeps URL preview in a personal Local Deployment", async () => {
+    const onPreviewUrl = vi.fn(async () => true);
+    const view = renderManual({ soloLocal: true, onPreviewUrl });
     expect(view.container.textContent).not.toContain("Only me");
     expect(view.container.textContent).not.toContain("Everyone in this Space");
 
-    const form = element<HTMLFormElement>(view, 'form[data-form="mcp-add"]');
-    flush(() => fireEvent.input(nameInput(view, "mcp-add"), { target: { value: "Search" } }));
+    const form = element<HTMLFormElement>(view, 'form[data-form="mcp-url-preview"]');
     flush(() =>
       fireEvent.input(
-        element<HTMLInputElement>(view, 'form[data-form="mcp-add"] input[name="server_url"]'),
+        element<HTMLInputElement>(
+          view,
+          'form[data-form="mcp-url-preview"] input[name="server_url"]',
+        ),
         { target: { value: "https://mcp.example.com/search" } },
-      ),
-    );
-    flush(() =>
-      fireEvent.input(
-        element<HTMLInputElement>(view, 'form[data-form="mcp-add"] input[name="server_token"]'),
-        { target: { value: "secret" } },
       ),
     );
     flush(() => fireEvent.submit(form));
     await waitFor(() =>
-      expect(onAddIntegration).toHaveBeenCalledWith({
-        name: "Search",
+      expect(onPreviewUrl).toHaveBeenCalledWith({
         url: "https://mcp.example.com/search",
-        scope: "user",
-        token: "secret",
       }),
     );
+  });
+
+  it("previews a personal MCP URL for a Member and tailors actions to auth_required", async () => {
+    const onPreviewPersonalUrl = vi.fn(async () => true);
+    const onAddIntegration = vi.fn(async () => true);
+    const onSignIn = vi.fn(async () => {});
+    const view = renderManual({
+      isAdmin: false,
+      onPreviewPersonalUrl,
+      onAddIntegration,
+      onSignIn,
+    });
+    const previewForm = element<HTMLFormElement>(view, 'form[data-form="mcp-personal-preview"]');
+    flush(() =>
+      fireEvent.input(
+        element<HTMLInputElement>(
+          view,
+          'form[data-form="mcp-personal-preview"] input[name="server_url"]',
+        ),
+        { target: { value: "https://public.example.com/mcp" } },
+      ),
+    );
+    flush(() => fireEvent.submit(previewForm));
+    await waitFor(() =>
+      expect(onPreviewPersonalUrl).toHaveBeenCalledWith({
+        url: "https://public.example.com/mcp",
+      }),
+    );
+
+    cleanup();
+    // Public server preview adds directly without demanding a token first.
+    const publicView = renderManual({
+      isAdmin: false,
+      onPreviewPersonalUrl,
+      onAddIntegration,
+      personalPreview: {
+        url: "https://public.example.com/mcp",
+        name: "public-docs",
+        title: "Public Docs",
+        description: "Read public documentation.",
+        version: "1.0.0",
+        homepage: null,
+        auth_required: false,
+        tools: [{ name: "search", description: "Search docs" }],
+        tool_count: 1,
+        resource_name: null,
+        resource_documentation: null,
+      },
+    });
+    expect(publicView.container.textContent).toContain("No sign-in needed");
+    expect(publicView.container.textContent).toContain("1 public tool available");
+    flush(() => fireEvent.submit(element(publicView, 'form[data-form="mcp-add"]')));
+    await waitFor(() =>
+      expect(onAddIntegration).toHaveBeenCalledWith({
+        name: "public-docs",
+        url: "https://public.example.com/mcp",
+        scope: "user",
+        token: "",
+      }),
+    );
+
+    cleanup();
+    // Protected server preview leads with Sign in with server when token is empty.
+    const authView = renderManual({
+      isAdmin: false,
+      onPreviewPersonalUrl,
+      onAddIntegration,
+      onSignIn,
+      personalPreview: {
+        url: "https://private.example.com/mcp",
+        name: "private-api",
+        title: "Private API",
+        description: null,
+        version: null,
+        homepage: null,
+        auth_required: true,
+        tools: [],
+        tool_count: 0,
+        resource_name: "Private MCP",
+        resource_documentation: null,
+      },
+    });
+    expect(authView.container.textContent).toContain("Sign-in required");
+    expect(authView.container.textContent).toContain("Sign-in service: Private MCP");
+    // Pressing Enter (submitting the form) with an empty/whitespace token routes to OAuth sign-in
+    // rather than attempting an anonymous mcp_add against an auth-required server.
+    flush(() => fireEvent.submit(element(authView, 'form[data-form="mcp-add"]')));
+    await waitFor(() =>
+      expect(onSignIn).toHaveBeenCalledWith({
+        name: "private-api",
+        url: "https://private.example.com/mcp",
+        scope: "user",
+      }),
+    );
+    expect(onAddIntegration).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the Admin scope choice with a Space default outside a personal Local Deployment", () => {

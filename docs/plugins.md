@@ -754,14 +754,16 @@ In Installed, a custom Skill offers Edit Skill to an Admin for a Space Skill or
 to the Bot's owner for a Bot Skill. Editing keeps the Skill's identity and Bot
 enablement.
 
-Manual add offers a custom MCP server and a custom Skill. An Admin adds a Space
-server or Space Skill; a Bot's owner adds a personal server or Bot Skill. An
-Admin's Space MCP entry asks only for the server's address and an optional
-name: **Preview & Add** reads the server's published facts, shows the name,
-icon, description, public tools, and sign-in requirement, and adds the
-synthesized package after confirmation. A one-member Space defaults an Admin's
-connection access to the Space. A Member's personal server keeps the name,
-address, and token form, and a personal server the Admin chooses keeps it too.
+Manual add is available directly from the header's **Add** button as well as
+the **More actions** menu, and offers a custom MCP server and a custom Skill.
+An Admin adds a Space server or Space Skill; a Bot's owner adds a personal
+server or Bot Skill. An Admin's Space MCP entry (including a personal Local
+Deployment) asks only for the server's address and an optional name: **Preview
+& Add** reads the server's published facts, shows the name, icon, description,
+public tools, and sign-in requirement, and adds the synthesized package after
+confirmation. A Member's personal server (and an Admin choosing personal scope)
+also probes the URL first to show its suggested name, public tools, and sign-in
+requirement before choosing anonymous add, browser sign-in, or an access token.
 When the Deployment disables custom MCP URLs, the form is hidden with a note
 that directory and index packages remain available.
 

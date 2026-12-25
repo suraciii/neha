@@ -6846,6 +6846,20 @@ async fn allow_custom_mcp_urls_gates_manual_urls_and_checks_directory_provenance
         super::super::plugin_preview_url(&context, &admin, url_request(&mock.url, true)).await,
     );
     assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+    let error = refused(
+        super::super::mcp_preview_url(
+            &context,
+            &member,
+            neha::plugin::McpUrlPreviewRequest {
+                url: mock.url.clone(),
+                name: None,
+                from_public_directory: true,
+                directory_query: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
 
     // Configured and trusted indexes are unaffected by the custom URL policy.
     let server = inline_index_fixture(vec![inline_index_entry("drawio")]).await;
@@ -8537,4 +8551,204 @@ async fn builtin_sync_skips_a_removed_server_and_leaves_it_to_a_manual_update() 
         browsed_package(&browsed.result, "github")["update_available"],
         json!(true)
     );
+}
+
+#[tokio::test]
+async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_policy() {
+    let public = mock_mcp("1.3.0", true, false).await;
+    let protected = mock_mcp("2.0.0", false, true).await;
+    let space = TestSpace::open().await;
+    let context = space.context();
+    let member = account(false);
+
+    // Public Streamable HTTP server: Member sees suggested name, description, tools, and no auth required.
+    let outcome = super::super::mcp_preview_url(
+        &context,
+        &member,
+        neha::plugin::McpUrlPreviewRequest {
+            url: public.url.clone(),
+            name: None,
+            from_public_directory: false,
+            directory_query: None,
+        },
+    )
+    .await
+    .unwrap();
+    let view: neha::plugin::McpUrlPreviewView = serde_json::from_value(outcome.result).unwrap();
+    assert_eq!(view.url, public.url);
+    assert_eq!(view.name, "drawio");
+    assert_eq!(view.version.as_deref(), Some("1.3.0"));
+    assert_eq!(
+        view.description.as_deref(),
+        Some("Create and edit diagrams.")
+    );
+    assert_eq!(
+        view.homepage.as_deref(),
+        Some("https://www.drawio.example/")
+    );
+    assert!(!view.auth_required);
+    assert_eq!(view.tool_count, 2);
+    assert_eq!(view.tools[0].name, "create_diagram");
+    assert_eq!(view.resource_name, None);
+
+    // Name override is validated against MCP server name rules (1..=32 ASCII letters, digits, hyphens).
+    let overridden = super::super::mcp_preview_url(
+        &context,
+        &member,
+        neha::plugin::McpUrlPreviewRequest {
+            url: public.url.clone(),
+            name: Some("my-custom-docs".to_owned()),
+            from_public_directory: false,
+            directory_query: None,
+        },
+    )
+    .await
+    .unwrap();
+    let overridden: neha::plugin::McpUrlPreviewView =
+        serde_json::from_value(overridden.result).unwrap();
+    assert_eq!(overridden.name, "my-custom-docs");
+
+    let bad_name = refused(
+        super::super::mcp_preview_url(
+            &context,
+            &member,
+            neha::plugin::McpUrlPreviewRequest {
+                url: public.url.clone(),
+                name: Some("bad name!".to_owned()),
+                from_public_directory: false,
+                directory_query: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(bad_name.code(), ErrorCode::InvalidArgument, "{bad_name}");
+
+    // Protected server: Member sees auth_required = true and RFC 9728 metadata without writing state.
+    let auth_outcome = super::super::mcp_preview_url(
+        &context,
+        &member,
+        neha::plugin::McpUrlPreviewRequest {
+            url: protected.url.clone(),
+            name: None,
+            from_public_directory: false,
+            directory_query: None,
+        },
+    )
+    .await
+    .unwrap();
+    let auth_view: neha::plugin::McpUrlPreviewView =
+        serde_json::from_value(auth_outcome.result).unwrap();
+    assert!(auth_view.auth_required);
+    assert!(auth_view.tools.is_empty());
+    assert_eq!(auth_view.tool_count, 0);
+    assert_eq!(auth_view.resource_name.as_deref(), Some("Draw"));
+    assert!(space.plane.state.read().unwrap().mcps.is_empty());
+
+    // Policy enforcement: when custom MCP URLs are disabled, manual member previews are refused.
+    let mut locked = TestSpace::open().await;
+    locked.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: false,
+        public_directory_kind: None,
+        ..PluginsConfig::default()
+    });
+    let locked_ctx = locked.context();
+    let denied = refused(
+        super::super::mcp_preview_url(
+            &locked_ctx,
+            &member,
+            neha::plugin::McpUrlPreviewRequest {
+                url: public.url.clone(),
+                name: None,
+                from_public_directory: false,
+                directory_query: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(denied.code(), ErrorCode::Forbidden, "{denied}");
+
+    // When custom URLs are disabled with an enabled public directory, a
+    // spoofed directory claim is refused while an actually offered HTTPS URL passes.
+    let offered_url = "https://mcp.drawio.example/mcp";
+    let directory = mock_registry_directory(offered_url, json!([]), Some("draw")).await;
+    let mut dir_space = TestSpace::open().await;
+    dir_space.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: false,
+        public_directory_kind: Some(crate::config::PublicDirectoryKind::McpRegistry),
+        public_directory_url: Some(directory.base.clone()),
+        ..PluginsConfig::default()
+    });
+    let dir_ctx = dir_space.context();
+    let spoofed = refused(
+        super::super::mcp_preview_url(
+            &dir_ctx,
+            &member,
+            neha::plugin::McpUrlPreviewRequest {
+                url: "https://spoofed.example/mcp".to_owned(),
+                name: None,
+                from_public_directory: true,
+                directory_query: Some("draw".to_owned()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(spoofed.code(), ErrorCode::Forbidden, "{spoofed}");
+    let verified = super::super::mcp_preview_url(
+        &dir_ctx,
+        &member,
+        neha::plugin::McpUrlPreviewRequest {
+            url: offered_url.to_owned(),
+            name: None,
+            from_public_directory: true,
+            directory_query: Some("draw".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    let verified: neha::plugin::McpUrlPreviewView =
+        serde_json::from_value(verified.result).unwrap();
+    assert_eq!(verified.url, offered_url);
+
+    // Invalid URLs (query strings, userinfo, non-HTTPS non-loopback) are rejected.
+    for invalid in [
+        "https://mcp.example.com/mcp?token=secret",
+        "https://user:pass@mcp.example.com/mcp",
+        "http://mcp.example.com/mcp",
+    ] {
+        let err = refused(
+            super::super::mcp_preview_url(
+                &context,
+                &member,
+                neha::plugin::McpUrlPreviewRequest {
+                    url: invalid.to_owned(),
+                    name: None,
+                    from_public_directory: false,
+                    directory_query: None,
+                },
+            )
+            .await,
+        );
+        assert_eq!(err.code(), ErrorCode::InvalidArgument, "{invalid}: {err}");
+    }
+
+    // Outbound SSRF policy refuses private IP endpoints when private endpoints are disallowed.
+    let mut strict = TestSpace::open().await;
+    strict.update_config(|config| {
+        config.policy.security.allow_private_endpoints = false;
+    });
+    let strict_ctx = strict.context();
+    let ssrf = refused(
+        super::super::mcp_preview_url(
+            &strict_ctx,
+            &member,
+            neha::plugin::McpUrlPreviewRequest {
+                url: "https://10.0.0.1/mcp".to_owned(),
+                name: None,
+                from_public_directory: false,
+                directory_query: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(ssrf.code(), ErrorCode::Forbidden, "{ssrf}");
 }

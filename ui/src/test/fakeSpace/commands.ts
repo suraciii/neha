@@ -459,6 +459,7 @@ export class FakeCommands {
       case "mcp_app_call":
       case "mcp_app_resource":
       case "mcp_add":
+      case "mcp_preview_url":
       case "mcp_connect":
       case "mcp_oauth_info":
       case "mcp_oauth_client_set":

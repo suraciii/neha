@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import "./LibraryPage.css";
 
 // One modal shell for Plugins: the shared DialogShell owns the portal, the
@@ -19,6 +20,9 @@ export interface LibraryFrameProps {
   /** The parent a drill-down goes back to, shown beside the back chevron. */
   backLabel?: string;
   onBack?: () => void;
+  /** Optional primary add action shown beside the trailing menu on the list. */
+  onAdd?: () => void;
+  addLabel?: string;
   /** Trailing header actions, such as the list's More menu. */
   menu?: { label: string; items: ActionMenuItem[] };
   nested?: boolean;
@@ -71,16 +75,29 @@ export default function LibraryFrame(props: LibraryFrameProps) {
         </div>
       )}
       headerActions={
-        <Show when={props.menu}>
-          {(menu) => (
-            <ActionMenu
-              label={menu().label}
-              actionClass="library__more"
-              items={menu().items}
-              onTrigger={(element) => element.setAttribute("data-plugins-more", "")}
-            />
-          )}
-        </Show>
+        <>
+          <Show when={props.onAdd}>
+            {(add) => (
+              <IconButton
+                icon="plus"
+                class="library__add"
+                label={props.addLabel ?? t("plugins.manual.add")}
+                data-plugins-add=""
+                onClick={add()}
+              />
+            )}
+          </Show>
+          <Show when={props.menu}>
+            {(menu) => (
+              <ActionMenu
+                label={menu().label}
+                actionClass="library__more"
+                items={menu().items}
+                onTrigger={(element) => element.setAttribute("data-plugins-more", "")}
+              />
+            )}
+          </Show>
+        </>
       }
       panelRef={(element) => {
         panel = element;

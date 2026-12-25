@@ -10,6 +10,7 @@ import type {
   CommandArgs,
   CommandCall,
   Computer,
+  InstalledPackage,
   McpServer,
   MemoryList,
   Model,
@@ -33,6 +34,8 @@ export interface BotPageRead {
     pageUsers: User[];
     pageSkills: Skill[];
     pageMcps: McpServer[];
+    pagePackages: InstalledPackage[];
+    pageComputeSupported: boolean;
   };
   memories: MemoryList;
 }
@@ -54,6 +57,10 @@ export type BotPageWrite =
   | "bot_update"
   | "bot_sharing"
   | "bot_move"
+  | "bot_mcp_enable"
+  | "bot_mcp_disable"
+  | "bot_skill_enable"
+  | "bot_skill_disable"
   | "rule_add"
   | "rule_remove"
   | "memory_save"
@@ -538,6 +545,49 @@ export function createBotPage(deps: BotPageDeps) {
     return true;
   }
 
+  // Enables or disables one package or standalone MCP/Skill for this Bot in a
+  // single managing cycle, then rereads the Bot page so partial or committed
+  // writes reflect the Space's authoritative state.
+  async function setBotTools(
+    serverIds: string[],
+    skillIds: string[],
+    enabled: boolean,
+  ): Promise<boolean> {
+    const id = pageBot()?.id;
+    if (!id) return false;
+    const gen = pageGen;
+    updateSettings({ managing: true, manageError: null });
+    let accepted = true;
+    try {
+      for (const server of serverIds) {
+        await commands.write(enabled ? "bot_mcp_enable" : "bot_mcp_disable", { bot: id, server });
+      }
+      for (const skill of skillIds) {
+        await commands.write(enabled ? "bot_skill_enable" : "bot_skill_disable", {
+          bot: id,
+          skill,
+        });
+      }
+    } catch (reason) {
+      accepted = false;
+      if (gen !== pageGen) return false;
+      updateSettings({ manageError: reason });
+    }
+    if (gen !== pageGen) return accepted;
+    const readGen = ++pageReads;
+    try {
+      const read = await readPage(id);
+      if (gen !== pageGen || readGen !== pageReads) return accepted;
+      adopt(read, "owner");
+      await refreshBots();
+    } catch (reason) {
+      if (gen === pageGen && accepted) updateSettings({ manageError: reason });
+    } finally {
+      if (gen === pageGen) updateSettings({ managing: false });
+    }
+    return accepted;
+  }
+
   // Closes the page and rejects every answer still on its way.
   function closeBotPage(): void {
     invalidateBotReads();
@@ -567,6 +617,7 @@ export function createBotPage(deps: BotPageDeps) {
     updateBotOutcome,
     updateBotAccess,
     moveBotTo,
+    setBotTools,
     refreshRules,
     addRule,
     removeRules,

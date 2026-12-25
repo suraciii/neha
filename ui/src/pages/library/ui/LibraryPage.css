@@ -68,6 +68,7 @@
     color: var(--ink-3);
   }
 
+  .library__add,
   .library__more {
     flex: none;
   }
@@ -213,6 +214,60 @@
 
   .plugin-manual__actions .panel__note {
     margin-right: auto;
+  }
+
+  .plugin-manual__preview {
+    display: grid;
+    gap: var(--sp-4);
+  }
+
+  .plugin-manual__preview-head {
+    display: grid;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--sidebar);
+  }
+
+  .plugin-manual__preview-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .plugin-manual__preview-title h2 {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .plugin-manual__preview-url {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .plugin-manual__preview-tools {
+    display: grid;
+    gap: var(--sp-1);
+    padding-top: var(--sp-1);
+  }
+
+  .plugin-manual__tool-list {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--text-sm);
+  }
+
+  .plugin-manual__optional-auth {
+    display: grid;
+    gap: var(--sp-3);
+    padding-top: var(--sp-2);
   }
 
   .plugin-connections {

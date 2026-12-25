@@ -450,6 +450,8 @@ fn main() {
         neha_space_api::plugins::PackageIndexView,
         neha_space_api::plugins::DirectoryEntryView,
         neha_space_api::plugins::DirectorySearchView,
+        neha_space_api::plugins::McpUrlPreviewRequest,
+        neha_space_api::plugins::McpUrlPreviewView,
         neha_space_api::plugins::UrlInstallRequest,
         neha_space_api::plugins::UrlPluginInput,
         neha_space_api::plugins::UrlPreviewRequest,
