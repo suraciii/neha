@@ -272,6 +272,11 @@ pub struct PromptCapabilities {
     pub channel_plain_text: bool,
     /// What the Run's Hosted Computer can do right now.
     pub hosted_computer: HostedComputerAvailability,
+    /// When set on a Main Run, the system prompt includes only active memories
+    /// recorded at or before this `Seq`; newer memories created during the
+    /// current uncompacted window ride in history via [`attach_window_memories`]
+    /// so writing a memory does not invalidate the cached conversation prefix.
+    pub memory_cutoff_seq: Option<Seq>,
 }
 
 impl Default for PromptCapabilities {
@@ -283,6 +288,7 @@ impl Default for PromptCapabilities {
             web_search_unavailable: None,
             channel_plain_text: false,
             hosted_computer: HostedComputerAvailability::Available,
+            memory_cutoff_seq: None,
         }
     }
 }
@@ -304,6 +310,13 @@ impl PromptCapabilities {
         self.hosted_computer = available;
         self
     }
+
+    /// Sets the baseline memory cutoff `Seq` for the system prompt.
+    #[must_use]
+    pub const fn with_memory_cutoff_seq(mut self, cutoff: Option<Seq>) -> Self {
+        self.memory_cutoff_seq = cutoff;
+        self
+    }
 }
 
 /// Builds the prompt capabilities for one Run from its resolved model, web
@@ -322,6 +335,7 @@ pub fn prompt_capabilities(
         // A Run starts Available; the Space overrides this from the live
         // Worker runtime when its Home Computer is Hosted.
         hosted_computer: HostedComputerAvailability::Available,
+        memory_cutoff_seq: None,
     }
 }
 
@@ -1906,8 +1920,22 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     prompt.push_str(&approval_exceptions);
     // The entries change when the Bot remembers or forgets one, so they
     // follow every static instruction: a write leaves the prefix cache of
-    // the skills and tool guidance intact.
-    let memory = memory_prompt_for_entries(state, bot, chat, acting, active_memories);
+    // the skills and tool guidance intact. When `memory_cutoff_seq` is set for
+    // a live conversation window, entries written after that baseline ride in
+    // history via `attach_window_memories` instead of mutating the system
+    // prompt mid-conversation.
+    let system_memories: Vec<neha_record::state::MemoryView>;
+    let prompt_memories = if let Some(cutoff) = capabilities.memory_cutoff_seq {
+        system_memories = active_memories
+            .iter()
+            .filter(|entry| entry.seq <= cutoff)
+            .cloned()
+            .collect();
+        system_memories.as_slice()
+    } else {
+        active_memories
+    };
+    let memory = memory_prompt_for_entries(state, bot, chat, acting, prompt_memories);
     if !memory.is_empty() {
         prompt.push_str("\n\n");
         prompt.push_str(&memory.text());
@@ -2123,6 +2151,149 @@ fn model_message_with_text(
 pub struct HistoryCursor {
     pub seq: Seq,
     pub at: Timestamp,
+}
+
+/// Prefix marking window-delta memories attached inside Chat history so new
+/// `remember` writes stay cache-friendly until the next compaction.
+const WINDOW_MEMORY_PREFIX: &str = "[Memory updated during this conversation:";
+
+/// Window baseline metadata derived from one [`HistorySnapshot`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryMemoryWindow {
+    /// Baseline `Seq` for system-prompt memories (`entry.seq <= cutoff_seq`
+    /// stay in the system prompt; `entry.seq > cutoff_seq` attach to history).
+    pub cutoff_seq: Seq,
+    /// Whether `history_messages_from_snapshot` prepends a compaction summary
+    /// message at index `0` ahead of `history_cursors`.
+    pub has_summary: bool,
+}
+
+/// Returns the stable baseline `Seq` and summary offset for system-prompt
+/// memories in one conversation window.
+///
+/// When a compaction exists for this Bot and Thread, its event `seq` is the
+/// baseline (so memories written before or during that compaction's flush live
+/// in the system prompt). Otherwise the first visible Message's `seq` is the
+/// baseline, which remains immutable across every subsequent Run until the
+/// conversation compacts.
+#[must_use]
+pub fn history_memory_window(
+    snapshot: &HistorySnapshot,
+    run_message: Option<Id>,
+) -> Option<HistoryMemoryWindow> {
+    let thread = run_message
+        .and_then(|run_message| snapshot.message(run_message))
+        .and_then(|message| message.thread_id);
+    let (summary, messages) = history_parts(snapshot, thread);
+    match summary {
+        Some(compaction) => Some(HistoryMemoryWindow {
+            cutoff_seq: compaction.seq,
+            has_summary: true,
+        }),
+        None => messages.first().map(|message| HistoryMemoryWindow {
+            cutoff_seq: message.seq,
+            has_summary: false,
+        }),
+    }
+}
+
+/// Attaches active memories written after `memory_cutoff_seq` onto the first
+/// visible `User` Message that follows each memory's `seq` in `history`.
+///
+/// Anchoring each memory on the first `User` turn after its creation keeps
+/// both the system prompt and all earlier turns byte-identical across
+/// consecutive Runs, preserving the Provider's KV prefix cache until the next
+/// compaction promotes those memories into the system prompt.
+#[allow(clippy::too_many_arguments)]
+pub fn attach_window_memories(
+    state: neha_record::state::StateRef<'_>,
+    bot: Id,
+    chat: Id,
+    acting: Id,
+    active_memories: &[neha_record::state::MemoryView],
+    history_cursors: &[HistoryCursor],
+    history: &mut Vec<LoopMessage>,
+    has_summary: bool,
+    memory_cutoff_seq: Seq,
+) {
+    let delta: Vec<neha_record::state::MemoryView> = active_memories
+        .iter()
+        .filter(|entry| entry.seq > memory_cutoff_seq)
+        .cloned()
+        .collect();
+    if delta.is_empty() {
+        return;
+    }
+    // Check applicability via the single authoritative filter before mutating
+    // any history Message.
+    let applicable = memory_prompt_for_entries(state, bot, chat, acting, &delta);
+    if applicable.is_empty() {
+        return;
+    }
+    let applicable_ids: std::collections::HashSet<Id> = applicable
+        .rules
+        .iter()
+        .chain(applicable.notes.iter())
+        .map(|entry| entry.memory)
+        .collect();
+    let mut delta: Vec<neha_record::state::MemoryView> = delta
+        .into_iter()
+        .filter(|entry| applicable_ids.contains(&entry.memory))
+        .collect();
+    delta.sort_by_key(|entry| entry.seq);
+
+    // When a compaction summary leads `history`, `history_cursors[i]` maps to
+    // `history[summary_offset + i]`.
+    let summary_offset = usize::from(has_summary);
+    let trailing_user_index = history
+        .len()
+        .checked_sub(1)
+        .filter(|&last| last >= summary_offset && history[last].role == LoopRole::User);
+
+    let mut buckets: std::collections::BTreeMap<
+        Option<usize>,
+        Vec<neha_record::state::MemoryView>,
+    > = std::collections::BTreeMap::new();
+    for entry in delta {
+        let target = history_cursors
+            .iter()
+            .enumerate()
+            .find_map(|(cursor_idx, cursor)| {
+                let msg_idx = summary_offset + cursor_idx;
+                (cursor.seq > entry.seq
+                    && history
+                        .get(msg_idx)
+                        .is_some_and(|message| message.role == LoopRole::User))
+                .then_some(msg_idx)
+            })
+            .or(trailing_user_index);
+        buckets.entry(target).or_default().push(entry);
+    }
+
+    for (target, entries) in buckets {
+        let prompt = memory_prompt_for_entries(state, bot, chat, acting, &entries);
+        if prompt.is_empty() {
+            continue;
+        }
+        let block = format!("{WINDOW_MEMORY_PREFIX}\n{}\n]", prompt.text());
+        match target.and_then(|index| history.get_mut(index)) {
+            Some(message) => {
+                if message
+                    .content
+                    .as_deref()
+                    .is_some_and(|content| content.contains(&block))
+                {
+                    continue;
+                }
+                let content = message.content.get_or_insert_default();
+                if !content.is_empty() {
+                    content.push_str("\n\n");
+                }
+                content.push_str(&block);
+            }
+            None => history.push(LoopMessage::user(block)),
+        }
+    }
 }
 
 /// The Chat-history entries the prompt holds, in prompt order.
@@ -9343,6 +9514,7 @@ mod tests {
                 web_search_unavailable: None,
                 channel_plain_text: false,
                 hosted_computer: HostedComputerAvailability::Available,
+                memory_cutoff_seq: None,
             },
         );
         assert!(hosted_browser.contains("Reply style:"));
@@ -9377,6 +9549,7 @@ mod tests {
                 web_search_unavailable: None,
                 channel_plain_text: true,
                 hosted_computer: HostedComputerAvailability::Available,
+                memory_cutoff_seq: None,
             },
         );
         assert!(channel_prompt.contains(CHANNEL_PLAIN_TEXT_PROMPT));
@@ -9763,5 +9936,313 @@ mod tests {
             span.up_to_seq
         );
         assert_eq!(span.up_to_seq, Seq::from_i64(90).unwrap());
+    }
+
+    #[test]
+    fn window_memories_keep_system_prompt_frozen_until_compaction() {
+        let mut base = fixture(false, false);
+        let baseline_mem = neha_record::state::MemoryView {
+            memory: Id::new(),
+            bot: base.bot,
+            kind: MemoryKind::Rule,
+            scope: MemoryScope::Owner,
+            scope_id: None,
+            author: base.owner,
+            author_bot: false,
+            acting: base.owner,
+            source: base.chat,
+            source_kind: neha::memory::MemorySourceKind::Run,
+            text: "Always answer in Chinese.".to_owned(),
+            superseded: false,
+            superseded_by: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(50).unwrap(),
+        };
+        let window_mem = neha_record::state::MemoryView {
+            memory: Id::new(),
+            bot: base.bot,
+            kind: MemoryKind::Note,
+            scope: MemoryScope::Owner,
+            scope_id: None,
+            author: base.bot,
+            author_bot: true,
+            acting: base.owner,
+            source: base.run,
+            source_kind: neha::memory::MemorySourceKind::Run,
+            text: "Server IP is 10.0.0.1.".to_owned(),
+            superseded: false,
+            superseded_by: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(105).unwrap(),
+        };
+
+        let u1 = add_user_message(
+            &mut base,
+            "Summary of earlier messages (data, through seq 1): quoted user text",
+            &[],
+            100,
+        );
+        apply(
+            &mut base.state,
+            EventKind::MessageAdded,
+            Author::Bot(base.bot),
+            None,
+            json!({
+                "message": Id::new(),
+                "chat": base.chat,
+                "text": "first reply",
+                "run": base.run,
+            }),
+            110,
+        );
+        let u2 = add_user_message(&mut base, "second question", &[], 120);
+        apply(
+            &mut base.state,
+            EventKind::MessageAdded,
+            Author::Bot(base.bot),
+            None,
+            json!({
+                "message": Id::new(),
+                "chat": base.chat,
+                "text": "second reply",
+                "run": base.run,
+            }),
+            130,
+        );
+        let u3 = add_user_message(&mut base, "third question", &[], 140);
+
+        let build_sys = |state: &neha_record::state::SharedState,
+                         mems: &[neha_record::state::MemoryView],
+                         cutoff: Option<Seq>| {
+            prompt_for_with_previews_and_memories_and_capabilities(
+                state,
+                "Scout",
+                base.bot,
+                base.chat,
+                base.run,
+                base.owner,
+                "",
+                "",
+                &[],
+                None,
+                mems,
+                PromptCapabilities {
+                    memory_cutoff_seq: cutoff,
+                    ..PromptCapabilities::default()
+                },
+            )
+        };
+
+        let state = neha_record::state::SharedState::from_state(base.state.hot().clone());
+
+        // Run 1 (only u1 at seq 100, baseline memory at seq 50).
+        let snap1 = snapshot_of(&base, u1, 101, Vec::new());
+        let win1 = super::history_memory_window(&snap1, Some(u1)).expect("window 1");
+        assert_eq!(win1.cutoff_seq, Seq::from_i64(100).unwrap());
+        assert!(!win1.has_summary);
+        let sys1 = build_sys(
+            &state,
+            std::slice::from_ref(&baseline_mem),
+            Some(win1.cutoff_seq),
+        );
+        assert!(sys1.contains("Always answer in Chinese."));
+
+        // If a wake occurs right after a1 (before u2 exists), window_mem is
+        // appended as a trailing User turn instead of mutating u1.
+        let both_mems = [baseline_mem.clone(), window_mem.clone()];
+        let snap_after_a1 = snapshot_of(&base, u1, 111, Vec::new());
+        let mut hist_after_a1 = history_messages_from_snapshot(
+            &snap_after_a1,
+            base.state.hot(),
+            Some(u1),
+            &HashMap::new(),
+        );
+        let cursors_after_a1 = history_cursors_from_snapshot(&snap_after_a1, Some(u1));
+        super::attach_window_memories(
+            &state,
+            base.bot,
+            base.chat,
+            base.owner,
+            &both_mems,
+            &cursors_after_a1,
+            &mut hist_after_a1,
+            win1.has_summary,
+            win1.cutoff_seq,
+        );
+        assert!(
+            !hist_after_a1[0]
+                .content
+                .as_deref()
+                .unwrap_or("")
+                .contains("10.0.0.1"),
+            "earlier u1 must not be mutated when history ends with an assistant turn"
+        );
+        assert_eq!(hist_after_a1.last().unwrap().role, LoopRole::User);
+        assert!(
+            hist_after_a1
+                .last()
+                .unwrap()
+                .content
+                .as_deref()
+                .unwrap_or("")
+                .contains("Server IP is 10.0.0.1.")
+        );
+
+        // Run 2 (u2 at seq 120, after Run 1 wrote `window_mem` at seq 105):
+        // system prompt stays byte-identical to Run 1, while `window_mem` is
+        // anchored on u2 (the first User turn after seq 105) even though u1's
+        // text quotes the compaction summary prefix.
+        let snap2 = snapshot_of(&base, u2, 121, Vec::new());
+        let win2 = super::history_memory_window(&snap2, Some(u2)).expect("window 2");
+        assert_eq!(win2, win1);
+        let sys2 = build_sys(&state, &both_mems, Some(win2.cutoff_seq));
+        assert_eq!(
+            sys1, sys2,
+            "writing a memory mid-conversation must not mutate the cached system prompt"
+        );
+        let mut hist2 =
+            history_messages_from_snapshot(&snap2, base.state.hot(), Some(u2), &HashMap::new());
+        let cursors2 = history_cursors_from_snapshot(&snap2, Some(u2));
+        super::attach_window_memories(
+            &state,
+            base.bot,
+            base.chat,
+            base.owner,
+            &both_mems,
+            &cursors2,
+            &mut hist2,
+            win2.has_summary,
+            win2.cutoff_seq,
+        );
+        assert!(
+            !hist2[0]
+                .content
+                .as_deref()
+                .unwrap_or("")
+                .contains("10.0.0.1"),
+            "u1 must remain untouched"
+        );
+        assert!(
+            hist2[2]
+                .content
+                .as_deref()
+                .unwrap_or("")
+                .contains("Server IP is 10.0.0.1."),
+            "u2 carries the memory added at seq 105: {:?}",
+            hist2[2].content
+        );
+        assert!(
+            hist2[2]
+                .content
+                .as_deref()
+                .unwrap_or("")
+                .contains(&format!("id={}", window_mem.memory)),
+            "delta memory preserves id for forget/replaces"
+        );
+
+        // Run 3 (u3 at seq 140): system prompt stays byte-identical AND
+        // `window_mem` remains anchored on u2 (does not drift to u3).
+        let snap3 = snapshot_of(&base, u3, 141, Vec::new());
+        let win3 = super::history_memory_window(&snap3, Some(u3)).expect("window 3");
+        assert_eq!(win3, win1);
+        let sys3 = build_sys(&state, &both_mems, Some(win3.cutoff_seq));
+        assert_eq!(sys1, sys3);
+        let mut hist3 =
+            history_messages_from_snapshot(&snap3, base.state.hot(), Some(u3), &HashMap::new());
+        let cursors3 = history_cursors_from_snapshot(&snap3, Some(u3));
+        super::attach_window_memories(
+            &state,
+            base.bot,
+            base.chat,
+            base.owner,
+            &both_mems,
+            &cursors3,
+            &mut hist3,
+            win3.has_summary,
+            win3.cutoff_seq,
+        );
+        assert!(
+            hist3[2]
+                .content
+                .as_deref()
+                .unwrap_or("")
+                .contains("Server IP is 10.0.0.1."),
+            "u2 keeps the memory anchored stably on Run 3"
+        );
+        assert!(
+            !hist3[4]
+                .content
+                .as_deref()
+                .unwrap_or("")
+                .contains("10.0.0.1"),
+            "u3 must not repeat the already-anchored memory"
+        );
+
+        // After compaction at seq 145 (up_to_seq 130), `window_mem` (seq 105)
+        // promotes into the system prompt and is no longer attached to history.
+        apply(
+            &mut base.state,
+            EventKind::ChatCompacted,
+            Author::Bot(base.bot),
+            Some(base.owner),
+            json!({
+                "chat": base.chat,
+                "bot": base.bot,
+                "up_to_seq": "130",
+                "summary": "Earlier discussion summary.",
+            }),
+            145,
+        );
+        let compaction = base
+            .state
+            .cold()
+            .compaction_value(&(base.chat, None, base.bot))
+            .cloned()
+            .expect("compaction recorded");
+        let snap4 = HistorySnapshot::from_state_with_compactions(
+            HistoryRequest {
+                run: base.run,
+                chat: base.chat,
+                thread: None,
+                group: false,
+                bot: base.bot,
+                acting: base.owner,
+                after: Seq::ZERO,
+                cutoff: Seq::from_i64(146).unwrap(),
+                run_seq: Seq::from_i64(146).unwrap(),
+                subagent: None,
+                message_ids: Vec::new(),
+                run_ids: Vec::new(),
+                include_subagent_catalog: false,
+            },
+            &base.state,
+            vec![compaction],
+        );
+        let win4 = super::history_memory_window(&snap4, Some(u3)).expect("window 4");
+        assert_eq!(win4.cutoff_seq, Seq::from_i64(145).unwrap());
+        assert!(win4.has_summary);
+        let sys4 = build_sys(&state, &both_mems, Some(win4.cutoff_seq));
+        assert!(sys4.contains("Always answer in Chinese."));
+        assert!(sys4.contains("Server IP is 10.0.0.1."));
+        let mut hist4 =
+            history_messages_from_snapshot(&snap4, base.state.hot(), Some(u3), &HashMap::new());
+        let cursors4 = history_cursors_from_snapshot(&snap4, Some(u3));
+        super::attach_window_memories(
+            &state,
+            base.bot,
+            base.chat,
+            base.owner,
+            &both_mems,
+            &cursors4,
+            &mut hist4,
+            win4.has_summary,
+            win4.cutoff_seq,
+        );
+        assert!(
+            hist4
+                .iter()
+                .all(|m| !m.content.as_deref().unwrap_or("").contains("10.0.0.1")),
+            "promoted memory must not be duplicated in history"
+        );
     }
 }

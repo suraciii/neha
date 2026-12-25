@@ -884,7 +884,7 @@ pub fn load_tools_spec() -> ToolSpec {
                     },
                     "minItems": 1,
                     "maxItems": MAX_LOAD_TOOLS,
-                    "description": "Exact tool names from the catalog (e.g. 'linear/list_issues', a model-facing MCP name, or a tool in the `neha`/`automation`/`document`/`skill`/`template` groups) to add to your tool list."
+                    "description": "Exact tool names from the catalog (e.g. 'linear/list_issues', a model-facing MCP name, or a tool in the `neha`/`automation`/`document`/`skill`/`template` groups) to add to your tool list. Batch all tools you expect to need in one call."
                 },
                 "query": {
                     "type": "string",

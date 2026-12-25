@@ -545,6 +545,7 @@ async fn resume_run_inner(
                 offered,
                 meter: None,
                 channel_plain_text: None,
+                memory_cutoff_seq: None,
             },
         ))
         .await;
@@ -779,6 +780,7 @@ async fn resume_run_inner(
                         offered: recovered_offered,
                         meter: None,
                         channel_plain_text: None,
+                        memory_cutoff_seq: None,
                     },
                 ))
                 .await;

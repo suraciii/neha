@@ -2662,13 +2662,19 @@ impl Recorder for RunRecorder<'_, '_> {
         else {
             return Ok(None);
         };
-        self.log
+        let compaction_seq = self
+            .log
             .record_compaction(thread, up_to_seq, summary.clone())
             .await?;
         // Advance the Run's captured Chat-history cursors to match the
         // shortened projection: a later overflow compaction in the same Run
         // must address only the unsummarized Chat Messages that remain.
         self.log.history_cursors.drain(..summarized);
+        // Promote memories committed through this compaction into the rebuilt
+        // system prompt so the next Run's `history_memory_floor` matches it.
+        if self.log.parts.capabilities.memory_cutoff_seq.is_some() {
+            self.log.parts.capabilities.memory_cutoff_seq = compaction_seq.or(Some(up_to_seq));
+        }
         // The silent turn may have written notes: the next request reads the
         // prompt rebuilt from the record.
         let system = self.refresh_instruction().await;

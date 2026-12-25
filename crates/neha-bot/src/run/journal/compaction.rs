@@ -193,11 +193,18 @@ impl<'a> Compactor<'a> {
 
     async fn complete(
         &self,
-        messages: Vec<LoopMessage>,
+        mut messages: Vec<LoopMessage>,
         tools: Vec<ToolSpec>,
         max_output: u32,
         disable_tools: bool,
     ) -> Result<neha_loop::ModelReply, neha_loop::ModelFailure> {
+        // Private compaction calls set `thinking: None`, `continuation: None`,
+        // and `native_web_search: None`; strip per-message provider
+        // continuations so adapters never re-enable extended thinking or replay
+        // native web-tool state inside the bounded flush/summary call.
+        for message in &mut messages {
+            message.continuation = None;
+        }
         // The reply limit stays inside the room the request leaves: a Model
         // declared with an output limit as large as its window would be
         // refused for `prompt + max_tokens > window` on every private call.
@@ -1618,6 +1625,57 @@ mod tests {
         assert_eq!(
             calls[0].meter_scope,
             Some(neha::usage::ProviderScope::Space)
+        );
+    }
+
+    #[tokio::test]
+    async fn flush_strips_per_message_continuations_so_private_calls_stay_clean() {
+        let model = FakeModel::replying(Some("[]"));
+        let compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        let cont = neha::Continuation {
+            protocol: "anthropic_messages".to_owned(),
+            provider: "prov-1".to_owned(),
+            model: "claude-sonnet-4".to_owned(),
+            state: serde_json::json!({
+                "thinking_budget": 2048,
+                "blocks": [
+                    {"type": "thinking", "thinking": "step", "signature": "sig-1"},
+                    {"type": "tool_use", "id": "call-1", "name": "shell", "input": {"command": "ls"}}
+                ]
+            }),
+        };
+        let conversation = vec![
+            LoopMessage::system("sys"),
+            LoopMessage::user("check files"),
+            LoopMessage::assistant_with_calls(
+                None,
+                vec![neha::model::ToolCall {
+                    id: "call-1".to_owned(),
+                    name: "shell".to_owned(),
+                    arguments: r#"{"command":"ls"}"#.to_owned(),
+                }],
+            )
+            .with_continuation(Some(cont)),
+            LoopMessage::tool_result("call-1", "Cargo.toml"),
+        ];
+
+        assert!(
+            compactor
+                .flush(&conversation, &flush_tools())
+                .await
+                .is_empty()
+        );
+        let calls = model.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].request.thinking, None);
+        assert_eq!(calls[0].request.continuation, None);
+        assert!(
+            calls[0]
+                .request
+                .messages
+                .iter()
+                .all(|message| message.continuation.is_none()),
+            "private flush call must strip per-message continuations"
         );
     }
 

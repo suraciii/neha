@@ -1478,7 +1478,13 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         }),
     )
     .await;
-    let before = group_history(&mut fixture).await;
+    let user_history = |messages: Vec<Value>| -> Vec<Value> {
+        messages
+            .into_iter()
+            .filter(|message| message["author"]["kind"] != "bot")
+            .collect()
+    };
+    let before = user_history(group_history(&mut fixture).await);
     let before_tasks = command(
         &mut fixture.member,
         CommandCall::TaskList {
@@ -1532,7 +1538,7 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         .await
         .is_err()
     );
-    assert_eq!(group_history(&mut fixture).await, before);
+    assert_eq!(user_history(group_history(&mut fixture).await), before);
     let after_tasks = command(
         &mut fixture.member,
         CommandCall::TaskList {

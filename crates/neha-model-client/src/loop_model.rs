@@ -302,6 +302,7 @@ impl neha::model::Model for SpaceModel<'_> {
                         tool_calls: calls,
                         tool_call_id: message.tool_call_id,
                         images,
+                        continuation: message.continuation,
                     }
                 })
                 .collect();

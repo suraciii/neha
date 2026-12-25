@@ -203,6 +203,11 @@ pub struct Message {
     /// replays a result does not read the pictures again.
     #[serde(skip)]
     pub pictures: Vec<Picture>,
+    /// Provider-native assistant turn state (such as signed thinking blocks)
+    /// retained across steps of the same Run so multi-step tool loops stay
+    /// append-only and preserve KV prefix caching.
+    #[serde(skip)]
+    pub continuation: Option<Continuation>,
 }
 
 impl Message {
@@ -215,6 +220,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: None,
             pictures: Vec::new(),
+            continuation: None,
         }
     }
 
@@ -245,7 +251,15 @@ impl Message {
             tool_calls,
             tool_call_id: None,
             pictures: Vec::new(),
+            continuation: None,
         }
+    }
+
+    /// Attaches provider-native assistant continuation state to this Message.
+    #[must_use]
+    pub fn with_continuation(mut self, continuation: Option<Continuation>) -> Self {
+        self.continuation = continuation;
+        self
     }
 
     /// Attaches pictures for the Model to read to this Message.
@@ -288,6 +302,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             pictures,
+            continuation: None,
         }
     }
 }

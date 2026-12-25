@@ -385,11 +385,11 @@ where
             reply.web_activities.clone(),
         )
         .await?;
+    messages.push(
+        Message::assistant_with_calls(reply.content, model_calls(&calls))
+            .with_continuation(reply_continuation.clone()),
+    );
     *continuation = reply_continuation;
-    messages.push(Message::assistant_with_calls(
-        reply.content,
-        model_calls(&calls),
-    ));
     Ok(RequestStep::Ready(PreparedStep {
         calls,
         reply_usage: reply.usage,
