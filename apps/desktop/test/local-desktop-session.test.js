@@ -2,13 +2,10 @@
 // one-time Setup exchange, the one-use desktop Session ticket, the browser
 // handoff, and the guarded 401 recovery.
 const assert = require("node:assert/strict");
-const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { PassThrough } = require("node:stream");
 const { test } = require("node:test");
-const vm = require("node:vm");
 
 const {
   desktopOwnerIdentity,
@@ -17,105 +14,40 @@ const {
 } = require("../src/local-space");
 const { detectedMachineName } = require("../src/local-computer");
 const { emptyModel, withLocal } = require("../src/selection");
-const { fakePid, flush, loadMain: loadMainHarness } = require("./support/main-harness");
+const {
+  createFakePage,
+  createFakeSpaceChild,
+  createFakeWindow,
+  createTestShell,
+  flush,
+  probeFromFetch,
+} = require("./support/shell-harness");
 
 const ORIGIN = "http://neha-abc.localhost:7337";
 const LOOPBACK = "http://127.0.0.1:7337";
 const SETUP_TOKEN = "setup-token-secret";
 
-// The Desktop signs in through `probe.request` (loopback connect, canonical
-// Host) rather than Node fetch, because Node cannot resolve `*.localhost` on
-// every platform. Tests keep their fetch-shaped responders and route them
-// through a probe-shaped adapter.
-function probeFromFetch(fetchImpl) {
-  const call = async (origin, options = {}) => {
-    const response = await fetchImpl(`${origin}${options.path ?? "/"}`, {
-      method: options.method ?? "GET",
-      headers: options.headers ?? {},
-      body: options.body ?? undefined,
-    });
-    const body = await response.text();
-    const setCookie =
-      typeof response.headers.getSetCookie === "function"
-        ? response.headers.getSetCookie()
-        : response.headers.get("set-cookie");
-    return {
-      status: response.status,
-      body,
-      headers: setCookie === null ? {} : { "set-cookie": setCookie },
-    };
-  };
-  return {
-    request: call,
-    send: async (origin, options) => ({ status: (await call(origin, options)).status }),
-    probe: async (origin, timeout) => (await call(origin, { timeout })).status,
-  };
-}
-
-function loadMain(t, options = {}) {
-  const modules = { ...(options.modules ?? {}) };
-  if (typeof options.fetch === "function" && modules["./probe"] === undefined) {
-    modules["./probe"] = probeFromFetch(options.fetch);
+function createSessionShell(t, options = {}) {
+  const lib = { ...(options.lib ?? {}) };
+  if (typeof options.fetch === "function" && lib.sendSpaceRequest === undefined) {
+    Object.assign(lib, probeFromFetch(options.fetch));
   }
-  const main = loadMainHarness(t, { ...options, modules });
+  const main = createTestShell(t, { ...options, lib });
   // These tests own the Local Space child, not its Computer watcher.
-  vm.runInContext("resumeLocalComputer = () => {};", main.context);
+  main.ctx.resumeLocalComputer = () => {};
   return main;
 }
 
 function setModel(main, model) {
-  main.context.__model = model;
-  vm.runInContext("model = __model;", main.context);
+  main.ctx.model = model;
 }
 
 function installWindow(main) {
-  vm.runInContext(
-    `
-      mainWindow = {
-        isDestroyed: () => false,
-        isMinimized: () => false,
-        show: () => {},
-        focus: () => {},
-        setTitle: () => {},
-        contentView: { addChildView: () => {}, removeChildView: () => {} },
-        getContentSize: () => [1200, 800],
-      };
-    `,
-    main.context,
-  );
-}
-
-function fakePage(loads) {
-  const page = new EventEmitter();
-  page.destroyed = false;
-  page.url = "";
-  page.loads = loads;
-  page.reloads = 0;
-  page.isDestroyed = () => page.destroyed;
-  page.getURL = () => page.url;
-  page.setWindowOpenHandler = () => {};
-  page.loadURL = async (url) => {
-    page.url = url;
-    loads.push(url);
-  };
-  page.reload = async () => {
-    page.reloads += 1;
-  };
-  page.send = () => {};
-  page.focus = () => {};
-  page.close = () => {
-    page.destroyed = true;
-  };
-  return page;
+  main.ctx.mainWindow = createFakeWindow();
 }
 
 function installViews(main, loads) {
-  main.context.__loads = loads;
-  main.context.__makePage = () => fakePage(loads);
-  vm.runInContext(
-    "createView = () => ({ setBounds: () => {}, webContents: __makePage() });",
-    main.context,
-  );
+  main.ctx.createView = () => ({ setBounds: () => {}, webContents: createFakePage({ loads }) });
 }
 
 function jsonResponse(body, { status = 200, headers = {} } = {}) {
@@ -130,10 +62,7 @@ function hostCookieHeader(value, maxAge = 3600) {
 }
 
 function ticketFile(main, ticket, { origin = ORIGIN, url = origin } = {}) {
-  const file = vm.runInContext(
-    `desktopSessionTicketFileFor(${JSON.stringify(origin)})`,
-    main.context,
-  );
+  const file = main.ctx.desktopSessionTicketFileFor(origin);
   assert.equal(typeof file, "string");
   assert.equal(
     path.relative(main.home, file).startsWith(".."),
@@ -146,40 +75,17 @@ function ticketFile(main, ticket, { origin = ORIGIN, url = origin } = {}) {
 }
 
 function stubLocalStart(main, { setup = null } = {}) {
-  main.context.__started = { setup };
-  vm.runInContext(
-    `
-      startSpace = async () => ({
-        child: { pid: 1 },
-        listening: ${JSON.stringify(LOOPBACK)},
-        setup: __started.setup,
-        browser: null,
-      });
-      discoverOrigin = async () => ${JSON.stringify(ORIGIN)};
-    `,
-    main.context,
-  );
+  main.ctx.startSpace = async () => ({
+    child: { pid: 1 },
+    listening: LOOPBACK,
+    setup,
+    browser: null,
+  });
+  main.ctx.discoverOrigin = async () => ORIGIN;
 }
 
 function stubDetectedMachineName(main, value) {
-  main.context.detectedMachineName = typeof value === "function" ? value : () => value;
-}
-
-function fakeSpaceChild(pid) {
-  fakePid(pid);
-  const child = new EventEmitter();
-  child.pid = pid;
-  child.exitCode = null;
-  child.signalCode = null;
-  child.killed = false;
-  child.stdout = new PassThrough();
-  child.stderr = new PassThrough();
-  child.kill = () => {
-    child.killed = true;
-    child.exitCode = 0;
-    setImmediate(() => child.emit("close", 0, null));
-  };
-  return child;
+  main.ctx.detectedMachineName = typeof value === "function" ? value : () => value;
 }
 
 async function until(check, message, timeoutMs = 5_000) {
@@ -228,17 +134,17 @@ function respondHeaders(main, details) {
 function stopLocalSpace(t, main) {
   t.after(async () => {
     try {
-      await vm.runInContext("stopSpace()", main.context);
+      await main.ctx.stopSpace();
     } catch {}
   });
 }
 
 test("only the Local Space child receives the desktop auth flag", (t) => {
-  const main = loadMain(t);
-  vm.runInContext('process.env.NEHA_DESKTOP_LOCAL_AUTH = "stale";', main.context);
-  assert.equal(vm.runInContext("spaceEnv().NEHA_DESKTOP_LOCAL_AUTH", main.context), "1");
+  const main = createSessionShell(t);
+  main.process.env.NEHA_DESKTOP_LOCAL_AUTH = "stale";
+  assert.equal(main.ctx.spaceEnv().NEHA_DESKTOP_LOCAL_AUTH, "1");
   assert.equal(
-    Object.hasOwn(vm.runInContext("computerEnv()", main.context), "NEHA_DESKTOP_LOCAL_AUTH"),
+    Object.hasOwn(main.ctx.computerEnv(), "NEHA_DESKTOP_LOCAL_AUTH"),
     false,
     "the Computer daemon never inherits the desktop auth flag",
   );
@@ -327,15 +233,15 @@ test("the Setup link's fragment carries the one-time token", () => {
 });
 
 test("the shell shares the detected machine name with Local Space Setup", (t) => {
-  const main = loadMain(t);
-  assert.equal(main.context.detectedMachineName, detectedMachineName);
+  const main = createSessionShell(t);
+  assert.equal(main.ctx.detectedMachineName, detectedMachineName);
 });
 
 test("a fresh Local Space start creates the desktop owner and opens the app instead of Setup", async (t) => {
-  const child = fakeSpaceChild(9001);
+  const child = createFakeSpaceChild({ pid: 9001 });
   const spawns = [];
   const requests = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     childProcess: {
       spawn: (command, args, options) => {
         spawns.push({ command, args, options });
@@ -366,17 +272,14 @@ test("a fresh Local Space start creates the desktop owner and opens the app inst
   installViews(main, loads);
   setModel(main, withLocal(emptyModel(), { localComputer: false }));
 
-  const opening = vm.runInContext("openLocalSpace()", main.context);
+  const opening = main.ctx.openLocalSpace();
   await until(() => spawns.length === 1, "the Local Space child spawned");
   child.stdout.write(`Neha is listening on ${LOOPBACK}\n`);
   child.stdout.write(`Setup: ${ORIGIN}/setup#${SETUP_TOKEN}\n`);
   await opening;
 
   assert.equal(spawns[0].options.env.NEHA_DESKTOP_LOCAL_AUTH, "1");
-  assert.equal(
-    Object.hasOwn(vm.runInContext("computerEnv()", main.context), "NEHA_DESKTOP_LOCAL_AUTH"),
-    false,
-  );
+  assert.equal(Object.hasOwn(main.ctx.computerEnv(), "NEHA_DESKTOP_LOCAL_AUTH"), false);
 
   const setup = requests.find((request) => request.url === `${ORIGIN}/api/host/setup/desktop`);
   assert.ok(setup, "the desktop exchanged the Setup token");
@@ -404,7 +307,7 @@ test("a fresh Local Space start creates the desktop owner and opens the app inst
     "Max-Age becomes an expiration date",
   );
 
-  assert.equal(vm.runInContext("localUrl", main.context), `${ORIGIN}/`);
+  assert.equal(main.ctx.localUrl, `${ORIGIN}/`);
   assert.deepEqual(loads, [`${ORIGIN}/`], "the Local view opens the app, not /setup");
   const logs = main.logLines.join("\n");
   assert.equal(logs.includes(SETUP_TOKEN), false, "the Setup token never reaches a log");
@@ -417,29 +320,27 @@ test("a fresh Local Space start creates the desktop owner and opens the app inst
 
 test("desktop sign-in uses the probe transport, not Node fetch on a localhost name", async (t) => {
   const requests = [];
-  const child = fakeSpaceChild(9010);
-  const main = loadMain(t, {
+  const child = createFakeSpaceChild({ pid: 9010 });
+  const main = createSessionShell(t, {
     childProcess: {
       spawn: () => child,
     },
     fetch: async () => {
       throw new Error("Node fetch must not resolve a *.localhost origin");
     },
-    modules: {
-      "./probe": {
-        probe: async () => 0,
-        send: async () => ({ status: 0 }),
-        request: async (origin, options) => {
-          requests.push({ origin, options });
-          if (options.path === "/api/host/setup/desktop") {
-            return {
-              status: 200,
-              body: "{}",
-              headers: { "set-cookie": [hostCookieHeader("probe-session")] },
-            };
-          }
-          return { status: 404, body: "", headers: {} };
-        },
+    lib: {
+      probe: async () => 0,
+      send: async () => ({ status: 0 }),
+      sendSpaceRequest: async (origin, options) => {
+        requests.push({ origin, options });
+        if (options.path === "/api/host/setup/desktop") {
+          return {
+            status: 200,
+            body: "{}",
+            headers: { "set-cookie": [hostCookieHeader("probe-session")] },
+          };
+        }
+        return { status: 404, body: "", headers: {} };
       },
     },
   });
@@ -448,9 +349,9 @@ test("desktop sign-in uses the probe transport, not Node fetch on a localhost na
   const loads = [];
   installViews(main, loads);
   setModel(main, withLocal(emptyModel(), { localComputer: false }));
-  vm.runInContext(`discoverOrigin = async () => ${JSON.stringify(ORIGIN)};`, main.context);
+  main.ctx.discoverOrigin = async () => ORIGIN;
 
-  const opening = vm.runInContext("openLocalSpace()", main.context);
+  const opening = main.ctx.openLocalSpace();
   child.stdout.write(`Neha is listening on ${LOOPBACK}\n`);
   child.stdout.write(`Setup: ${ORIGIN}/setup#${SETUP_TOKEN}\n`);
   await until(() => requests.length === 1, "the probe exchange");
@@ -468,7 +369,7 @@ test("desktop sign-in uses the probe transport, not Node fetch on a localhost na
 test("a refused desktop setup keeps the Setup link and sets no cookie", async (t) => {
   const setupUrl = `${ORIGIN}/setup#${SETUP_TOKEN}`;
   const requests = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
       return new Response("refused", { status: 409 });
@@ -480,9 +381,9 @@ test("a refused desktop setup keeps the Setup link and sets no cookie", async (t
   installViews(main, loads);
   stubLocalStart(main, { setup: setupUrl });
 
-  await vm.runInContext("openLocalSpace()", main.context);
+  await main.ctx.openLocalSpace();
 
-  assert.equal(vm.runInContext("localUrl", main.context), setupUrl);
+  assert.equal(main.ctx.localUrl, setupUrl);
   assert.deepEqual(loads, [setupUrl], "the Setup page stays for a manual finish");
   assert.equal(main.cookiesSet.length, 0);
   assert.equal(requests.length, 1);
@@ -506,10 +407,10 @@ test("desktop setup omits the Space name when the computer has no usable name", 
     ],
   ];
   for (const [index, [label, detected]] of detectedCases.entries()) {
-    const child = fakeSpaceChild(9101 + index);
+    const child = createFakeSpaceChild({ pid: 9101 + index });
     const spawns = [];
     const requests = [];
-    const main = loadMain(t, {
+    const main = createSessionShell(t, {
       childProcess: {
         spawn: (command, args, options) => {
           spawns.push({ command, args, options });
@@ -536,7 +437,7 @@ test("desktop setup omits the Space name when the computer has no usable name", 
     installViews(main, loads);
     setModel(main, withLocal(emptyModel(), { localComputer: false }));
 
-    const opening = vm.runInContext("openLocalSpace()", main.context);
+    const opening = main.ctx.openLocalSpace();
     await until(() => spawns.length === 1, `${label}: the Local Space child spawned`);
     child.stdout.write(`Neha is listening on ${LOOPBACK}\n`);
     child.stdout.write(`Setup: ${ORIGIN}/setup#${SETUP_TOKEN}\n`);
@@ -557,7 +458,7 @@ test("desktop setup omits the Space name when the computer has no usable name", 
     );
     assert.equal(Object.hasOwn(body, "space_name"), false, label);
     assert.equal(main.cookiesSet[0]?.value, `setup-${index}`, label);
-    assert.equal(vm.runInContext("localUrl", main.context), `${ORIGIN}/`, label);
+    assert.equal(main.ctx.localUrl, `${ORIGIN}/`, label);
     assert.deepEqual(loads, [`${ORIGIN}/`], label);
     if (label === "throwing") {
       assert.equal(
@@ -570,7 +471,7 @@ test("desktop setup omits the Space name when the computer has no usable name", 
 
 test("an existing Local Space restores its Host Session from the desktop ticket before loading", async (t) => {
   const requests = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
       if (String(url) === `${ORIGIN}/api/host/session/desktop`) {
@@ -588,7 +489,7 @@ test("an existing Local Space restores its Host Session from the desktop ticket 
   stubLocalStart(main);
   ticketFile(main, "ticket-secret");
 
-  await vm.runInContext("openLocalSpace()", main.context);
+  await main.ctx.openLocalSpace();
 
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, `${ORIGIN}/api/host/session/desktop`);
@@ -600,7 +501,7 @@ test("an existing Local Space restores its Host Session from the desktop ticket 
   assert.equal(main.cookiesSet[0].value, "restored-token");
   assert.equal(main.cookiesSet[0].httpOnly, true);
   assert.equal(main.cookiesSet[0].sameSite, "strict");
-  assert.equal(vm.runInContext("localUrl", main.context), `${ORIGIN}/`);
+  assert.equal(main.ctx.localUrl, `${ORIGIN}/`);
   assert.deepEqual(loads, [`${ORIGIN}/`]);
   const logs = main.logLines.join("\n");
   assert.equal(logs.includes("ticket-secret"), false);
@@ -610,7 +511,7 @@ test("an existing Local Space restores its Host Session from the desktop ticket 
 test("a missing or refused desktop ticket still loads the normal origin page", async (t) => {
   for (const scenario of ["missing", "refused", "foreign"]) {
     const requests = [];
-    const main = loadMain(t, {
+    const main = createSessionShell(t, {
       fetch: async (url, init = {}) => {
         requests.push({ url: String(url), init });
         return new Response("unauthorized", { status: 401 });
@@ -625,7 +526,7 @@ test("a missing or refused desktop ticket still loads the normal origin page", a
       ticketFile(main, "foreign-ticket", { url: "http://neha-other.localhost:7337" });
     }
 
-    await vm.runInContext("openLocalSpace()", main.context);
+    await main.ctx.openLocalSpace();
 
     assert.deepEqual(loads, [`${ORIGIN}/`], scenario);
     assert.equal(main.cookiesSet.length, 0, scenario);
@@ -651,7 +552,7 @@ test("a missing or refused desktop ticket still loads the normal origin page", a
 
 test("showing a running Local Space restores a missing Host Session before loading", async (t) => {
   const requests = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
       if (String(url) === `${ORIGIN}/api/host/session/desktop`) {
@@ -667,12 +568,11 @@ test("showing a running Local Space restores a missing Host Session before loadi
   const loads = [];
   installViews(main, loads);
   ticketFile(main, "show-ticket");
-  vm.runInContext(
-    `server = { pid: 1 }; localOrigin = ${JSON.stringify(ORIGIN)}; localUrl = ${JSON.stringify(`${ORIGIN}/`)};`,
-    main.context,
-  );
+  main.ctx.server = { pid: 1 };
+  main.ctx.localOrigin = ORIGIN;
+  main.ctx.localUrl = `${ORIGIN}/`;
 
-  await vm.runInContext("openLocalSpace()", main.context);
+  await main.ctx.openLocalSpace();
 
   assert.equal(requests.length, 1);
   assert.deepEqual(JSON.parse(requests[0].init.body), { ticket: "show-ticket" });
@@ -683,21 +583,20 @@ test("showing a running Local Space restores a missing Host Session before loadi
 test("opening the Local Space in the browser hands a one-use code in the fragment", async (t) => {
   const requests = [];
   const code = "handoff+/=code";
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     cookies: [{ name: "neha_host", value: "session-cookie" }],
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
       return jsonResponse({ code, expires_in: 60 });
     },
   });
-  vm.runInContext(
-    `server = { pid: 1 }; localOrigin = ${JSON.stringify(ORIGIN)}; localUrl = ${JSON.stringify(`${ORIGIN}/`)};`,
-    main.context,
-  );
+  main.ctx.server = { pid: 1 };
+  main.ctx.localOrigin = ORIGIN;
+  main.ctx.localUrl = `${ORIGIN}/`;
 
-  const result = await vm.runInContext("openLocalSpaceInBrowser()", main.context);
+  const result = await main.ctx.openLocalSpaceInBrowser();
 
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true });
+  assert.deepEqual(result, { ok: true });
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, `${ORIGIN}/api/host/session/browser-handoff`);
   assert.equal(requests[0].init.method, "POST");
@@ -713,27 +612,26 @@ test("opening the Local Space in the browser hands a one-use code in the fragmen
 
 test("opening the Local Space in the browser without a session opens the normal origin", async (t) => {
   let fetches = 0;
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     fetch: async () => {
       fetches += 1;
       return new Response("unexpected", { status: 500 });
     },
   });
-  vm.runInContext(
-    `server = { pid: 1 }; localOrigin = ${JSON.stringify(ORIGIN)}; localUrl = ${JSON.stringify(`${ORIGIN}/`)};`,
-    main.context,
-  );
+  main.ctx.server = { pid: 1 };
+  main.ctx.localOrigin = ORIGIN;
+  main.ctx.localUrl = `${ORIGIN}/`;
 
-  const result = await vm.runInContext("openLocalSpaceInBrowser()", main.context);
+  const result = await main.ctx.openLocalSpaceInBrowser();
 
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true });
+  assert.deepEqual(result, { ok: true });
   assert.equal(fetches, 0, "no handoff request without a Host Session");
   assert.deepEqual(main.openedExternal, [`${ORIGIN}/`]);
 });
 
 test("opening the Local Space in the browser restores a missing session from the ticket", async (t) => {
   const requests = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
       if (String(url) === `${ORIGIN}/api/host/session/desktop`) {
@@ -749,14 +647,13 @@ test("opening the Local Space in the browser restores a missing session from the
     },
   });
   ticketFile(main, "ticket-secret");
-  vm.runInContext(
-    `server = { pid: 1 }; localOrigin = ${JSON.stringify(ORIGIN)}; localUrl = ${JSON.stringify(`${ORIGIN}/`)};`,
-    main.context,
-  );
+  main.ctx.server = { pid: 1 };
+  main.ctx.localOrigin = ORIGIN;
+  main.ctx.localUrl = `${ORIGIN}/`;
 
-  const result = await vm.runInContext("openLocalSpaceInBrowser()", main.context);
+  const result = await main.ctx.openLocalSpaceInBrowser();
 
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true });
+  assert.deepEqual(result, { ok: true });
   assert.deepEqual(
     requests.map((request) => request.url),
     [`${ORIGIN}/api/host/session/desktop`, `${ORIGIN}/api/host/session/browser-handoff`],
@@ -767,7 +664,7 @@ test("opening the Local Space in the browser restores a missing session from the
 
 test("a refused Local Space response restores the session once and reloads", async (t) => {
   const requests = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     cookies: [{ name: "neha_host", value: "expired-cookie" }],
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
@@ -785,7 +682,7 @@ test("a refused Local Space response restores the session once and reloads", asy
   installViews(main, loads);
   stubLocalStart(main);
   ticketFile(main, "recover-ticket");
-  await vm.runInContext("openLocalSpace()", main.context);
+  await main.ctx.openLocalSpace();
   assert.equal(requests.length, 0, "the start reused the existing cookie");
 
   const handler = main.webRequest.onHeadersReceived;
@@ -810,7 +707,7 @@ test("a refused Local Space response restores the session once and reloads", asy
     (value) => callbacks.push(value),
   );
   await until(() => main.cookiesSet.length === 1, "the ticket exchange wrote the cookie");
-  const page = vm.runInContext("spaces.get('local').view.webContents", main.context);
+  const page = main.ctx.spaces.get("local").view.webContents;
   await until(() => page.reloads === 1, "the Local view reloaded once");
 
   assert.equal(callbacks.length, 3);
@@ -836,7 +733,7 @@ test("page previews wait until the desktop setup session is established", async 
   const setupRequested = deferred();
   const setupResponse = deferred();
   const previews = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     pagePreviews: true,
     fetch: async (url) => {
       if (String(url) === `${ORIGIN}/api/host/setup/desktop`) {
@@ -857,7 +754,7 @@ test("page previews wait until the desktop setup session is established", async 
   installViews(main, loads);
   stubLocalStart(main, { setup: `${ORIGIN}/setup#${SETUP_TOKEN}` });
 
-  const opening = vm.runInContext("openLocalSpace()", main.context);
+  const opening = main.ctx.openLocalSpace();
   await setupRequested.promise;
   await flush();
   await flush();
@@ -876,7 +773,7 @@ test("page previews wait until the desktop setup session is established", async 
     "the preview poll starts after setup",
   );
   assert.equal(main.cookiesSet[0]?.value, "setup-session");
-  await vm.runInContext("stopSpace()", main.context);
+  await main.ctx.stopSpace();
   const polled = previews.length;
   await new Promise((resolve) => setTimeout(resolve, 1_100));
   assert.equal(previews.length, polled, "stopping the Space stops preview polling");
@@ -886,7 +783,7 @@ test("page previews wait for the ticket session exchange too", async (t) => {
   const exchangeStarted = deferred();
   const exchangeResponse = deferred();
   const previews = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     pagePreviews: true,
     fetch: async (url) => {
       if (String(url) === `${ORIGIN}/api/host/session/desktop`) {
@@ -906,7 +803,7 @@ test("page previews wait for the ticket session exchange too", async (t) => {
   stubLocalStart(main);
   ticketFile(main, "restore-ticket");
 
-  const opening = vm.runInContext("openLocalSpace()", main.context);
+  const opening = main.ctx.openLocalSpace();
   await exchangeStarted.promise;
   await flush();
   await flush();
@@ -930,7 +827,7 @@ test("an aborted start stops the running page preview poller", async (t) => {
   const setupRequested = deferred();
   const setupResponse = deferred();
   const previews = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     pagePreviews: true,
     cookies: [{ name: "neha_host", value: "session-cookie" }],
     fetch: async (url) => {
@@ -950,17 +847,18 @@ test("an aborted start stops the running page preview poller", async (t) => {
   installWindow(main);
   installViews(main, []);
   stubLocalStart(main);
-  await vm.runInContext("openLocalSpace()", main.context);
+  await main.ctx.openLocalSpace();
   await until(() => previews.length > 0, "previews poll for the running Space");
 
   // A second start aborted while its setup exchange runs must not leave the
   // previous preview interval behind.
-  vm.runInContext("localUrl = null; localOrigin = null;", main.context);
+  main.ctx.localUrl = null;
+  main.ctx.localOrigin = null;
   stubLocalStart(main, { setup: `${ORIGIN}/setup#${SETUP_TOKEN}` });
-  const aborting = vm.runInContext("openLocalSpace()", main.context);
+  const aborting = main.ctx.openLocalSpace();
   const rejected = assert.rejects(aborting, /quitting/);
   await setupRequested.promise;
-  vm.runInContext("quitting = true;", main.context);
+  main.ctx.quitting = true;
   setupResponse.resolve(
     jsonResponse(
       { username: "ada" },
@@ -975,7 +873,7 @@ test("an aborted start stops the running page preview poller", async (t) => {
 
 test("only GET 401s on session-probe routes trigger ticket recovery", async (t) => {
   const requests = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     cookies: [{ name: "neha_host", value: "expired-cookie" }],
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
@@ -992,7 +890,7 @@ test("only GET 401s on session-probe routes trigger ticket recovery", async (t) 
   installViews(main, []);
   stubLocalStart(main);
   ticketFile(main, "recover-ticket");
-  await vm.runInContext("openLocalSpace()", main.context);
+  await main.ctx.openLocalSpace();
   assert.equal(requests.length, 0, "the start reused the existing cookie");
 
   const handler = main.webRequest.onHeadersReceived;
@@ -1012,7 +910,7 @@ test("only GET 401s on session-probe routes trigger ticket recovery", async (t) 
   await flush();
   assert.equal(requests.length, 0, "none of these refusals renews the session");
   assert.equal(callbacks.length, 8);
-  const page = vm.runInContext("spaces.get('local').view.webContents", main.context);
+  const page = main.ctx.spaces.get("local").view.webContents;
   assert.equal(page.reloads, 0);
 
   respond({ method: "GET", statusCode: 401, url: `${ORIGIN}/api/space/bootstrap` });
@@ -1024,7 +922,7 @@ test("only GET 401s on session-probe routes trigger ticket recovery", async (t) 
 
 test("a deliberate sign-out suppresses 401 recovery until the next Local Space start", async (t) => {
   const requests = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     cookies: [{ name: "neha_host", value: "expired-cookie" }],
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
@@ -1041,9 +939,9 @@ test("a deliberate sign-out suppresses 401 recovery until the next Local Space s
   installViews(main, []);
   stubLocalStart(main);
   ticketFile(main, "recover-ticket");
-  await vm.runInContext("openLocalSpace()", main.context);
+  await main.ctx.openLocalSpace();
   const handler = main.webRequest.onHeadersReceived;
-  const page = vm.runInContext("spaces.get('local').view.webContents", main.context);
+  const page = main.ctx.spaces.get("local").view.webContents;
 
   handler(
     { method: "POST", statusCode: 200, url: `${ORIGIN}/api/host/logout`, responseHeaders: {} },
@@ -1060,8 +958,9 @@ test("a deliberate sign-out suppresses 401 recovery until the next Local Space s
   assert.equal(page.reloads, 0);
 
   // The next start clears the sign-out suppression and may recover again.
-  vm.runInContext("localUrl = null; localOrigin = null;", main.context);
-  await vm.runInContext("openLocalSpace()", main.context);
+  main.ctx.localUrl = null;
+  main.ctx.localOrigin = null;
+  await main.ctx.openLocalSpace();
   handler(
     { method: "GET", statusCode: 401, url: `${ORIGIN}/api/me`, responseHeaders: {} },
     () => {},
@@ -1074,7 +973,7 @@ test("concurrent session ensures consume the one-use ticket only once", async (t
   const requests = [];
   const exchangeStarted = deferred();
   const exchangeResponse = deferred();
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
       if (String(url) === `${ORIGIN}/api/host/session/desktop`) {
@@ -1085,8 +984,7 @@ test("concurrent session ensures consume the one-use ticket only once", async (t
     },
   });
   ticketFile(main, "one-use-ticket");
-  const ensure = () =>
-    vm.runInContext(`ensureLocalSession(${JSON.stringify(ORIGIN)})`, main.context);
+  const ensure = () => main.ctx.ensureLocalSession(ORIGIN);
   const first = ensure();
   const second = ensure();
   const third = ensure();
@@ -1109,7 +1007,7 @@ test("a 401 recovery never reloads the view after the Local origin changed", asy
   const requests = [];
   const exchangeStarted = deferred();
   const exchangeResponse = deferred();
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     cookies: [{ name: "neha_host", value: "expired-cookie" }],
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
@@ -1124,15 +1022,15 @@ test("a 401 recovery never reloads the view after the Local origin changed", asy
   installViews(main, []);
   stubLocalStart(main);
   ticketFile(main, "recover-ticket");
-  await vm.runInContext("openLocalSpace()", main.context);
-  const page = vm.runInContext("spaces.get('local').view.webContents", main.context);
+  await main.ctx.openLocalSpace();
+  const page = main.ctx.spaces.get("local").view.webContents;
   const handler = main.webRequest.onHeadersReceived;
   handler(
     { method: "GET", statusCode: 401, url: `${ORIGIN}/api/host/me`, responseHeaders: {} },
     () => {},
   );
   await exchangeStarted.promise;
-  vm.runInContext(`localOrigin = "http://neha-new.localhost:7337";`, main.context);
+  main.ctx.localOrigin = "http://neha-new.localhost:7337";
   exchangeResponse.resolve(
     jsonResponse(
       { username: "ada" },
@@ -1150,7 +1048,7 @@ test("a 401 recovery never reloads the view after the Local origin changed", asy
 test("a stale cookie is renewed once when the browser handoff is refused", async (t) => {
   const requests = [];
   const code = "handoff+/=code";
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     cookies: [{ name: "neha_host", value: "stale-cookie" }],
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
@@ -1172,14 +1070,13 @@ test("a stale cookie is renewed once when the browser handoff is refused", async
     },
   });
   ticketFile(main, "renew-ticket");
-  vm.runInContext(
-    `server = { pid: 1 }; localOrigin = ${JSON.stringify(ORIGIN)}; localUrl = ${JSON.stringify(`${ORIGIN}/`)};`,
-    main.context,
-  );
+  main.ctx.server = { pid: 1 };
+  main.ctx.localOrigin = ORIGIN;
+  main.ctx.localUrl = `${ORIGIN}/`;
 
-  const result = await vm.runInContext("openLocalSpaceInBrowser()", main.context);
+  const result = await main.ctx.openLocalSpaceInBrowser();
 
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true });
+  assert.deepEqual(result, { ok: true });
   assert.deepEqual(
     requests.map((request) => request.url),
     [
@@ -1199,7 +1096,7 @@ test("a stale cookie is renewed once when the browser handoff is refused", async
 
 test("an unrenewable refused handoff opens the sign-in page instead of failing", async (t) => {
   const requests = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     cookies: [{ name: "neha_host", value: "stale-cookie" }],
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
@@ -1209,14 +1106,13 @@ test("an unrenewable refused handoff opens the sign-in page instead of failing",
       return new Response("Not found", { status: 404 });
     },
   });
-  vm.runInContext(
-    `server = { pid: 1 }; localOrigin = ${JSON.stringify(ORIGIN)}; localUrl = ${JSON.stringify(`${ORIGIN}/`)};`,
-    main.context,
-  );
+  main.ctx.server = { pid: 1 };
+  main.ctx.localOrigin = ORIGIN;
+  main.ctx.localUrl = `${ORIGIN}/`;
 
-  const result = await vm.runInContext("openLocalSpaceInBrowser()", main.context);
+  const result = await main.ctx.openLocalSpaceInBrowser();
 
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true });
+  assert.deepEqual(result, { ok: true });
   assert.deepEqual(
     requests.map((request) => request.url),
     [`${ORIGIN}/api/host/session/browser-handoff`],
@@ -1230,7 +1126,7 @@ test("an unrenewable refused handoff opens the sign-in page instead of failing",
 
 test("a refused handoff after renewal falls back to the sign-in page once", async (t) => {
   const requests = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     cookies: [{ name: "neha_host", value: "stale-cookie" }],
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
@@ -1247,26 +1143,27 @@ test("a refused handoff after renewal falls back to the sign-in page once", asyn
     },
   });
   ticketFile(main, "renew-ticket");
-  vm.runInContext(
-    `server = { pid: 1 }; localOrigin = ${JSON.stringify(ORIGIN)}; localUrl = ${JSON.stringify(`${ORIGIN}/`)};`,
-    main.context,
-  );
+  main.ctx.server = { pid: 1 };
+  main.ctx.localOrigin = ORIGIN;
+  main.ctx.localUrl = `${ORIGIN}/`;
 
-  const result = await vm.runInContext("openLocalSpaceInBrowser()", main.context);
+  const result = await main.ctx.openLocalSpaceInBrowser();
 
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true });
+  assert.deepEqual(result, { ok: true });
   assert.equal(requests.length, 3, "the handoff is retried only once");
   assert.deepEqual(main.openedExternal, [`${ORIGIN}/`]);
 });
 
 test("a failed menu Open Local Space in Browser reports a localized dialog", async (t) => {
-  const main = loadMain(t);
+  const main = createSessionShell(t);
   setModel(main, {
     ...withLocal(emptyModel(), { localComputer: false }),
     locale: "zh-CN",
   });
-  vm.runInContext("ensureLocalSpace = async () => { throw new Error('boom'); };", main.context);
-  vm.runInContext("installMenu();", main.context);
+  main.ctx.ensureLocalSpace = async () => {
+    throw new Error("boom");
+  };
+  main.ctx.installMenu();
   const local = main.menu().find((item) => item.label === "本地电脑");
   const item = local.submenu.find((entry) => entry.label === "在浏览器中打开");
   assert.ok(item);
@@ -1275,13 +1172,13 @@ test("a failed menu Open Local Space in Browser reports a localized dialog", asy
   const dialog = main.dialogs[0];
   assert.equal(dialog.type, "error");
   assert.equal(dialog.message, "本地 Space 无法启动。");
-  assert.deepEqual(JSON.parse(JSON.stringify(dialog.buttons)), ["好"]);
+  assert.deepEqual(dialog.buttons, ["好"]);
   await flush();
   assert.equal(main.errors.length, 0, "the failure uses the message dialog, not an error box");
 });
 
 test("a menu action whose system browser fails reports a localized dialog", async (t) => {
-  const main = loadMain(t);
+  const main = createSessionShell(t);
   setModel(main, {
     ...withLocal(emptyModel(), { localComputer: false }),
     locale: "zh-CN",
@@ -1289,11 +1186,10 @@ test("a menu action whose system browser fails reports a localized dialog", asyn
   main.electron.shell.openExternal = async () => {
     throw new Error("no browser");
   };
-  vm.runInContext(
-    `server = { pid: 1 }; localOrigin = ${JSON.stringify(ORIGIN)}; localUrl = ${JSON.stringify(`${ORIGIN}/`)};`,
-    main.context,
-  );
-  vm.runInContext("installMenu();", main.context);
+  main.ctx.server = { pid: 1 };
+  main.ctx.localOrigin = ORIGIN;
+  main.ctx.localUrl = `${ORIGIN}/`;
+  main.ctx.installMenu();
   const local = main.menu().find((item) => item.label === "本地电脑");
   const item = local.submenu.find((entry) => entry.label === "在浏览器中打开");
   assert.ok(item);
@@ -1304,14 +1200,11 @@ test("a menu action whose system browser fails reports a localized dialog", asyn
 
 test("the tray Open Local Space in Browser action reports a localized dialog too", async (t) => {
   let trayOptions = null;
-  const main = loadMain(t, {
-    modules: {
-      "./tray": {
-        ...require("../src/tray"),
-        createTray: (options) => {
-          trayOptions = options;
-          return { update() {}, destroy() {} };
-        },
+  const main = createSessionShell(t, {
+    lib: {
+      createTray: (options) => {
+        trayOptions = options;
+        return { update() {}, destroy() {} };
       },
     },
   });
@@ -1319,23 +1212,25 @@ test("the tray Open Local Space in Browser action reports a localized dialog too
     ...withLocal(emptyModel(), { localComputer: false }),
     locale: "zh-CN",
   });
-  vm.runInContext("installTray();", main.context);
+  main.ctx.installTray();
   assert.equal(typeof trayOptions?.openLocalSpaceInBrowser, "function");
-  vm.runInContext("ensureLocalSpace = async () => { throw new Error('boom'); };", main.context);
+  main.ctx.ensureLocalSpace = async () => {
+    throw new Error("boom");
+  };
   trayOptions.openLocalSpaceInBrowser();
   await until(() => main.dialogs.length === 1, "the tray failure dialog opens");
   assert.equal(main.dialogs[0].message, "本地 Space 无法启动。");
 });
 
 test("the application menu wires Open Local Space in Browser to the main action", async (t) => {
-  const main = loadMain(t);
+  const main = createSessionShell(t);
   setModel(main, withLocal(emptyModel(), { localComputer: false }));
   let opened = 0;
-  main.context.__opened = () => opened++;
-  vm.runInContext(
-    "openLocalSpaceInBrowser = () => { __opened(); return Promise.resolve({ ok: true }); }; installMenu();",
-    main.context,
-  );
+  main.ctx.openLocalSpaceInBrowser = () => {
+    opened += 1;
+    return Promise.resolve({ ok: true });
+  };
+  main.ctx.installMenu();
   const local = main.menu().find((item) => item.label === "Local Computer");
   const item = local.submenu.find((entry) => entry.label === "Open Local Space in Browser");
   assert.ok(item);
@@ -1350,7 +1245,7 @@ test("the application menu wires Open Local Space in Browser to the main action"
 test("a signed-out Local Space starts page previews once its own sign-in establishes the session", async (t) => {
   const previews = [];
   const poller = holdFirstPreviewPoll(previews);
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     fetch: async () => new Response("Not found", { status: 404 }),
     sessionFetch: poller.sessionFetch,
   });
@@ -1361,7 +1256,7 @@ test("a signed-out Local Space starts page previews once its own sign-in establi
   stubLocalStart(main);
   stopLocalSpace(t, main);
 
-  await vm.runInContext("openLocalSpace()", main.context);
+  await main.ctx.openLocalSpace();
   assert.deepEqual(loads, [`${ORIGIN}/`]);
   assert.equal(previews.length, 0, "a signed-out Local Space polls no previews");
 
@@ -1426,7 +1321,7 @@ test("a signed-out Local Space starts page previews once its own sign-in establi
 test("a stopped Local Space never restarts previews from a late sign-in response", async (t) => {
   const previews = [];
   const poller = holdFirstPreviewPoll(previews);
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     fetch: async () => new Response("Not found", { status: 404 }),
     sessionFetch: poller.sessionFetch,
   });
@@ -1437,11 +1332,11 @@ test("a stopped Local Space never restarts previews from a late sign-in response
   stubLocalStart(main);
   stopLocalSpace(t, main);
 
-  await vm.runInContext("openLocalSpace()", main.context);
+  await main.ctx.openLocalSpace();
   assert.equal(previews.length, 0, "a signed-out Local Space polls no previews");
-  await vm.runInContext("stopSpace()", main.context);
+  await main.ctx.stopSpace();
   assert.equal(
-    vm.runInContext("ctx.localOrigin", main.context),
+    main.ctx.localOrigin,
     ORIGIN,
     "the stopped Space keeps its last address available to the shell",
   );
@@ -1462,9 +1357,9 @@ test("each Local sign-in route starts page previews from a signed-out cold start
     "/api/host/passkeys/login/finish",
     "/api/host/login/totp",
   ];
-  for (const [index, path] of paths.entries()) {
+  for (const [index, route] of paths.entries()) {
     const previews = [];
-    const main = loadMain(t, {
+    const main = createSessionShell(t, {
       fetch: async () => new Response("Not found", { status: 404 }),
       sessionFetch: async (url) => {
         previews.push(String(url));
@@ -1475,20 +1370,20 @@ test("each Local sign-in route starts page previews from a signed-out cold start
     installViews(main, []);
     stubLocalStart(main);
     stopLocalSpace(t, main);
-    await vm.runInContext("openLocalSpace()", main.context);
-    assert.equal(previews.length, 0, `${path}: no previews before sign-in`);
+    await main.ctx.openLocalSpace();
+    assert.equal(previews.length, 0, `${route}: no previews before sign-in`);
 
     respondHeaders(main, {
       method: "POST",
       statusCode: 200,
-      url: `${ORIGIN}${path}`,
+      url: `${ORIGIN}${route}`,
       responseHeaders: { "set-cookie": [hostCookieHeader(`session-${index}`)] },
     });
     await until(
       () => previews.includes(`${ORIGIN}/api/page-previews/pending`),
-      `${path}: the sign-in starts previews`,
+      `${route}: the sign-in starts previews`,
     );
-    await vm.runInContext("stopSpace()", main.context);
+    await main.ctx.stopSpace();
   }
 });
 
@@ -1496,7 +1391,7 @@ test("a 401 recovery starts page previews only when the ticket renews the sessio
   for (const outcome of ["renewed", "refused"]) {
     const previews = [];
     const requests = [];
-    const main = loadMain(t, {
+    const main = createSessionShell(t, {
       fetch: async (url, init = {}) => {
         requests.push({ url: String(url), init });
         if (String(url) === `${ORIGIN}/api/host/session/desktop`) {
@@ -1517,7 +1412,7 @@ test("a 401 recovery starts page previews only when the ticket renews the sessio
     installViews(main, []);
     stubLocalStart(main);
     stopLocalSpace(t, main);
-    await vm.runInContext("openLocalSpace()", main.context);
+    await main.ctx.openLocalSpace();
     assert.equal(previews.length, 0, `${outcome}: no previews before the session exists`);
     // The ticket exists after the cold start stopped on the sign-in page.
     ticketFile(main, "recover-ticket");
@@ -1529,7 +1424,7 @@ test("a 401 recovery starts page previews only when the ticket renews the sessio
       responseHeaders: {},
     });
     await until(() => requests.length === 1, `${outcome}: the recovery exchanged the ticket`);
-    const page = vm.runInContext("spaces.get('local').view.webContents", main.context);
+    const page = main.ctx.spaces.get("local").view.webContents;
     if (outcome === "refused") {
       await until(
         () => main.logLines.some((line) => line.includes("could not be restored from its ticket")),
@@ -1546,7 +1441,7 @@ test("a 401 recovery starts page previews only when the ticket renews the sessio
       );
       await until(() => page.reloads === 1, "the Local view reloaded");
       assert.equal(main.cookiesSet[0]?.value, "fresh-cookie");
-      await vm.runInContext("stopSpace()", main.context);
+      await main.ctx.stopSpace();
     }
   }
 });
@@ -1555,7 +1450,7 @@ test("a running page preview poller is not started again by a later sign-in or r
   const previews = [];
   const poller = holdFirstPreviewPoll(previews);
   const requests = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     cookies: [{ name: "neha_host", value: "session-cookie" }],
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
@@ -1575,7 +1470,7 @@ test("a running page preview poller is not started again by a later sign-in or r
   stubLocalStart(main);
   stopLocalSpace(t, main);
   ticketFile(main, "recover-ticket");
-  await vm.runInContext("openLocalSpace()", main.context);
+  await main.ctx.openLocalSpace();
   assert.deepEqual(
     previews,
     [`${ORIGIN}/api/page-previews/pending`],
@@ -1618,7 +1513,7 @@ test("a running page preview poller is not started again by a later sign-in or r
 
 test("an explicit sign-out suppresses ticket sign-in from every path until the next Local start", async (t) => {
   const requests = [];
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     cookies: [{ name: "neha_host", value: "session-cookie" }],
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
@@ -1636,7 +1531,7 @@ test("an explicit sign-out suppresses ticket sign-in from every path until the n
   stubLocalStart(main);
   stopLocalSpace(t, main);
   ticketFile(main, "logout-ticket");
-  await vm.runInContext("openLocalSpace()", main.context);
+  await main.ctx.openLocalSpace();
   assert.equal(requests.length, 0, "the start reused the existing cookie");
 
   respondHeaders(main, {
@@ -1647,22 +1542,21 @@ test("an explicit sign-out suppresses ticket sign-in from every path until the n
   });
   await main.electron.session.defaultSession.cookies.remove(ORIGIN, "neha_host");
 
-  const ensure = () =>
-    vm.runInContext(`ensureLocalSession(${JSON.stringify(ORIGIN)})`, main.context);
-  const exchange = () =>
-    vm.runInContext(`exchangeDesktopSessionTicket(${JSON.stringify(ORIGIN)})`, main.context);
+  const ensure = () => main.ctx.ensureLocalSession(ORIGIN);
+  const exchange = () => main.ctx.exchangeDesktopSessionTicket(ORIGIN);
   assert.equal(await ensure(), false);
   assert.equal(await exchange(), false);
   assert.equal(requests.length, 0, "no ticket exchange runs after an explicit sign-out");
 
-  const opened = await vm.runInContext("openLocalSpaceInBrowser()", main.context);
-  assert.deepEqual(JSON.parse(JSON.stringify(opened)), { ok: true });
+  const opened = await main.ctx.openLocalSpaceInBrowser();
+  assert.deepEqual(opened, { ok: true });
   assert.deepEqual(main.openedExternal, [`${ORIGIN}/`], "the browser opens the sign-in page");
   assert.equal(requests.length, 0, "opening in the browser does not silently sign back in");
 
   // The next Local Space start clears the sign-out suppression.
-  vm.runInContext("localUrl = null; localOrigin = null;", main.context);
-  await vm.runInContext("openLocalSpace()", main.context);
+  main.ctx.localUrl = null;
+  main.ctx.localOrigin = null;
+  await main.ctx.openLocalSpace();
   assert.equal(requests.length, 1, "the next start restores the session from the ticket");
   assert.equal(requests[0].url, `${ORIGIN}/api/host/session/desktop`);
   assert.deepEqual(JSON.parse(requests[0].init.body), { ticket: "logout-ticket" });
@@ -1672,7 +1566,7 @@ test("an explicit sign-out suppresses ticket sign-in from every path until the n
 test("a failed Local Session ensure is retried on the next call", async (t) => {
   const requests = [];
   let calls = 0;
-  const main = loadMain(t, {
+  const main = createSessionShell(t, {
     fetch: async (url, init = {}) => {
       requests.push({ url: String(url), init });
       if (String(url) === `${ORIGIN}/api/host/session/desktop`) {
@@ -1687,8 +1581,7 @@ test("a failed Local Session ensure is retried on the next call", async (t) => {
     },
   });
   ticketFile(main, "retry-ticket");
-  const ensure = () =>
-    vm.runInContext(`ensureLocalSession(${JSON.stringify(ORIGIN)})`, main.context);
+  const ensure = () => main.ctx.ensureLocalSession(ORIGIN);
 
   assert.equal(await ensure(), false, "the first attempt failed");
   assert.equal(requests.length, 1);

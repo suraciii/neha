@@ -3,8 +3,7 @@
 // The parent test owns a hard timeout, so a regression that spins the event
 // loop in a microtask queue kills this probe instead of hanging the test run.
 const assert = require("node:assert/strict");
-const vm = require("node:vm");
-const { fakeComputerChild, flush, loadMain } = require("./main-harness");
+const { createTestShell, fakeComputerChild, flush } = require("./shell-harness");
 
 const LOCAL_URL = "http://127.0.0.1:7337";
 
@@ -13,76 +12,61 @@ async function scenario(spawnFails) {
     pid: spawnFails ? undefined : 4242,
     exitCode: spawnFails ? null : 0,
   });
-  const main = loadMain({ after() {} }, { childProcess: { spawn: () => child } });
+  const main = createTestShell({ after() {} }, { childProcess: { spawn: () => child } });
   try {
-    vm.runInContext(
-      `runLocalComputer(computerController("local"), ${JSON.stringify(LOCAL_URL)})`,
-      main.context,
-    );
-    assert.equal(vm.runInContext('computerController("local").daemon', main.context), child);
+    main.ctx.runLocalComputer(main.ctx.computerController("local"), LOCAL_URL);
+    assert.equal(main.ctx.computerController("local").daemon, child);
     let ticks = 0;
-    main.context.__tick = () => {
+    main.lib.setTimeout(() => {
       ticks += 1;
-    };
-    vm.runInContext("setTimeout(__tick, 0)", main.context);
+    }, 0);
 
     if (spawnFails) {
       child.emit("error", new Error("spawn ENOENT"));
-      assert.equal(vm.runInContext('computerController("local").daemon', main.context), undefined);
-      assert.equal(vm.runInContext('computerController("local").status', main.context), "Offline");
-      await vm.runInContext("quiesce()", main.context);
-      assert.equal(vm.runInContext("hasLocalServices()", main.context), false);
-      assert.equal(vm.runInContext("cleanupDone", main.context), true);
+      assert.equal(main.ctx.computerController("local").daemon, undefined);
+      assert.equal(main.ctx.computerController("local").status, "Offline");
+      await main.ctx.quiesce();
+      assert.equal(main.ctx.hasLocalServices(), false);
+      assert.equal(main.ctx.cleanupDone, true);
       return;
     }
 
     // The child exited but its "close" is still pending. The old microtask
     // loop would spin here forever; the bounded loop yields for the timer.
-    await vm.runInContext("quiesce()", main.context);
+    await main.ctx.quiesce();
     assert.equal(ticks, 1, "a queued timer ran while quiesce waited");
-    assert.equal(vm.runInContext('computerController("local").daemon', main.context), undefined);
-    assert.equal(vm.runInContext('computerController("local").status', main.context), "Offline");
-    assert.equal(vm.runInContext("hasLocalServices()", main.context), false);
-    assert.equal(vm.runInContext("cleanupDone", main.context), true);
+    assert.equal(main.ctx.computerController("local").daemon, undefined);
+    assert.equal(main.ctx.computerController("local").status, "Offline");
+    assert.equal(main.ctx.hasLocalServices(), false);
+    assert.equal(main.ctx.cleanupDone, true);
   } finally {
     main.cleanup();
   }
 }
 
 async function beforeQuit() {
-  const localComputer = require("../../src/local-computer");
   const child = fakeComputerChild({ pid: 4242, exitCode: 0 });
   // Keep stopComputerDaemon's real wait path while widening closeMs so slow
   // CI ticks never outrace the default 500ms grace before we assert quit
   // waits for the pending close event.
-  const main = loadMain(
+  const main = createTestShell(
     { after() {} },
     {
       childProcess: { spawn: () => child },
-      modules: {
-        "./local-computer": {
-          ...localComputer,
-          stopComputerDaemon: (daemon, options) =>
-            localComputer.stopComputerDaemon(daemon, { closeMs: 10_000, ...options }),
-        },
-      },
+      stopDaemonOptions: { closeMs: 10_000 },
     },
   );
   try {
-    vm.runInContext(
-      `runLocalComputer(computerController("local"), ${JSON.stringify(LOCAL_URL)})`,
-      main.context,
-    );
+    main.ctx.runLocalComputer(main.ctx.computerController("local"), LOCAL_URL);
     let ticks = 0;
     let resolveTick;
     const ticked = new Promise((resolve) => {
       resolveTick = resolve;
     });
-    main.context.__tick = () => {
+    main.lib.setTimeout(() => {
       ticks += 1;
       resolveTick();
-    };
-    vm.runInContext("setTimeout(__tick, 0)", main.context);
+    }, 0);
 
     let prevented = false;
     main.handlers.get("before-quit")({
@@ -103,8 +87,8 @@ async function beforeQuit() {
       await flush();
     }
     assert.equal(main.quitCalls(), 1, "quit happens after the handle clears");
-    assert.equal(vm.runInContext("hasLocalServices()", main.context), false);
-    assert.equal(vm.runInContext("cleanupDone", main.context), true);
+    assert.equal(main.ctx.hasLocalServices(), false);
+    assert.equal(main.ctx.cleanupDone, true);
   } finally {
     main.cleanup();
   }
