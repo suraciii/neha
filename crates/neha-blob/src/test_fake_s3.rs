@@ -201,6 +201,41 @@ async fn fake_s3_handler(
             (key == name).then(|| percent_decode(value))
         })
     };
+    if method == Method::POST && query_parameter("delete").is_some() {
+        store
+            .delete_attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if store.fail_delete.load(std::sync::atomic::Ordering::SeqCst) {
+            return response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &[],
+                b"s3 delete failed".to_vec(),
+            );
+        }
+        let xml = String::from_utf8_lossy(&body);
+        let mut deleted = String::new();
+        let mut objects = store.objects.lock().unwrap();
+        let mut rest = xml.as_ref();
+        while let Some(start) = rest.find("<Key>") {
+            rest = &rest[start + "<Key>".len()..];
+            let Some(end) = rest.find("</Key>") else {
+                break;
+            };
+            let object_key = &rest[..end];
+            objects.remove(object_key);
+            deleted.push_str(&format!("<Deleted><Key>{object_key}</Key></Deleted>"));
+            rest = &rest[end + "</Key>".len()..];
+        }
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{deleted}</DeleteResult>"
+        );
+        return response(
+            StatusCode::OK,
+            &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+            body.into_bytes(),
+        );
+    }
     if method == Method::POST && query.contains("uploads") {
         let upload_id = format!(
             "upload-{}",

@@ -420,6 +420,7 @@ fn prettify_exe_name(stem: &str) -> String {
     }
 }
 
+#[allow(non_upper_case_globals)]
 fn control_type_role(control_type: UIA_CONTROLTYPE_ID) -> &'static str {
     match control_type {
         UIA_ButtonControlTypeId => "button",
@@ -477,14 +478,14 @@ fn read_uia_element(element: &IUIAutomationElement) -> Option<RawElement> {
         (None, None)
     } else {
         let name = unsafe { element.CurrentName().ok() }
-            .map(|b| b.to_string())
+            .map(|b| String::from_utf16_lossy(&b))
             .filter(|s| !s.trim().is_empty());
         let value = unsafe {
             element
                 .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 .ok()
                 .and_then(|pat| pat.CurrentValue().ok())
-                .map(|b| b.to_string())
+                .map(|b| String::from_utf16_lossy(&b))
                 .filter(|s| !s.trim().is_empty())
         }
         .or_else(|| unsafe {
@@ -493,7 +494,7 @@ fn read_uia_element(element: &IUIAutomationElement) -> Option<RawElement> {
                 .ok()
                 .and_then(|pat| pat.DocumentRange().ok())
                 .and_then(|range| range.GetText(MAX_TEXT_PREVIEW_CHARS as i32).ok())
-                .map(|b| b.to_string())
+                .map(|b| String::from_utf16_lossy(&b))
                 .filter(|s| !s.trim().is_empty())
         });
         (name, value)

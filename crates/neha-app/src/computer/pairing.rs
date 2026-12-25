@@ -1695,7 +1695,7 @@ pub(crate) fn machine_name() -> String {
 /// caller free to fall back instead of naming the Space `"Computer"`.
 pub(crate) fn detected_machine_name() -> Option<String> {
     let computer_name = macos_computer_name();
-    let host_name = sysinfo::System::host_name();
+    let host_name = sysinfo::System::host_name().ok();
 
     detected_machine_name_from(computer_name.as_deref(), host_name.as_deref())
 }

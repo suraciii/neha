@@ -105,7 +105,7 @@ pub(crate) fn expected_local_space_name() -> Option<String> {
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
     #[cfg(not(target_os = "macos"))]
     let computer_name: Option<String> = None;
-    let host_name = sysinfo::System::host_name();
+    let host_name = sysinfo::System::host_name().ok();
     [computer_name.as_deref(), host_name.as_deref()]
         .into_iter()
         .flatten()
