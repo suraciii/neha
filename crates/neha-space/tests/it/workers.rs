@@ -12,9 +12,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::surface::{
-    BotComputer, BotCreate, ClientFrame, CommandCall, MessageSend, PROTOCOL_VERSION, ServerFrame,
-};
+use neha::surface::{BotComputer, BotCreate, CommandCall, MessageSend};
+use neha_model_client::test_support::{ScriptedModelServer, ScriptedReply as WireReply};
+use neha_supervisor_client::test_support::FakeSupervisor;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -23,10 +23,7 @@ use neha_space::home::Home;
 use neha_space::start_with_worker_config;
 use neha_space::workers::{DrainCode, WorkerConfig};
 
-use crate::next_frame;
-
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+use crate::support::ws::{Socket, open_socket_at, send_command_raw, try_command_raw};
 
 #[derive(Clone, Debug)]
 struct Call {
@@ -43,32 +40,7 @@ async fn open_socket(url: &str, token: &str) -> Socket {
 
 /// Opens a client socket that declares which capabilities it uses.
 async fn open_socket_with(url: &str, token: &str, capabilities: &[&str]) -> Socket {
-    let mut request = format!("ws://{url}/api/socket")
-        .replace("http://", "")
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    socket
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Hello {
-                version: PROTOCOL_VERSION,
-                capabilities: capabilities
-                    .iter()
-                    .map(|capability| (*capability).to_owned())
-                    .collect(),
-                time_zone: None,
-                release: None,
-            })
-            .unwrap()
-            .into(),
-        ))
-        .await
-        .unwrap();
-    let _ = next_frame(&mut socket, None).await;
-    socket
+    open_socket_at(url, token, capabilities, None, None).await
 }
 
 async fn command(socket: &mut Socket, command: CommandCall) -> Value {
@@ -76,26 +48,7 @@ async fn command(socket: &mut Socket, command: CommandCall) -> Value {
 }
 
 async fn command_with_id(socket: &mut Socket, id: Id, command: CommandCall) -> Value {
-    socket
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Command { id, command })
-                .unwrap()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    loop {
-        match next_frame(socket, None).await {
-            ServerFrame::Confirmed { result, .. } => return result,
-            ServerFrame::Error { message, .. } => panic!("{message}"),
-            ServerFrame::Heartbeat { .. }
-            | ServerFrame::Accepted { .. }
-            | ServerFrame::Committed { .. }
-            | ServerFrame::Event { .. }
-            | ServerFrame::Snapshot { .. } => {}
-            other => panic!("unexpected frame {other:?}"),
-        }
-    }
+    send_command_raw(socket, id, command, None).await
 }
 
 async fn try_command(socket: &mut Socket, command: CommandCall) -> Result<Value, ErrorCode> {
@@ -107,26 +60,10 @@ async fn try_command_with_id(
     id: Id,
     command: CommandCall,
 ) -> Result<Value, ErrorCode> {
-    socket
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Command { id, command })
-                .unwrap()
-                .into(),
-        ))
+    try_command_raw(socket, id, command, None)
         .await
-        .unwrap();
-    loop {
-        match next_frame(socket, None).await {
-            ServerFrame::Confirmed { result, .. } => return Ok(result),
-            ServerFrame::Error { code, .. } => return Err(code),
-            ServerFrame::Heartbeat { .. }
-            | ServerFrame::Accepted { .. }
-            | ServerFrame::Committed { .. }
-            | ServerFrame::Event { .. }
-            | ServerFrame::Snapshot { .. } => {}
-            other => panic!("unexpected frame {other:?}"),
-        }
-    }
+        .map(|(_, result)| result)
+        .map_err(|(code, _)| code)
 }
 
 async fn fake_supervisor() -> (String, Arc<Mutex<Vec<Call>>>, tokio::task::JoinHandle<()>) {
@@ -195,10 +132,15 @@ async fn fake_supervisor_with_reset(
     StartGates,
 ) {
     use axum::Json;
-    use axum::Router;
-    use axum::http::Uri;
     use axum::response::IntoResponse as _;
-    use axum::routing::{delete, post};
+
+    fn header_str(headers: &axum::http::HeaderMap, name: &str) -> String {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    }
 
     let calls = Arc::new(Mutex::new(Vec::new()));
     let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -207,21 +149,7 @@ async fn fake_supervisor_with_reset(
     let reset_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let reset_post_lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let delete_conflict = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let recorded = Arc::clone(&calls);
-    let second = Arc::clone(&calls);
-    let deleted = Arc::clone(&calls);
-    let reset_recorded = Arc::clone(&deleted);
-    let reset_post_recorded = Arc::clone(&deleted);
-    let resets_for_reset_post = Arc::clone(&resets);
-    let reset_attempts_for_post = Arc::clone(&reset_post_attempts);
-    let reset_post_lost_for_post = Arc::clone(&reset_post_lost);
-    let delete_conflict_for_delete = Arc::clone(&delete_conflict);
-    let batch_recorded = Arc::clone(&deleted);
-    let starts_for_action = Arc::clone(&starts);
-    let resets_for_status = Arc::clone(&resets);
-    let reset_reads_for_status = Arc::clone(&reset_reads);
     let creates = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let creates_for_create = Arc::clone(&creates);
     let gates = StartGates {
         first_create_received: Arc::new(tokio::sync::Notify::new()),
         release_first_create: Arc::new(tokio::sync::Notify::new()),
@@ -245,550 +173,362 @@ async fn fake_supervisor_with_reset(
         delete_blocks: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         start_fails: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
-    let gates_for_create = gates.clone();
-    let gates_for_action = gates.clone();
-    let gates_for_reset_post = gates.clone();
-    let gates_for_delete = gates.clone();
-    let app = Router::new()
-        .route(
-            "/v1/workers",
-            post(
-                move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
-                    let recorded = Arc::clone(&recorded);
-                    let creates = Arc::clone(&creates_for_create);
-                    let gates = gates_for_create.clone();
-                    async move {
-                        let computer = body["computer"].as_str().unwrap_or_default().to_owned();
-                        recorded.lock().unwrap().push(Call {
-                            path: "/v1/workers".to_owned(),
-                            authorization: headers
-                                .get("authorization")
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned(),
-                            epoch: headers
-                                .get("x-neha-epoch")
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned(),
-                            query: String::new(),
-                            body: Some(body),
-                        });
-                        let create = creates.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        if create == 0 && fail_first_start {
-                            gates.first_create_received.notify_one();
-                            gates.release_first_create.notified().await;
-                            gates.first_create_handled.notify_one();
-                        }
-                        if create == 1 {
-                            gates.second_created.notify_one();
-                        }
-                        if gates.creates_failing.lock().unwrap().contains(&computer) {
-                            return (
-                                axum::http::StatusCode::BAD_GATEWAY,
-                                Json(json!({"error": "create refused"})),
-                            )
-                                .into_response();
-                        }
-                        match gates.create_modes.lock().unwrap().get(&computer).copied() {
-                            Some(1) => {
-                                let retry_after_ms = gates
-                                    .create_retry_after
-                                    .load(std::sync::atomic::Ordering::SeqCst);
-                                let retry_after = if retry_after_ms.is_multiple_of(1000) {
-                                    (retry_after_ms / 1000).to_string()
-                                } else {
-                                    format!(
-                                        "{}.{:03}",
-                                        retry_after_ms / 1000,
-                                        retry_after_ms % 1000
-                                    )
-                                };
-                                return (
-                                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                                    [(axum::http::header::RETRY_AFTER, retry_after)],
-                                    Json(json!({
-                                        "error": "the Worker image is being pulled",
-                                        "code": "image_pulling",
-                                    })),
-                                )
-                                    .into_response();
-                            }
-                            Some(2) => {
-                                return (
-                                    axum::http::StatusCode::BAD_GATEWAY,
-                                    Json(json!({
-                                        "error": "the registry refused the image",
-                                        "code": "image_pull_failed",
-                                    })),
-                                )
-                                    .into_response();
-                            }
-                            _ => {}
-                        }
-                        Json(json!({"container": "fake-worker"})).into_response()
-                    }
-                },
-            ),
-        )
-        .route(
-            "/v1/workers/{computer}/{action}",
-            post(
-                move |axum::extract::Path((computer, action)): axum::extract::Path<(
-                    String,
-                    String,
-                )>,
-                      uri: Uri,
-                      headers: axum::http::HeaderMap| {
-                    let recorded = Arc::clone(&second);
-                    let starts = Arc::clone(&starts_for_action);
-                    let gates = gates_for_action.clone();
-                    async move {
-                        // A stop records what the Supervisor had answered when
-                        // it arrived, so a test can check that a command stop
-                        // waited for an in-flight start.
-                        let query = if action == "stop" {
-                            format!(
-                                "start_answered={}",
-                                gates
-                                    .starts_answered
-                                    .load(std::sync::atomic::Ordering::SeqCst)
-                            )
+
+    let c_create = Arc::clone(&calls);
+    let g_create = gates.clone();
+    let c_action = Arc::clone(&calls);
+    let g_action = gates.clone();
+    let c_delete = Arc::clone(&calls);
+    let g_delete = gates.clone();
+    let c_reset_post = Arc::clone(&calls);
+    let r_reset_post = Arc::clone(&resets);
+    let g_reset_post = gates.clone();
+    let c_reset_get = Arc::clone(&calls);
+    let c_space_delete = Arc::clone(&calls);
+
+    let supervisor = FakeSupervisor::builder()
+        .on_create(move |call| {
+            let recorded = Arc::clone(&c_create);
+            let creates = Arc::clone(&creates);
+            let gates = g_create.clone();
+            async move {
+                let computer = call.body["computer"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                recorded.lock().unwrap().push(Call {
+                    path: "/v1/workers".to_owned(),
+                    authorization: header_str(&call.headers, "authorization"),
+                    epoch: header_str(&call.headers, "x-neha-epoch"),
+                    query: String::new(),
+                    body: Some(call.body),
+                });
+                let create = creates.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if create == 0 && fail_first_start {
+                    gates.first_create_received.notify_one();
+                    gates.release_first_create.notified().await;
+                    gates.first_create_handled.notify_one();
+                }
+                if create == 1 {
+                    gates.second_created.notify_one();
+                }
+                if gates.creates_failing.lock().unwrap().contains(&computer) {
+                    return (
+                        axum::http::StatusCode::BAD_GATEWAY,
+                        Json(json!({"error": "create refused"})),
+                    )
+                        .into_response();
+                }
+                match gates.create_modes.lock().unwrap().get(&computer).copied() {
+                    Some(1) => {
+                        let retry_after_ms = gates
+                            .create_retry_after
+                            .load(std::sync::atomic::Ordering::SeqCst);
+                        let retry_after = if retry_after_ms.is_multiple_of(1000) {
+                            (retry_after_ms / 1000).to_string()
                         } else {
-                            uri.query().unwrap_or_default().to_owned()
+                            format!("{}.{:03}", retry_after_ms / 1000, retry_after_ms % 1000)
                         };
-                        recorded.lock().unwrap().push(Call {
-                            path: format!("/v1/workers/{computer}/{action}"),
-                            authorization: headers
-                                .get("authorization")
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned(),
-                            epoch: headers
-                                .get("x-neha-epoch")
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned(),
-                            query,
-                            body: None,
-                        });
-                        if action == "start"
-                            && fail_first_start
-                            && starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
-                        {
-                            gates.first_start_received.notify_one();
-                            gates.release_first_start.notified().await;
-                            return axum::http::StatusCode::BAD_GATEWAY;
-                        }
-                        if action == "start" {
-                            if gates.start_blocks.load(std::sync::atomic::Ordering::SeqCst) {
-                                gates.release_start.notified().await;
-                            }
-                            gates
-                                .starts_answered
-                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            if gates.start_fails.load(std::sync::atomic::Ordering::SeqCst) {
-                                return axum::http::StatusCode::BAD_GATEWAY;
-                            }
-                        }
-                        if action == "stop" {
-                            if gates.stop_blocks.load(std::sync::atomic::Ordering::SeqCst) {
-                                gates.release_stop.notified().await;
-                            }
-                            gates
-                                .stops_answered
-                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            if gates.stop_fails.load(std::sync::atomic::Ordering::SeqCst) {
-                                return axum::http::StatusCode::BAD_GATEWAY;
-                            }
-                        }
-                        axum::http::StatusCode::NO_CONTENT
+                        return (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            [(axum::http::header::RETRY_AFTER, retry_after)],
+                            Json(json!({
+                                "error": "the Worker image is being pulled",
+                                "code": "image_pulling",
+                            })),
+                        )
+                            .into_response();
                     }
-                },
-            ),
-        )
-        .route(
-            "/v1/workers/{computer}",
-            delete(
-                move |axum::extract::Path(computer): axum::extract::Path<String>,
-                      uri: Uri,
-                      headers: axum::http::HeaderMap| {
-                    let recorded = Arc::clone(&deleted);
-                    let delete_conflict = Arc::clone(&delete_conflict_for_delete);
-                    let gates = gates_for_delete.clone();
-                    async move {
-                        if reset_state == "invalid-then-complete-delete-conflict"
-                            && !delete_conflict.swap(true, std::sync::atomic::Ordering::SeqCst)
-                        {
-                            return axum::http::StatusCode::CONFLICT;
-                        }
-                        recorded.lock().unwrap().push(Call {
-                            path: format!("/v1/workers/{computer}"),
-                            authorization: headers
-                                .get("authorization")
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned(),
-                            epoch: headers
-                                .get("x-neha-epoch")
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned(),
-                            query: uri.query().unwrap_or_default().to_owned(),
-                            body: None,
-                        });
-                        if gates
-                            .delete_blocks
+                    Some(2) => {
+                        return (
+                            axum::http::StatusCode::BAD_GATEWAY,
+                            Json(json!({
+                                "error": "the registry refused the image",
+                                "code": "image_pull_failed",
+                            })),
+                        )
+                            .into_response();
+                    }
+                    _ => {}
+                }
+                Json(json!({"container": "fake-worker"})).into_response()
+            }
+        })
+        .on_action(move |call| {
+            let recorded = Arc::clone(&c_action);
+            let starts = Arc::clone(&starts);
+            let gates = g_action.clone();
+            async move {
+                let query = if call.action == "stop" {
+                    format!(
+                        "start_answered={}",
+                        gates
+                            .starts_answered
                             .load(std::sync::atomic::Ordering::SeqCst)
-                        {
-                            gates.release_delete.notified().await;
-                        }
-                        axum::http::StatusCode::NO_CONTENT
+                    )
+                } else {
+                    call.query
+                };
+                recorded.lock().unwrap().push(Call {
+                    path: format!("/v1/workers/{}/{}", call.computer, call.action),
+                    authorization: header_str(&call.headers, "authorization"),
+                    epoch: header_str(&call.headers, "x-neha-epoch"),
+                    query,
+                    body: None,
+                });
+                if call.action == "start"
+                    && fail_first_start
+                    && starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+                {
+                    gates.first_start_received.notify_one();
+                    gates.release_first_start.notified().await;
+                    return axum::http::StatusCode::BAD_GATEWAY.into_response();
+                }
+                if call.action == "start" {
+                    if gates.start_blocks.load(std::sync::atomic::Ordering::SeqCst) {
+                        gates.release_start.notified().await;
                     }
-                },
-            ),
-        )
-        .route(
-            "/v1/workers/{computer}/reset",
-            post(
-                move |axum::extract::Path(computer): axum::extract::Path<String>,
-                      uri: Uri,
-                      headers: axum::http::HeaderMap| {
-                    let recorded = Arc::clone(&reset_post_recorded);
-                    let resets = Arc::clone(&resets_for_reset_post);
-                    let reset_attempts = Arc::clone(&reset_attempts_for_post);
-                    let reset_post_lost = Arc::clone(&reset_post_lost_for_post);
-                    let gates = gates_for_reset_post.clone();
-                    async move {
-                        if reset_state == "delayed-conflict" {
-                            gates.reset_post_received.notify_one();
-                            gates.release_reset_post.notified().await;
-                            return (
-                                axum::http::StatusCode::CONFLICT,
-                                Json(json!({"error": "workspace is busy"})),
-                            )
-                                .into_response();
-                        }
-                        if reset_state == "post-502-then-complete" {
-                            resets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            recorded.lock().unwrap().push(Call {
-                                path: format!("/v1/workers/{computer}/reset"),
-                                authorization: headers
-                                    .get("authorization")
-                                    .and_then(|value| value.to_str().ok())
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                                epoch: headers
-                                    .get("x-neha-epoch")
-                                    .and_then(|value| value.to_str().ok())
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                                query: uri.query().unwrap_or_default().to_owned(),
-                                body: None,
-                            });
-                            return (
-                                axum::http::StatusCode::BAD_GATEWAY,
-                                Json(json!({"error": "write landed; response lost"})),
-                            )
-                                .into_response();
-                        }
-                        if reset_state == "retry-then-delayed"
-                            && reset_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
-                        {
-                            return (
-                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                                [(axum::http::header::RETRY_AFTER, "1")],
-                                Json(json!({"error": "not ready"})),
-                            )
-                                .into_response();
-                        }
-                        // A definite refusal the Space may release the
-                        // Computer from: the first attempt answers a final
-                        // conflict, a retry with the same command succeeds.
-                        if reset_state == "conflict-then-complete"
-                            && reset_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
-                        {
-                            recorded.lock().unwrap().push(Call {
-                                path: format!("/v1/workers/{computer}/reset"),
-                                authorization: headers
-                                    .get("authorization")
-                                    .and_then(|value| value.to_str().ok())
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                                epoch: headers
-                                    .get("x-neha-epoch")
-                                    .and_then(|value| value.to_str().ok())
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                                query: uri.query().unwrap_or_default().to_owned(),
-                                body: None,
-                            });
-                            return (
-                                axum::http::StatusCode::CONFLICT,
-                                Json(json!({"error": "workspace is busy"})),
-                            )
-                                .into_response();
-                        }
-                        if reset_state == "delayed-accept" || reset_state == "retry-then-delayed" {
-                            gates.reset_post_received.notify_one();
-                            gates.release_reset_post.notified().await;
-                        }
-                        let mut generation = resets.load(std::sync::atomic::Ordering::SeqCst);
-                        if reset_state != "none-then-complete"
-                            || reset_post_lost.swap(true, std::sync::atomic::Ordering::SeqCst)
-                        {
-                            generation =
-                                resets.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                        }
-                        recorded.lock().unwrap().push(Call {
-                            path: format!("/v1/workers/{computer}/reset"),
-                            authorization: headers
-                                .get("authorization")
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned(),
-                            epoch: headers
-                                .get("x-neha-epoch")
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned(),
-                            query: uri.query().unwrap_or_default().to_owned(),
-                            body: None,
-                        });
+                    gates
+                        .starts_answered
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if gates.start_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                        return axum::http::StatusCode::BAD_GATEWAY.into_response();
+                    }
+                }
+                if call.action == "stop" {
+                    if gates.stop_blocks.load(std::sync::atomic::Ordering::SeqCst) {
+                        gates.release_stop.notified().await;
+                    }
+                    gates
+                        .stops_answered
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if gates.stop_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                        return axum::http::StatusCode::BAD_GATEWAY.into_response();
+                    }
+                }
+                axum::http::StatusCode::NO_CONTENT.into_response()
+            }
+        })
+        .on_delete_worker(move |call| {
+            let recorded = Arc::clone(&c_delete);
+            let delete_conflict = Arc::clone(&delete_conflict);
+            let gates = g_delete.clone();
+            async move {
+                if reset_state == "invalid-then-complete-delete-conflict"
+                    && !delete_conflict.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return axum::http::StatusCode::CONFLICT.into_response();
+                }
+                recorded.lock().unwrap().push(Call {
+                    path: format!("/v1/workers/{}", call.computer),
+                    authorization: header_str(&call.headers, "authorization"),
+                    epoch: header_str(&call.headers, "x-neha-epoch"),
+                    query: call.query,
+                    body: None,
+                });
+                if gates
+                    .delete_blocks
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    gates.release_delete.notified().await;
+                }
+                axum::http::StatusCode::NO_CONTENT.into_response()
+            }
+        })
+        .on_reset_post(move |call| {
+            let recorded = Arc::clone(&c_reset_post);
+            let resets = Arc::clone(&r_reset_post);
+            let reset_attempts = Arc::clone(&reset_post_attempts);
+            let reset_post_lost = Arc::clone(&reset_post_lost);
+            let gates = g_reset_post.clone();
+            async move {
+                if reset_state == "delayed-conflict" {
+                    gates.reset_post_received.notify_one();
+                    gates.release_reset_post.notified().await;
+                    return (
+                        axum::http::StatusCode::CONFLICT,
+                        Json(json!({"error": "workspace is busy"})),
+                    )
+                        .into_response();
+                }
+                if reset_state == "post-502-then-complete" {
+                    resets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    recorded.lock().unwrap().push(Call {
+                        path: format!("/v1/workers/{}/reset", call.computer),
+                        authorization: header_str(&call.headers, "authorization"),
+                        epoch: header_str(&call.headers, "x-neha-epoch"),
+                        query: call.query,
+                        body: None,
+                    });
+                    return (
+                        axum::http::StatusCode::BAD_GATEWAY,
+                        Json(json!({"error": "write landed; response lost"})),
+                    )
+                        .into_response();
+                }
+                if reset_state == "retry-then-delayed"
+                    && reset_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+                {
+                    return (
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        [(axum::http::header::RETRY_AFTER, "1")],
+                        Json(json!({"error": "not ready"})),
+                    )
+                        .into_response();
+                }
+                if reset_state == "conflict-then-complete"
+                    && reset_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+                {
+                    recorded.lock().unwrap().push(Call {
+                        path: format!("/v1/workers/{}/reset", call.computer),
+                        authorization: header_str(&call.headers, "authorization"),
+                        epoch: header_str(&call.headers, "x-neha-epoch"),
+                        query: call.query,
+                        body: None,
+                    });
+                    return (
+                        axum::http::StatusCode::CONFLICT,
+                        Json(json!({"error": "workspace is busy"})),
+                    )
+                        .into_response();
+                }
+                if reset_state == "delayed-accept" || reset_state == "retry-then-delayed" {
+                    gates.reset_post_received.notify_one();
+                    gates.release_reset_post.notified().await;
+                }
+                let mut generation = resets.load(std::sync::atomic::Ordering::SeqCst);
+                if reset_state != "none-then-complete"
+                    || reset_post_lost.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    generation = resets.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                }
+                recorded.lock().unwrap().push(Call {
+                    path: format!("/v1/workers/{}/reset", call.computer),
+                    authorization: header_str(&call.headers, "authorization"),
+                    epoch: header_str(&call.headers, "x-neha-epoch"),
+                    query: call.query,
+                    body: None,
+                });
+                (
+                    axum::http::StatusCode::ACCEPTED,
+                    Json(json!({"generation": generation})),
+                )
+                    .into_response()
+            }
+        })
+        .on_reset_get(move |call| {
+            let recorded = Arc::clone(&c_reset_get);
+            let resets = Arc::clone(&resets);
+            let reset_reads = Arc::clone(&reset_reads);
+            async move {
+                recorded.lock().unwrap().push(Call {
+                    path: format!("/v1/workers/{}/reset", call.computer),
+                    authorization: header_str(&call.headers, "authorization"),
+                    epoch: header_str(&call.headers, "x-neha-epoch"),
+                    query: call.query,
+                    body: None,
+                });
+                let generation = resets.load(std::sync::atomic::Ordering::SeqCst);
+                if reset_state == "running-then-not-found" && generation > 0 {
+                    let read = reset_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return if read == 0 {
+                        Json(json!({"state": "running", "generation": generation})).into_response()
+                    } else {
                         (
-                            axum::http::StatusCode::ACCEPTED,
-                            Json(json!({"generation": generation})),
+                            axum::http::StatusCode::NOT_FOUND,
+                            Json(json!({"error": "not found"})),
                         )
                             .into_response()
+                    };
+                }
+                let read = reset_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let (state, generation) = match reset_state {
+                    "invalid-after-post" if generation == 0 => ("none", generation),
+                    "invalid-then-complete" | "invalid-then-complete-delete-conflict" => match read
+                    {
+                        0 => ("none", generation),
+                        1 => ("invalid", generation),
+                        _ => ("complete", generation),
+                    },
+                    "none-then-complete" if generation == 0 => ("none", generation),
+                    "none-then-complete" => ("complete", generation),
+                    "delayed-accept" if generation == 0 => ("none", generation),
+                    "delayed-accept" => ("complete", generation),
+                    "retry-then-delayed" if generation == 0 => ("none", generation),
+                    "retry-then-delayed" => ("complete", generation),
+                    "conflict-then-complete" if generation == 0 => ("none", generation),
+                    "conflict-then-complete" => ("complete", generation),
+                    "post-502-then-complete" if generation == 0 => ("none", generation),
+                    "post-502-then-complete" => ("complete", generation),
+                    "delayed-conflict" => ("none", generation),
+                    "running-forever" | "running-then-not-found" if generation == 0 => {
+                        ("none", generation)
                     }
-                },
-            )
-            .get(
-                move |axum::extract::Path(computer): axum::extract::Path<String>,
-                      uri: Uri,
-                      headers: axum::http::HeaderMap| {
-                    let recorded = Arc::clone(&reset_recorded);
-                    let resets = Arc::clone(&resets_for_status);
-                    let reset_reads = Arc::clone(&reset_reads_for_status);
-                    async move {
-                        recorded.lock().unwrap().push(Call {
-                            path: format!("/v1/workers/{computer}/reset"),
-                            authorization: headers
-                                .get("authorization")
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned(),
-                            epoch: headers
-                                .get("x-neha-epoch")
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned(),
-                            query: uri.query().unwrap_or_default().to_owned(),
-                            body: None,
-                        });
-                        let generation = resets.load(std::sync::atomic::Ordering::SeqCst);
-                        if reset_state == "running-then-not-found" && generation > 0 {
-                            let read =
-                                reset_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            return if read == 0 {
-                                Json(json!({"state": "running", "generation": generation}))
-                                    .into_response()
-                            } else {
-                                (
-                                    axum::http::StatusCode::NOT_FOUND,
-                                    Json(json!({"error": "not found"})),
-                                )
-                                    .into_response()
-                            };
-                        }
-                        let read = reset_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        let (state, generation) = match reset_state {
-                            "invalid-after-post" if generation == 0 => ("none", generation),
-                            "invalid-then-complete" | "invalid-then-complete-delete-conflict" => {
-                                match read {
-                                    0 => ("none", generation),
-                                    1 => ("invalid", generation),
-                                    _ => ("complete", generation),
-                                }
-                            }
-                            "none-then-complete" if generation == 0 => ("none", generation),
-                            "none-then-complete" => ("complete", generation),
-                            "delayed-accept" if generation == 0 => ("none", generation),
-                            "delayed-accept" => ("complete", generation),
-                            "retry-then-delayed" if generation == 0 => ("none", generation),
-                            "retry-then-delayed" => ("complete", generation),
-                            "conflict-then-complete" if generation == 0 => ("none", generation),
-                            "conflict-then-complete" => ("complete", generation),
-                            "post-502-then-complete" if generation == 0 => ("none", generation),
-                            "post-502-then-complete" => ("complete", generation),
-                            "delayed-conflict" => ("none", generation),
-                            "running-forever" | "running-then-not-found" if generation == 0 => {
-                                ("none", generation)
-                            }
-                            "running-forever" => ("running", generation),
-                            _ => (reset_state, generation),
-                        };
-                        Json(json!({
-                            "state": state,
-                            "generation": generation,
-                        }))
-                        .into_response()
-                    }
-                },
-            ),
-        )
-        .route(
-            "/v1/spaces/{space_id}/workers",
-            delete(
-                move |axum::extract::Path(space_id): axum::extract::Path<String>,
-                      uri: Uri,
-                      headers: axum::http::HeaderMap| {
-                    let recorded = Arc::clone(&batch_recorded);
-                    async move {
-                        recorded.lock().unwrap().push(Call {
-                            path: format!("/v1/spaces/{space_id}/workers"),
-                            authorization: headers
-                                .get("authorization")
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned(),
-                            epoch: headers
-                                .get("x-neha-epoch")
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned(),
-                            query: uri.query().unwrap_or_default().to_owned(),
-                            body: None,
-                        });
-                        axum::http::StatusCode::NO_CONTENT
-                    }
-                },
-            ),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+                    "running-forever" => ("running", generation),
+                    _ => (reset_state, generation),
+                };
+                Json(json!({
+                    "state": state,
+                    "generation": generation,
+                }))
+                .into_response()
+            }
+        })
+        .on_delete_space_workers(move |call| {
+            let recorded = Arc::clone(&c_space_delete);
+            async move {
+                recorded.lock().unwrap().push(Call {
+                    path: format!("/v1/spaces/{}/workers", call.space_id),
+                    authorization: header_str(&call.headers, "authorization"),
+                    epoch: header_str(&call.headers, "x-neha-epoch"),
+                    query: call.query,
+                    body: None,
+                });
+                axum::http::StatusCode::NO_CONTENT.into_response()
+            }
+        })
+        .start()
+        .await;
 
-    (format!("http://{addr}"), calls, task, gates)
+    (
+        supervisor.url().to_owned(),
+        calls,
+        supervisor.into_task(),
+        gates,
+    )
 }
 
 async fn fake_tool_provider() -> (String, tokio::task::JoinHandle<()>) {
-    use axum::Router;
-    use axum::body::Body;
-    use axum::http::header::CONTENT_TYPE;
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let body = concat!(
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf dispatched\\\"}\"}}]}}]}\n\n",
-        "data: [DONE]\n\n",
-    );
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |_request: axum::body::Bytes| async move {
-            Response::builder()
-                .header(CONTENT_TYPE, "text/event-stream")
-                .body(Body::from(body))
-                .unwrap()
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{addr}/v1"), task)
+    let server = ScriptedModelServer::start(vec![WireReply::tool_with_id(
+        "call-1",
+        "shell",
+        json!({"command": "printf dispatched"}),
+    )])
+    .await;
+    (server.base_url().to_owned(), server.into_task())
 }
 
 /// A fake Provider whose first reply calls `shell` and whose next reply is
 /// text, so one approved Computer Action completes the Run.
 async fn fake_tool_then_text_provider() -> (String, tokio::task::JoinHandle<()>) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use axum::Router;
-    use axum::body::Body;
-    use axum::http::header::CONTENT_TYPE;
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let tool_body = concat!(
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf dispatched\\\"}\"}}]}}]}\n\n",
-        "data: [DONE]\n\n",
-    );
-    let text_body = "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n\
-data: {\"choices\":[{\"delta\":{}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3}}\n\n\
-data: [DONE]\n\n";
-    let requests = Arc::new(AtomicUsize::new(0));
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |_request: axum::body::Bytes| {
-            let requests = Arc::clone(&requests);
-            async move {
-                let body = match requests.fetch_add(1, Ordering::SeqCst) {
-                    0 => tool_body.to_owned(),
-                    _ => text_body.to_owned(),
-                };
-                Response::builder()
-                    .header(CONTENT_TYPE, "text/event-stream")
-                    .body(Body::from(body))
-                    .unwrap()
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (format!("http://{addr}/v1"), task)
+    let server = ScriptedModelServer::start(vec![
+        WireReply::tool_with_id("call-1", "shell", json!({"command": "printf dispatched"})),
+        WireReply::text_with_usage("done", 5, 3),
+    ])
+    .await;
+    (server.base_url().to_owned(), server.into_task())
 }
 
 /// A fake Provider whose first reply is text and whose next reply calls
 /// `shell`, so one Chat answers without a Computer and a later turn needs one.
 async fn fake_text_then_tool_provider() -> (String, tokio::task::JoinHandle<()>) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use axum::Router;
-    use axum::body::Body;
-    use axum::http::header::CONTENT_TYPE;
-    use axum::response::Response;
-    use axum::routing::post;
-
-    let text_body = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from fake\"}}]}\n\n\
-data: {\"choices\":[{\"delta\":{}}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3}}\n\n\
-data: [DONE]\n\n";
-    let tool_body = concat!(
-        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf dispatched\\\"}\"}}]}}]}\n\n",
-        "data: [DONE]\n\n",
-    );
-    let requests = Arc::new(AtomicUsize::new(0));
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |_request: axum::body::Bytes| {
-            let requests = Arc::clone(&requests);
-            async move {
-                let body = match requests.fetch_add(1, Ordering::SeqCst) {
-                    0 => text_body.to_owned(),
-                    1 => tool_body.to_owned(),
-                    _ => text_body.to_owned(),
-                };
-                Response::builder()
-                    .header(CONTENT_TYPE, "text/event-stream")
-                    .body(Body::from(body))
-                    .unwrap()
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    (format!("http://{addr}/v1"), task)
+    let server = ScriptedModelServer::start(vec![
+        WireReply::text_with_usage("Hello from fake", 5, 3),
+        WireReply::tool_with_id("call-1", "shell", json!({"command": "printf dispatched"})),
+        WireReply::text_with_usage("Hello from fake", 5, 3),
+    ])
+    .await;
+    (server.base_url().to_owned(), server.into_task())
 }
 
 async fn connect_worker_channel(

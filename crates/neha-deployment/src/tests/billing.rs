@@ -9,7 +9,7 @@ use super::*;
 
 #[tokio::test]
 async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abuse() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let (_member, member_cookie) = fixture.account_cookie("builder@example.com", 4).await;
 
@@ -516,7 +516,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
 
 #[tokio::test]
 async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceeded() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let (_member, member_cookie) = fixture.account_cookie("builder@example.com", 2).await;
 
@@ -672,7 +672,7 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
 
 #[tokio::test]
 async fn hosted_compute_policy_debits_and_admin_breakdown() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let (_member, member_cookie) = fixture.account_cookie("compute@example.com", 4).await;
 
@@ -1112,7 +1112,7 @@ async fn listing_server(listing: Value) -> (String, tokio::task::JoinHandle<()>)
 
 #[tokio::test]
 async fn deployment_provider_preview_lists_models_without_persisting() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let (_member, member_cookie) = fixture.account_cookie("previewer@example.com", 1).await;
     let (base_url, listing_task) = listing_server(json!({
@@ -1225,7 +1225,10 @@ async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
         false,
         Duration::from_secs(1),
     );
-    let fixture = Fixture::start_with(Some(worker_config)).await;
+    let fixture = Fixture::builder()
+        .worker_config(worker_config)
+        .start()
+        .await;
     let root_cookie = fixture.set_up().await;
     let hosting = Arc::clone(&fixture._running.hosting);
     let owner = Id::new();
@@ -1289,7 +1292,7 @@ async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
 
 #[tokio::test]
 async fn deployment_provider_add_keeps_only_selected_discovered_models() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let (base_url, listing_task) = listing_server(json!({
         "data": [
@@ -1380,7 +1383,10 @@ async fn billing_policy_pause_and_space_suspend_wake_open_space_workers() {
         false,
         Duration::from_secs(3600),
     );
-    let fixture = Fixture::start_with(Some(worker_config)).await;
+    let fixture = Fixture::builder()
+        .worker_config(worker_config)
+        .start()
+        .await;
     let root_cookie = fixture.set_up().await;
     let hosting = Arc::clone(&fixture._running.hosting);
 
@@ -1462,7 +1468,7 @@ async fn billing_policy_pause_and_space_suspend_wake_open_space_workers() {
 
 #[tokio::test]
 async fn admin_provider_update_and_test_routes_enforce_operator_and_update_state() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let (_member, member_cookie) = fixture
         .account_cookie("provider-editor@example.com", 1)

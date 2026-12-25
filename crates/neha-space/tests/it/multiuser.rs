@@ -13,10 +13,13 @@ use neha::surface::{
     BotCreate, BotSharing, ClientFrame, CommandCall, MessageSend, ModelDeclaration, ModelOverrides,
     PROTOCOL_VERSION, ProviderAdd, ProviderProtocol, ServerFrame,
 };
-use neha_space::test_support::server::open_home_with_ticket_directory;
-use neha_space::{Home, Running};
+use neha_model_client::test_support::{
+    Gate, GateWait, ScriptedModelServer, ScriptedReply as WireReply, ScriptedTurn,
+};
+use neha_space::Running;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 
 mod boards;
 mod groups;
@@ -28,26 +31,14 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use crate::next_frame;
+use crate::support::ws::{Socket, open_socket_at, send_view, try_command_raw};
+use crate::support::{http_client, running, test_home};
 
 mod push;
 
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-async fn running() -> (tempfile::TempDir, Running, String) {
-    let dir = tempfile::tempdir().unwrap();
-    let home = test_home(dir.path());
-    let running = crate::start(home, 0).await.unwrap();
-    (dir, running, String::new())
-}
-
-fn test_home(root: &std::path::Path) -> Home {
-    open_home_with_ticket_directory(root, root.join("config")).unwrap()
-}
-
 /// Returns the account `/api/me` answers with for one token.
 async fn me(running: &Running, token: &str) -> Value {
-    crate::server::http_client()
+    http_client()
         .clone()
         .get(format!("{}/api/me", running.url()))
         .bearer_auth(token)
@@ -68,28 +59,15 @@ async fn open_socket_with_capabilities(
     token: &str,
     capabilities: Vec<String>,
 ) -> Socket {
-    let mut request = format!("ws://{}/api/socket", running.addr)
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    socket
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Hello {
-                version: PROTOCOL_VERSION,
-                capabilities,
-                time_zone: None,
-                release: None,
-            })
-            .unwrap()
-            .into(),
-        ))
-        .await
-        .unwrap();
-    let _hello = next_frame(&mut socket, Some(std::time::Duration::from_secs(10))).await;
-    socket
+    let caps: Vec<&str> = capabilities.iter().map(String::as_str).collect();
+    open_socket_at(
+        &running.addr.to_string(),
+        token,
+        &caps,
+        None,
+        Some(Duration::from_secs(10)),
+    )
+    .await
 }
 
 async fn try_command(
@@ -105,31 +83,8 @@ async fn try_command_with_id(
     command: CommandCall,
 ) -> Result<Value, (ErrorCode, String)> {
     let is_send = matches!(command, CommandCall::MessageSend(_));
-    socket
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Command { id, command })
-                .unwrap()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    loop {
-        match next_frame(socket, Some(std::time::Duration::from_secs(10))).await {
-            ServerFrame::Accepted { .. } | ServerFrame::Committed { .. } => {}
-            ServerFrame::Confirmed { result, .. } => {
-                return Ok(if is_send {
-                    group_send_view(&result)
-                } else {
-                    result
-                });
-            }
-            ServerFrame::Error { code, message, .. } => return Err((code, message)),
-            ServerFrame::Heartbeat { .. }
-            | ServerFrame::Event { .. }
-            | ServerFrame::Snapshot { .. } => {}
-            other => panic!("unexpected frame {other:?}"),
-        }
-    }
+    let (_, result) = try_command_raw(socket, id, command, Some(Duration::from_secs(10))).await?;
+    Ok(if is_send { send_view(&result) } else { result })
 }
 
 async fn command(socket: &mut Socket, command: CommandCall) -> Value {
@@ -144,45 +99,6 @@ async fn read_messages(socket: &mut Socket, call: CommandCall) -> Value {
         .get("messages")
         .cloned()
         .unwrap_or_else(|| panic!("a read must answer a MessagePage: {result}"))
-}
-
-/// The pre-receipt view of a Group Message result, for tests that predate it.
-fn group_send_view(result: &Value) -> Value {
-    let runs = result["targets"]
-        .as_array()
-        .map(|targets| {
-            targets
-                .iter()
-                .map(|target| {
-                    json!({
-                        "bot": target["bot"],
-                        "run": target["run"],
-                        "position": target["position"].as_u64().unwrap_or(1),
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let first = result["targets"]
-        .as_array()
-        .and_then(|targets| targets.first());
-    let mut view = json!({
-        "message": result["message"],
-        "sender": result["sender"],
-        "status": first.and_then(|target| target["kind"].as_str()).unwrap_or("sent"),
-        "runs": runs,
-        "settled": true,
-    });
-    if let Some(first) = first {
-        view["run"] = first["run"].clone();
-        if let Some(position) = first["position"].as_u64() {
-            view["position"] = json!(position);
-        }
-        if matches!(first["kind"].as_str(), Some("answered" | "expired")) {
-            view["question"] = first["question"].clone();
-        }
-    }
-    view
 }
 
 /// Joins the first User of a fresh Space and returns the Owner's socket.
@@ -336,20 +252,33 @@ fn with_group_automation_loader(script: Vec<GroupReply>) -> Vec<GroupReply> {
     loaded
 }
 
+impl GroupReply {
+    fn to_wire(&self) -> WireReply {
+        match self {
+            Self::Text(text) | Self::Hold(text) => WireReply::text(text.clone()),
+            Self::Tool(arguments) => WireReply::tool("shell", arguments.clone()),
+            Self::Call(name, arguments) => WireReply::tool(name.clone(), arguments.clone()),
+            Self::CallWithText(name, arguments, text) => {
+                WireReply::text_and_tool(name.clone(), arguments.clone(), text.clone())
+            }
+        }
+    }
+}
+
 struct GroupProvider {
     task: tokio::task::JoinHandle<()>,
-    gates: Vec<tokio::sync::watch::Sender<bool>>,
-    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    script: std::sync::Arc<std::sync::Mutex<Vec<GroupReply>>>,
+    gates: Vec<Gate>,
+    requests: Arc<std::sync::Mutex<Vec<Value>>>,
+    script: Arc<std::sync::Mutex<Vec<GroupReply>>>,
 }
 
 impl GroupProvider {
     fn release(&self, index: usize) {
-        self.gates[index].send_replace(true);
+        self.gates[index].open();
     }
 
     fn requests(&self) -> usize {
-        self.requests.load(std::sync::atomic::Ordering::SeqCst)
+        self.requests.lock().unwrap().len()
     }
 
     fn set_reply(&self, index: usize, reply: GroupReply) {
@@ -357,109 +286,63 @@ impl GroupProvider {
     }
 }
 
-/// The same scripted Provider shape used by the Chat integration tests, kept
-/// local because this file owns the Group fixture.
+/// The same scripted Provider shape used by the Chat integration tests,
+/// backed by `neha-model-client`'s `ScriptedModelServer`.
 async fn group_provider(script: Vec<GroupReply>) -> (String, GroupProvider) {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use axum::Router;
-    use axum::body::Body;
-    use axum::http::StatusCode;
-    use axum::http::header::CONTENT_TYPE;
-    use axum::response::{IntoResponse, Response};
-    use axum::routing::post;
-
-    let script = with_group_automation_loader(script);
-    let requests = Arc::new(AtomicUsize::new(0));
-    let script = Arc::new(std::sync::Mutex::new(script));
+    let script = Arc::new(std::sync::Mutex::new(with_group_automation_loader(script)));
     let mut gates = Vec::new();
-    let mut waits = Vec::new();
-    for reply in script.lock().unwrap().iter() {
-        if matches!(reply, GroupReply::Hold(_)) {
-            let (sender, receiver) = tokio::sync::watch::channel(false);
-            gates.push(sender);
-            waits.push(Some(receiver));
-        } else {
-            waits.push(None);
-        }
-    }
-    let waits = Arc::new(waits);
-    let request_count = Arc::clone(&requests);
-    let provider_requests = Arc::clone(&requests);
-    let provider_script = Arc::clone(&script);
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |axum::Json(_): axum::Json<Value>| {
-            let requests = Arc::clone(&request_count);
-            let script = Arc::clone(&script);
-            let waits = Arc::clone(&waits);
-            async move {
-                let index = requests.fetch_add(1, Ordering::SeqCst);
-                let chosen = {
-                    let script = script.lock().unwrap();
-                    if script.is_empty() {
-                        return (StatusCode::INTERNAL_SERVER_ERROR, "unscripted provider")
-                            .into_response();
-                    }
-                    index.min(script.len().saturating_sub(1))
-                };
-                if let Some(waiter) = waits.get(chosen).and_then(Option::as_ref) {
-                    let mut waiter = waiter.clone();
-                    while !*waiter.borrow_and_update() {
-                        if waiter.changed().await.is_err() {
-                            break;
-                        }
-                    }
-                }
-                let reply = script.lock().unwrap()[chosen].clone();
-                let delta = match &reply {
-                    GroupReply::Text(text) => json!({"content": text}),
-                    GroupReply::Hold(text) => json!({"content": text}),
-                    GroupReply::Tool(arguments) => json!({"tool_calls": [{
-                        "index": 0,
-                        "id": format!("call-{index}"),
-                        "type": "function",
-                        "function": {"name": "shell", "arguments": arguments.to_string()},
-                    }]}),
-                    GroupReply::Call(name, arguments) => json!({"tool_calls": [{
-                        "index": 0,
-                        "id": format!("call-{index}"),
-                        "type": "function",
-                        "function": {"name": name, "arguments": arguments.to_string()},
-                    }]}),
-                    GroupReply::CallWithText(name, arguments, text) => json!({
-                        "content": text,
-                        "tool_calls": [{
-                            "index": 0,
-                            "id": format!("call-{index}"),
-                            "type": "function",
-                            "function": {"name": name, "arguments": arguments.to_string()},
-                        }],
-                    }),
-                };
-                let chunk = json!({"choices": [{"delta": delta}]});
-                let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
-                Response::builder()
-                    .header(CONTENT_TYPE, "text/event-stream")
-                    .body(Body::from(body))
-                    .unwrap()
+    let waits: Vec<Option<GateWait>> = script
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|reply| {
+            if matches!(reply, GroupReply::Hold(_)) {
+                let (gate, wait) = Gate::pair();
+                gates.push(gate);
+                Some(wait)
+            } else {
+                None
             }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+        })
+        .collect();
+    let waits = Arc::new(waits);
+    let lane_script = Arc::clone(&script);
+    let server = ScriptedModelServer::builder()
+        .dynamic_lane(move |step| {
+            let (chosen, is_gated) = {
+                let guard = lane_script.lock().unwrap();
+                if guard.is_empty() {
+                    return None;
+                }
+                let chosen = step.min(guard.len() - 1);
+                (chosen, matches!(guard[chosen], GroupReply::Hold(_)))
+            };
+            let gate = if is_gated {
+                waits.get(chosen).cloned().flatten()
+            } else {
+                None
+            };
+            let reply_script = Arc::clone(&lane_script);
+            let dynamic = WireReply::dynamic(move |_| {
+                let guard = reply_script.lock().unwrap();
+                let index = chosen.min(guard.len() - 1);
+                guard[index].to_wire()
+            });
+            Some(ScriptedTurn::with_gate(dynamic, gate))
+        })
+        .start()
+        .await;
+    let url = server.base_url().to_owned();
+    let requests = server.bodies_arc();
+    let task = server.into_task();
 
     (
-        format!("http://{address}/v1"),
+        url,
         GroupProvider {
             task,
             gates,
-            requests: provider_requests,
-            script: provider_script,
+            requests,
+            script,
         },
     )
 }

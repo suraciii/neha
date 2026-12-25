@@ -1,28 +1,16 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::http::HeaderMap;
 use axum::routing::post;
 use serde_json::json;
 
+use crate::test_support::{ScriptedModelServer, ScriptedReply, named_sse};
 use crate::{
     ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
     ProviderProtocol, ThinkingApi, ThinkingLevel, Usage, bodies, event_stream, mapping, provider,
     record, recorder, request, screenshot_call, screenshot_result, sse_reply, tool_image,
     two_images, wire,
 };
-
-fn named_sse(events: &[(&str, serde_json::Value)]) -> String {
-    let mut body = String::new();
-    for (name, event) in events {
-        body.push_str("event: ");
-        body.push_str(name);
-        body.push_str("\ndata: ");
-        body.push_str(&event.to_string());
-        body.push_str("\n\n");
-    }
-    body
-}
 
 fn anthropic_request(base_url: &str) -> ChatRequest<'static> {
     let mut request = request(base_url, "sk-test");
@@ -44,10 +32,6 @@ fn anthropic_request(base_url: &str) -> ChatRequest<'static> {
 
 #[tokio::test]
 async fn anthropic_messages_streams_thinking_text_and_tool_calls() {
-    use axum::body::Bytes;
-
-    let recorded = recorder();
-    let seen = Arc::clone(&recorded);
     let stream = named_sse(&[
         (
             "message_start",
@@ -153,34 +137,21 @@ async fn anthropic_messages_streams_thinking_text_and_tool_calls() {
         ),
         ("message_stop", json!({"type": "message_stop"})),
     ]);
-    let app = Router::new().route(
-        "/v1/messages",
-        post(move |headers: HeaderMap, body: Bytes| {
-            let seen = Arc::clone(&seen);
-            let stream = stream.clone();
-            async move {
-                assert_eq!(
-                    headers.get("x-api-key").unwrap().to_str().unwrap(),
-                    "sk-test"
-                );
-                assert_eq!(
-                    headers.get("anthropic-version").unwrap().to_str().unwrap(),
-                    "2023-06-01"
-                );
-                assert!(
-                    headers.get("authorization").is_none(),
-                    "Anthropic authenticates with x-api-key"
-                );
-                record(&seen, &body);
-                event_stream(stream)
-            }
-        }),
-    );
-    let (base, task) = provider(app).await;
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(stream)]).await;
     let client = ModelClient::fast_retry().unwrap();
 
-    let reply = client.chat(anthropic_request(&base)).await.unwrap();
+    let reply = client
+        .chat(anthropic_request(server.base_url()))
+        .await
+        .unwrap();
 
+    let recorded = server.requests();
+    assert_eq!(recorded[0].header("x-api-key"), Some("sk-test"));
+    assert_eq!(recorded[0].header("anthropic-version"), Some("2023-06-01"));
+    assert!(
+        recorded[0].header("authorization").is_none(),
+        "Anthropic authenticates with x-api-key"
+    );
     assert_eq!(reply.text, "Hi");
     let reasoning = reply.reasoning.as_ref().expect("thinking is normalized");
     assert_eq!(reasoning.text.as_deref(), Some("Let me think."));
@@ -202,7 +173,7 @@ async fn anthropic_messages_streams_thinking_text_and_tool_calls() {
         }
     );
 
-    let body = bodies(&recorded).pop().unwrap();
+    let body = &recorded[0].body;
     assert_eq!(body["model"], "test-model");
     assert_eq!(body["max_tokens"].as_u64(), Some(2000));
     assert_eq!(body["stream"], true);
@@ -239,7 +210,6 @@ async fn anthropic_messages_streams_thinking_text_and_tool_calls() {
     assert_eq!(blocks[2]["type"], "tool_use");
     assert_eq!(blocks[2]["id"], "toolu_1");
     assert_eq!(blocks[2]["input"]["path"], "a.txt");
-    task.abort();
 }
 
 #[tokio::test]

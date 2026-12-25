@@ -1564,7 +1564,7 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
         false,
         Duration::from_secs(600),
     );
-    let fixture = Fixture::start_with(Some(config)).await;
+    let fixture = Fixture::builder().worker_config(config).start().await;
     let root_cookie = fixture.set_up().await;
     let space = fixture.create_space(&root_cookie, "Disabled Leave").await;
     let space_id = space["id"].as_str().expect("the Space id");

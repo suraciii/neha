@@ -1873,7 +1873,7 @@ mod archive_tests {
     use neha::time::Timestamp;
 
     use crate::space::workers::test_support::{
-        FakeStore, FakeSupervisor, archive_space, close_space, fake_s3, fake_supervisor,
+        FakeS3, FakeStore, FakeSupervisor, archive_space, close_space, fake_supervisor,
         recorded_operations, run_manager_tick, test_archive_timings,
     };
     use crate::workers::{WorkerConfig, WorkerPhase, WorkerRuntime, WorkspaceArchiveTimings};
@@ -1890,6 +1890,7 @@ mod archive_tests {
         config: WorkerConfig,
         computer: Id,
         supervisor: FakeSupervisor,
+        _s3: FakeS3,
         objects: FakeStore,
         task: tokio::task::JoinHandle<()>,
     }
@@ -1897,9 +1898,10 @@ mod archive_tests {
     impl Fixture {
         async fn open(timings: WorkspaceArchiveTimings) -> Self {
             let (supervisor, task) = fake_supervisor().await;
-            let (endpoint, objects) = fake_s3().await;
+            let s3 = FakeS3::start().await;
+            let objects = s3.store().clone();
             let (directory, server, runtime, config, computer) =
-                archive_space(&supervisor, &endpoint, timings).await;
+                archive_space(&supervisor, s3.endpoint(), timings).await;
             Self {
                 _directory: directory,
                 server,
@@ -1907,6 +1909,7 @@ mod archive_tests {
                 config,
                 computer,
                 supervisor,
+                _s3: s3,
                 objects,
                 task,
             }
@@ -4342,7 +4345,7 @@ mod archive_endpoint_tests {
     use neha::time::Timestamp;
 
     use crate::space::workers::test_support::{
-        FakeSupervisor, archive_space, close_space, fake_s3, fake_supervisor, recorded_operations,
+        FakeS3, FakeSupervisor, archive_space, close_space, fake_supervisor, recorded_operations,
         run_manager_tick, test_archive_timings,
     };
     use crate::workers::{WorkerConfig, WorkerRuntime};
@@ -4357,15 +4360,16 @@ mod archive_endpoint_tests {
         config: WorkerConfig,
         computer: neha::id::Id,
         supervisor: FakeSupervisor,
+        _s3: FakeS3,
         task: tokio::task::JoinHandle<()>,
     }
 
     impl Fixture {
         async fn open() -> Self {
             let (supervisor, task) = fake_supervisor().await;
-            let (endpoint, _objects) = fake_s3().await;
+            let s3 = FakeS3::start().await;
             let (directory, server, runtime, config, computer) =
-                archive_space(&supervisor, &endpoint, test_archive_timings()).await;
+                archive_space(&supervisor, s3.endpoint(), test_archive_timings()).await;
             Self {
                 _directory: directory,
                 server,
@@ -4373,6 +4377,7 @@ mod archive_endpoint_tests {
                 config,
                 computer,
                 supervisor,
+                _s3: s3,
                 task,
             }
         }

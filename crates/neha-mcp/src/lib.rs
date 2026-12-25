@@ -13,6 +13,8 @@ pub mod public_directory;
 pub mod redact;
 pub mod skills;
 pub mod telemetry;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub use neha::builtin_plugins;
 pub use net::{OutboundAllowEntry, SecurityPolicy};

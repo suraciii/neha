@@ -372,8 +372,12 @@ fn a_group_list_stays_bounded_with_full_canvases() {
 
 #[tokio::test]
 async fn a_canvas_edit_is_refused_when_the_acting_member_left() {
-    let space =
-        canvas_space_with(TestSpace::open_with_authority(Arc::new(InactiveMemberAuthority)).await);
+    let space = canvas_space_with(
+        TestSpace::builder()
+            .authority(Arc::new(InactiveMemberAuthority))
+            .open()
+            .await,
+    );
     let log = log(&space);
     let seq = space.last_seq().await;
 

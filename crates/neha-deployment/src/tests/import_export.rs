@@ -3,14 +3,10 @@
 use super::*;
 
 async fn local_multi_fixture() -> Fixture {
-    Fixture::start_with_options_and_multi_for_deployment(
-        None,
-        None,
-        Storage::Local,
-        true,
-        neha_space::config::DeploymentMode::Local,
-    )
-    .await
+    Fixture::builder()
+        .deployment(neha_space::config::DeploymentMode::Local)
+        .start()
+        .await
 }
 
 async fn export_space_archive(

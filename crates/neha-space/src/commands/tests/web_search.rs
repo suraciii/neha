@@ -1121,7 +1121,7 @@ async fn web_search_test_reports_an_unavailable_deployment_without_recording_usa
         runtime: None,
         view: hosted_view(&search_config(WebSearchProviderKind::Tavily), false),
     });
-    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let space = TestSpace::builder().delegated_models(hosted).open().await;
     let (admin, _member) = seed_accounts(&space).await;
 
     let outcome = run(
@@ -1190,7 +1190,7 @@ async fn web_search_test_tests_a_free_hosted_backend_without_recording_usage() {
         )),
         view: hosted_view(&hosted_config, false),
     });
-    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let space = TestSpace::builder().delegated_models(hosted).open().await;
     let (admin, _member) = seed_accounts(&space).await;
 
     let outcome = run(
@@ -1225,7 +1225,7 @@ async fn an_unavailable_hosted_search_leaves_paid_native_search_available() {
         runtime: None,
         view: hosted_view(&search_config(WebSearchProviderKind::Tavily), true),
     });
-    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let space = TestSpace::builder().delegated_models(hosted).open().await;
     let (provider, model) = openai_provider();
     let plan = space
         .deps()
@@ -1253,7 +1253,7 @@ async fn an_inherited_hosted_backend_does_not_suppress_free_native_search() {
         )),
         view: hosted_view(&search_config(WebSearchProviderKind::Tavily), true),
     });
-    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let space = TestSpace::builder().delegated_models(hosted).open().await;
     let provider = deepseek_provider(ProviderScope::Space, None);
     let model = deepseek_model(&provider);
     {
@@ -1295,7 +1295,7 @@ async fn a_paid_model_uses_local_deepseek_before_an_inherited_hosted_backend() {
         )),
         view: hosted_view(&search_config(WebSearchProviderKind::Tavily), true),
     });
-    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let space = TestSpace::builder().delegated_models(hosted).open().await;
     let (provider, model) = openai_provider();
     let space_deepseek = deepseek_provider(ProviderScope::Space, None);
     {
@@ -1669,7 +1669,7 @@ async fn a_client_search_cooldown_restores_native_search_on_the_next_step() {
         )),
         view: hosted_view(&search_config(WebSearchProviderKind::DeepSeek), true),
     });
-    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let space = TestSpace::builder().delegated_models(hosted).open().await;
     space.plane.runs.stop();
     let (owner, bot, computer, chat, run) = {
         let owner = Id::new();
@@ -1826,7 +1826,7 @@ async fn plan_run_web_search_reuses_personal_deepseek_under_deployment_and_space
         runtime: None,
         view: hosted_view(&search_config(WebSearchProviderKind::Tavily), false),
     });
-    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let space = TestSpace::builder().delegated_models(hosted).open().await;
     let (owner, member) = seed_accounts(&space).await;
     let bot = Id::new();
     let computer = Id::new();

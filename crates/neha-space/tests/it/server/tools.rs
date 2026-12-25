@@ -384,8 +384,7 @@ async fn a_recovered_run_reuses_the_native_continuation() {
     let invite = String::new();
     let (mut socket, token) = admin(&running, &invite).await;
 
-    let (sender, _receiver) = tokio::sync::watch::channel(false);
-    let gate = Gate(std::sync::Arc::new(sender));
+    let gate = Gate::new();
     let (base, provider_task, recorded) = gated_protocol_provider(
         ProviderProtocol::OpenAiResponses,
         vec![

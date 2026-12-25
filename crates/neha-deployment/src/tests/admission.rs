@@ -43,7 +43,7 @@ async fn start_mail_capture() -> (Mailer, Arc<Mutex<Vec<Value>>>, tokio::task::J
 #[tokio::test]
 async fn open_registration_and_admission_toggle_work_in_multi_and_single_space() {
     // 1. Multi-Space: closed by default, toggleable by Operator, creates personal Space on open signup.
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
 
     let initial_cfg = fixture
@@ -150,14 +150,11 @@ async fn open_registration_and_admission_toggle_work_in_multi_and_single_space()
     assert_eq!(spaces["spaces"].as_array().unwrap().len(), 1);
 
     // 2. Single-Space: Owner (Operator) switches to open; new Users join the default Space with display-name disambiguation.
-    let single = Fixture::start_with_options_and_multi_for_deployment(
-        None,
-        None,
-        Storage::Local,
-        false,
-        neha_space::config::DeploymentMode::Local,
-    )
-    .await;
+    let single = Fixture::builder()
+        .single_space()
+        .deployment(neha_space::config::DeploymentMode::Local)
+        .start()
+        .await;
     let setup_url = single._running.setup_url().expect("setup URL");
     let setup_token = reqwest::Url::parse(setup_url)
         .unwrap()
@@ -257,7 +254,7 @@ async fn open_registration_and_admission_toggle_work_in_multi_and_single_space()
 #[tokio::test]
 async fn email_otp_handles_anti_enumeration_totp_passwordless_signup_and_initial_password() {
     let (mailer, calls, mail_task) = start_mail_capture().await;
-    let fixture = Fixture::start_with_mailer(mailer).await;
+    let fixture = Fixture::builder().mailer(mailer).start().await;
     let root_cookie = fixture.set_up().await;
 
     let cfg = fixture
@@ -524,7 +521,7 @@ async fn email_otp_handles_anti_enumeration_totp_passwordless_signup_and_initial
 #[tokio::test]
 async fn initial_credit_waits_for_email_verification_when_mailer_is_configured() {
     let (mailer, calls, mail_task) = start_mail_capture().await;
-    let fixture = Fixture::start_with_mailer(mailer).await;
+    let fixture = Fixture::builder().mailer(mailer).start().await;
     let root_cookie = fixture.set_up().await;
 
     assert_eq!(
@@ -637,7 +634,7 @@ async fn initial_credit_waits_for_email_verification_when_mailer_is_configured()
 
 #[tokio::test]
 async fn reusable_space_invitations_enforce_max_uses_and_support_unlimited() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let space = fixture.create_space(&root_cookie, "Team").await;
     let space_id = space["id"].as_str().unwrap();

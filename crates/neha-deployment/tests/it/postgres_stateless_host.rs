@@ -6,15 +6,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{delete, post};
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::IntoResponse as _;
+use axum::routing::post;
 use futures_util::{SinkExt as _, StreamExt as _};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame};
+use neha_blob::test_fake_s3::FakeS3;
 use neha_deployment::test_support::postgres as pg_test;
 use neha_deployment::{Hosting, RunningHosting};
 use neha_host::{Config, Mailer, Role};
@@ -23,11 +25,11 @@ use neha_record_sql::store::AppendRequest;
 use neha_space::config::Storage;
 use neha_space::server::test_support as server_test;
 use neha_supervisor_client::WorkerConfig;
+use neha_supervisor_client::test_support::{FakeSupervisor, RecordedCall};
 use reqwest::StatusCode as HttpStatus;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use tempfile::TempDir;
-use tokio::sync::Notify;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -348,108 +350,93 @@ impl Drop for MailServer {
     }
 }
 
-#[derive(Clone)]
-struct SupervisorState {
-    epochs: Arc<Mutex<Vec<String>>>,
-    keep_data: Arc<Mutex<Vec<bool>>>,
-    fail_next: Arc<AtomicBool>,
-    changed: Arc<Notify>,
-}
-
 struct Supervisor {
-    _task: tokio::task::JoinHandle<()>,
-    state: SupervisorState,
-    url: String,
+    inner: FakeSupervisor,
+    fail_next: Arc<AtomicBool>,
 }
 
 impl Supervisor {
     async fn start() -> Self {
-        let state = SupervisorState {
-            epochs: Arc::new(Mutex::new(Vec::new())),
-            keep_data: Arc::new(Mutex::new(Vec::new())),
-            fail_next: Arc::new(AtomicBool::new(false)),
-            changed: Arc::new(Notify::new()),
-        };
-        let app = Router::new()
-            .route(
-                "/v1/spaces/{space}/workers",
-                delete(
-                    |State(state): State<SupervisorState>,
-                     Path(_space): Path<String>,
-                     Query(query): Query<std::collections::HashMap<String, String>>,
-                     headers: HeaderMap| async move {
-                        let epoch = headers
-                            .get("x-neha-epoch")
-                            .and_then(|value| value.to_str().ok())
-                            .unwrap_or_default()
-                            .to_owned();
-                        state.epochs.lock().unwrap().push(epoch);
-                        state
-                            .keep_data
-                            .lock()
-                            .unwrap()
-                            .push(query.get("keep_data").is_some_and(|value| value == "true"));
-                        let failed = state.fail_next.load(Ordering::SeqCst);
-                        state.changed.notify_one();
-                        if failed {
-                            StatusCode::SERVICE_UNAVAILABLE
-                        } else {
-                            StatusCode::NO_CONTENT
-                        }
-                    },
-                ),
-            )
-            .route(
-                "/v1/workers/{computer}/stop",
-                post(
-                    |State(state): State<SupervisorState>,
-                     Path(_computer): Path<String>,
-                     headers: HeaderMap| async move {
-                        let epoch = headers
-                            .get("x-neha-epoch")
-                            .and_then(|value| value.to_str().ok())
-                            .unwrap_or_default()
-                            .to_owned();
-                        state.epochs.lock().unwrap().push(epoch);
-                        state.keep_data.lock().unwrap().push(false);
-                        let failed = state.fail_next.load(Ordering::SeqCst);
-                        state.changed.notify_one();
-                        if failed {
-                            StatusCode::SERVICE_UNAVAILABLE
-                        } else {
-                            StatusCode::NO_CONTENT
-                        }
-                    },
-                ),
-            )
-            .with_state(state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        Self {
-            _task: task,
-            state,
-            url,
-        }
+        let fail_next = Arc::new(AtomicBool::new(false));
+        let delete_fail = Arc::clone(&fail_next);
+        let action_fail = Arc::clone(&fail_next);
+        let inner = FakeSupervisor::builder()
+            .on_delete_space_workers(move |_| {
+                let fail_next = Arc::clone(&delete_fail);
+                async move {
+                    if fail_next.load(Ordering::SeqCst) {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    } else {
+                        StatusCode::NO_CONTENT.into_response()
+                    }
+                }
+            })
+            .on_action(move |call| {
+                let fail_next = Arc::clone(&action_fail);
+                async move {
+                    if call.action != "stop" {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    if fail_next.load(Ordering::SeqCst) {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    } else {
+                        StatusCode::NO_CONTENT.into_response()
+                    }
+                }
+            })
+            .start()
+            .await;
+        Self { inner, fail_next }
     }
 
     fn config(&self) -> WorkerConfig {
-        WorkerConfig::for_test(&self.url, "secret", false, Duration::from_secs(1))
+        self.inner.config("secret", Duration::from_secs(1))
+    }
+
+    fn set_fail_next(&self, fail: bool) {
+        self.fail_next.store(fail, Ordering::SeqCst);
+    }
+
+    fn is_tracked(call: &RecordedCall) -> bool {
+        (call.method == "DELETE"
+            && call.path.starts_with("/v1/spaces/")
+            && call.path.ends_with("/workers"))
+            || (call.method == "POST"
+                && call.path.starts_with("/v1/workers/")
+                && call.path.ends_with("/stop"))
+    }
+
+    fn tracked_calls(&self) -> Vec<RecordedCall> {
+        self.inner
+            .calls()
+            .into_iter()
+            .filter(Self::is_tracked)
+            .collect()
+    }
+
+    fn epochs(&self) -> Vec<String> {
+        self.tracked_calls()
+            .into_iter()
+            .map(|call| call.epoch)
+            .collect()
+    }
+
+    fn keep_data(&self) -> Vec<bool> {
+        self.tracked_calls()
+            .into_iter()
+            .map(|call| {
+                call.method == "DELETE"
+                    && call.query.split('&').any(|pair| pair == "keep_data=true")
+            })
+            .collect()
     }
 
     async fn wait_for_calls(&self, count: usize) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if self.state.epochs.lock().unwrap().len() >= count {
-                    break;
-                }
-                self.state.changed.notified().await;
-            }
-        })
-        .await
-        .expect("the Supervisor receives the cleanup request");
+        self.inner
+            .wait_until(Duration::from_secs(5), |calls| {
+                calls.iter().filter(|call| Self::is_tracked(call)).count() >= count
+            })
+            .await;
     }
 }
 
@@ -906,7 +893,7 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control() {
         Some(neha_record::state::RunStatus::Cancelled)
     );
     {
-        let epochs = supervisor.state.epochs.lock().unwrap();
+        let epochs = supervisor.epochs();
         assert_eq!(epochs.len(), 1, "the Account's dedicated Worker stops once");
         assert_eq!(
             epochs[0],
@@ -2876,42 +2863,10 @@ async fn host_and_space_roles_keep_their_request_planes() {
     drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn host_role_completes_lifecycle_through_space_pods() {
-    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
-    child
-        .args([
-            "--exact",
-            "postgres_stateless_host::host_role_completes_lifecycle_through_space_pods_child",
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env("NEHA_H2_CHILD", "1")
-        .env("NEHA_TEST_S3_CREDENTIALS", "1")
-        .env("AWS_ACCESS_KEY_ID", "test")
-        .env("AWS_SECRET_ACCESS_KEY", "test")
-        .env("AWS_EC2_METADATA_DISABLED", "true")
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(120), child.output())
-        .await
-        .expect("the Host lifecycle acceptance child finishes")
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "Host lifecycle acceptance child failed:\n{stdout}\n{stderr}"
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "run by the isolated Host lifecycle acceptance parent"]
-async fn host_role_completes_lifecycle_through_space_pods_child() {
-    if std::env::var_os("NEHA_H2_CHILD").is_none() {
-        return;
-    }
+async fn host_role_completes_lifecycle_through_space_pods() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
+        eprintln!("skipping Host lifecycle acceptance test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
     let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
@@ -2921,7 +2876,8 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let mail = MailServer::start().await;
     let supervisor = Supervisor::start().await;
-    let s3 = S3Server::start().await;
+    let s3 = FakeS3::start().await;
+    s3.register_credentials("test", "test");
     let host = Node::start(
         tempfile::tempdir().unwrap(),
         (*pool).clone(),
@@ -2938,7 +2894,7 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         Role::Space,
         Some(supervisor.config()),
         None,
-        s3.storage(),
+        s3.storage("lifecycle", "spaces"),
     )
     .await;
 
@@ -3145,7 +3101,7 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         .unwrap()
         .parse::<Id>()
         .unwrap();
-    let mut calls = supervisor.state.epochs.lock().unwrap().len();
+    let mut calls = supervisor.epochs().len();
     let frozen_cold = host
         .root_patch(
             &format!("/api/host/admin/spaces/{cold_id}"),
@@ -3157,18 +3113,8 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     assert!(space.running.space_server_for_test(cold_id).await.is_none());
     calls += 1;
     supervisor.wait_for_calls(calls).await;
-    assert_eq!(
-        supervisor.state.keep_data.lock().unwrap().last(),
-        Some(&true)
-    );
-    let stopped_epoch = supervisor
-        .state
-        .epochs
-        .lock()
-        .unwrap()
-        .last()
-        .unwrap()
-        .clone();
+    assert_eq!(supervisor.keep_data().last(), Some(&true));
+    let stopped_epoch = supervisor.epochs().last().unwrap().clone();
     assert_eq!(
         stopped_epoch,
         pg_test::fencing_token_for_test(&pool, cold_id)
@@ -3195,7 +3141,7 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
             .is_none()
     );
 
-    supervisor.state.fail_next.store(true, Ordering::SeqCst);
+    supervisor.set_fail_next(true);
     let failed_retry = host
         .root_patch(
             &format!("/api/host/admin/spaces/{cold_id}"),
@@ -3206,21 +3152,11 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     assert_eq!(failed_retry.status(), HttpStatus::INTERNAL_SERVER_ERROR);
     calls += 4;
     supervisor.wait_for_calls(calls).await;
-    supervisor.state.fail_next.store(false, Ordering::SeqCst);
+    supervisor.set_fail_next(false);
     calls += 1;
     supervisor.wait_for_calls(calls).await;
-    assert_eq!(
-        supervisor.state.keep_data.lock().unwrap().last(),
-        Some(&true)
-    );
-    let retried_epoch = supervisor
-        .state
-        .epochs
-        .lock()
-        .unwrap()
-        .last()
-        .unwrap()
-        .clone();
+    assert_eq!(supervisor.keep_data().last(), Some(&true));
+    let retried_epoch = supervisor.epochs().last().unwrap().clone();
     assert_eq!(
         retried_epoch,
         pg_test::fencing_token_for_test(&pool, cold_id)
@@ -3267,7 +3203,7 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     .unwrap();
     assert_eq!(cleaned, 1);
 
-    let mut calls = supervisor.state.epochs.lock().unwrap().len();
+    let mut calls = supervisor.epochs().len();
     let deleted = host
         .root_post(
             &format!("/api/host/spaces/{space_id}/delete"),
@@ -3419,19 +3355,16 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         .await
         .unwrap();
     let object = format!("spaces/spaces/{space_id}/proof");
-    s3.state
+    s3.store()
         .objects
         .lock()
-        .await
+        .unwrap()
         .insert(object.clone(), b"proof".to_vec());
     let purged = space.running.purge_expired_spaces_for_test().await.unwrap();
     assert!(purged.iter().any(|(id, _)| *id == space_id));
     calls += 1;
     supervisor.wait_for_calls(calls).await;
-    assert_eq!(
-        supervisor.state.keep_data.lock().unwrap().last(),
-        Some(&false)
-    );
+    assert_eq!(supervisor.keep_data().last(), Some(&false));
     let host_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_spaces WHERE id = $1")
         .bind(space_id.to_string())
         .fetch_one(&admin)
@@ -3444,7 +3377,7 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         .await
         .unwrap();
     assert_eq!(cursors, 0);
-    assert!(s3.state.deleted.lock().await.contains(&object));
+    assert!(s3.store().deleted_keys().contains(&object));
 
     space.running.shutdown().await;
     let failed_unfreeze = host
@@ -3586,7 +3519,7 @@ async fn durable_worker_cleanup_survives_host_restart_and_expired_queue_entries(
         .unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let supervisor = Supervisor::start().await;
-    supervisor.state.fail_next.store(true, Ordering::SeqCst);
+    supervisor.set_fail_next(true);
     let host = Node::start(
         tempfile::tempdir().unwrap(),
         (*pool).clone(),
@@ -3678,8 +3611,8 @@ async fn durable_worker_cleanup_survives_host_restart_and_expired_queue_entries(
         None,
     )
     .await;
-    let calls_before = supervisor.state.epochs.lock().unwrap().len();
-    supervisor.state.fail_next.store(false, Ordering::SeqCst);
+    let calls_before = supervisor.epochs().len();
+    supervisor.set_fail_next(false);
     assert!(
         space.running.maintenance_round_for_test().await.unwrap(),
         "maintenance round must acquire its lock and run"
@@ -3692,12 +3625,9 @@ async fn durable_worker_cleanup_survives_host_restart_and_expired_queue_entries(
             .await
             .unwrap();
     assert_eq!(remaining, 0);
+    assert_eq!(supervisor.keep_data().last(), Some(&true));
     assert_eq!(
-        supervisor.state.keep_data.lock().unwrap().last(),
-        Some(&true)
-    );
-    assert_eq!(
-        supervisor.state.epochs.lock().unwrap().last().unwrap(),
+        supervisor.epochs().last().unwrap(),
         &persisted.0.to_string()
     );
 
@@ -3885,10 +3815,7 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
             .await
             .is_none()
     );
-    assert_eq!(
-        supervisor.state.keep_data.lock().unwrap().last(),
-        Some(&true)
-    );
+    assert_eq!(supervisor.keep_data().last(), Some(&true));
     let cleanups: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM space_worker_cleanups WHERE space_id = $1")
             .bind(space_id.as_uuid())
@@ -3902,127 +3829,6 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
     admin.close().await;
     pool.close().await;
     drop_test_schema(&database_url, &schema).await.unwrap();
-}
-
-#[derive(Clone, Default)]
-struct S3State {
-    objects: Arc<tokio::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
-    deleted: Arc<tokio::sync::Mutex<Vec<String>>>,
-}
-
-struct S3Server {
-    state: S3State,
-    url: String,
-    _task: tokio::task::JoinHandle<()>,
-}
-
-impl S3Server {
-    async fn start() -> Self {
-        let state = S3State::default();
-        let app = Router::new().fallback(s3_mock).with_state(state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        Self {
-            state,
-            url,
-            _task: task,
-        }
-    }
-
-    fn storage(&self) -> Storage {
-        Storage::S3(neha_space::config::S3Storage {
-            bucket: "lifecycle".to_owned(),
-            region: "us-east-1".to_owned(),
-            prefix: "spaces".to_owned(),
-            endpoint: self.url.clone(),
-            profile: None,
-            virtual_host: false,
-            sse_kms_key_id: None,
-        })
-    }
-}
-
-impl Drop for S3Server {
-    fn drop(&mut self) {
-        self._task.abort();
-    }
-}
-
-async fn s3_mock(
-    State(state): State<S3State>,
-    request: axum::extract::Request,
-) -> axum::response::Response {
-    use axum::body::to_bytes;
-    use axum::http::Method;
-    let method = request.method().clone();
-    let uri = request.uri().clone();
-    let path = uri.path().trim_start_matches('/');
-    let path = path.strip_prefix("lifecycle/").unwrap_or(path).to_owned();
-    if method == Method::GET
-        && uri
-            .query()
-            .is_some_and(|query| query.contains("list-type=2"))
-    {
-        let objects = state.objects.lock().await;
-        let keys = objects
-            .keys()
-            .map(|key| {
-                format!(
-                    "<Contents><Key>{key}</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified>\
-                     <ETag>\"0\"</ETag><Size>5</Size></Contents>"
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("");
-        let body = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-             <ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
-             <Name>lifecycle</Name><KeyCount>{}</KeyCount><IsTruncated>false</IsTruncated>{keys}</ListBucketResult>",
-            objects.len()
-        );
-        return axum::response::Response::builder()
-            .header("content-type", "application/xml")
-            .body(body.into())
-            .unwrap();
-    }
-    let body = to_bytes(request.into_body(), usize::MAX)
-        .await
-        .unwrap_or_default();
-    match method {
-        Method::PUT => {
-            state.objects.lock().await.insert(path, body.to_vec());
-            axum::response::Response::builder()
-                .header("etag", "\"0\"")
-                .body(String::new().into())
-                .unwrap()
-        }
-        Method::GET => {
-            let objects = state.objects.lock().await;
-            match objects.get(&path) {
-                Some(value) => axum::response::Response::new(value.clone().into()),
-                None => axum::response::Response::builder()
-                    .status(StatusCode::NOT_FOUND)
-                    .body(String::new().into())
-                    .unwrap(),
-            }
-        }
-        Method::HEAD => axum::response::Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .body(String::new().into())
-            .unwrap(),
-        Method::DELETE => {
-            state.objects.lock().await.remove(&path);
-            state.deleted.lock().await.push(path);
-            axum::response::Response::builder()
-                .status(StatusCode::NO_CONTENT)
-                .body(String::new().into())
-                .unwrap()
-        }
-        _ => axum::response::Response::new(String::new().into()),
-    }
 }
 
 /// Email change on the PostgreSQL backend keeps proofs and competing owners

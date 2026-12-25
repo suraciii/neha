@@ -9,7 +9,7 @@ use super::*;
 
 #[tokio::test]
 async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let (_member, member_cookie) = fixture.account_cookie("search-member@example.com", 1).await;
     let path = "/api/host/admin/web-search";
@@ -553,7 +553,7 @@ async fn free_hosted_search_needs_no_credit_but_still_honors_pause_and_suspensio
 
 #[tokio::test]
 async fn automatic_deepseek_reuse_requires_credit_before_unsealing_the_provider_key() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let cp = &fixture._running.hosting.cp;
 
@@ -619,7 +619,7 @@ async fn automatic_deepseek_reuse_requires_credit_before_unsealing_the_provider_
 
 #[tokio::test]
 async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_paid_search() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let path = "/api/host/admin/web-search";
     let secret = "sk-hosted-admission";

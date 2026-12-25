@@ -370,7 +370,7 @@ async fn a_multi_space_pool_refuses_a_loopback_destination() {
 /// or stop another Space's Workers.
 #[tokio::test]
 async fn a_multi_space_standalone_refuses_the_internal_control_routes() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let space = "01890a5d-ac96-774b-bcce-b302099a8057";
     for action in ["session-revoke", "stop-workers", "unfreeze", "wake"] {
         let response = fixture
@@ -400,151 +400,77 @@ struct Fixture {
     _directory: TempDir,
 }
 
-impl Fixture {
-    async fn start() -> Self {
-        Self::start_with(None).await
+/// Fluent builder for [`Fixture`].
+struct FixtureBuilder {
+    worker_config: Option<neha_supervisor_client::WorkerConfig>,
+    mailer: Option<Mailer>,
+    storage: Storage,
+    multi_space: bool,
+    deployment: neha_space::config::DeploymentMode,
+    auth: Option<neha_space::config::AuthConfig>,
+    client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
+}
+
+impl Default for FixtureBuilder {
+    fn default() -> Self {
+        Self {
+            worker_config: None,
+            mailer: None,
+            storage: Storage::Local,
+            multi_space: true,
+            deployment: neha_space::config::DeploymentMode::Standalone,
+            auth: None,
+            client_downloads: None,
+        }
+    }
+}
+
+impl FixtureBuilder {
+    fn worker_config(mut self, worker_config: neha_supervisor_client::WorkerConfig) -> Self {
+        self.worker_config = Some(worker_config);
+        self
     }
 
-    async fn start_with(worker_config: Option<neha_supervisor_client::WorkerConfig>) -> Self {
-        Self::start_with_options(worker_config, None, Storage::Local).await
+    fn mailer(mut self, mailer: Mailer) -> Self {
+        self.mailer = Some(mailer);
+        self
     }
 
-    /// Starts a SingleOrigin Hosted deployment distributing explicit installers.
-    async fn start_with_downloads(downloads: neha_host::client_downloads::ClientDownloads) -> Self {
-        Self::start_with_options_and_multi_for_deployment_and_downloads(
-            None,
-            None,
-            Storage::Local,
-            false,
-            neha_space::config::DeploymentMode::Standalone,
-            None,
-            Some(downloads),
-        )
-        .await
+    fn storage(mut self, storage: Storage) -> Self {
+        self.storage = storage;
+        self
     }
 
-    /// Starts a Multi-Space Hosted deployment distributing explicit installers.
-    async fn start_multi_with_downloads(
-        downloads: neha_host::client_downloads::ClientDownloads,
-    ) -> Self {
-        Self::start_with_options_and_multi_for_deployment_and_downloads(
-            None,
-            None,
-            Storage::Local,
-            true,
-            neha_space::config::DeploymentMode::Standalone,
-            None,
-            Some(downloads),
-        )
-        .await
+    fn single_space(mut self) -> Self {
+        self.multi_space = false;
+        self
     }
 
-    async fn start_with_deployment(
-        worker_config: Option<neha_supervisor_client::WorkerConfig>,
-        deployment: neha_space::config::DeploymentMode,
-    ) -> Self {
-        Self::start_with_options_and_multi_for_deployment(
-            worker_config,
-            None,
-            Storage::Local,
-            false,
-            deployment,
-        )
-        .await
+    fn deployment(mut self, deployment: neha_space::config::DeploymentMode) -> Self {
+        self.deployment = deployment;
+        self
     }
 
-    async fn start_with_mailer(mailer: Mailer) -> Self {
-        Self::start_with_options(None, Some(mailer), Storage::Local).await
+    fn auth(mut self, auth: neha_space::config::AuthConfig) -> Self {
+        self.auth = Some(auth);
+        self
     }
 
-    async fn start_with_options(
-        worker_config: Option<neha_supervisor_client::WorkerConfig>,
-        mailer: Option<Mailer>,
-        storage: Storage,
-    ) -> Self {
-        Self::start_with_options_and_multi(worker_config, mailer, storage, true).await
+    fn client_downloads(mut self, downloads: neha_host::client_downloads::ClientDownloads) -> Self {
+        self.client_downloads = Some(downloads);
+        self
     }
 
-    async fn start_multi() -> Self {
-        Self::start_with_options_and_multi(None, None, Storage::Local, true).await
-    }
-
-    async fn start_multi_with_auth(auth: neha_space::config::AuthConfig) -> Self {
-        Self::start_with_options_and_multi_for_deployment_and_auth(
-            None,
-            None,
-            Storage::Local,
-            true,
-            neha_space::config::DeploymentMode::Standalone,
-            Some(auth),
-        )
-        .await
-    }
-
-    async fn start_with_options_and_multi(
-        worker_config: Option<neha_supervisor_client::WorkerConfig>,
-        mailer: Option<Mailer>,
-        storage: Storage,
-        multi_space: bool,
-    ) -> Self {
-        Self::start_with_options_and_multi_for_deployment(
-            worker_config,
-            mailer,
-            storage,
-            multi_space,
-            neha_space::config::DeploymentMode::Standalone,
-        )
-        .await
-    }
-
-    async fn start_with_options_and_multi_for_deployment(
-        worker_config: Option<neha_supervisor_client::WorkerConfig>,
-        mailer: Option<Mailer>,
-        storage: Storage,
-        multi_space: bool,
-        deployment: neha_space::config::DeploymentMode,
-    ) -> Self {
-        Self::start_with_options_and_multi_for_deployment_and_auth(
-            worker_config,
-            mailer,
-            storage,
-            multi_space,
-            deployment,
-            None,
-        )
-        .await
-    }
-
-    async fn start_with_options_and_multi_for_deployment_and_auth(
-        worker_config: Option<neha_supervisor_client::WorkerConfig>,
-        mailer: Option<Mailer>,
-        storage: Storage,
-        multi_space: bool,
-        deployment: neha_space::config::DeploymentMode,
-        auth: Option<neha_space::config::AuthConfig>,
-    ) -> Self {
-        Self::start_with_options_and_multi_for_deployment_and_downloads(
+    async fn start(self) -> Fixture {
+        let Self {
             worker_config,
             mailer,
             storage,
             multi_space,
             deployment,
             auth,
-            None,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn start_with_options_and_multi_for_deployment_and_downloads(
-        worker_config: Option<neha_supervisor_client::WorkerConfig>,
-        mailer: Option<Mailer>,
-        storage: Storage,
-        multi_space: bool,
-        deployment: neha_space::config::DeploymentMode,
-        auth: Option<neha_space::config::AuthConfig>,
-        client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
-    ) -> Self {
+            client_downloads,
+        } = self;
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
         std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
@@ -601,12 +527,22 @@ impl Fixture {
             .build()
             .expect("a client");
 
-        Self {
+        Fixture {
             _directory: directory,
             _running: running,
             base,
             client,
         }
+    }
+}
+
+impl Fixture {
+    fn builder() -> FixtureBuilder {
+        FixtureBuilder::default()
+    }
+
+    async fn start() -> Self {
+        Self::builder().start().await
     }
 
     async fn get(&self, path: &str, host: &str, cookie: Option<&str>) -> reqwest::Response {
@@ -1896,7 +1832,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         false,
         Duration::from_secs(600),
     );
-    let fixture = Fixture::start_with(Some(config)).await;
+    let fixture = Fixture::builder().worker_config(config).start().await;
     let root_cookie = fixture.set_up().await;
     let space = fixture.create_space(&root_cookie, "Resource Leave").await;
     let space_id = space["id"].as_str().expect("the Space id");
@@ -2917,7 +2853,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
 async fn a_drained_space_serves_until_release_then_answers_421_and_closes_sockets_with_1012() {
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
 
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let (space_host, space_cookie) = fixture.open_space(&root_cookie, "Drain Handoff").await;
     let address = space_host
@@ -3066,7 +3002,7 @@ async fn a_shutdown_finishes_an_in_flight_http_request() {
 /// shutdown snapshotted the serving map.
 #[tokio::test]
 async fn a_stop_refuses_a_late_space_creation() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let hosting = Arc::clone(&fixture._running.hosting);
     let owner = hosting
         .cp
@@ -3094,7 +3030,7 @@ async fn a_draining_space_closes_with_1012_without_sending_unavailable_to_a_comm
  {
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
 
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let (space_host, space_cookie) = fixture.open_space(&root_cookie, "Drain Cmd").await;
     let address = space_host
@@ -3171,7 +3107,7 @@ async fn a_draining_space_closes_with_1012_without_sending_unavailable_to_a_comm
 async fn a_shutdown_flushes_1012_to_accepted_sockets_before_returning() {
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
 
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let (space_host, space_cookie) = fixture.open_space(&root_cookie, "Flush 1012").await;
     let mut socket = authenticated_space_socket(&fixture, &space_host, &space_cookie).await;
@@ -3202,7 +3138,7 @@ async fn a_shutdown_flushes_1012_to_accepted_sockets_before_returning() {
 /// every Console route, including the legacy top-level pages it absorbed.
 #[tokio::test]
 async fn a_subdomain_root_serves_the_console_shell_on_console_paths() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     for path in ["/", "/console", "/console/spaces", "/account", "/admin"] {
         let page = fixture.get(path, DOMAIN, None).await;
         assert_eq!(page.status(), StatusCode::OK, "{path}");

@@ -8,6 +8,8 @@
 mod client;
 mod config;
 mod reset;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod transfer;
 
 #[cfg(test)]

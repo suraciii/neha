@@ -2,15 +2,11 @@
 
 #![cfg(feature = "postgres")]
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use axum::Router;
-use axum::body::to_bytes;
-use axum::extract::{Request, State};
 use axum::http::StatusCode;
-use axum::response::Response;
 use neha::id::Id;
+use neha_blob::test_fake_s3::FakeS3;
 use neha_deployment::test_support::hosting as hosting_test;
 use neha_deployment::test_support::postgres as pg_test;
 use neha_deployment::{Hosting, RunningHosting};
@@ -86,25 +82,6 @@ impl Node {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
-    if std::env::var_os("NEHA_TEST_S3_CREDENTIALS").is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "postgres_hosting_takeover::hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one",
-                "--nocapture",
-            ])
-            .env("NEHA_TEST_S3_CREDENTIALS", "1")
-            .env("AWS_ACCESS_KEY_ID", "test")
-            .env("AWS_SECRET_ACCESS_KEY", "test")
-            .env("AWS_EC2_METADATA_DISABLED", "true")
-            .status()
-            .unwrap();
-        assert!(
-            status.success(),
-            "the credential-isolated takeover test failed"
-        );
-        return;
-    }
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping Hosting takeover: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -115,22 +92,16 @@ async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
         .unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
 
-    let s3_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let s3_addr = s3_listener.local_addr().unwrap();
-    let s3_task = tokio::spawn(async move {
-        let app = Router::new()
-            .fallback(s3_mock)
-            .with_state(S3State::default());
-        let _ = axum::serve(s3_listener, app).await;
-    });
-    let s3 = format!("http://{s3_addr}");
+    let s3 = FakeS3::start().await;
+    s3.register_credentials("test", "test");
+    let s3_url = s3.endpoint().to_owned();
 
     let host = Node::start(
         tempfile::tempdir().unwrap(),
         (*pool).clone(),
         control.clone(),
         Role::Host,
-        &s3,
+        &s3_url,
     )
     .await;
     let first = Node::start(
@@ -138,7 +109,7 @@ async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
         (*pool).clone(),
         control.clone(),
         Role::Space,
-        &s3,
+        &s3_url,
     )
     .await;
     let second = Node::start(
@@ -146,7 +117,7 @@ async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
         (*pool).clone(),
         control.clone(),
         Role::Space,
-        &s3,
+        &s3_url,
     )
     .await;
     let third = Node::start(
@@ -154,7 +125,7 @@ async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
         (*pool).clone(),
         control,
         Role::Space,
-        &s3,
+        &s3_url,
     )
     .await;
 
@@ -268,35 +239,10 @@ async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
     third.running.shutdown().await;
     first.running.shutdown().await;
     host.running.shutdown().await;
-    s3_task.abort();
+    drop(s3);
     admin.close().await;
     pool.close().await;
     drop_test_schema(&database_url, &schema).await.unwrap();
-}
-
-/// Runs an S3-backed test in a child process so the AWS credential variables
-/// other tests observe are never polluted by this process.
-fn rerun_isolated_s3_credentials(test_name: &str) -> bool {
-    if std::env::var_os("NEHA_TEST_S3_CREDENTIALS").is_some() {
-        return false;
-    }
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            &format!("postgres_hosting_takeover::{test_name}"),
-            "--nocapture",
-        ])
-        .env("NEHA_TEST_S3_CREDENTIALS", "1")
-        .env("AWS_ACCESS_KEY_ID", "test")
-        .env("AWS_SECRET_ACCESS_KEY", "test")
-        .env("AWS_EC2_METADATA_DISABLED", "true")
-        .status()
-        .unwrap();
-    assert!(
-        status.success(),
-        "the credential-isolated {test_name} test failed"
-    );
-    true
 }
 
 /// Sets up the first Account and creates one Space through the Host API.
@@ -353,11 +299,6 @@ async fn setup_owner_and_space(host: &Node) -> Id {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fenced_space_pod_rejoins_under_a_new_pod_id_and_reopens_its_space() {
-    if rerun_isolated_s3_credentials(
-        "a_fenced_space_pod_rejoins_under_a_new_pod_id_and_reopens_its_space",
-    ) {
-        return;
-    }
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping Hosting rejoin: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -368,22 +309,16 @@ async fn a_fenced_space_pod_rejoins_under_a_new_pod_id_and_reopens_its_space() {
         .unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
 
-    let s3_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let s3_addr = s3_listener.local_addr().unwrap();
-    let s3_task = tokio::spawn(async move {
-        let app = Router::new()
-            .fallback(s3_mock)
-            .with_state(S3State::default());
-        let _ = axum::serve(s3_listener, app).await;
-    });
-    let s3 = format!("http://{s3_addr}");
+    let s3 = FakeS3::start().await;
+    s3.register_credentials("test", "test");
+    let s3_url = s3.endpoint().to_owned();
 
     let host = Node::start(
         tempfile::tempdir().unwrap(),
         (*pool).clone(),
         control.clone(),
         Role::Host,
-        &s3,
+        &s3_url,
     )
     .await;
     let space_pod = Node::start(
@@ -391,7 +326,7 @@ async fn a_fenced_space_pod_rejoins_under_a_new_pod_id_and_reopens_its_space() {
         (*pool).clone(),
         control,
         Role::Space,
-        &s3,
+        &s3_url,
     )
     .await;
     let space = setup_owner_and_space(&host).await;
@@ -476,83 +411,8 @@ async fn a_fenced_space_pod_rejoins_under_a_new_pod_id_and_reopens_its_space() {
     drop(reopened);
     space_pod.running.shutdown().await;
     host.running.shutdown().await;
-    s3_task.abort();
+    drop(s3);
     admin.close().await;
     pool.close().await;
     drop_test_schema(&database_url, &schema).await.unwrap();
-}
-
-#[derive(Clone, Default)]
-struct S3State {
-    objects: std::sync::Arc<tokio::sync::Mutex<HashMap<String, Vec<u8>>>>,
-}
-
-async fn s3_mock(State(state): State<S3State>, request: Request) -> Response {
-    let method = request.method().clone();
-    let uri = request.uri().clone();
-    let path = uri.path().trim_start_matches('/').to_owned();
-    if method == axum::http::Method::GET
-        && uri
-            .query()
-            .is_some_and(|query| query.contains("list-type=2"))
-    {
-        let objects = state.objects.lock().await;
-        let count = objects.len();
-        let keys = objects
-            .iter()
-            .map(|(key, value)| {
-                format!(
-                    "<Contents><Key>{key}</Key><Size>{}</Size></Contents>",
-                    value.len()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("");
-        let body = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-             <ListBucketResult><Name>takeover</Name><KeyCount>{}</KeyCount>\
-             <IsTruncated>false</IsTruncated>{keys}</ListBucketResult>",
-            count
-        );
-        return Response::builder()
-            .header("content-type", "application/xml")
-            .body(body.into())
-            .unwrap();
-    }
-    let body = to_bytes(request.into_body(), usize::MAX)
-        .await
-        .unwrap_or_default();
-    let mut objects = state.objects.lock().await;
-    match method {
-        axum::http::Method::PUT => {
-            objects.insert(path, body.to_vec());
-            Response::builder()
-                .header("etag", "\"0\"")
-                .body(String::new().into())
-                .unwrap()
-        }
-        axum::http::Method::GET => match objects.get(&path) {
-            Some(value) => Response::new(value.clone().into()),
-            None => Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .body(String::new().into())
-                .unwrap(),
-        },
-        axum::http::Method::HEAD => Response::builder()
-            .status(if objects.contains_key(&path) {
-                StatusCode::OK
-            } else {
-                StatusCode::NOT_FOUND
-            })
-            .body(String::new().into())
-            .unwrap(),
-        axum::http::Method::DELETE => {
-            objects.remove(&path);
-            Response::builder()
-                .status(StatusCode::NO_CONTENT)
-                .body(String::new().into())
-                .unwrap()
-        }
-        _ => Response::new(String::new().into()),
-    }
 }

@@ -51,42 +51,13 @@ fn listen_on(socket: socket2::Socket) -> tokio::net::TcpListener {
 
 #[tokio::test]
 async fn a_hosted_worker_names_its_space() {
-    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
-    let epochs = Arc::new(Mutex::new(Vec::<String>::new()));
-    let recorded = Arc::clone(&calls);
-    let recorded_epochs = Arc::clone(&epochs);
-    let app = Router::new().route(
-        "/v1/workers",
-        post(move |headers: HeaderMap, Json(body): Json<Value>| {
-            let recorded = Arc::clone(&recorded);
-            let recorded_epochs = Arc::clone(&recorded_epochs);
-            async move {
-                recorded.lock().unwrap().push(body);
-                recorded_epochs.lock().unwrap().push(
-                    headers
-                        .get("x-neha-epoch")
-                        .and_then(|value| value.to_str().ok())
-                        .unwrap_or_default()
-                        .to_owned(),
-                );
-                Json(json!({"container": "fake-worker"}))
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(axum::serve(listener, app).into_future());
-
+    let supervisor = crate::test_support::FakeSupervisor::start().await;
     let space = "01a22190-0000-7000-8000-000000000000";
-    let config = WorkerConfig::for_test(
-        format!("http://{address}"),
-        "secret",
-        false,
-        std::time::Duration::from_secs(1),
-    )
-    .with_space(space)
-    .with_public_host("work.neha.test")
-    .with_image("neha-worker:v11");
+    let config = supervisor
+        .config("secret", std::time::Duration::from_secs(1))
+        .with_space(space)
+        .with_public_host("work.neha.test")
+        .with_image("neha-worker:v11");
     let client = SupervisorClient::new(&config).unwrap();
     let computer = Id::new();
     client
@@ -98,16 +69,17 @@ async fn a_hosted_worker_names_its_space() {
         )
         .await
         .unwrap();
-    let calls = calls.lock().unwrap();
+    let calls = supervisor.calls();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["space_id"], json!(space));
-    assert_eq!(calls[0]["public_host"], json!("work.neha.test"));
-    assert_eq!(calls[0]["image"], json!("neha-worker:v11"));
+    let body = calls[0].body.as_ref().expect("create request body");
+    assert_eq!(body["space_id"], json!(space));
+    assert_eq!(body["public_host"], json!("work.neha.test"));
+    assert_eq!(body["image"], json!("neha-worker:v11"));
     assert_eq!(
-        calls[0]["workspace"],
+        body["workspace"],
         json!(format!("spaces/{space}/workspaces/{computer}"))
     );
-    assert_eq!(epochs.lock().unwrap()[0], "0");
+    assert_eq!(calls[0].epoch, "0");
 }
 
 /// A Supervisor `Recreate` roll leaves no listening socket for several

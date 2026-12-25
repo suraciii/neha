@@ -83,8 +83,10 @@ fn smtp_code(text: &str) -> String {
 #[tokio::test]
 async fn a_code_message_reaches_the_relay_with_its_envelope_and_parts() {
     let relay = SmtpServer::start().await;
-    let fixture =
-        Fixture::start_with_mailer(smtp_mailer(&relay, "Neha <no-reply@neha.test>")).await;
+    let fixture = Fixture::builder()
+        .mailer(smtp_mailer(&relay, "Neha <no-reply@neha.test>"))
+        .start()
+        .await;
     let root_cookie = fixture.set_up().await;
     let requested = fixture
         .post(
@@ -130,8 +132,10 @@ async fn a_relay_refusal_answers_only_the_generated_diagnostic() {
     // The relay is configured with a password and its 550 echo names a
     // recipient, a code, and that password. Neither the operator answer nor
     // the log line (which records the same detail) may keep any of them.
-    let fixture =
-        Fixture::start_with_mailer(authenticated_smtp_mailer(&relay, "no-reply@neha.test")).await;
+    let fixture = Fixture::builder()
+        .mailer(authenticated_smtp_mailer(&relay, "no-reply@neha.test"))
+        .start()
+        .await;
     let root_cookie = fixture.set_up().await;
     let token = operator_token(&fixture, &root_cookie).await;
 
@@ -164,7 +168,10 @@ async fn a_relay_refusal_answers_only_the_generated_diagnostic() {
 #[tokio::test]
 async fn a_deferred_reply_names_its_code_and_is_retried_once() {
     let relay = SmtpServer::start_with(SmtpReply::DeferRecipient).await;
-    let fixture = Fixture::start_with_mailer(smtp_mailer(&relay, "no-reply@neha.test")).await;
+    let fixture = Fixture::builder()
+        .mailer(smtp_mailer(&relay, "no-reply@neha.test"))
+        .start()
+        .await;
     let root_cookie = fixture.set_up().await;
     let token = operator_token(&fixture, &root_cookie).await;
 

@@ -996,7 +996,10 @@ async fn an_off_spec_or_empty_reply_is_not_cached_and_retries_after_cooldown() {
 
     // An empty reply is an upstream failure rather than a failed validation,
     // so it never starts a cooldown; it stays uncached and retries at once.
-    let space = TestSpace::open_with_assist_timeout(Duration::from_millis(500)).await;
+    let space = TestSpace::builder()
+        .assist_timeout(Duration::from_millis(500))
+        .open()
+        .await;
     let provider = fake_provider(Duration::ZERO, "").await;
     seed_model(&space, provider.base_url.clone(), true).await;
     let owner = account(true);
@@ -1054,7 +1057,10 @@ async fn concurrent_opens_share_one_upstream_call() {
 
 #[tokio::test]
 async fn concurrent_opens_share_a_failed_upstream_call() {
-    let space = TestSpace::open_with_assist_timeout(Duration::from_secs(5)).await;
+    let space = TestSpace::builder()
+        .assist_timeout(Duration::from_secs(5))
+        .open()
+        .await;
     let provider = failing_provider(Duration::from_millis(120)).await;
     seed_model(&space, provider.base_url.clone(), true).await;
     let owner = account(true);
@@ -1235,7 +1241,10 @@ async fn a_hosted_deployment_vision_model_reports_reads_images() {
         provider,
         model: model.clone(),
     });
-    let space = TestSpace::open_with_delegated_models(delegated).await;
+    let space = TestSpace::builder()
+        .delegated_models(delegated)
+        .open()
+        .await;
     let owner = account(true);
     let bot = {
         let mut state = space.plane.state.write().unwrap();
@@ -1397,7 +1406,10 @@ async fn a_timed_out_model_reply_falls_back_silently() {
     // Keep the assist timeout generous enough that loopback dispatch always
     // reaches the fake Provider before cancellation under CI load, while the
     // Provider stalls far longer so both attempts deterministically time out.
-    let space = TestSpace::open_with_assist_timeout(Duration::from_millis(500)).await;
+    let space = TestSpace::builder()
+        .assist_timeout(Duration::from_millis(500))
+        .open()
+        .await;
     let provider = fake_provider(Duration::from_secs(5), ZH_REPLY).await;
     seed_model(&space, provider.base_url.clone(), true).await;
     let owner = account(true);

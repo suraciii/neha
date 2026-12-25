@@ -458,16 +458,9 @@ async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
         std::time::Duration::from_secs(3600),
     ))
     .unwrap();
-    let (endpoint, objects) = neha_blob::test_fake_s3::fake_s3().await;
-    let storage = crate::config::S3Storage {
-        bucket: "neha".to_owned(),
-        region: "us-east-1".to_owned(),
-        prefix: "test".to_owned(),
-        endpoint,
-        profile: None,
-        virtual_host: false,
-        sse_kms_key_id: None,
-    };
+    let s3 = neha_blob::test_fake_s3::FakeS3::start().await;
+    let objects = s3.store().clone();
+    let storage = s3.s3_storage("neha", "test");
     let blobs = neha_blob::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
     let key = neha_blob::blobs::workspace_archive_key(computer, 1, "000000000001");
     let object = format!("test/{key}");
@@ -667,16 +660,9 @@ async fn an_archived_reset_fails_closed_on_residual_pvc_cleanup_failure_and_retr
         std::time::Duration::from_secs(3600),
     ))
     .unwrap();
-    let (endpoint, objects) = neha_blob::test_fake_s3::fake_s3().await;
-    let storage = crate::config::S3Storage {
-        bucket: "neha".to_owned(),
-        region: "us-east-1".to_owned(),
-        prefix: "test".to_owned(),
-        endpoint,
-        profile: None,
-        virtual_host: false,
-        sse_kms_key_id: None,
-    };
+    let s3 = neha_blob::test_fake_s3::FakeS3::start().await;
+    let objects = s3.store().clone();
+    let storage = s3.s3_storage("neha", "test");
     let blobs = neha_blob::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
     let key = neha_blob::blobs::workspace_archive_key(computer, 1, "000000000001");
     let object = format!("test/{key}");
@@ -797,17 +783,10 @@ async fn an_archived_reset_removes_the_ledger_before_s3_and_succeeds_when_s3_del
         std::time::Duration::from_secs(3600),
     ))
     .unwrap();
-    let (endpoint, objects) = neha_blob::test_fake_s3::fake_s3().await;
+    let s3 = neha_blob::test_fake_s3::FakeS3::start().await;
+    let objects = s3.store().clone();
     objects.set_delete_failure(true);
-    let storage = crate::config::S3Storage {
-        bucket: "neha".to_owned(),
-        region: "us-east-1".to_owned(),
-        prefix: "test".to_owned(),
-        endpoint,
-        profile: None,
-        virtual_host: false,
-        sse_kms_key_id: None,
-    };
+    let storage = s3.s3_storage("neha", "test");
     let blobs = neha_blob::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
     let key = neha_blob::blobs::workspace_archive_key(computer, 1, "000000000001");
     let object = format!("test/{key}");
@@ -885,16 +864,9 @@ async fn an_archived_reset_settles_the_ledger_and_command_atomically_and_retries
         std::time::Duration::from_secs(3600),
     ))
     .unwrap();
-    let (endpoint, objects) = neha_blob::test_fake_s3::fake_s3().await;
-    let storage = crate::config::S3Storage {
-        bucket: "neha".to_owned(),
-        region: "us-east-1".to_owned(),
-        prefix: "test".to_owned(),
-        endpoint,
-        profile: None,
-        virtual_host: false,
-        sse_kms_key_id: None,
-    };
+    let s3 = neha_blob::test_fake_s3::FakeS3::start().await;
+    let objects = s3.store().clone();
+    let storage = s3.s3_storage("neha", "test");
     let blobs = neha_blob::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
     let key = neha_blob::blobs::workspace_archive_key(computer, 1, "000000000001");
     let object = format!("test/{key}");

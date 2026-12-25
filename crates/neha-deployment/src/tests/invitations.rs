@@ -1379,8 +1379,10 @@ async fn self_test_space_invitation_registration_creates_an_account_without_a_co
 #[tokio::test]
 async fn space_invitation_codes_are_attempt_limited_and_bound_to_one_invitation() {
     let mail = MailServer::start().await;
-    let fixture =
-        Fixture::start_with_mailer(Mailer::http(mail.url(), None, "no-reply@neha.test")).await;
+    let fixture = Fixture::builder()
+        .mailer(Mailer::http(mail.url(), None, "no-reply@neha.test"))
+        .start()
+        .await;
     let root_cookie = fixture.set_up().await;
     let space = fixture
         .create_space(&root_cookie, "Verified Invitation")
@@ -1965,12 +1967,14 @@ async fn concurrent_space_invitation_registrations_admit_only_one_account() {
 #[tokio::test]
 async fn invitation_email_codes_are_checked_once_and_bound_to_the_address() {
     let mail = MailServer::start().await;
-    let fixture = Fixture::start_with_mailer(Mailer::http(
-        mail.url(),
-        Some("mail-token".to_owned()),
-        "Neha <no-reply@neha.test>",
-    ))
-    .await;
+    let fixture = Fixture::builder()
+        .mailer(Mailer::http(
+            mail.url(),
+            Some("mail-token".to_owned()),
+            "Neha <no-reply@neha.test>",
+        ))
+        .start()
+        .await;
     let config = fixture
         .get("/api/host/config", DOMAIN, None)
         .await
@@ -2756,12 +2760,14 @@ async fn desktop_handoff_refuses_an_invalid_invitation() {
 
 #[tokio::test]
 async fn received_invitations_require_a_verified_email_when_mail_is_configured() {
-    let fixture = Fixture::start_with_mailer(Mailer::http(
-        "http://127.0.0.1:1/mail",
-        None,
-        "no-reply@neha.test",
-    ))
-    .await;
+    let fixture = Fixture::builder()
+        .mailer(Mailer::http(
+            "http://127.0.0.1:1/mail",
+            None,
+            "no-reply@neha.test",
+        ))
+        .start()
+        .await;
     let owner_cookie = fixture.set_up().await;
     let space = fixture.create_space(&owner_cookie, "Inbox").await;
     let space_id = space["id"].as_str().expect("a Space id").to_owned();
@@ -2863,7 +2869,7 @@ fn invitation_mailer() -> Mailer {
 
 #[tokio::test]
 async fn an_unverified_account_cannot_hijack_a_direct_invitation_by_changing_its_email() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let owner: Value = fixture
         .get("/api/host/me", DOMAIN, Some(&root_cookie))
@@ -2986,7 +2992,7 @@ async fn an_unverified_account_cannot_hijack_a_direct_invitation_by_changing_its
 
 #[tokio::test]
 async fn a_host_without_a_verification_mechanism_ignores_a_stale_shared_capability() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let cp = &fixture._running.hosting.cp;
     cp.auth_state
         .put(
@@ -3121,27 +3127,29 @@ async fn publishing_the_direct_invitation_capability_surfaces_a_store_failure() 
 
 #[tokio::test]
 async fn oidc_only_deployments_offer_direct_invitations_but_keep_the_email_verification_gate() {
-    let fixture = Fixture::start_multi_with_auth(neha_space::config::AuthConfig {
-        password_login: true,
-        providers: vec![neha_space::config::ExternalProvider {
-            id: "corp".to_owned(),
-            kind: neha_space::config::ExternalProviderKind::Oidc,
-            display_name: "Corp SSO".to_owned(),
-            client_id: "neha-test-client".to_owned(),
-            client_secret: "test-client-secret".to_owned(),
-            issuer: Some("https://idp.example.test".to_owned()),
-            tenant: None,
-            scopes: vec![
-                "openid".to_owned(),
-                "email".to_owned(),
-                "profile".to_owned(),
-            ],
-            allowed_email_domains: Vec::new(),
-            allow_sign_up: None,
-            trust_unverified_email: false,
-        }],
-    })
-    .await;
+    let fixture = Fixture::builder()
+        .auth(neha_space::config::AuthConfig {
+            password_login: true,
+            providers: vec![neha_space::config::ExternalProvider {
+                id: "corp".to_owned(),
+                kind: neha_space::config::ExternalProviderKind::Oidc,
+                display_name: "Corp SSO".to_owned(),
+                client_id: "neha-test-client".to_owned(),
+                client_secret: "test-client-secret".to_owned(),
+                issuer: Some("https://idp.example.test".to_owned()),
+                tenant: None,
+                scopes: vec![
+                    "openid".to_owned(),
+                    "email".to_owned(),
+                    "profile".to_owned(),
+                ],
+                allowed_email_domains: Vec::new(),
+                allow_sign_up: None,
+                trust_unverified_email: false,
+            }],
+        })
+        .start()
+        .await;
     assert!(
         fixture
             ._running
@@ -3244,7 +3252,7 @@ async fn oidc_only_deployments_offer_direct_invitations_but_keep_the_email_verif
 
 #[tokio::test]
 async fn direct_invitations_are_disabled_without_a_verification_mechanism() {
-    let fixture = Fixture::start_multi().await;
+    let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;
     let owner: Value = fixture
         .get("/api/host/me", DOMAIN, Some(&root_cookie))
@@ -3398,7 +3406,7 @@ async fn direct_invitations_are_disabled_without_a_verification_mechanism() {
 
 #[tokio::test]
 async fn a_received_direct_invitation_retries_with_a_display_name_after_a_name_conflict() {
-    let fixture = Fixture::start_with_mailer(invitation_mailer()).await;
+    let fixture = Fixture::builder().mailer(invitation_mailer()).start().await;
     let root_cookie = fixture.set_up().await;
     let space = fixture.create_space(&root_cookie, "Shared Names").await;
     let space_id = space["id"].as_str().expect("a Space id");
@@ -3607,7 +3615,7 @@ async fn a_received_direct_invitation_retries_with_a_display_name_after_a_name_c
 
 #[tokio::test]
 async fn received_direct_invitations_filter_member_state_and_emit_decline_events() {
-    let fixture = Fixture::start_with_mailer(invitation_mailer()).await;
+    let fixture = Fixture::builder().mailer(invitation_mailer()).start().await;
     let root_cookie = fixture.set_up().await;
     let space = fixture.create_space(&root_cookie, "Inbox Filter").await;
     let space_id = space["id"].as_str().expect("a Space id");
@@ -3789,7 +3797,7 @@ async fn received_direct_invitations_filter_member_state_and_emit_decline_events
 
 #[tokio::test]
 async fn direct_invitations_have_a_per_space_pending_limit() {
-    let fixture = Fixture::start_with_mailer(invitation_mailer()).await;
+    let fixture = Fixture::builder().mailer(invitation_mailer()).start().await;
     let root_cookie = fixture.set_up().await;
     let owner: Value = fixture
         .get("/api/host/me", DOMAIN, Some(&root_cookie))
@@ -3855,7 +3863,7 @@ async fn direct_invitations_have_a_per_space_pending_limit() {
 
 #[tokio::test]
 async fn creating_a_space_invitation_refuses_unknown_fields() {
-    let fixture = Fixture::start_with_mailer(invitation_mailer()).await;
+    let fixture = Fixture::builder().mailer(invitation_mailer()).start().await;
     let root_cookie = fixture.set_up().await;
     let space = fixture.create_space(&root_cookie, "Strict Body").await;
     let space_id = space["id"].as_str().expect("a Space id");
