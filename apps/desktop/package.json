@@ -56,8 +56,8 @@
         "to": "checksums-v1.4.0.txt"
       },
       {
-        "from": "../../eng/dsh-cua/manifest-v0.3.0-rc.3.json",
-        "to": "manifest-v0.3.0-rc.3.json"
+        "from": "../../eng/dsh-cua/manifest-v0.4.0-alpha.1.json",
+        "to": "manifest-v0.4.0-alpha.1.json"
       },
       {
         "from": "../../eng/office-runtime/manifest-v1.json",

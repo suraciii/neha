@@ -1,0 +1,2 @@
+a46da71f45410fd4a6815b150f8f9d5cfb2106e91fb20d2b1367389113b78874  dsh-cua-macos-0.4.0-alpha.1.tgz
+97f2b662d16b88fb6223f80a17f6b8026641b78f6bddfd4c6e698def1c865df9  dsh-cua-windows-0.4.0-alpha.1.tgz

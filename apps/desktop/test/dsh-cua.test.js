@@ -157,8 +157,8 @@ function macArtifact(bytes, { bundle = MAC_BUNDLE } = {}) {
   const root = `package/native/bin/darwin-arm64/${bundle}/DSH Computer Use.app`;
   return {
     package: "@deepseek-ai/dsh-cua-macos",
-    archive: "dsh-cua-macos-0.3.0-rc.3.tgz",
-    url: "https://registry.npmjs.org/@deepseek-ai/dsh-cua-macos/-/dsh-cua-macos-0.3.0-rc.3.tgz",
+    archive: "dsh-cua-macos-0.4.0-alpha.1.tgz",
+    url: "https://registry.npmjs.org/@deepseek-ai/dsh-cua-macos/-/dsh-cua-macos-0.4.0-alpha.1.tgz",
     integrity: sri(bytes),
     sha256: sha256(bytes),
     size: bytes.length,
@@ -206,8 +206,8 @@ function windowsTree({ omit = [] } = {}) {
 function windowsArtifact(bytes) {
   return {
     package: "@deepseek-ai/dsh-cua-windows",
-    archive: "dsh-cua-windows-0.3.0-rc.3.tgz",
-    url: "https://registry.npmjs.org/@deepseek-ai/dsh-cua-windows/-/dsh-cua-windows-0.3.0-rc.3.tgz",
+    archive: "dsh-cua-windows-0.4.0-alpha.1.tgz",
+    url: "https://registry.npmjs.org/@deepseek-ai/dsh-cua-windows/-/dsh-cua-windows-0.4.0-alpha.1.tgz",
     integrity: sri(bytes),
     sha256: sha256(bytes),
     size: bytes.length,
@@ -500,7 +500,7 @@ test("rejects missing archive members and unsafe archive paths before publishing
 test("rejects malformed manifests and non-https mirror overrides", async (t) => {
   const f = await macFixture(t);
   await assert.rejects(
-    f.install({ mirror: "http://mirror.example.test/dsh-cua-macos-0.3.0-rc.3.tgz" }),
+    f.install({ mirror: "http://mirror.example.test/dsh-cua-macos-0.4.0-alpha.1.tgz" }),
     /https:\/\//i,
   );
   await assert.rejects(
@@ -508,7 +508,7 @@ test("rejects malformed manifests and non-https mirror overrides", async (t) => 
       platform: "darwin",
       arch: "arm64",
       tar: tarPath(),
-      env: { NEHA_DSH_CUA_MIRROR: "http://mirror.example.test/dsh-cua-macos-0.3.0-rc.3.tgz" },
+      env: { NEHA_DSH_CUA_MIRROR: "http://mirror.example.test/dsh-cua-macos-0.4.0-alpha.1.tgz" },
     }),
     /https:\/\//i,
   );
@@ -568,28 +568,28 @@ test("publishes atomically, retries transient Windows locks, and restores the pr
 
 test("the pinned distribution manifest and checksum list agree with the upstream artifacts", async () => {
   const manifest = JSON.parse(await fs.readFile(path.join(DIST, MANIFEST), "utf8"));
-  assert.equal(MANIFEST, "manifest-v0.3.0-rc.3.json");
+  assert.equal(MANIFEST, "manifest-v0.4.0-alpha.1.json");
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.version, VERSION);
   assert.equal(manifest.upstream.repository, "https://github.com/deepseek-ai/deepseek-harness");
-  assert.equal(manifest.upstream.tag, "dsh-v0.3.0-rc.3");
+  assert.equal(manifest.upstream.tag, "dsh-v0.4.0-alpha.1");
   assert.equal(manifest.upstream.license, "MIT");
 
   const macos = {
-    url: "https://registry.npmjs.org/@deepseek-ai/dsh-cua-macos/-/dsh-cua-macos-0.3.0-rc.3.tgz",
-    archive: "dsh-cua-macos-0.3.0-rc.3.tgz",
+    url: "https://registry.npmjs.org/@deepseek-ai/dsh-cua-macos/-/dsh-cua-macos-0.4.0-alpha.1.tgz",
+    archive: "dsh-cua-macos-0.4.0-alpha.1.tgz",
     integrity:
-      "sha512-SXHHv1TjwFhl13TV022fWmPkWN76pS9be90JFc4w1beVFBlQyAJ0pTw1c4Iaqymf20jBEvJ5Dk7tXyewVoEGWw==",
-    sha256: "8ce7a9e4476bc4d370b65b12b00bf86c6c3f26ba62729c434bfd777fc2d556e5",
-    size: 2730318,
+      "sha512-JRpzgLA1EEkEvrR42m8Vs4o/CH42BbMVgFZKFYpABSJAz7hFA09VP4CIkb7I4/MqxZ+moWssYqoDjaA5FwoBPQ==",
+    sha256: "a46da71f45410fd4a6815b150f8f9d5cfb2106e91fb20d2b1367389113b78874",
+    size: 2815739,
   };
   const windows = {
-    url: "https://registry.npmjs.org/@deepseek-ai/dsh-cua-windows/-/dsh-cua-windows-0.3.0-rc.3.tgz",
-    archive: "dsh-cua-windows-0.3.0-rc.3.tgz",
+    url: "https://registry.npmjs.org/@deepseek-ai/dsh-cua-windows/-/dsh-cua-windows-0.4.0-alpha.1.tgz",
+    archive: "dsh-cua-windows-0.4.0-alpha.1.tgz",
     integrity:
-      "sha512-JRYxnULXCkZqEmMhOouPVHrlzq2iC+OPotMccOW4f6HNoyx6CE7KxbUtfeMNSwhzhC9ub3zUVkDqlYfLRcPK/Q==",
-    sha256: "25773ed02f35e38a8023b0f59cbbc9d09e9ccddc622c796c5c39a9e427d46586",
-    size: 2152131,
+      "sha512-EHeyIzHuSg2x1929ksHJaAiexwjTTsO27RH5C3n4AmOE3bHl7K2BHFHtuB+fz1lATa0jmc80t2ZmpDRVl0LnPg==",
+    sha256: "97f2b662d16b88fb6223f80a17f6b8026641b78f6bddfd4c6e698def1c865df9",
+    size: 2157110,
   };
   for (const [key, arch] of [
     ["darwin-arm64", "arm64"],
@@ -621,11 +621,11 @@ test("the pinned distribution manifest and checksum list agree with the upstream
   );
   assert.equal(
     manifest.artifacts["darwin-arm64"].bundle,
-    "6fffcde2fce1d9d39b1e81564a053c34c3065540f7ad8e95829cbd8a70d59172",
+    "22f8c81f3d9514944047471b4bd195c6f0495cff2f343f6a885db33627619613",
   );
   assert.equal(
     manifest.artifacts["darwin-x64"].bundle,
-    "f5816e5d13c241cd871c8d3aea8f1a5cbfad8e6e781ee8ceb02014a3a961c4e1",
+    "bc7045b8b5e000c0bdab33f44d84b51ce75f18d69ddae3fc5a10dd48a36fcf6d",
   );
 
   const win = manifest.artifacts["win32-x64"];
@@ -683,7 +683,10 @@ test("install.sh syntax-checks, rejects non-Darwin hosts and non-https mirrors",
 
   const mirror = spawnSync("sh", [script], {
     encoding: "utf8",
-    env: { ...env, NEHA_DSH_CUA_MIRROR: "http://mirror.example.test/dsh-cua-macos-0.3.0-rc.3.tgz" },
+    env: {
+      ...env,
+      NEHA_DSH_CUA_MIRROR: "http://mirror.example.test/dsh-cua-macos-0.4.0-alpha.1.tgz",
+    },
   });
   assert.notEqual(mirror.status, 0);
   assert.match(mirror.stderr, /https:\/\//i);
@@ -761,7 +764,7 @@ test("install.sh installs a pinned macOS archive with a verified receipt", {
     env: { ...env, NEHA_COMPUTER_HOME: home },
   });
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /installed dsh-cua 0\.3\.0-rc\.3 \(darwin-arm64\)/);
+  assert.match(run.stdout, /installed dsh-cua 0\.4\.0-alpha\.1 \(darwin-arm64\)/);
   const target = path.join(home, "dsh-cua", VERSION);
   const installed = {};
   for (const [name, data] of Object.entries(archiveFiles)) {

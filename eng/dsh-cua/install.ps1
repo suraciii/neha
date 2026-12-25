@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'
 if (!$ComputerHome) { $ComputerHome = Join-Path $env:LOCALAPPDATA 'Neha\computer' }
 if (![IO.Path]::IsPathRooted($ComputerHome)) { throw 'ComputerHome must be an absolute path.' }
 
-$version = '0.3.0-rc.3'
+$version = '0.4.0-alpha.1'
 $archive = "dsh-cua-windows-$version.tgz"
 $defaultUrl = "https://registry.npmjs.org/@deepseek-ai/dsh-cua-windows/-/$archive"
 

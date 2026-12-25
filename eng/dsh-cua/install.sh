@@ -2,7 +2,7 @@
 # Install the pinned DSH Computer Use helper for the Local Computer on macOS.
 set -eu
 
-version=0.3.0-rc.3
+version=0.4.0-alpha.1
 archive=dsh-cua-macos-$version.tgz
 default_url=https://registry.npmjs.org/@deepseek-ai/dsh-cua-macos/-/$archive
 

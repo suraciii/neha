@@ -3,15 +3,15 @@
 This directory pins the prebuilt native Computer Use helper that the Neha Local
 Computer uses on macOS and Windows x64. The helper comes from the upstream
 [`deepseek-ai/deepseek-harness`](https://github.com/deepseek-ai/deepseek-harness)
-repository at tag `dsh-v0.3.0-rc.3` (commit
-`181d6850adc0aee018af2e4d66def7f42f23e3be`; native build commit
-`4dc8703c334f03becd46d65654a70ca4303424be`) and is distributed through npm:
+repository at tag `dsh-v0.4.0-alpha.1` (commit
+`e018ed8b99eca2bef24dcd5299146e4e9ab002c4`; native build commit
+`30555dc7f7cc1e0e88573621ef7839e155cd7deb`) and is distributed through npm:
 
 | Host | npm package | Archive | Installed helper |
 | --- | --- | --- | --- |
-| macOS arm64 | `@deepseek-ai/dsh-cua-macos@0.3.0-rc.3` | `dsh-cua-macos-0.3.0-rc.3.tgz` | `DSH Computer Use.app` |
-| macOS x64 | `@deepseek-ai/dsh-cua-macos@0.3.0-rc.3` | `dsh-cua-macos-0.3.0-rc.3.tgz` | `DSH Computer Use.app` |
-| Windows x64 | `@deepseek-ai/dsh-cua-windows@0.3.0-rc.3` | `dsh-cua-windows-0.3.0-rc.3.tgz` | `dsh-cua-windows.exe` |
+| macOS arm64 | `@deepseek-ai/dsh-cua-macos@0.4.0-alpha.1` | `dsh-cua-macos-0.4.0-alpha.1.tgz` | `DSH Computer Use.app` |
+| macOS x64 | `@deepseek-ai/dsh-cua-macos@0.4.0-alpha.1` | `dsh-cua-macos-0.4.0-alpha.1.tgz` | `DSH Computer Use.app` |
+| Windows x64 | `@deepseek-ai/dsh-cua-windows@0.4.0-alpha.1` | `dsh-cua-windows-0.4.0-alpha.1.tgz` | `dsh-cua-windows.exe` |
 
 Linux and Windows arm64 are not covered by these packages; those hosts keep
 using the `agent-desktop` v1.4.0 driver from [`../agent-desktop`](../agent-desktop).
@@ -35,31 +35,31 @@ release binary is stored in this repository.
 
 ## Pinned artifacts
 
-[`manifest-v0.3.0-rc.3.json`](manifest-v0.3.0-rc.3.json) is the authoritative
+[`manifest-v0.4.0-alpha.1.json`](manifest-v0.4.0-alpha.1.json) is the authoritative
 manifest for the Electron shell. It records each artifact's source URL,
 Subresource Integrity (`sha512-...`), whole-archive SHA-256, byte size, and the
 exact archive members extracted into the installation. Electron verifies the
 streamed byte count, SHA-256, and SRI before unpacking.
 
-[`checksums-v0.3.0-rc.3.txt`](checksums-v0.3.0-rc.3.txt) is the same pin in
+[`checksums-v0.4.0-alpha.1.txt`](checksums-v0.4.0-alpha.1.txt) is the same pin in
 standard `sha256sum` format consumed by `install.sh` and `install.ps1`. The
 desktop test suite checks that both files carry the same values.
 
 | Artifact | Archive bytes | SHA-256 | SRI |
 | --- | --- | --- | --- |
-| macOS | `2730318` | `8ce7a9e4476bc4d370b65b12b00bf86c6c3f26ba62729c434bfd777fc2d556e5` | `sha512-SXHHv1TjwFhl13TV022fWmPkWN76pS9be90JFc4w1beVFBlQyAJ0pTw1c4Iaqymf20jBEvJ5Dk7tXyewVoEGWw==` |
-| Windows | `2152131` | `25773ed02f35e38a8023b0f59cbbc9d09e9ccddc622c796c5c39a9e427d46586` | `sha512-JRYxnULXCkZqEmMhOouPVHrlzq2iC+OPotMccOW4f6HNoyx6CE7KxbUtfeMNSwhzhC9ub3zUVkDqlYfLRcPK/Q==` |
+| macOS | `2815739` | `a46da71f45410fd4a6815b150f8f9d5cfb2106e91fb20d2b1367389113b78874` | `sha512-JRpzgLA1EEkEvrR42m8Vs4o/CH42BbMVgFZKFYpABSJAz7hFA09VP4CIkb7I4/MqxZ+moWssYqoDjaA5FwoBPQ==` |
+| Windows | `2157110` | `97f2b662d16b88fb6223f80a17f6b8026641b78f6bddfd4c6e698def1c865df9` | `sha512-EHeyIzHuSg2x1929ksHJaAiexwjTTsO27RH5C3n4AmOE3bHl7K2BHFHtuB+fz1lATa0jmc80t2ZmpDRVl0LnPg==` |
 
 Default download URLs:
 
-- `https://registry.npmjs.org/@deepseek-ai/dsh-cua-macos/-/dsh-cua-macos-0.3.0-rc.3.tgz`
-- `https://registry.npmjs.org/@deepseek-ai/dsh-cua-windows/-/dsh-cua-windows-0.3.0-rc.3.tgz`
+- `https://registry.npmjs.org/@deepseek-ai/dsh-cua-macos/-/dsh-cua-macos-0.4.0-alpha.1.tgz`
+- `https://registry.npmjs.org/@deepseek-ai/dsh-cua-windows/-/dsh-cua-windows-0.4.0-alpha.1.tgz`
 
 The macOS archive bundles two signed application trees; the installer extracts
 only the bundle for the host architecture:
 
-- arm64 bundle hash: `6fffcde2fce1d9d39b1e81564a053c34c3065540f7ad8e95829cbd8a70d59172`
-- x64 bundle hash: `f5816e5d13c241cd871c8d3aea8f1a5cbfad8e6e781ee8ceb02014a3a961c4e1`
+- arm64 bundle hash: `22f8c81f3d9514944047471b4bd195c6f0495cff2f343f6a885db33627619613`
+- x64 bundle hash: `bc7045b8b5e000c0bdab33f44d84b51ce75f18d69ddae3fc5a10dd48a36fcf6d`
 
 ### Mirror override
 
@@ -75,7 +75,7 @@ explicit test-only `url` option instead of this environment variable.
 Electron installs automatically into the Local Computer's computer home:
 
 ```
-<computer_home>/dsh-cua/0.3.0-rc.3/
+<computer_home>/dsh-cua/0.4.0-alpha.1/
 ```
 
 macOS contents:
@@ -140,7 +140,7 @@ NEHA_COMPUTER_HOME="$HOME/.config/neha" eng/dsh-cua/install.sh
 macOS, with an explicit target directory (the exact installation directory):
 
 ```sh
-eng/dsh-cua/install.sh "$NEHA_COMPUTER_HOME/dsh-cua/0.3.0-rc.3"
+eng/dsh-cua/install.sh "$NEHA_COMPUTER_HOME/dsh-cua/0.4.0-alpha.1"
 ```
 
 Windows PowerShell:
@@ -155,7 +155,7 @@ as its optional argument; without one it uses `NEHA_COMPUTER_HOME` and fails if
 that variable is unset.
 
 Both scripts download into a temporary directory, verify the archive SHA-256
-against `checksums-v0.3.0-rc.3.txt`, reject unsafe archive member names, extract
+against `checksums-v0.4.0-alpha.1.txt`, reject unsafe archive member names, extract
 into a staging directory on the target filesystem, copy only the declared
 members, generate the receipt, and only then swap the staging directory into
 place. An existing installation is moved aside and restored if publication
