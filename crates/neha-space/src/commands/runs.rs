@@ -128,6 +128,7 @@ mod read_pause {
     pub(crate) enum Point {
         Show,
         Stop,
+        QuietFinish,
     }
 
     static PAUSES: LazyLock<Mutex<HashMap<(Point, Id), Pause>>> =
@@ -172,6 +173,21 @@ pub(crate) fn pause_run_stop_after_identity_for_test(
     std::sync::Arc<tokio::sync::Notify>,
 ) {
     read_pause::pause(read_pause::Point::Stop, run)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_quiet_finish_for_test(
+    run: Id,
+) -> (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+) {
+    read_pause::pause(read_pause::Point::QuietFinish, run)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) async fn pause_quiet_finish_reached(run: Id) {
+    read_pause::reached(read_pause::Point::QuietFinish, run).await;
 }
 
 /// Whether the account may stop the Run.

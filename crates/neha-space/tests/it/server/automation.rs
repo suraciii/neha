@@ -1628,27 +1628,14 @@ async fn a_finished_quiet_action_settles_before_recovery_checks_the_budget() {
     let (_created, work, _) = create_work(&mut fixture).await;
     fixture.clock.advance(Duration::from_secs(300));
     let run = approve_check(&mut fixture, work).await;
-    fixture
-        .running
-        .test_fields()
-        .store
-        .refuse_next_append_matching_for_test("quiet.finish");
+    // Park the quiet check right after `ActionFinished` + `RunStep` commit and
+    // before `quiet.finish` appends `RunFinished`, keeping `_release` un-notified
+    // so `restart_after` shuts the pump down before any terminal Run event lands.
+    let (reached, _release) = neha_space::test_support::commands::pause_quiet_finish_for_test(run);
     answer_shell(&mut fixture.local.device, 0, "finished", "").await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let finished = fixture
-                .state()
-                .runs
-                .get(&run)
-                .is_some_and(|run| run.actions.first().is_some_and(|action| action.finished));
-            if finished {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the Action result is recorded before the terminal append fails");
+    tokio::time::timeout(Duration::from_secs(10), reached.notified())
+        .await
+        .expect("the Action result is recorded before the terminal append");
 
     let fixture = fixture
         .restart_after(Duration::from_secs(60 * 60 + 1))

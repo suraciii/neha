@@ -1135,9 +1135,12 @@ async fn leaving_stops_only_its_user_and_deletion_ends_everyone_and_notifies_mem
     addressed.mentions.push(fixture.bots[0]);
 
     let owner_sent = group_send(&mut fixture.owner, addressed.clone()).await;
+    let owner_root: Id = serde_json::from_value(owner_sent["message"].clone()).unwrap();
     let owner_run: Id = serde_json::from_value(owner_sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.owner, owner_run, "running").await;
-    let member_sent = group_send(&mut fixture.member, addressed.clone()).await;
+    let mut member_addressed = addressed.clone();
+    member_addressed.reply_to = Some(owner_root);
+    let member_sent = group_send(&mut fixture.member, member_addressed).await;
     let member_run: Id = serde_json::from_value(member_sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.member, member_run, "queued").await;
     assert_eq!(
@@ -1212,9 +1215,12 @@ async fn leaving_stops_only_its_user_and_deletion_ends_everyone_and_notifies_mem
     )
     .await;
     let owner_sent = group_send(&mut fixture.owner, addressed.clone()).await;
+    let owner_root: Id = serde_json::from_value(owner_sent["message"].clone()).unwrap();
     let owner_run: Id = serde_json::from_value(owner_sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.owner, owner_run, "running").await;
-    let member_sent = group_send(&mut fixture.member, addressed).await;
+    let mut member_addressed = addressed;
+    member_addressed.reply_to = Some(owner_root);
+    let member_sent = group_send(&mut fixture.member, member_addressed).await;
     let member_run: Id = serde_json::from_value(member_sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.member, member_run, "queued").await;
     for socket in [&mut fixture.owner, &mut fixture.member] {
@@ -1440,9 +1446,11 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
     let mut addressed = group_message(fixture.group, "work");
     addressed.mentions.push(bot);
     let waiting_sent = group_send(&mut fixture.owner, addressed.clone()).await;
+    let waiting_root: Id = serde_json::from_value(waiting_sent["message"].clone()).unwrap();
     let waiting_run: Id = serde_json::from_value(waiting_sent["runs"][0]["run"].clone()).unwrap();
     let approval = group_approval(&mut fixture.owner, fixture.group, waiting_run).await;
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    addressed.reply_to = Some(waiting_root);
     let running_sent = group_send(&mut fixture.member, addressed.clone()).await;
     let running_run: Id = serde_json::from_value(running_sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.member, running_run, "running").await;

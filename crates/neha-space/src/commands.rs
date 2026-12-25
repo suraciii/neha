@@ -3548,6 +3548,17 @@ pub mod test_support {
         crate::commands::runs::pause_run_stop_after_identity_for_test(run)
     }
 
+    /// Pauses a quiet check Run after its Action result and step commit and
+    /// before its terminal `RunFinished` append, returning `(reached, release)`.
+    pub fn pause_quiet_finish_for_test(
+        run: Id,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        crate::commands::runs::pause_quiet_finish_for_test(run)
+    }
+
     /// Applies test fixture events through the same projection as a command.
     pub async fn append(
         store: &dyn neha_record_sql::store::RecordBackend,
