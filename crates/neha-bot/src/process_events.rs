@@ -1603,12 +1603,8 @@ impl<'a> Cleanup<'a> {
 
     /// Ends every background process of one Conversation.
     pub async fn chat(&self, chat: Id) {
-        match self.store.background_processes_all().await {
-            Ok(rows) => {
-                let rows: Vec<BackgroundProcessRow> =
-                    rows.into_iter().filter(|row| row.chat_id == chat).collect();
-                self.cascade(rows).await;
-            }
+        match self.store.background_processes_for_chat(chat).await {
+            Ok(rows) => self.cascade(rows).await,
             Err(error) => log_failure("chat", error),
         }
     }
@@ -1620,11 +1616,11 @@ impl<'a> Cleanup<'a> {
     /// authority in exactly one Conversation, so another User's process in
     /// the same Group keeps running.
     pub async fn chat_acting(&self, chat: Id, acting: Id) {
-        match self.store.background_processes_all().await {
+        match self.store.background_processes_for_chat(chat).await {
             Ok(rows) => {
                 let rows: Vec<BackgroundProcessRow> = rows
                     .into_iter()
-                    .filter(|row| row.chat_id == chat && row.acting_user_id == acting)
+                    .filter(|row| row.acting_user_id == acting)
                     .collect();
                 self.cascade(rows).await;
             }
@@ -1637,12 +1633,10 @@ impl<'a> Cleanup<'a> {
     /// Removing a Bot from a Group withdraws the Bot from that Conversation
     /// for every User, so each of its processes there ends.
     pub async fn chat_bot(&self, chat: Id, bot: Id) {
-        match self.store.background_processes_all().await {
+        match self.store.background_processes_for_chat(chat).await {
             Ok(rows) => {
-                let rows: Vec<BackgroundProcessRow> = rows
-                    .into_iter()
-                    .filter(|row| row.chat_id == chat && row.bot_id == bot)
-                    .collect();
+                let rows: Vec<BackgroundProcessRow> =
+                    rows.into_iter().filter(|row| row.bot_id == bot).collect();
                 self.cascade(rows).await;
             }
             Err(error) => log_failure("chat", error),
@@ -1656,11 +1650,11 @@ impl<'a> Cleanup<'a> {
     /// so the processes they started in the Conversation end while the
     /// Owner's and explicitly retained Users' processes stay.
     pub async fn chat_except(&self, chat: Id, keep: &HashSet<Id>) {
-        match self.store.background_processes_all().await {
+        match self.store.background_processes_for_chat(chat).await {
             Ok(rows) => {
                 let rows: Vec<BackgroundProcessRow> = rows
                     .into_iter()
-                    .filter(|row| row.chat_id == chat && !keep.contains(&row.acting_user_id))
+                    .filter(|row| !keep.contains(&row.acting_user_id))
                     .collect();
                 self.cascade(rows).await;
             }
@@ -1673,14 +1667,12 @@ impl<'a> Cleanup<'a> {
     /// A departing Member's processes can live on Bots and Computers that
     /// survive them; the acting User is the one field every such row shares.
     pub async fn acting_user(&self, acting: Id) {
-        match self.store.background_processes_all().await {
-            Ok(rows) => {
-                let rows: Vec<BackgroundProcessRow> = rows
-                    .into_iter()
-                    .filter(|row| row.acting_user_id == acting)
-                    .collect();
-                self.cascade(rows).await;
-            }
+        match self
+            .store
+            .background_processes_for_acting_user(acting)
+            .await
+        {
+            Ok(rows) => self.cascade(rows).await,
             Err(error) => log_failure("user", error),
         }
     }

@@ -278,7 +278,8 @@ pub(super) async fn config(
         });
     let client_downloads = hosting
         .client_downloads()
-        .config_for(&request_origin, hosting.external_origin());
+        .config_for_async(&request_origin, hosting.external_origin())
+        .await;
     let root_origin = request_origin;
     Ok(Json(DeploymentConfig {
         initialized,

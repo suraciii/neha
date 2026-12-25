@@ -640,6 +640,12 @@ impl MaintenanceLink {
         self.writer_stopped.subscribe()
     }
 
+    /// Returns whether the maintenance socket loop has already dropped the sink.
+    #[must_use]
+    pub fn is_writer_stopped(&self) -> bool {
+        *self.writer_stopped.borrow()
+    }
+
     /// Records that the maintenance socket loop now owns the sink.
     pub fn mark_writer_running(&self) {
         let _ = self.writer_stopped.send_replace(false);
@@ -2976,6 +2982,18 @@ impl ComputerLinks {
             }
             current
         };
+        if link.is_writer_stopped() {
+            let mut stopping = self
+                .stopping_maintenance
+                .lock()
+                .expect("computer stopping maintenance lock");
+            if stopping
+                .get(&link.computer)
+                .is_some_and(|current| Arc::ptr_eq(current, link))
+            {
+                stopping.remove(&link.computer);
+            }
+        }
         link.close();
         if current {
             self.notify_change(link.computer);
@@ -3631,6 +3649,7 @@ impl ComputerLinks {
         // finding an empty table and claiming shutdown succeeded.
         let link = {
             let mut stopping = self.stopping.lock().expect("computer stopping lock");
+            stopping.retain(|_, entry| !*entry.writer_stopped.borrow());
             if let Some(link) = stopping.get(&computer).cloned() {
                 Some(link)
             } else {
@@ -3652,6 +3671,7 @@ impl ComputerLinks {
                 .stopping_maintenance
                 .lock()
                 .expect("computer stopping maintenance lock");
+            stopping.retain(|_, entry| !entry.is_writer_stopped());
             if let Some(link) = stopping.get(&computer).cloned() {
                 Some(link)
             } else {
@@ -6063,6 +6083,41 @@ mod tests {
         });
         assert!(links.forget(blocked).await);
         stopper.await.unwrap();
+
+        // A timed-out `forget()` retains the maintenance link in
+        // `stopping_maintenance` until the writer finishes, then
+        // `remove_maintenance()` clears it immediately so deleted Computers do
+        // not accumulate.
+        let stalled = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let stalled_link = links
+            .register_maintenance(
+                stalled,
+                MAINTENANCE_PROTOCOL_MIN_VERSION,
+                metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
+                frames,
+            )
+            .unwrap();
+        stalled_link.mark_writer_running();
+        assert!(!links.forget(stalled).await);
+        assert!(
+            links
+                .stopping_maintenance
+                .lock()
+                .unwrap()
+                .contains_key(&stalled),
+            "timed-out forget must retain the stopping maintenance entry for retries"
+        );
+        stalled_link.mark_writer_stopped();
+        links.remove_maintenance(&stalled_link);
+        assert!(
+            !links
+                .stopping_maintenance
+                .lock()
+                .unwrap()
+                .contains_key(&stalled),
+            "remove_maintenance after writer stop must clear stopping_maintenance"
+        );
 
         // Missing `coding_conversation` capability still surfaces UpdateAvailable
         // even when app_version and channel match.

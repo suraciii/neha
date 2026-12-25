@@ -1387,3 +1387,44 @@ fn concurrent_wakes_keep_the_newest_hold_window() {
         "the newest Wake's hold window was lost"
     );
 }
+
+#[tokio::test]
+async fn lifecycle_lock_prunes_released_entries_while_serializing_active_waiters() {
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer_a = Id::new();
+    let computer_b = Id::new();
+
+    // Holding a lifecycle guard for `computer_a` must keep a concurrent waiter
+    // serialized on the same mutex.
+    let guard_a = runtime.lock_lifecycle(computer_a).await;
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let runtime_waiter = Arc::clone(&runtime);
+    let waiter = tokio::spawn(async move {
+        let _ = entered_tx.send(());
+        let _guard = runtime_waiter.lock_lifecycle(computer_a).await;
+    });
+    entered_rx.await.unwrap();
+    tokio::task::yield_now().await;
+    assert!(
+        !waiter.is_finished(),
+        "concurrent lifecycle waiter must wait for active holder"
+    );
+    drop(guard_a);
+    waiter.await.unwrap();
+
+    // Once all guards for `computer_a` drop, acquiring another Computer's lock
+    // prunes the dead Weak entry so deleted Computers cannot accumulate.
+    let _guard_b = runtime.lock_lifecycle(computer_b).await;
+    let lifecycle = runtime.lifecycle.lock().unwrap();
+    assert!(
+        !lifecycle.contains_key(&computer_a),
+        "released lifecycle lock must be pruned"
+    );
+    assert!(lifecycle.contains_key(&computer_b));
+}

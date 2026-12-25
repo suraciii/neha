@@ -6,9 +6,9 @@ The Solid client the Space serves at its own origin (shared by Web, Desktop, and
 
 The client enforces [Feature-Sliced Design](https://fsd.how)'s five-layer hierarchy (`app -> pages -> widgets -> entities -> shared`) via Steiger (`ui/steiger.config.js`, run by `just ui-check` and `just ci`):
 
-- `src/app/` — entry points (`index.html`, `console.html`, `desktop.html`, `spaces.html`), signed-in shell, connection/session/route composition root, and global styles.
-- `src/pages/` — page slices (`chat`, `library`, `settings`, `search`, `boards`, `console`, `desktop-launcher`, `spaces`, `vault`); each exposes a single public `index.ts` barrel and never imports another page or `app`.
-- `src/widgets/` — cross-page domain composites (`answer-cards`, `background-processes`, `message-files`, `page-viewer`, `provider-connect`, `space-switcher`, `task-form-sheet`, `view-card`); each exposes a single public `index.ts` barrel and may import from `entities/` and `shared/` only.
+- `src/app/` — entry modules (`index.tsx`, `console.tsx`, `desktop.tsx`, `spaces.tsx`, `companion-orb.tsx`, `companion-bar.tsx`, `companion-picker.tsx`, paired with root `ui/*.html` shells), signed-in shell, connection/session/route composition root, and global styles.
+- `src/pages/` — page slices (`chat`, `library`, `settings`, `search`, `boards`, `companion`, `console`, `desktop-launcher`, `spaces`, `vault`); each exposes a single public `index.ts` barrel and never imports another page or `app`.
+- `src/widgets/` — cross-page domain composites (`answer-cards`, `background-processes`, `computer-update`, `message-files`, `page-viewer`, `provider-connect`, `space-switcher`, `task-card-menu`, `task-form-sheet`, `view-card`); each exposes a single public `index.ts` barrel and may import from `entities/` and `shared/` only.
 - `src/entities/` — shared domain UI (`bot`, `file`, `provider-model`, `usage`, `vault`); each exposes a single public `index.ts` barrel and may import from `shared/` only.
 - `src/shared/` — transport (`@/shared/api`), desktop bridge (`@/shared/desktop`), i18n, domain-free UI primitives (`@/shared/ui/*`, strictly `@layer primitives` with zero domain imports), and pure helpers (`@/shared/lib/*`).
 

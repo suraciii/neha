@@ -27,6 +27,9 @@ def active(domains: dict[str, bool]) -> set[str]:
 def test_pure_docs_skips_code_builds() -> None:
     paths = [
         "README.md",
+        "README.zh-CN.md",
+        "CHANGELOG.md",
+        "CODE_OF_CONDUCT.md",
         "SECURITY.md",
         "CONTEXT.md",
         "llms.txt",
@@ -196,6 +199,27 @@ def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
     assert active(classify_paths(["apps/desktop/src/main.js"])) == {"docs", "desktop"}
     assert active(classify_paths(["apps/android/www/chooser.js"])) == {"docs", "android"}
     assert active(classify_paths(["scripts/android_release.py"])) == {"docs", "android"}
+    assert active(classify_paths(["crates/neha-p2p-ffi/src/lib.rs"])) == {
+        "docs",
+        "rust",
+        "platform",
+        "android",
+    }
+    assert active(classify_paths(["eng/chaos-baseline.lock"])) == {
+        "docs",
+        "rust",
+        "chaos",
+    }
+    assert active(classify_paths(["eng/chaos_baseline.py"])) == {
+        "docs",
+        "rust",
+        "chaos",
+    }
+    assert active(classify_paths(["eng/test_chaos_baseline.py"])) == {
+        "docs",
+        "rust",
+        "chaos",
+    }
     assert active(classify_paths(["deploy/k8s/tests/audit.py"])) == {"docs", "deploy"}
     assert active(classify_paths(["deploy/tests/test_cluster_scripts.py"])) == {
         "docs",
@@ -254,6 +278,7 @@ def test_pinned_helper_distributions_run_desktop_checks() -> None:
         "eng/dsh-cua/install.ps1",
         "eng/dsh-cua/install.sh",
         "eng/dsh-cua/manifest-v0.3.0-rc.3.json",
+        "eng/office-engine/manifest-v1.json",
         "eng/office-runtime/manifest-v1.json",
     ):
         expected = {"docs", "desktop"}

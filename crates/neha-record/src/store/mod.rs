@@ -495,6 +495,18 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         computer: Id,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+    /// Returns every background process in one Conversation without loading
+    /// `conversation_snapshot` payloads.
+    fn background_processes_for_chat(
+        &self,
+        chat: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+    /// Returns every background process one acting User started without
+    /// loading `conversation_snapshot` payloads.
+    fn background_processes_for_acting_user(
+        &self,
+        acting_user: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
     /// Returns every background process this Space records.
     fn background_processes_all(
         &self,

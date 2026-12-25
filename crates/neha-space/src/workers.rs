@@ -390,7 +390,10 @@ pub struct WorkerRuntime {
     /// One async lock per Computer, held across the whole Supervisor
     /// lifecycle operation the manager or a command drives, so the two never
     /// interleave create, start, stop, delete, or reset for one Computer.
-    lifecycle: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    ///
+    /// Stored as [`Weak`] so deleted or idle Computers do not accumulate
+    /// unboundedly in a long-lived Space process.
+    lifecycle: Mutex<HashMap<Id, Weak<tokio::sync::Mutex<()>>>>,
     /// Process-local mirror of the Workspace archive ledger and the in-flight
     /// archive/restore bookkeeping the manager, commands, viewers, and the
     /// Run binder read without touching the database.
@@ -1332,7 +1335,14 @@ impl WorkerRuntime {
                 .lifecycle
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            Arc::clone(lifecycle.entry(computer).or_default())
+            lifecycle.retain(|_, entry| entry.strong_count() > 0);
+            if let Some(existing) = lifecycle.get(&computer).and_then(Weak::upgrade) {
+                existing
+            } else {
+                let created = Arc::new(tokio::sync::Mutex::new(()));
+                lifecycle.insert(computer, Arc::downgrade(&created));
+                created
+            }
         };
         lock.lock_owned().await
     }
@@ -3032,6 +3042,16 @@ impl WorkerRuntime {
             }
             self.clear_hold(computer);
             self.clear_draining(computer);
+            self.clear_background_wakes(computer);
+            if let Ok(mut deadlines) = self.create_after.lock() {
+                deadlines.remove(&computer);
+            }
+            if let Ok(mut resets) = self.backoff_resets.lock() {
+                resets.remove(&computer);
+            }
+            if let Ok(mut lifecycle) = self.lifecycle.lock() {
+                lifecycle.retain(|_, entry| entry.strong_count() > 0);
+            }
             // The Computer is gone: its interactive history must not outlive
             // it in this long-lived Space's memory.
             self.clear_interactive(computer);
