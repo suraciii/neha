@@ -268,13 +268,14 @@ impl ToolPages {
         let Some(next) = next else {
             return Ok(false);
         };
+        // A server that repeats a cursor would page forever — always report as a
+        // protocol error, even on the final allowed page.
+        if !self.seen.insert(next.clone()) {
+            return Err(protocol_error("the MCP server repeated a page cursor"));
+        }
         if self.pages >= MAX_TOOL_PAGES {
             self.truncated = true;
             return Ok(false);
-        }
-        // A server that repeats a cursor would page forever.
-        if !self.seen.insert(next.clone()) {
-            return Err(protocol_error("the MCP server repeated a page cursor"));
         }
         self.cursor = Some(next);
         Ok(true)

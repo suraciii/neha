@@ -146,7 +146,7 @@ pub(super) async fn record_arguments<'a>(
 }
 
 /// Cleans one display string through the Run's Vault redactor, if any.
-async fn scrub_display_text(
+pub(super) async fn scrub_display_text(
     redactor: Option<&dyn ReasoningRedactor>,
     text: &str,
     limit: usize,

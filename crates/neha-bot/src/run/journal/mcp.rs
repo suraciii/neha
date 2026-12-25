@@ -831,59 +831,17 @@ impl McpCatalog {
         description_summary(&tool.description)
     }
 
-    /// Returns the MCP tools matching the query terms, ranked and sorted.
-    ///
-    /// Exact all-term `AND` matches always win (names before joint
-    /// names/params/descriptions before description-only). Only when a
-    /// multi-term query yields zero exact matches does search fall back to
-    /// partial term coverage so the Model receives top candidates instead of an
-    /// empty list.
-    #[cfg(test)]
-    fn ranked_hits(&self, terms: &[String]) -> Vec<(u8, String, &ExposedMcpTool)> {
-        if terms.is_empty() {
-            return Vec::new();
-        }
-        let mut exact: Vec<(u8, String, &ExposedMcpTool)> = Vec::new();
-        let mut partial: Vec<(usize, u8, String, &ExposedMcpTool)> = Vec::new();
-        for tool in self.by_name.values() {
-            let catalog_name = self.catalog_name(tool);
-            let names = searchable_names(&tool.server_name, &tool.tool, &catalog_name);
-            let params = schema_property_names(&tool.input_schema);
-            let description = searchable_text(&tool.description);
-            if let Some(rank) = match_rank(terms, &names, &params, &description) {
-                exact.push((rank, catalog_name, tool));
-            } else if terms.len() > 1
-                && let Some((matched, best_field)) =
-                    partial_match_score(terms, &names, &params, &description)
-            {
-                partial.push((matched, best_field, catalog_name, tool));
-            }
-        }
-        if !exact.is_empty() {
-            exact.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
-            return exact;
-        }
-        partial.sort_by(|left, right| {
-            (std::cmp::Reverse(left.0), left.1, &left.2).cmp(&(
-                std::cmp::Reverse(right.0),
-                right.1,
-                &right.2,
-            ))
-        });
-        partial
-            .into_iter()
-            .map(|(_, field_rank, name, tool)| (3_u8.saturating_add(field_rank), name, tool))
-            .collect()
-    }
-
-    /// Returns at most [`SEARCH_MAX_HITS`] MCP tools matching every query term.
+    /// Returns at most [`SEARCH_MAX_HITS`] MCP tools matching the query through
+    /// the same production [`Self::search_hits`] implementation `load_tools` uses.
     #[cfg(test)]
     pub fn search(&self, query: &str) -> Vec<&ExposedMcpTool> {
-        let terms = query_terms(query);
-        self.ranked_hits(&terms)
+        self.search_hits(query)
+            .hits
             .into_iter()
-            .take(SEARCH_MAX_HITS)
-            .map(|(_, _, tool)| tool)
+            .filter_map(|(name, _)| match self.resolve(&name)? {
+                CatalogTool::Mcp(tool) => Some(tool),
+                CatalogTool::Builtin(_) => None,
+            })
             .collect()
     }
 
@@ -1102,6 +1060,9 @@ impl McpCatalog {
                 server = Some(tool.server_name.as_str());
                 text.push_str("\n\n[");
                 text.push_str(&tool.server_name);
+                if self.truncated_servers.contains(tool.server_name.as_str()) {
+                    text.push_str(" (truncated)");
+                }
                 text.push(']');
             }
             let summary = self.summary(tool);
@@ -1842,25 +1803,49 @@ mod tests {
         );
 
         // Partial fallback ranks higher-coverage candidates first and excludes
-        // zero-hit tools, while a single unknown term still returns zero hits.
+        // zero-hit tools, while a single unknown term or 1-char noise term still
+        // returns zero hits. Exercise through production `load_tools` query path.
+        let partial = catalog.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("github create pr".to_owned()),
+        });
+        let parsed: serde_json::Value = serde_json::from_str(&partial.text).unwrap();
         assert_eq!(
-            catalog
-                .search("github create pr")
-                .iter()
-                .map(|t| t.tool.as_str())
-                .collect::<Vec<_>>(),
-            vec!["create_pull_request", "createIssueComment"]
+            parsed["matches"],
+            json!([
+                {"name": "github/create_pull_request", "summary": "Open a merge request."},
+                {"name": "linear/createIssueComment", "summary": "Add a note."},
+            ])
         );
         assert!(catalog.search("nonexistent").is_empty());
+        assert!(catalog.search("a nonexistent").is_empty());
+
+        // Top-level inputSchema.properties indexing caps at 32 sorted properties.
+        let mut many_props = serde_json::Map::new();
+        for i in 0..35 {
+            many_props.insert(format!("arg{i:02}"), json!({"type": "string"}));
+        }
+        let mut wide = tool(server, "wide", "wide_tool", "Many args.");
+        wide.input_schema = json!({"type": "object", "properties": many_props});
+        let wide_catalog = McpCatalog::build(vec![wide]);
+        assert_eq!(wide_catalog.search("arg31").len(), 1);
+        assert!(wide_catalog.search("arg34").is_empty());
     }
 
     #[test]
-    fn a_grouped_catalog_marks_truncated_servers_clearly() {
-        let catalog = catalog("gateway", 130).with_truncated_servers(["gateway".to_owned()]);
-        let prompt = catalog.prompt_catalog();
+    fn a_grouped_and_detailed_catalog_mark_truncated_servers_clearly() {
+        let grouped = catalog("gateway", 130).with_truncated_servers(["gateway".to_owned()]);
+        let grouped_prompt = grouped.prompt_catalog();
         assert!(
-            prompt.contains("- gateway (130 tools, truncated)"),
-            "{prompt}"
+            grouped_prompt.contains("- gateway (130 tools, truncated)"),
+            "{grouped_prompt}"
+        );
+
+        let detailed = catalog("gateway", 25).with_truncated_servers(["gateway".to_owned()]);
+        let detailed_prompt = detailed.prompt_catalog();
+        assert!(
+            detailed_prompt.contains("[gateway (truncated)]"),
+            "{detailed_prompt}"
         );
     }
 
