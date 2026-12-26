@@ -51,7 +51,9 @@ PUBKEY_DECL_RE = re.compile(
     r"pub const OFFICIAL_RELEASE_PUBKEY:\s*\[u8;\s*32\]\s*=\s*(\[[^\]]*\])\s*;",
     re.DOTALL,
 )
-BYTE_LITERAL_RE = re.compile(r"0x[0-9a-fA-F]{1,2}|[0-9]+(?:_u8)?")
+BYTE_LITERAL_RE = re.compile(r"0x[0-9a-fA-F]+(?:_u8)?|[0-9]+(?:_u8)?")
+LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+REQUIRED_CI_EVENTS = {"push", "workflow_dispatch"}
 
 
 class PrepError(ValueError):
@@ -84,7 +86,8 @@ def parse_official_release_pubkey(source: str) -> bytes:
         return bytes([byte] * 32)
     if not (expr.startswith("[") and expr.endswith("]")):
         raise PrepError(f"unsupported OFFICIAL_RELEASE_PUBKEY expression: {expr!r}")
-    tokens = BYTE_LITERAL_RE.findall(expr[1:-1])
+    body = LINE_COMMENT_RE.sub("", expr[1:-1])
+    tokens = BYTE_LITERAL_RE.findall(body)
     if len(tokens) != 32:
         raise PrepError(
             f"OFFICIAL_RELEASE_PUBKEY must declare 32 bytes; found {len(tokens)}"
@@ -147,15 +150,20 @@ def _has_changelog_bullets(body: str | None) -> bool:
     return any(line.lstrip().startswith("- ") and len(line.lstrip()) > 2 for line in body.splitlines())
 
 
+def _version_heading_pattern(version: str) -> re.Pattern[str]:
+    # Require whitespace before any trailing date/note separator so a Stable
+    # version like `2026.12.1` never matches `## 2026.12.1-beta.1 - ...`.
+    escaped = re.escape(version)
+    return re.compile(rf"##\s+v?{escaped}(?:\s+(?:-|—|\().*)?")
+
+
 def check_changelog_notes(changelog: Path, version: str) -> str:
     """Confirm CHANGELOG.md carries notes for `version` or `Unreleased`."""
     try:
         text = changelog.read_text(encoding="utf-8")
     except OSError as error:
         raise PrepError(f"cannot read {changelog}: {error}") from error
-    escaped = re.escape(version)
-    version_heading = re.compile(rf"##\s+v?{escaped}(?:\s*(?:-|—|\().*)?")
-    version_body = _section_body(text, version_heading)
+    version_body = _section_body(text, _version_heading_pattern(version))
     if _has_changelog_bullets(version_body):
         return f"version ({version})"
     unreleased_body = _section_body(text, re.compile(r"##\s+Unreleased"))
@@ -218,8 +226,7 @@ def cut_changelog(changelog: Path, version: str, release_date: str) -> bool:
     if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", release_date) is None:
         raise PrepError(f"invalid release date {release_date!r}; expected YYYY-MM-DD")
     text = changelog.read_text(encoding="utf-8")
-    escaped = re.escape(version)
-    if _section_body(text, re.compile(rf"##\s+v?{escaped}(?:\s*(?:-|—|\().*)?")) is not None:
+    if _section_body(text, _version_heading_pattern(version)) is not None:
         return False
     lines = text.splitlines()
     unreleased_index = None
@@ -343,6 +350,34 @@ def run_check(
             )
         ok.append(f"GitHub secrets: all {len(REQUIRED_ONLINE_SECRETS)} required secrets configured")
 
+        has_win_link = "WIN_CSC_LINK" in secret_names
+        has_win_password = "WIN_CSC_KEY_PASSWORD" in secret_names
+        if has_win_link != has_win_password:
+            raise PrepError(
+                "half-configured Windows signing secrets in "
+                f"{repo}: set WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD together"
+            )
+        has_mac_link = "CSC_LINK" in secret_names
+        has_mac_password = "CSC_KEY_PASSWORD" in secret_names
+        if has_mac_link != has_mac_password:
+            raise PrepError(
+                "half-configured macOS signing secrets in "
+                f"{repo}: set CSC_LINK and CSC_KEY_PASSWORD together"
+            )
+        notary_present = [
+            name
+            for name in ("APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER")
+            if name in secret_names
+        ]
+        if 0 < len(notary_present) < 3:
+            raise PrepError(
+                "half-configured macOS notarization secrets in "
+                f"{repo}: set APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER together"
+            )
+        if notary_present and not has_mac_link:
+            raise PrepError(
+                f"macOS notarization secrets in {repo} require CSC_LINK and CSC_KEY_PASSWORD"
+            )
         missing_desktop = [name for name in OPTIONAL_DESKTOP_SECRETS if name not in secret_names]
         if missing_desktop:
             warnings.append(
@@ -360,6 +395,8 @@ def run_check(
                     "list",
                     "--repo",
                     repo,
+                    "--branch",
+                    "main",
                     "--workflow",
                     workflow,
                     "--commit",
@@ -367,14 +404,18 @@ def run_check(
                     "--status",
                     "completed",
                     "--json",
-                    "conclusion",
+                    "conclusion,event",
                 ],
                 cwd=root,
             ).stdout
             runs = json.loads(runs_raw)
-            if not any(entry.get("conclusion") == "success" for entry in runs):
+            if not any(
+                entry.get("conclusion") == "success"
+                and entry.get("event") in REQUIRED_CI_EVENTS
+                for entry in runs
+            ):
                 raise PrepError(
-                    f"commit {head_sha[:12]} has no passing {workflow} run in {repo}"
+                    f"commit {head_sha[:12]} has no passing main push/dispatch {workflow} run in {repo}"
                 )
         ok.append(f"GitHub CI: {', '.join(REQUIRED_CI_WORKFLOWS)} passed on {head_sha[:12]}")
 
@@ -388,8 +429,11 @@ def run_check(
             if not info.get("isDraft"):
                 raise PrepError(f"GitHub release {tag} is already published in {repo}")
             warnings.append(f"GitHub release {tag} already exists as a draft in {repo}")
-        else:
+        elif "release not found" in release_probe.stderr.lower():
             ok.append(f"GitHub release: {tag} does not exist yet in {repo}")
+        else:
+            detail = release_probe.stderr.strip() or release_probe.stdout.strip()
+            raise PrepError(f"could not inspect GitHub release {tag} in {repo}: {detail}")
 
     return ok, warnings
 

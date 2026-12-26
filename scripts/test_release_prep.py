@@ -175,7 +175,10 @@ class ReleasePrepTests(unittest.TestCase):
                     return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
                 if cmd[:3] == ["gh", "run", "list"]:
                     return subprocess.CompletedProcess(
-                        cmd, 0, json.dumps([{"conclusion": "success"}]), ""
+                        cmd,
+                        0,
+                        json.dumps([{"conclusion": "success", "event": "push"}]),
+                        "",
                     )
                 if cmd[:3] == ["gh", "release", "view"]:
                     return subprocess.CompletedProcess(cmd, 1, "", "release not found")
@@ -187,7 +190,7 @@ class ReleasePrepTests(unittest.TestCase):
             self.assertEqual(len(warnings), 1)
             self.assertIn("optional Desktop signing", warnings[0])
 
-    def test_online_check_fails_when_ci_not_green(self) -> None:
+    def test_online_check_rejects_schedule_and_pull_request_runs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write_fixture(root)
@@ -201,11 +204,83 @@ class ReleasePrepTests(unittest.TestCase):
                     payload = [{"name": name} for name in release_prep.REQUIRED_ONLINE_SECRETS]
                     return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
                 if cmd[:3] == ["gh", "run", "list"]:
-                    return subprocess.CompletedProcess(cmd, 0, json.dumps([]), "")
+                    payload = [
+                        {"conclusion": "success", "event": "schedule"},
+                        {"conclusion": "success", "event": "pull_request"},
+                    ]
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
                 raise AssertionError(f"unexpected command: {cmd}")
 
-            with self.assertRaisesRegex(release_prep.PrepError, "no passing ci.yml"):
+            with self.assertRaisesRegex(release_prep.PrepError, "no passing main push/dispatch ci.yml"):
                 release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
+
+    def test_online_check_fails_on_unexpected_gh_release_view_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root)
+
+            def fake_run(
+                cmd: list[str], *, cwd: Path = root, check: bool = True
+            ) -> subprocess.CompletedProcess[str]:
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return subprocess.CompletedProcess(cmd, 0, "c" * 40 + "\n", "")
+                if cmd[:3] == ["gh", "secret", "list"]:
+                    payload = [{"name": name} for name in release_prep.REQUIRED_ONLINE_SECRETS]
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+                if cmd[:3] == ["gh", "run", "list"]:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        json.dumps([{"conclusion": "success", "event": "push"}]),
+                        "",
+                    )
+                if cmd[:3] == ["gh", "release", "view"]:
+                    return subprocess.CompletedProcess(cmd, 1, "", "HTTP 401: Bad credentials")
+                raise AssertionError(f"unexpected command: {cmd}")
+
+            with self.assertRaisesRegex(release_prep.PrepError, "Bad credentials"):
+                release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
+
+    def test_online_check_rejects_half_configured_desktop_signing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root)
+
+            def fake_run(
+                cmd: list[str], *, cwd: Path = root, check: bool = True
+            ) -> subprocess.CompletedProcess[str]:
+                if cmd[:3] == ["gh", "secret", "list"]:
+                    names = [*release_prep.REQUIRED_ONLINE_SECRETS, "WIN_CSC_LINK"]
+                    payload = [{"name": name} for name in names]
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+                raise AssertionError(f"unexpected command: {cmd}")
+
+            with self.assertRaisesRegex(release_prep.PrepError, "half-configured Windows signing"):
+                release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
+
+    def test_stable_changelog_does_not_match_beta_heading(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root, version="2026.12.1")
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## Unreleased\n\n- Stable polish.\n\n## 2026.12.1-beta.1 - 2026-12-20\n\n- Beta item.\n",
+                encoding="utf-8",
+            )
+            changed = release_prep.cut_changelog(
+                root / "CHANGELOG.md", "2026.12.1", "2026-12-26"
+            )
+            self.assertTrue(changed)
+            text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+            self.assertIn("## 2026.12.1 - 2026-12-26\n\n- Stable polish.", text)
+            self.assertIn("## 2026.12.1-beta.1 - 2026-12-20", text)
+
+            # Without `## 2026.12.1` and with empty Unreleased, a Beta heading alone must not pass check.
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## Unreleased\n\n## 2026.12.1-beta.1 - 2026-12-20\n\n- Beta item.\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(release_prep.PrepError, "release note entries"):
+                release_prep.check_changelog_notes(root / "CHANGELOG.md", "2026.12.1")
 
 
 if __name__ == "__main__":

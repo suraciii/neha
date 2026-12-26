@@ -104,11 +104,11 @@ jobs:
             exit 1
           fi
           for workflow in ci.yml cross-platform.yml; do
-            passed="$(gh run list --repo "$GH_REPO" --workflow "$workflow" --commit "$COMMIT_SHA" \
-              --status completed --json conclusion \
-              --jq '[.[] | select(.conclusion == "success")] | length')"
+            passed="$(gh run list --repo "$GH_REPO" --branch main --workflow "$workflow" --commit "$COMMIT_SHA" \
+              --status completed --json conclusion,event \
+              --jq '[.[] | select(.conclusion == "success" and (.event == "push" or .event == "workflow_dispatch"))] | length')"
             if [ "${passed:-0}" -lt 1 ]; then
-              echo "::error::Tag $TAG ($COMMIT_SHA) has no passing $workflow run on main. Wait for CI to finish green before releasing."
+              echo "::error::Tag $TAG ($COMMIT_SHA) has no passing main push/dispatch $workflow run. Wait for CI to finish green before releasing."
               exit 1
             fi
           done
@@ -591,6 +591,9 @@ jobs:
           REQUIRE_MAC_SIGNING: ${{ vars.REQUIRE_MAC_SIGNING }}
           NEHA_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
         run: pnpm --dir apps/desktop package:mac -- --arch arm64 --version "$VERSION"
+
+      - name: Remove the notarization key after packaging
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
 
       - name: Verify the macOS arm64 release assets
         env:
@@ -1362,7 +1365,6 @@ jobs:
       VERSION: ${{ needs.validate.outputs.version }}
       PRERELEASE: ${{ needs.validate.outputs.prerelease }}
       BUILD_ID: ${{ needs.validate.outputs.build_id }}
-      KEEP_DRAFT: ${{ needs.validate.outputs.keep_draft }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -160,6 +160,24 @@ class SmokeNightlyContainersTests(unittest.TestCase):
                 runner=fake_run,
             )
 
+    def test_verify_and_smoke_rejects_single_platform_manifest_when_multiarch_required(self) -> None:
+        def fake_run(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+            if cmd[:4] == ["docker", "buildx", "imagetools", "inspect"]:
+                payload = '{"schemaVersion":2}'
+                return subprocess.CompletedProcess(cmd, 0, payload, "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with self.assertRaisesRegex(RuntimeError, "lacks linux/amd64"):
+            smoke.verify_and_smoke(
+                registry="ghcr.io/suraciii",
+                tag="2026.12.1",
+                channel_tag=None,
+                workspace_version="2026.12.1",
+                platform="linux/amd64",
+                required_platforms=("linux/amd64", "linux/arm64"),
+                runner=fake_run,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

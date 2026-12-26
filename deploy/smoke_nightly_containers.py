@@ -36,16 +36,23 @@ def parse_platform(platform: str) -> tuple[str, str]:
     return os_name, arch
 
 
-def manifest_contains_platform(manifest: dict[str, Any], expected_platform: str) -> bool:
+def manifest_contains_platform(
+    manifest: dict[str, Any],
+    expected_platform: str,
+    *,
+    allow_single_manifest: bool = True,
+) -> bool:
     """Return True if an OCI image index contains `expected_platform`.
 
     Returns False if `manifest` is an index lacking the platform. If `manifest`
-    is a single-platform image manifest (no `manifests` list), returns True so
-    the caller verifies the pulled image's OS/arch with `docker inspect`.
+    is a single-platform image manifest (no `manifests` list), returns True only
+    when `allow_single_manifest` is True (meaning a single pulled platform will
+    be verified by `docker inspect`). Multi-architecture checks must pass
+    `allow_single_manifest=False` so a single-arch manifest cannot silently pass.
     """
     entries = manifest.get("manifests")
     if not isinstance(entries, list):
-        return True
+        return allow_single_manifest
     expected = parse_platform(expected_platform)
     platforms = {
         (
@@ -105,8 +112,13 @@ def verify_and_smoke(
             ]
         ).stdout
         manifest = json.loads(inspect_raw)
+        allow_single_manifest = manifest_platforms == (platform,)
         for required_platform in manifest_platforms:
-            if not manifest_contains_platform(manifest, required_platform):
+            if not manifest_contains_platform(
+                manifest,
+                required_platform,
+                allow_single_manifest=allow_single_manifest,
+            ):
                 raise RuntimeError(f"{tagged_ref}: manifest index lacks {required_platform}")
 
         runner(["docker", "pull", tagged_ref])
