@@ -16,6 +16,7 @@ import type {
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
+import { createRunRegistry } from "../model/runRegistry";
 import ThreadView from "./ThreadView";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
@@ -110,6 +111,8 @@ function threadView(
     onPromoteTask?: (root: Message) => void;
     tasks?: TaskView[];
     locateMessage?: () => { thread: string; message: string; seq: number } | null;
+    onNoteThreads?: (messages: Message[]) => void;
+    runThreadOf?: (run: string) => string | undefined;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
@@ -213,6 +216,8 @@ function threadView(
     onDeclineCredential: () => {},
     onAllowAll: () => {},
     onRetryQuestions: options.onRetryQuestions,
+    onNoteThreads: options.onNoteThreads,
+    runThreadOf: options.runThreadOf,
     onBack: () => {},
     onBot: () => {},
   };
@@ -1224,5 +1229,47 @@ describe("ThreadView coding conversations", () => {
     setLocateMessage({ thread: "t1", message: "r1", seq: 1 });
     await waitFor(() => expect(view.getByText("Back at the original message")).toBeTruthy());
     expect(document.activeElement).toBe(r1Article);
+  });
+
+  it("reacts to post-mount runThreadOf updates for wake Run activities and credentials and notes loaded Thread Runs", async () => {
+    const noted: Message[] = [];
+    const registry = createRunRegistry();
+    const view = threadView({
+      background: [],
+      group: { ...group, active_runs: [] },
+      onNoteThreads: (loaded) => noted.push(...loaded),
+      runThreadOf: registry.threadOf,
+      activities: [
+        {
+          run: "r-wake-live",
+          bot: "b1",
+          step: 1,
+          actions: [],
+          plan: [],
+          files: [],
+          error: null,
+          usage: null,
+        },
+      ],
+      credentials: [
+        {
+          request: "v-wake",
+          run: "r-wake-live",
+          chat: "g1",
+          bot: "b1",
+          kind: "secret",
+          name: "wake-token",
+          label: "Wake token",
+          purpose: "Finish background job.",
+          saved: false,
+          declined: false,
+        },
+      ],
+    });
+    await waitFor(() => expect(noted.some((message) => message.id === "t1")).toBe(true));
+    expect(view.container.textContent).not.toContain("Wake token");
+    // Late Run->Thread registration after mount must trigger reactive memo update.
+    flush(() => registry.setThread("r-wake-live", "t1"));
+    await waitFor(() => expect(view.container.textContent).toContain("Wake token"));
   });
 });

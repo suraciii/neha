@@ -60,6 +60,21 @@ pub struct RoutingIds {
     pub pages: Vec<Id>,
     /// Vault credential requests named by the page.
     pub vault_requests: Vec<Id>,
+    /// Messages named by `MessageAdded` events in the page.
+    pub messages: Vec<Id>,
+}
+
+impl RoutingIds {
+    /// Returns whether no projection routing lookup is needed for this page.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+            && self.approvals.is_empty()
+            && self.tasks.is_empty()
+            && self.pages.is_empty()
+            && self.vault_requests.is_empty()
+            && self.messages.is_empty()
+    }
 }
 
 /// The small projection row needed to place one Run in its Conversation.
@@ -136,6 +151,8 @@ pub struct Routing {
     pub pages: HashMap<Id, PageRouting>,
     /// The requested Vault credential requests that still exist.
     pub vault_requests: HashMap<Id, VaultRequestRouting>,
+    /// The Thread identifier of each requested Message that belongs to a Thread.
+    pub message_threads: HashMap<Id, Id>,
 }
 
 impl RawEventPage {

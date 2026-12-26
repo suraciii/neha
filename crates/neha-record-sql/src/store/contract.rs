@@ -8701,11 +8701,13 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
             tasks: vec![task],
             pages: vec![page],
             vault_requests: Vec::new(),
+            messages: vec![root_msg],
         })
         .await
         .unwrap();
     assert_eq!(routing.runs[&finished_run].chat, group);
     assert_eq!(routing.runs[&finished_run].thread_id, Some(root_msg));
+    assert_eq!(routing.message_threads.get(&root_msg), Some(&root_msg));
     assert_eq!(routing.approvals[&approval].run, approval_run);
     assert_eq!(routing.tasks[&task].group, group);
     assert_eq!(routing.pages[&page].owner, owner);

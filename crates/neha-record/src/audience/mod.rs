@@ -188,6 +188,7 @@ pub fn routing_ids(events: &[Event]) -> RoutingIds {
     let mut tasks = HashSet::new();
     let mut pages = HashSet::new();
     let mut vault_requests = HashSet::new();
+    let mut messages = HashSet::new();
     for event in events {
         for (key, ids) in [
             ("run", &mut runs),
@@ -199,6 +200,11 @@ pub fn routing_ids(events: &[Event]) -> RoutingIds {
             if let Some(id) = event_id(event, key) {
                 ids.insert(id);
             }
+        }
+        if event.kind == EventKind::MessageAdded
+            && let Some(message) = event_id(event, "message")
+        {
+            messages.insert(message);
         }
     }
     let sorted = |ids: HashSet<Id>| {
@@ -212,6 +218,7 @@ pub fn routing_ids(events: &[Event]) -> RoutingIds {
         tasks: sorted(tasks),
         pages: sorted(pages),
         vault_requests: sorted(vault_requests),
+        messages: sorted(messages),
     }
 }
 
@@ -509,6 +516,10 @@ pub struct Visibility {
     pub run_subagent_titles: HashMap<Id, String>,
     /// The Thread that holds each Run, derived from its anchor Message.
     pub run_threads: HashMap<Id, Option<Id>>,
+    /// The authoritative Thread identifier of each Group or Board Message in
+    /// this page, so live and catch-up `MessageAdded` events carry their Thread
+    /// without relying on client-side Run guesses.
+    pub message_threads: HashMap<Id, Id>,
     /// The Run each Approval belongs to.
     pub approval_runs: HashMap<Id, Id>,
     /// The owner of each Local Computer an event names; a known non-Local
@@ -617,6 +628,21 @@ impl AudienceContext<'_> {
         match self {
             Self::FullState(state) => state.cold_message(message, chat),
             Self::Live { .. } | Self::CatchUp { .. } => None,
+        }
+    }
+
+    /// Resolves one Message's authoritative Group or Board Thread identifier.
+    fn message_thread(&self, message: Id, chat: Id) -> Option<Id> {
+        match self {
+            Self::FullState(state) => state
+                .cold_message(message, chat)
+                .and_then(|view| view.thread_id),
+            Self::Live { routing, .. } => routing
+                .and_then(|meta| meta.message_threads.get(&message))
+                .copied(),
+            Self::CatchUp { authority, .. } => authority
+                .and_then(|authority| authority.routing.message_threads.get(&message))
+                .copied(),
         }
     }
 
@@ -897,6 +923,13 @@ impl Visibility {
             }
             if let Some(board) = event_id(event, "board") {
                 boards.insert(board);
+            }
+            if event.kind == EventKind::MessageAdded
+                && let Some(message) = event_id(event, "message")
+                && let Some(chat) = event_id(event, "chat")
+                && let Some(thread_id) = context.message_thread(message, chat)
+            {
+                view.message_threads.insert(message, thread_id);
             }
         }
 
@@ -2116,6 +2149,13 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
         && conversation_of_event(event, view)
             .is_some_and(|conversation| view.knows_threaded(conversation));
     let vault_projection = event.kind == EventKind::VaultRequested;
+    let message_thread = if event.kind == EventKind::MessageAdded
+        && event.data.get("thread_id").is_none_or(Value::is_null)
+    {
+        event_id(event, "message").and_then(|message| view.message_threads.get(&message).copied())
+    } else {
+        None
+    };
     // Only a branch that can change the event clones it. An untouched event is
     // `Unmodified`, so the live fanout can share its serialized frame.
     if !(shared_bot_update
@@ -2124,13 +2164,20 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
         || board_deleted
         || bot_deleted
         || group_approval
-        || vault_projection)
+        || vault_projection
+        || message_thread.is_some())
     {
         return Some(ProjectedEvent::Unmodified);
     }
 
     let mut projected = event.clone();
     let mut modified = false;
+    if let Some(thread_id) = message_thread
+        && let Some(data) = projected.data.as_object_mut()
+    {
+        data.insert("thread_id".to_owned(), serde_json::json!(thread_id));
+        modified = true;
+    }
     if vault_projection {
         modified |= project_event_in_place(&mut projected);
     }

@@ -659,19 +659,33 @@ export default function TaskThread(props: TaskThreadProps) {
         !question.decision && !question.expired && !question.closed && ids.has(question.message),
     );
   };
-  const waitingCredentials = () =>
-    props.task.owner === props.account.id
-      ? props.credentials.filter(
-          (request) =>
-            request.chat === props.containerId &&
-            request.run === props.task.active_run &&
-            request.saved !== true &&
-            request.declined !== true &&
-            request.expired !== true &&
-            request.granted_entry == null &&
-            !answeredCredentials().includes(request.request),
-        )
-      : [];
+  const taskRunIds = createMemo(() => {
+    const ids = new Set<string>();
+    if (props.task.active_run) ids.add(props.task.active_run);
+    for (const message of messages()) {
+      if (message.run) ids.add(message.run);
+      for (const run of message.runs ?? []) ids.add(run);
+    }
+    const group = props.groups?.find((entry) => entry.id === props.containerId);
+    for (const summary of group?.active_runs ?? []) {
+      if (summary.thread_id === props.task.thread) ids.add(summary.run);
+    }
+    return ids;
+  });
+  const waitingCredentials = () => {
+    if (props.task.owner !== props.account.id) return [];
+    const runs = taskRunIds();
+    return props.credentials.filter(
+      (request) =>
+        request.chat === props.containerId &&
+        runs.has(request.run) &&
+        request.saved !== true &&
+        request.declined !== true &&
+        request.expired !== true &&
+        request.granted_entry == null &&
+        !answeredCredentials().includes(request.request),
+    );
+  };
   const takeover = () => {
     const current = wait();
     if (

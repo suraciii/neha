@@ -487,6 +487,11 @@ fn catch_up_routing(state: &State, cold: &ColdSnapshot) -> Routing {
             },
         );
     }
+    for message in cold.messages.iter_loaded() {
+        if let Some(thread_id) = message.thread_id {
+            routing.message_threads.insert(message.id, thread_id);
+        }
+    }
     routing
 }
 
@@ -555,6 +560,11 @@ fn commit_routing(state: &State, cold: &ColdSnapshot) -> CommitRoutingMeta {
                 read_only: acl.read_only,
             },
         );
+    }
+    for message in cold.messages.iter_loaded() {
+        if let Some(thread_id) = message.thread_id {
+            meta.message_threads.insert(message.id, thread_id);
+        }
     }
     meta
 }
@@ -2898,5 +2908,145 @@ fn only_untouched_events_are_unmodified_and_cropped_events_are_custom() {
                 if event.data["groups"] == json!([fixture.group.to_string()])
         ),
         "a BotDeleted event must be Custom and filter its Group list"
+    );
+}
+
+#[test]
+fn group_message_added_projects_authoritative_thread_id_across_all_contexts() {
+    let mut fixture = fixture();
+    let root_id = Id::new();
+    let reply_id = Id::new();
+    let chat_msg_id = Id::new();
+    let wake_run = Id::new();
+
+    // Record a Group root Message, a ProcessEvent wake Run anchored to it, a
+    // Bot reply from that wake Run (no `reply_to`), and a 1:1 Chat Message.
+    let root_event = Event {
+        seq: neha::seq::Seq::from_i64(100).unwrap(),
+        kind: EventKind::MessageAdded,
+        version: 1,
+        at: Timestamp::now(),
+        author: Author::User(fixture.member),
+        acting: None,
+        command: None,
+        data: json!({
+            "message": root_id,
+            "chat": fixture.group,
+            "text": "Start thread",
+            "run": null,
+            "runs": [],
+            "mentions": [],
+            "all_bots": false,
+        }),
+    };
+    let wake_event = Event {
+        seq: neha::seq::Seq::from_i64(101).unwrap(),
+        kind: EventKind::RunQueued,
+        version: 1,
+        at: Timestamp::now(),
+        author: Author::Bot(fixture.bot),
+        acting: Some(fixture.member),
+        command: None,
+        data: json!({
+            "run": wake_run,
+            "chat": fixture.group,
+            "bot": fixture.bot,
+            "command": Id::new(),
+            "message": root_id,
+            "settles_command": false,
+            "allow_silent": true,
+            "origin": "process_event",
+            "input": format!("[neha-wake] thread={root_id}\nDone"),
+        }),
+    };
+    let reply_event = Event {
+        seq: neha::seq::Seq::from_i64(102).unwrap(),
+        kind: EventKind::MessageAdded,
+        version: 1,
+        at: Timestamp::now(),
+        author: Author::Bot(fixture.bot),
+        acting: Some(fixture.member),
+        command: None,
+        data: json!({
+            "message": reply_id,
+            "chat": fixture.group,
+            "text": "Process finished",
+            "run": wake_run,
+            "mentions": [],
+        }),
+    };
+    let chat_event = Event {
+        seq: neha::seq::Seq::from_i64(103).unwrap(),
+        kind: EventKind::MessageAdded,
+        version: 1,
+        at: Timestamp::now(),
+        author: Author::User(fixture.owner),
+        acting: None,
+        command: None,
+        data: json!({
+            "message": chat_msg_id,
+            "chat": fixture.chat,
+            "text": "Private message",
+            "run": null,
+            "runs": [],
+            "mentions": [],
+            "all_bots": false,
+        }),
+    };
+    for ev in [&root_event, &wake_event, &reply_event, &chat_event] {
+        fixture.state.apply(ev).expect("apply event");
+    }
+
+    let hot = fixture.state.hot();
+    let cold = fixture.state.cold_snapshot();
+    let meta = commit_routing(hot, &cold);
+    let routing = catch_up_routing(hot, &cold);
+    let authority = RoutingAuthority {
+        routing,
+        hot: HotPresence::default(),
+    };
+
+    for (ev, expected_thread) in [(&root_event, root_id), (&reply_event, root_id)] {
+        let full = Visibility::for_events(
+            &AudienceContext::FullState(&fixture.state),
+            fixture.member,
+            std::slice::from_ref(ev),
+        );
+        let live = Visibility::for_events(
+            &AudienceContext::Live {
+                state: hot,
+                routing: Some(&meta),
+            },
+            fixture.member,
+            std::slice::from_ref(ev),
+        );
+        let catch_up = Visibility::for_events(
+            &AudienceContext::CatchUp {
+                state: hot,
+                authority: Some(&authority),
+            },
+            fixture.member,
+            std::slice::from_ref(ev),
+        );
+        for (label, view) in [("FullState", full), ("Live", live), ("CatchUp", catch_up)] {
+            let projected = project_for_viewer(fixture.member, ev, &view)
+                .unwrap_or_else(|| panic!("{label}: Group MessageAdded must be visible"));
+            assert!(
+                matches!(
+                    projected,
+                    ProjectedEvent::Custom(ref out) if out.data["thread_id"] == json!(expected_thread)
+                ),
+                "{label}: expected thread_id={expected_thread}, got {projected:?}"
+            );
+        }
+    }
+
+    // A 1:1 Chat MessageAdded has no Thread and stays Unmodified so live fanout
+    // keeps sharing its serialized frame.
+    let chat_view = full_view(&fixture.state, fixture.owner, &chat_event);
+    assert_eq!(
+        project_for_viewer(fixture.owner, &chat_event, &chat_view),
+        Some(ProjectedEvent::Unmodified),
+        "1:1 Chat MessageAdded must stay Unmodified"
     );
 }

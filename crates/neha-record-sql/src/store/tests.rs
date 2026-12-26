@@ -1922,6 +1922,25 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
     .execute(&pool)
     .await
     .unwrap();
+    let thread_root = Id::new();
+    sqlx::query(
+        "WITH RECURSIVE numbers(number) AS (\
+             VALUES(1) UNION ALL SELECT number + 1 FROM numbers WHERE number < 1001\
+         )\
+         INSERT INTO messages (\
+             message_id, chat_id, thread_id, author, text, text_folded, at, seq,\
+             runs_json, mentions_json, all_bots, compacted\
+         )\
+         SELECT printf('00000000-0000-7000-8000-%012x', number), ?, ?, ?, 'hi', 'hi', 0, number,\
+                '[]', '[]', 0, 0 \
+         FROM numbers",
+    )
+    .bind(group.to_string())
+    .bind(thread_root.to_string())
+    .bind(format!("user:{owner}"))
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let reader = store.reader();
     let routing = reader
@@ -1931,6 +1950,7 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
             tasks: ids[..1_000].to_vec(),
             pages: ids[..1_000].to_vec(),
             vault_requests: Vec::new(),
+            messages: ids[..1_000].to_vec(),
         })
         .await
         .unwrap();
@@ -1942,6 +1962,10 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
     assert!(!routing.tasks.contains_key(&ids[1_000]));
     assert_eq!(routing.pages.len(), 1_000);
     assert!(!routing.pages.contains_key(&ids[1_000]));
+    assert_eq!(routing.message_threads.len(), 1_000);
+    assert!(!routing.message_threads.contains_key(&ids[1_000]));
+    assert_eq!(routing.message_threads.get(&ids[0]), Some(&thread_root));
+    assert_eq!(routing.message_threads.get(&ids[999]), Some(&thread_root));
     let run = &routing.runs[&ids[999]];
     assert_eq!(run.chat, chat);
     assert_eq!(run.acting, acting);
@@ -1964,6 +1988,7 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
             tasks: vec![missing_id],
             pages: vec![missing_id],
             vault_requests: Vec::new(),
+            messages: vec![missing_id],
         })
         .await
         .unwrap();
@@ -1971,6 +1996,7 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
     assert!(missing.approvals.is_empty());
     assert!(missing.tasks.is_empty());
     assert!(missing.pages.is_empty());
+    assert!(missing.message_threads.is_empty());
 
     pool.close().await;
     store.close().await.unwrap();

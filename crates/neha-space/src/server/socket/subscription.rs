@@ -1186,11 +1186,7 @@ impl VisibilitySource<'_> {
             Self::Hook(visibility) => Ok((None, visibility())),
             Self::Hot(state) => {
                 let ids = audience::routing_ids(events);
-                let has_routing = !ids.runs.is_empty()
-                    || !ids.approvals.is_empty()
-                    || !ids.tasks.is_empty()
-                    || !ids.pages.is_empty()
-                    || !ids.vault_requests.is_empty();
+                let has_routing = !ids.is_empty();
                 let before = if has_routing {
                     let state = match state.read() {
                         Ok(state) => state,
@@ -1602,6 +1598,11 @@ mod tests {
                 .iter()
                 .map(|(run, view)| (*run, state.run_thread_id(view)))
                 .collect(),
+            message_threads: cold
+                .messages
+                .iter_loaded()
+                .filter_map(|message| message.thread_id.map(|thread| (message.id, thread)))
+                .collect(),
             approval_runs: state
                 .approvals()
                 .map(|approval| (approval.approval, approval.run))
@@ -1942,6 +1943,11 @@ mod tests {
                 },
             );
         }
+        for message in cold.messages.iter_loaded() {
+            if let Some(thread_id) = message.thread_id {
+                routing.message_threads.insert(message.id, thread_id);
+            }
+        }
         routing
     }
 
@@ -1999,6 +2005,11 @@ mod tests {
                     read_only: acl.read_only,
                 },
             );
+        }
+        for message in cold.messages.iter_loaded() {
+            if let Some(thread_id) = message.thread_id {
+                meta.message_threads.insert(message.id, thread_id);
+            }
         }
         meta
     }
@@ -3908,5 +3919,99 @@ mod tests {
             broadcast_run.encoded.get().is_none(),
             "no cropped viewer may initialize the shared broadcast frame"
         );
+    }
+
+    #[tokio::test]
+    async fn catch_up_authorizes_message_only_pages_and_projects_thread_id() {
+        use neha::record::EventDraft;
+
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let owner = Id::new();
+        let member = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let reply = Id::new();
+        space
+            .record(
+                Id::new(),
+                "setup-catchup-thread",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(member),
+                        json!({"display_name": "Member", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Dev"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner),
+                        json!({
+                            "group": group,
+                            "member": {"kind": "user", "id": member},
+                            "added_by": owner,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({
+                            "message": root,
+                            "chat": group,
+                            "text": "Root message",
+                            "run": null,
+                            "runs": [],
+                            "mentions": [],
+                            "all_bots": false,
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let reply_append = space
+            .plane
+            .store
+            .append(neha_record_sql::store::AppendRequest::new(
+                Id::new(),
+                "reply-only",
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(member),
+                    json!({
+                        "message": reply,
+                        "chat": group,
+                        "text": "Thread reply",
+                        "run": null,
+                        "runs": [],
+                        "mentions": [],
+                        "all_bots": false,
+                        "reply_to": root,
+                    }),
+                )],
+            ))
+            .await
+            .unwrap();
+        let reply_event = &reply_append.events[0];
+        let reader = space.plane.store.reader();
+        let (authority, view) = VisibilitySource::Hot(&space.plane.state)
+            .authorize(&reader, member, std::slice::from_ref(reply_event))
+            .await
+            .expect("MessageAdded-only CatchUp page must authorize");
+        assert!(
+            authority.is_some(),
+            "MessageAdded-only CatchUp page must run SQL routing"
+        );
+        let projected = shown(member, reply_event, &view)
+            .expect("Group member receives the MessageAdded event");
+        assert_eq!(projected.data["thread_id"], json!(root));
     }
 }

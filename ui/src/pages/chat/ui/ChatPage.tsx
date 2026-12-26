@@ -96,6 +96,8 @@ export default function ChatPage(props: ChatPageProps) {
     setControlRequestClaim,
     controlRequestIntent,
     clearControlRequestIntent,
+    noteThreads,
+    threadOf: runThreadOf,
   } = page.run;
   const { mounted: panes, leaving: leavingChat, finishRetire: finishChatRetire } = page.panes;
   const {
@@ -824,6 +826,8 @@ export default function ChatPage(props: ChatPageProps) {
                   retiring() || group() ? undefined : (message) => readQuoteSource(pane.id, message)
                 }
                 groupMessageVersion={retiring() ? 0 : chat.groupMessageVersion}
+                onNoteThreads={retiring() ? undefined : noteThreads}
+                runThreadOf={runThreadOf}
                 account={account()}
                 users={users()}
                 models={workspace() === "ready" ? models() : undefined}

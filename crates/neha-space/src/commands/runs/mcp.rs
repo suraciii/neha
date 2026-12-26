@@ -740,12 +740,13 @@ impl RedactingRuntime<'_> {
                         sha256,
                     },
                 ),
-                MessageDraft::bot_action_card(
+                MessageDraft::bot_card(
                     log.bot,
                     log.acting,
                     chat,
                     message,
                     String::new(),
+                    Some(log.run),
                     card,
                 )
                 .into_draft()

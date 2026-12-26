@@ -39,6 +39,7 @@ export interface GroupDeps {
   selectGroup(group: Group): Promise<void> | void;
   forgetGroup(group: string): void;
   noteRun: (run: string, chat: string, bot?: string | null) => void;
+  setThread?: (run: string, thread: string) => void;
   acceptedUsage: (run: string) => Usage | null;
   setGroupActivities: (
     updater: (current: Record<string, RunActivity>) => Record<string, RunActivity>,
@@ -119,6 +120,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
           const active = new Set(group.active_runs.map((summary) => summary.run));
           for (const summary of group.active_runs) {
             deps.noteRun(summary.run, group.id, summary.bot);
+            if (summary.thread_id) deps.setThread?.(summary.run, summary.thread_id);
             if (!next[summary.run]) {
               next[summary.run] = {
                 run: summary.run,
