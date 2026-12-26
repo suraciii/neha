@@ -868,3 +868,247 @@ pub async fn compute_billing_contract(store: &HostStore) {
         "a $0 slice must not fabricate an exhausted balance"
     );
 }
+
+/// Exercises the Push Relay mailbox contract on both database backends:
+/// per-Account channels, digest-only tokens, bounded FIFO eviction, ack,
+/// inactivity `410`, collection, and session cascades.
+pub async fn push_relay_contract(store: &HostStore) {
+    let account = store
+        .create_local_account(&unique_username("relay-owner"), "Relay", "hash", false, 1)
+        .await
+        .expect("the Account");
+    let token = unique_token();
+    let session = store
+        .create_session(account.id, "browser", "Phone", &token)
+        .await
+        .expect("the Session");
+
+    let now = neha::time::Timestamp::now().as_microseconds();
+    let mut channels = Vec::new();
+    for _ in 0..5 {
+        let (channel_id, stream_token) = store
+            .create_push_relay_channel(account.id, Some(session.id), None, now)
+            .await
+            .expect("create channel")
+            .expect("below the per-Account quota");
+        channels.push((channel_id, stream_token));
+    }
+    assert!(
+        store
+            .create_push_relay_channel(account.id, Some(session.id), None, now)
+            .await
+            .expect("sixth create")
+            .is_none(),
+        "a sixth active channel is refused"
+    );
+
+    let (channel_id, stream_token) = channels[0].clone();
+    let stored = store
+        .push_relay_channel_token_hash_for_test(&channel_id)
+        .await
+        .expect("token hash")
+        .expect("the channel");
+    assert_eq!(stored, super::hash_token(&stream_token).to_vec());
+    assert!(
+        store
+            .authenticate_push_relay_channel(&channel_id, "wrong", now)
+            .await
+            .expect("wrong token")
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .authenticate_push_relay_channel(&channel_id, &stream_token, now)
+            .await
+            .expect("authenticate")
+            .expect("valid token")
+            .account_id,
+        account.id
+    );
+
+    // Fifty-one pushes retain exactly the newest fifty.
+    for index in 0..51_u64 {
+        let payload = index.to_be_bytes();
+        let accepted = store
+            .enqueue_push_relay_message(
+                &channel_id,
+                &payload,
+                "aes128gcm",
+                60,
+                now + i64::try_from(index).unwrap(),
+            )
+            .await
+            .expect("enqueue");
+        assert!(matches!(
+            accepted,
+            super::push_relay::PushAccepted::Stored { .. }
+        ));
+    }
+    let retained = store
+        .push_relay_messages_for_channels(std::slice::from_ref(&channel_id), now + 100, 50)
+        .await
+        .expect("messages");
+    assert_eq!(retained.len(), 50);
+    assert_eq!(retained[0].payload, 1_u64.to_be_bytes());
+    assert_eq!(retained[49].payload, 50_u64.to_be_bytes());
+
+    // Ack deletes only the authenticated channel's ids.
+    let first_id = retained[0].id.clone();
+    let (foreign_id, foreign_token) = channels[1].clone();
+    assert_eq!(
+        store
+            .ack_push_relay_messages(&channel_id, std::slice::from_ref(&first_id))
+            .await
+            .expect("ack"),
+        1
+    );
+    assert_eq!(
+        store
+            .ack_push_relay_messages(&foreign_id, std::slice::from_ref(&first_id))
+            .await
+            .expect("foreign ack"),
+        0
+    );
+    assert!(
+        store
+            .authenticate_push_relay_channel(&foreign_id, &foreign_token, now)
+            .await
+            .expect("foreign channel")
+            .is_some()
+    );
+
+    // Inactivity is reported before collection and collected by maintenance.
+    let stale = now - super::push_relay::CHANNEL_INACTIVE_NANOS - 1;
+    store
+        .expire_push_relay_channel_for_test(&channel_id, stale)
+        .await
+        .expect("expire");
+    assert!(matches!(
+        store
+            .push_relay_channel_status(&channel_id, now)
+            .await
+            .expect("status"),
+        super::push_relay::PushRelayChannelStatus::Inactive
+    ));
+    assert!(matches!(
+        store
+            .enqueue_push_relay_message(&channel_id, b"late", "aes128gcm", 60, now)
+            .await
+            .expect("late push"),
+        super::push_relay::PushAccepted::Gone
+    ));
+    let (removed_channels, removed_messages) = store.gc_push_relay(now).await.expect("gc");
+    assert!(removed_channels >= 1);
+    assert!(removed_messages >= 1);
+    assert!(matches!(
+        store
+            .push_relay_channel_status(&channel_id, now)
+            .await
+            .expect("status"),
+        super::push_relay::PushRelayChannelStatus::Missing
+    ));
+
+    // Revoking the Host Session cascades every remaining channel it created.
+    store.revoke_session(session.id).await.expect("revoke");
+    for (channel_id, _) in &channels {
+        assert!(
+            store
+                .push_relay_channel_status(channel_id, now)
+                .await
+                .expect("status after revoke")
+                .is_missing()
+        );
+    }
+
+    // A Space Session channel records its Space, and leaving the Space,
+    // deleting it, or ending that Space Session cascades the channel.
+    let owner = store
+        .create_local_account(
+            &unique_username("relay-space-owner"),
+            "Owner",
+            "hash",
+            false,
+            2,
+        )
+        .await
+        .expect("the Space owner");
+    let member = store
+        .create_local_account(
+            &unique_username("relay-space-member"),
+            "Member",
+            "hash",
+            false,
+            1,
+        )
+        .await
+        .expect("the Space member");
+    let member_session = store
+        .create_session(member.id, "browser", "Phone", &unique_token())
+        .await
+        .expect("the member Host Session");
+    let space_id = Id::new();
+    store
+        .insert_space(
+            space_id,
+            &unique_address("relay-space"),
+            "Relay Space",
+            owner.id,
+        )
+        .await
+        .expect("the Space");
+    store
+        .activate_space(space_id)
+        .await
+        .expect("an active Space");
+    assert!(
+        store
+            .add_space_member(space_id, member.id)
+            .await
+            .expect("the Membership")
+    );
+    let (leave_id, _) = store
+        .create_push_relay_channel(member.id, Some(member_session.id), Some(space_id), now)
+        .await
+        .expect("create leave channel")
+        .expect("below the quota");
+    store
+        .remove_space_member(space_id, member.id)
+        .await
+        .expect("remove the Member");
+    assert!(
+        store
+            .push_relay_channel_status(&leave_id, now)
+            .await
+            .expect("status after removal")
+            .is_missing(),
+        "leaving a Space deletes the channels registered from it"
+    );
+
+    let (delete_id, _) = store
+        .create_push_relay_channel(owner.id, None, Some(space_id), now)
+        .await
+        .expect("create delete channel")
+        .expect("below the quota");
+    store
+        .delete_space(space_id, owner.id, "Relay Space", now)
+        .await
+        .expect("delete the Space");
+    assert!(
+        store
+            .push_relay_channel_status(&delete_id, now)
+            .await
+            .expect("status after Space delete")
+            .is_missing(),
+        "deleting a Space deletes its relay channels"
+    );
+}
+
+trait ChannelStatusExt {
+    fn is_missing(&self) -> bool;
+}
+
+impl ChannelStatusExt for super::push_relay::PushRelayChannelStatus {
+    fn is_missing(&self) -> bool {
+        matches!(self, super::push_relay::PushRelayChannelStatus::Missing)
+    }
+}

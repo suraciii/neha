@@ -2600,6 +2600,7 @@ async fn shutdown_after_a_fatal_cluster_task_does_not_repoll_the_consumed_handle
         channel_task: None,
         setup_url: None,
         cluster_task,
+        push_relay_task: None,
     };
     cluster_done.notify_one();
     let fatal = tokio::time::timeout(Duration::from_secs(5), running.wait_fatal())
@@ -2677,6 +2678,7 @@ async fn shutdown_waits_for_a_rejoin_drain_and_marks_the_published_identity_drai
         channel_task: None,
         setup_url: None,
         cluster_task: Some(swap),
+        push_relay_task: None,
     };
     listener_done.notify_one();
     running.shutdown().await;

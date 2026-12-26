@@ -79,6 +79,10 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS host_account_identities_account ON host_account_identities(account_id)",
     "CREATE TABLE IF NOT EXISTS host_plugin_settings (config_key TEXT PRIMARY KEY, configured BIGINT NOT NULL DEFAULT 0, builtin_index BIGINT NOT NULL DEFAULT 1, hidden_builtins_json TEXT NOT NULL DEFAULT '[]', indexes_json TEXT NOT NULL DEFAULT '[]', sources_json TEXT NOT NULL DEFAULT '[]', public_directory_kind TEXT, public_directory_url TEXT, allow_custom_mcp_urls BIGINT NOT NULL DEFAULT 1, oauth_clients_configured BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients (id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, label TEXT, client_id TEXT NOT NULL, sealed_client_secret BYTEA, auth_method TEXT NOT NULL, scopes TEXT, send_resource BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS push_relay_channels (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, host_session_id TEXT, space_id TEXT, stream_token_hash BYTEA NOT NULL UNIQUE, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS push_relay_channels_account ON push_relay_channels(account_id)",
+    "CREATE TABLE IF NOT EXISTS push_relay_messages (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, payload BYTEA NOT NULL, encoding TEXT NOT NULL, ttl BIGINT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS push_relay_messages_channel ON push_relay_messages(channel_id, created_at)",
 ];
 
 /// Sorted, deduplicated Host table and index names derived from [`HOST_SCHEMA`].
@@ -103,7 +107,7 @@ static HOST_SCHEMA_OBJECTS: LazyLock<(Vec<String>, Vec<String>)> = LazyLock::new
 });
 
 /// Read-only verification that an already-at-`HOST_SCHEMA_VERSION` Host schema
-/// has every baseline table, valid index, non-null `min_reader_version`, v15..v19
+/// has every baseline table, valid index, non-null `min_reader_version`, v15..v21
 /// schema contract, and Gateway `host_spaces` grant already converged.
 ///
 /// Any discrepancy returns `Ok(false)` so `initialize_connection_with_role`
@@ -153,6 +157,7 @@ async fn current_host_schema_converged_in_tx(
         || !host_v18_schema_present(connection).await?
         || !host_v19_schema_present(connection).await?
         || !host_v20_schema_present(connection).await?
+        || !host_v21_schema_present(connection).await?
     {
         return Ok(false);
     }
@@ -241,6 +246,15 @@ pub(crate) const HOST_V20_SCHEMA: [&str; 7] = [
     "CREATE INDEX IF NOT EXISTS host_deployment_usage_account_created ON host_deployment_usage(account_id, created_at DESC)",
     "ALTER TABLE host_deployment_compute_usage ADD COLUMN IF NOT EXISTS account_id TEXT",
     "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_account_created ON host_deployment_compute_usage(account_id, created_at DESC)",
+];
+
+/// Additive Host schema 21 Push Relay channel and bounded message tables
+/// applied to an expanded v20 baseline.
+pub(crate) const HOST_V21_SCHEMA: [&str; 4] = [
+    "CREATE TABLE IF NOT EXISTS push_relay_channels (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, host_session_id TEXT, space_id TEXT, stream_token_hash BYTEA NOT NULL UNIQUE, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS push_relay_channels_account ON push_relay_channels(account_id)",
+    "CREATE TABLE IF NOT EXISTS push_relay_messages (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, payload BYTEA NOT NULL, encoding TEXT NOT NULL, ttl BIGINT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS push_relay_messages_channel ON push_relay_messages(channel_id, created_at)",
 ];
 
 /// Locks the four legacy Space-credit and Deployment-usage tables in `SHARE MODE`
@@ -386,6 +400,7 @@ static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
         .chain(HOST_V18_SCHEMA.iter())
         .chain(HOST_V19_SCHEMA.iter())
         .chain(HOST_V20_SCHEMA.iter())
+        .chain(HOST_V21_SCHEMA.iter())
     {
         sql.push_str(statement);
         sql.push_str(";\n");
@@ -609,6 +624,35 @@ pub(crate) async fn host_v19_schema_present(
     .await
     .map_err(|error| SchemaError::Database(error.to_string()))?;
     Ok(has_index)
+}
+
+/// Returns whether a Host baseline already has every schema 21 Push Relay
+/// table and index.
+pub(crate) async fn host_v21_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    let tables = ["push_relay_channels", "push_relay_messages"];
+    if space_schema::existing_tables(connection, &tables)
+        .await?
+        .len()
+        != tables.len()
+    {
+        return Ok(false);
+    }
+    let valid_indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND i.indisvalid",
+    )
+    .bind(["push_relay_channels_account", "push_relay_messages_channel"].as_slice())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| SchemaError::Database(error.to_string()))?;
+    Ok(valid_indexes == 2)
 }
 
 /// Returns whether a Host baseline already has every schema 20 table, column,
@@ -883,12 +927,13 @@ pub(crate) async fn initialize_connection_with_role(
                         || !host_v17_schema_present(&mut transaction).await?
                         || !host_v18_schema_present(&mut transaction).await?
                         || !host_v19_schema_present(&mut transaction).await?
-                        || !host_v20_schema_present(&mut transaction).await?)
+                        || !host_v20_schema_present(&mut transaction).await?
+                        || !host_v21_schema_present(&mut transaction).await?)
                 {
                     return Err(SchemaError::Database(
                         sqlx::Error::Configuration(
                             format!(
-                                "the PostgreSQL Host schema {host} baseline has no schema 15/16/17/18/19/20 objects; run migrate-schema --expand before startup"
+                                "the PostgreSQL Host schema {host} baseline has no schema 15/16/17/18/19/20/21 objects; run migrate-schema --expand before startup"
                             )
                             .into(),
                         )
@@ -968,7 +1013,8 @@ mod tests {
     use super::{
         HOST_SCHEMA, HOST_SCHEMA_VERSION, ensure_host_schema, host_v15_schema_present,
         host_v16_schema_present, host_v17_schema_present, host_v18_schema_present,
-        host_v19_schema_present, host_v20_schema_present, initialize, initialize_convergence,
+        host_v19_schema_present, host_v20_schema_present, host_v21_schema_present, initialize,
+        initialize_convergence,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
     use neha_record_sql::postgres::drop_test_schema;
@@ -996,6 +1042,8 @@ mod tests {
             "DROP TABLE IF EXISTS host_deployment_usage",
             "DROP TABLE IF EXISTS host_account_credit_grants",
             "DROP TABLE IF EXISTS host_account_credits",
+            "DROP TABLE IF EXISTS push_relay_messages",
+            "DROP TABLE IF EXISTS push_relay_channels",
             "DROP TABLE IF EXISTS host_space_credit_grants",
             "DROP TABLE IF EXISTS host_account_initial_credits",
             "DROP TABLE IF EXISTS host_space_credits",
@@ -1256,6 +1304,30 @@ mod tests {
             ensure_host_schema(&mut connection).await.unwrap();
             assert!(
                 host_v20_schema_present(&mut connection).await.unwrap(),
+                "ensure_host_schema restores {label}"
+            );
+        }
+
+        // v21: Push Relay channel and message tables with their indexes.
+        assert!(
+            host_v21_schema_present(&mut connection).await.unwrap(),
+            "a fresh Host baseline must have the schema 21 Push Relay tables and indexes"
+        );
+        for (label, statement) in [
+            ("push_relay_messages", "DROP TABLE push_relay_messages"),
+            ("push_relay_channels", "DROP TABLE push_relay_channels"),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            assert!(
+                !host_v21_schema_present(&mut connection).await.unwrap(),
+                "a Host without {label} must fail the v21 probe"
+            );
+            ensure_host_schema(&mut connection).await.unwrap();
+            assert!(
+                host_v21_schema_present(&mut connection).await.unwrap(),
                 "ensure_host_schema restores {label}"
             );
         }

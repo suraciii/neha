@@ -25,6 +25,7 @@ mod accounts;
 mod billing;
 mod identities;
 mod plugin_settings;
+pub mod push_relay;
 mod rows;
 pub mod schema;
 mod security;
@@ -130,7 +131,7 @@ pub use crate::HOST_SCHEMA_VERSION as SCHEMA_VERSION;
 /// passkeys, Authenticators), but a Session, one-use code, handoff, invitation,
 /// operator token, or in-flight device login issued before the backup must not
 /// survive it.
-const RESTORED_CREDENTIAL_TABLES: [&str; 8] = [
+const RESTORED_CREDENTIAL_TABLES: [&str; 10] = [
     "host_sessions",
     "space_sessions",
     "handoffs",
@@ -139,6 +140,8 @@ const RESTORED_CREDENTIAL_TABLES: [&str; 8] = [
     "account_invitations",
     "space_invitations",
     "host_device_logins",
+    "push_relay_channels",
+    "push_relay_messages",
 ];
 
 /// Refuses a restored Host database written by a newer build.

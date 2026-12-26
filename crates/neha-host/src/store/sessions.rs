@@ -147,6 +147,7 @@ pub(crate) async fn delete_space_sessions_for_hosts<T: std::fmt::Display>(
         let rows = exec.fetch_all(q).await?;
         credentials.extend(parse_revocation_credentials(rows)?);
     }
+    super::push_relay::delete_push_relay_channels_for_host_sessions(exec, host_session_ids).await?;
     Ok(credentials)
 }
 
@@ -171,6 +172,7 @@ pub(crate) async fn clear_offline_credentials_in(
         .bind(account)
         .push(" RETURNING space_id, host_session_id");
     let credentials = parse_revocation_credentials(exec.fetch_all(del_space_sessions).await?)?;
+    super::push_relay::delete_push_relay_channels_for_account(exec, account).await?;
 
     let mut revoked_handoffs = 0;
     if sqlite_table_exists(exec, "handoffs").await? {
@@ -201,7 +203,10 @@ pub(crate) async fn clear_offline_credentials_in(
     ))
 }
 
-async fn sqlite_table_exists(exec: &mut DbExec<'_>, name: &str) -> Result<bool, HostError> {
+pub(crate) async fn sqlite_table_exists(
+    exec: &mut DbExec<'_>,
+    name: &str,
+) -> Result<bool, HostError> {
     if exec.dialect().is_postgres() {
         return Ok(true);
     }
@@ -495,6 +500,8 @@ impl HostStore {
                 .bind(session)
                 .push(" RETURNING space_id, host_session_id");
             let credentials = parse_revocation_credentials(exec.fetch_all(del_space).await?)?;
+            super::push_relay::delete_push_relay_channels_for_host_sessions(&mut exec, &[session])
+                .await?;
             Some(SessionRevocation {
                 account_id: account,
                 sessions: vec![session_id],
@@ -532,6 +539,8 @@ impl HostStore {
                 .bind(session)
                 .push(" RETURNING space_id, host_session_id");
             let credentials = parse_revocation_credentials(exec.fetch_all(del_space).await?)?;
+            super::push_relay::delete_push_relay_channels_for_host_sessions(&mut exec, &[session])
+                .await?;
             Some(SessionRevocation {
                 account_id: account,
                 sessions: vec![session],
@@ -664,6 +673,10 @@ impl HostStore {
             del.push(" RETURNING id");
             let (removed_ids, sessions) = extract_session_ids(exec.fetch_all(del).await?)?;
             let credentials = delete_space_sessions_for_hosts(&mut exec, &removed_ids).await?;
+            if !keep_caller {
+                super::push_relay::delete_push_relay_channels_for_account(&mut exec, account)
+                    .await?;
+            }
             Some(SessionRevocation {
                 account_id: account,
                 sessions,
@@ -1133,6 +1146,12 @@ impl HostStore {
                 .bind(host_session);
             exec.execute(del_handoffs).await?;
         }
+        super::push_relay::delete_push_relay_channels_for_space_session(
+            &mut tx.exec(),
+            space,
+            host_session,
+        )
+        .await?;
         tx.commit().await?;
         Ok(())
     }

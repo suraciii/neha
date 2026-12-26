@@ -1,6 +1,6 @@
 //! Canonical SQLite Control Plane schema and authoritative Host table catalog.
 //!
-//! All 27 Control Plane business tables and 20 indexes use identical names and
+//! All 29 Control Plane business tables and 23 indexes use identical names and
 //! column contracts across SQLite and PostgreSQL.
 
 use std::path::Path;
@@ -11,12 +11,12 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 
 use super::{DATABASE_FILE, HostError, SCHEMA_VERSION};
 
-/// The 27 shared Control Plane tables present in both SQLite and PostgreSQL.
+/// The 29 shared Control Plane tables present in both SQLite and PostgreSQL.
 ///
 /// Used as the single authoritative catalog by offline SQLite-to-PostgreSQL
 /// migration (`migrate.rs`) and dual-backend schema parity/contract tests.
 #[cfg(any(feature = "postgres", test))]
-pub const HOST_SHARED_TABLES: [&str; 27] = [
+pub const HOST_SHARED_TABLES: [&str; 29] = [
     "host_accounts",
     "host_sessions",
     "host_spaces",
@@ -44,10 +44,12 @@ pub const HOST_SHARED_TABLES: [&str; 27] = [
     "host_account_identities",
     "host_plugin_settings",
     "host_mcp_oauth_clients",
+    "push_relay_channels",
+    "push_relay_messages",
 ];
 
 /// Canonical SQLite schema baseline matching PostgreSQL `HOST_SCHEMA`.
-const SQLITE_HOST_SCHEMA: [&str; 48] = [
+const SQLITE_HOST_SCHEMA: [&str; 52] = [
     "CREATE TABLE IF NOT EXISTS host_accounts (\
         id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
@@ -238,6 +240,18 @@ const SQLITE_HOST_SCHEMA: [&str; 48] = [
         send_resource INTEGER NOT NULL DEFAULT 1, \
         created_at INTEGER NOT NULL, \
         updated_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS push_relay_channels (\
+        id TEXT PRIMARY KEY, account_id TEXT NOT NULL, host_session_id TEXT, space_id TEXT, \
+        stream_token_hash BLOB NOT NULL UNIQUE, created_at INTEGER NOT NULL, \
+        last_seen INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS push_relay_channels_account \
+     ON push_relay_channels(account_id)",
+    "CREATE TABLE IF NOT EXISTS push_relay_messages (\
+        id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, payload BLOB NOT NULL, \
+        encoding TEXT NOT NULL, ttl INTEGER NOT NULL, created_at INTEGER NOT NULL, \
+        expires_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS push_relay_messages_channel \
+     ON push_relay_messages(channel_id, created_at)",
 ];
 
 /// Opens and initializes the SQLite Control Plane database under `root/host`.
@@ -752,6 +766,9 @@ mod tests {
                 || statement.contains("host_account_credit_grants_")
                 || statement.contains("host_deployment_usage_account_created")
                 || statement.contains("host_deployment_compute_usage_account_created")
+                || statement.starts_with("CREATE TABLE IF NOT EXISTS push_relay_")
+                || statement.contains("push_relay_channels_account")
+                || statement.contains("push_relay_messages_channel")
             {
                 continue;
             }
@@ -918,6 +935,9 @@ mod tests {
                 || statement.contains("host_account_credit_grants_")
                 || statement.contains("host_deployment_usage_account_created")
                 || statement.contains("host_deployment_compute_usage_account_created")
+                || statement.starts_with("CREATE TABLE IF NOT EXISTS push_relay_")
+                || statement.contains("push_relay_channels_account")
+                || statement.contains("push_relay_messages_channel")
             {
                 continue;
             }
@@ -1557,6 +1577,81 @@ mod tests {
                 .expect("other compute usage");
             assert_eq!(compute_rows.len(), 1);
             assert_eq!(compute_rows[0].account_id, Some(other.id));
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_v20_upgrades_in_place_to_add_push_relay_tables() {
+        use super::*;
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let seeded = HostStore::open(directory.path()).await.expect("seed store");
+        drop(seeded);
+
+        let db_path = directory.path().join("host").join(DATABASE_FILE);
+        let mut conn =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+                .await
+                .expect("raw sqlite");
+        sqlx::query("DROP TABLE IF EXISTS push_relay_messages")
+            .execute(&mut conn)
+            .await
+            .expect("drop messages");
+        sqlx::query("DROP TABLE IF EXISTS push_relay_channels")
+            .execute(&mut conn)
+            .await
+            .expect("drop channels");
+        sqlx::query("PRAGMA user_version = 20")
+            .execute(&mut conn)
+            .await
+            .expect("set v20");
+        conn.close().await.expect("close raw sqlite");
+
+        for attempt in 0..2 {
+            let upgraded = HostStore::open(directory.path())
+                .await
+                .expect("upgrade v20 -> v21");
+            assert_eq!(upgraded.schema_version(), SCHEMA_VERSION);
+            let account = upgraded
+                .create_local_account(&format!("relay-{attempt}"), "Relay", "hash", true, 1)
+                .await
+                .expect("account");
+            let session_token = [5_u8; 32];
+            let session = upgraded
+                .create_session(account.id, "browser", "Test", &session_token)
+                .await
+                .expect("session");
+            let (channel_id, stream_token) = upgraded
+                .create_push_relay_channel(account.id, Some(session.id), None, 100)
+                .await
+                .expect("create channel")
+                .expect("below the quota");
+            assert_eq!(
+                upgraded
+                    .authenticate_push_relay_channel(&channel_id, &stream_token, 100)
+                    .await
+                    .expect("authenticate")
+                    .expect("the channel is live")
+                    .account_id,
+                account.id
+            );
+            let token_hash = upgraded
+                .push_relay_channel_token_hash_for_test(&channel_id)
+                .await
+                .expect("token hash")
+                .expect("stored");
+            assert_eq!(token_hash, super::super::hash_token(&stream_token).to_vec());
+
+            // The cascade helper runs on a v20 database as well as v21.
+            upgraded.revoke_session(session.id).await.expect("revoke");
+            assert!(
+                upgraded
+                    .authenticate_push_relay_channel(&channel_id, &stream_token, 100)
+                    .await
+                    .expect("authenticate")
+                    .is_none(),
+                "revoking the creating Host Session deletes its channels"
+            );
         }
     }
 }

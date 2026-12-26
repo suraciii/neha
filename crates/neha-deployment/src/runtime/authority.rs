@@ -12,6 +12,13 @@ use neha_host::types::HostingError;
 use super::*;
 
 impl SessionAuthority for DeploymentRuntime {
+    fn push_relay_url<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> neha_space::server::BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move { Ok(self.cp.push_relay.public_relay_url(&self.cp)) })
+    }
+
     fn session_cookie_name(&self, space_id: &str) -> String {
         if self.cp.single_origin() {
             return self.cp.session_cookie_name();

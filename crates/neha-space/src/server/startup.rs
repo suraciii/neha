@@ -318,10 +318,12 @@ fn hosted_workspace_overlay(
 }
 
 /// Opens the services a start needs once the record is readable.
+#[allow(clippy::too_many_arguments)]
 async fn open_services(
     home: &Home,
     store: &ProjectedStore,
     public_url: Option<&str>,
+    relay_url: Option<String>,
     shared: Option<&crate::transport::SharedTransport>,
     security: SecurityPolicy,
     deployment: DeploymentMode,
@@ -353,6 +355,7 @@ async fn open_services(
         }
         None => crate::push::Push::open(record, Arc::clone(&secrets), push_contact).await,
     };
+    push.set_relay_url(relay_url);
     let model = match shared {
         Some(shared) => shared.model_client(),
         #[cfg(any(test, feature = "test-support"))]
@@ -1076,10 +1079,16 @@ impl SpaceServer {
         // A push service's contact must name the origin a phone can reach:
         // the external HTTPS origin when the Space serves one, not the
         // loopback origin only this machine can open.
+        let relay_url = authority
+            .push_relay_url(space_id.as_str())
+            .await
+            .ok()
+            .flatten();
         let (secrets, push, model) = open_services(
             &home,
             &store,
             external_origin.as_deref().or(public_url.as_deref()),
+            relay_url,
             shared.as_deref(),
             policy.security.clone(),
             deployment_mode,

@@ -548,6 +548,10 @@ impl HostStore {
             .push(" AND account_id = ")
             .bind(account_id);
         exec.execute(del_handoffs).await?;
+        super::super::push_relay::delete_push_relay_channels_for_space_account(
+            exec, space_id, account_id,
+        )
+        .await?;
 
         Ok(SpaceLeave {
             space,

@@ -31,7 +31,7 @@ use super::schema::{
     backfill_account_credits_from_spaces_pg, ensure_host_cluster_schema, ensure_host_schema,
     grant_gateway_host_role, host_v15_schema_present, host_v16_schema_present,
     host_v17_schema_present, host_v18_schema_present, host_v19_schema_present,
-    host_v20_schema_present, reconcile_v20_account_credits_delta_pg,
+    host_v20_schema_present, host_v21_schema_present, reconcile_v20_account_credits_delta_pg,
 };
 
 /// The rollout phase to run.
@@ -310,6 +310,8 @@ async fn host_baseline_tables_present(
                 | "host_mcp_oauth_clients"
                 | "host_account_credits"
                 | "host_account_credit_grants"
+                | "push_relay_channels"
+                | "push_relay_messages"
         ) {
             continue;
         }
@@ -473,16 +475,18 @@ async fn apply_with_role(
                     || !host_v16_schema_present(connection).await?
                     || !host_v17_schema_present(connection).await?
                     || !host_v18_schema_present(connection).await?
+                    || !host_v19_schema_present(connection).await?
             } else {
                 !host_v15_schema_present(connection).await?
                     || !host_v16_schema_present(connection).await?
                     || !host_v17_schema_present(connection).await?
                     || !host_v18_schema_present(connection).await?
                     || !host_v19_schema_present(connection).await?
+                    || !host_v20_schema_present(connection).await?
             };
             if host_version < HOST_SCHEMA_VERSION && missing_host_baseline {
                 return Err(PostgresError::Config(format!(
-                    "the PostgreSQL Host schema {} baseline has no schema 15/16/17/18/19 objects; upgrade through Host {} (with its schema 19 objects) before expanding to Host {}",
+                    "the PostgreSQL Host schema {} baseline has no schema 15/16/17/18/19/20 objects; upgrade through Host {} (with its schema 20 objects) before expanding to Host {}",
                     host_version,
                     HOST_SCHEMA_VERSION - 1,
                     HOST_SCHEMA_VERSION
@@ -787,9 +791,10 @@ async fn verify_contract_objects_present(
         || !host_v18_schema_present(connection).await?
         || !host_v19_schema_present(connection).await?
         || !host_v20_schema_present(connection).await?
+        || !host_v21_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73 objects and valid clean indexes) and Host schema 15/16/17/18/19/20 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73 objects and valid clean indexes) and Host schema 15/16/17/18/19/20/21 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -3763,6 +3768,8 @@ mod tests {
             "DROP INDEX IF EXISTS host_deployment_compute_usage_account_created",
             "ALTER TABLE host_deployment_usage DROP COLUMN IF EXISTS account_id",
             "ALTER TABLE host_deployment_compute_usage DROP COLUMN IF EXISTS account_id",
+            "DROP TABLE IF EXISTS push_relay_messages",
+            "DROP TABLE IF EXISTS push_relay_channels",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(ddl))
                 .execute(&mut *conn)
@@ -4050,6 +4057,8 @@ mod tests {
             "DROP TABLE IF EXISTS host_account_credits",
             "ALTER TABLE host_deployment_usage DROP COLUMN IF EXISTS account_id",
             "ALTER TABLE host_deployment_compute_usage DROP COLUMN IF EXISTS account_id",
+            "DROP TABLE IF EXISTS push_relay_messages",
+            "DROP TABLE IF EXISTS push_relay_channels",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(ddl))
                 .execute(&mut *conn)
@@ -4320,6 +4329,143 @@ mod tests {
             fetch_credit(&mut conn, "acct-a").await,
             (13_000, 4_650, 1_550, 0),
             "post-contract expand/contract must be a strict no-op"
+        );
+
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&iso_url, &schema).await.unwrap();
+        isolated.drop_database().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn host_v20_to_v21_expand_and_contract_install_push_relay_tables() {
+        use super::run_migrate_schema_on_connection_with_role;
+
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
+            .await
+            .unwrap();
+        let iso_url = isolated.url().to_owned();
+        let (runtime, schema) = test_pool(&iso_url).await.unwrap();
+        let admin = test_admin_pool(&iso_url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+
+        // Roll the Host schema back to v20 (no Push Relay tables or indexes).
+        for ddl in [
+            "DROP TABLE IF EXISTS push_relay_messages",
+            "DROP TABLE IF EXISTS push_relay_channels",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(ddl))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE host_schema SET version = 20, min_reader_version = 20")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        // A v20 Host row survives the expand and contract steps.
+        sqlx::query(
+            "INSERT INTO host_accounts \
+             (id, email, display_name, password_hash, is_operator, space_quota, status, \
+              email_verified, created_at) \
+             VALUES ('owner-v20', 'v20@example.com', 'Owner', 'hash', 1, 1, 'active', 1, 100)",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO host_sessions \
+             (id, token_hash, account_id, kind, name, created_at, last_seen) \
+             VALUES ('session-v20', $1, 'owner-v20', 'browser', 'Phone', 100, 100)",
+        )
+        .bind([3_u8; 32].as_slice())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        let expand = run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Expand,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(expand.host_version, 20);
+        assert_eq!(expand.host_min_reader_version, 20);
+        assert!(
+            super::super::host_v21_schema_present(&mut conn)
+                .await
+                .unwrap(),
+            "expand installs the v21 Push Relay tables and indexes"
+        );
+
+        // A v21 Host can create a channel and store ciphertext while N-1
+        // readers still see Host 20.
+        sqlx::query(
+            "INSERT INTO push_relay_channels \
+             (id, account_id, host_session_id, space_id, stream_token_hash, created_at, last_seen) \
+             VALUES ('channel_v21_owner_001', 'owner-v20', 'session-v20', NULL, $1, 200, 200)",
+        )
+        .bind([9_u8; 32].as_slice())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO push_relay_messages \
+             (id, channel_id, payload, encoding, ttl, created_at, expires_at) \
+             VALUES ('message_v21_001', 'channel_v21_owner_001', $1, 'aes128gcm', 60, 200, 200)",
+        )
+        .bind(vec![7_u8; 64].as_slice())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        let contract = run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Contract,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(contract.host_version, HOST_SCHEMA_VERSION);
+        assert_eq!(contract.host_min_reader_version, HOST_SCHEMA_VERSION);
+
+        // Contract keeps the rows an N-1/v21 Host wrote, and a repeated
+        // expand/contract pair is a strict no-op.
+        let messages: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM push_relay_messages WHERE id = 'message_v21_001'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(messages, 1);
+        run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Expand,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Contract,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            super::super::host_v21_schema_present(&mut conn)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            read_version(&mut conn, "host_schema").await.unwrap(),
+            (HOST_SCHEMA_VERSION, Some(HOST_SCHEMA_VERSION))
         );
 
         drop(conn);

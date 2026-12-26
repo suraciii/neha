@@ -61,7 +61,10 @@ pub(crate) struct PushContext {
     pub(crate) host: Arc<dyn PushHost>,
 }
 
-const MAX_SUBSCRIPTIONS: usize = 10;
+/// The largest number of push devices one Account may register in one Space.
+const MAX_ACCOUNT_SUBSCRIPTIONS: usize = 10;
+/// The largest number of push devices one Space may hold across its Members.
+const MAX_SPACE_SUBSCRIPTIONS: usize = 200;
 const MAX_ENDPOINT_BYTES: usize = 2_048;
 const PUSH_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const BACKOFF_FAILURES: u32 = 3;
@@ -92,6 +95,7 @@ struct Store {
 /// The public answer to `GET /api/push`.
 pub(crate) struct Status {
     pub key: String,
+    pub relay_url: Option<String>,
 }
 
 /// A notification the record asked for, before it is addressed to a device.
@@ -317,6 +321,16 @@ pub(crate) struct Push {
     /// Built on first delivery so a Space that never pushes does not build a
     /// TLS connection pool at startup.
     client: Arc<OnceLock<Arc<reqwest::Client>>>,
+    /// The public Push Relay base URL advertised through `GET /api/push`, set
+    /// by the deployment that hosts this Space.
+    relay_url: Mutex<Option<String>>,
+    /// The deployment-internal trusted Push Relay delivery base, when the
+    /// operator configured `NEHA_PUSH_RELAY_INTERNAL_URL`.
+    internal_relay_url: Mutex<Option<String>>,
+    /// The plain HTTP client for the trusted internal relay target, built on
+    /// first internal delivery. It carries no public-only resolver because the
+    /// target is the deployment's own private address.
+    internal_client: OnceLock<Arc<reqwest::Client>>,
     address_policy: AddressPolicy,
     /// Consecutive delivery failures by endpoint. This is deliberately not in
     /// `Store`: a restart forgets cooldowns and never creates a retry queue.
@@ -386,6 +400,9 @@ impl Push {
             vapid: Mutex::new(None),
             contact,
             client,
+            relay_url: Mutex::new(None),
+            internal_relay_url: Mutex::new(internal_relay_url_from_env()),
+            internal_client: OnceLock::new(),
             address_policy: AddressPolicy::from_environment(),
             backoff: Mutex::new(HashMap::new()),
             processed: AtomicU64::new(0),
@@ -534,6 +551,65 @@ impl Push {
         self.client.get_or_init(|| Arc::new(build_http_client()))
     }
 
+    /// Sets the public Push Relay base URL this Space advertises through
+    /// `GET /api/push`.
+    pub(crate) fn set_relay_url(&self, relay_url: Option<String>) {
+        let relay_url = relay_url
+            .map(|value| value.trim().trim_end_matches('/').to_owned())
+            .filter(|value| !value.is_empty());
+        *self.relay_url.lock().expect("push relay url lock") = relay_url;
+    }
+
+    /// Replaces the internal trusted relay delivery base, for tests.
+    #[cfg(test)]
+    pub(crate) fn set_internal_relay_url_for_test(&self, internal: Option<String>) {
+        *self
+            .internal_relay_url
+            .lock()
+            .expect("push internal relay url lock") =
+            internal.and_then(|value| normalize_internal_relay_url(&value));
+    }
+
+    /// Returns the internal trusted delivery target for one relay endpoint.
+    ///
+    /// The rewrite applies only when the endpoint is exactly
+    /// `<advertised relay_url>/push/<valid channel id>` and an internal relay
+    /// base is configured. Every other endpoint keeps the public resolver.
+    fn internal_relay_target(&self, endpoint: &str) -> Option<String> {
+        let internal = self
+            .internal_relay_url
+            .lock()
+            .expect("push internal relay url lock")
+            .clone()?;
+        let relay_url = self
+            .relay_url
+            .lock()
+            .expect("push relay url lock")
+            .clone()?;
+        let channel = relay_channel_from_endpoint(&relay_url, endpoint)?;
+        Some(format!("{}/push/{channel}", internal.trim_end_matches('/')))
+    }
+
+    /// Returns the client and URL one delivery request actually uses.
+    async fn delivery_client(
+        &self,
+        endpoint: &str,
+    ) -> Result<(Arc<reqwest::Client>, String), FailureKind> {
+        if let Some(target) = self.internal_relay_target(endpoint) {
+            return Ok((self.internal_http(), target));
+        }
+        ensure_public_endpoint(endpoint, self.address_policy).await?;
+        Ok((self.http().clone(), endpoint.to_owned()))
+    }
+
+    /// Returns the internal relay client, building it on first use.
+    fn internal_http(&self) -> Arc<reqwest::Client> {
+        Arc::clone(
+            self.internal_client
+                .get_or_init(|| Arc::new(build_internal_http_client())),
+        )
+    }
+
     /// Returns the public key when push is configured.
     ///
     /// Retries the initial load when a transient database failure left push
@@ -547,7 +623,10 @@ impl Push {
             .expect("push vapid lock")
             .as_ref()
             .map(|vapid| vapid.public.clone())?;
-        Some(Status { key })
+        Some(Status {
+            key,
+            relay_url: self.relay_url.lock().expect("push relay url lock").clone(),
+        })
     }
 
     /// Stores or updates one browser subscription.
@@ -584,7 +663,15 @@ impl Push {
             .subscriptions
             .iter()
             .position(|subscription| subscription.endpoint == endpoint);
-        if existing.is_none() && next.subscriptions.len() >= MAX_SUBSCRIPTIONS {
+        if existing.is_none()
+            && (next.subscriptions.len() >= MAX_SPACE_SUBSCRIPTIONS
+                || next
+                    .subscriptions
+                    .iter()
+                    .filter(|subscription| subscription.account == account)
+                    .count()
+                    >= MAX_ACCOUNT_SUBSCRIPTIONS)
+        {
             return Err(SubscribeError::TooMany);
         }
         let backoff_endpoint = endpoint.clone();
@@ -922,18 +1009,20 @@ impl Push {
         let (parts, body) = request.into_parts();
         let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes())
             .unwrap_or(reqwest::Method::POST);
-        let mut outgoing = self.http().request(method, parts.uri.to_string());
-        for (name, value) in parts.headers.iter() {
-            outgoing = outgoing.header(name.as_str(), value.as_bytes());
-        }
         let endpoint_host = reqwest::Url::parse(&subscription.endpoint)
             .ok()
             .and_then(|url| url.host_str().map(ToOwned::to_owned))
             .unwrap_or_default();
-        if let Err(kind) = ensure_public_endpoint(&subscription.endpoint, self.address_policy).await
-        {
-            crate::metrics::install().push_delivery("failed");
-            return self.failed(subscription, kind);
+        let (client, target) = match self.delivery_client(&subscription.endpoint).await {
+            Ok(delivery) => delivery,
+            Err(kind) => {
+                crate::metrics::install().push_delivery("failed");
+                return self.failed(subscription, kind);
+            }
+        };
+        let mut outgoing = client.request(method, target);
+        for (name, value) in parts.headers.iter() {
+            outgoing = outgoing.header(name.as_str(), value.as_bytes());
         }
         let span = tracing::info_span!(
             target: "neha::push",
@@ -1165,6 +1254,58 @@ pub(crate) fn build_http_client() -> reqwest::Client {
         .dns_resolver(std::sync::Arc::new(PublicResolver { policy }))
         .build()
         .expect("a push client")
+}
+
+/// Builds the plain client that delivers only to the deployment's own
+/// trusted Push Relay internal URL.
+///
+/// It carries no public-only DNS resolver and no proxy: the target is the
+/// deployment's private address chosen by the Operator, and redirects stay
+/// disabled so a relay response cannot steer it elsewhere.
+fn build_internal_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .expect("an internal push relay client")
+}
+
+/// Reads `NEHA_PUSH_RELAY_INTERNAL_URL` and keeps it only when it is a plain
+/// http(s) base URL without credentials, query, or fragment.
+fn internal_relay_url_from_env() -> Option<String> {
+    let value = std::env::var("NEHA_PUSH_RELAY_INTERNAL_URL").ok()?;
+    normalize_internal_relay_url(&value)
+}
+
+fn normalize_internal_relay_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let url = reqwest::Url::parse(trimmed).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.host_str().is_none()
+    {
+        return None;
+    }
+    Some(trimmed.trim_end_matches('/').to_owned())
+}
+
+/// Returns the channel id of a Push Relay endpoint that exactly matches
+/// `<relay_url>/push/<valid channel id>`.
+fn relay_channel_from_endpoint<'a>(relay_url: &str, endpoint: &'a str) -> Option<&'a str> {
+    let relay = relay_url.trim_end_matches('/');
+    if relay.is_empty() {
+        return None;
+    }
+    let prefix = format!("{relay}/push/");
+    let channel = endpoint.strip_prefix(&prefix)?;
+    neha::routing::is_push_relay_channel_id(channel).then_some(channel)
 }
 
 fn explicit_push_proxy() -> Option<reqwest::Proxy> {

@@ -91,6 +91,15 @@ proxy_read_timeout 3600s;
 proxy_request_buffering off;
 ```
 
+The built-in Push Relay streams Server-Sent Events at `/api/push-relay/stream`
+for up to four minutes between keep-alives. Serve that path with response
+buffering off and a read timeout longer than four minutes: Caddy's default
+`reverse_proxy` already does both; for nginx add a dedicated location with
+`proxy_buffering off;` and keep `proxy_read_timeout` above `240s`. Kubernetes
+Ingress controllers that buffer responses need the equivalent annotation on
+that path. The Space itself already sends `Cache-Control: no-cache` and
+`X-Accel-Buffering: no`.
+
 Overwrite `X-Forwarded-For` with the client address at the proxy. The Space reads the final value only from a proxy named in `NEHA_TRUSTED_PROXIES`. Name the proxy as a comma-separated list of addresses, CIDR ranges, or hostnames; a hostname is resolved once at start, so give the proxy a stable address or restart the Space after replacing it. A proxy that connects over loopback must be named too — use `127.0.0.1` or `::1` — because a process on the Space's machine, including a sandboxed one, shares that peer address and must not choose the client address a sign-in attempt counts against. The forwarded chain is single-hop: the proxy must overwrite `X-Forwarded-For`, or write its final value from the request's TCP peer. The Space cannot tell who wrote a well-formed value, so a proxy that only passes an earlier header through defeats this check. The public origin declares that TLS proxy; keep the Space's own listener on loopback or a private network so nothing reaches it directly.
 
 Set `NEHA_DEPLOYMENT_MODE=cluster` for the Cluster listener policy. That mode rejects proxy hostnames in `NEHA_TRUSTED_PROXIES`; use IP addresses or CIDR ranges. Only Cluster serves `/internal` and `/internal/*`; a Local or Standalone Space answers `404` for the whole tree.
@@ -179,7 +188,7 @@ turning password sign-in off.
 - **Health.** `GET /healthz` answers `ok` on the public origin.
 - **Upgrade.** Replace the binary and the built client, then restart the Space. [Upgrade a Space](upgrading.md) covers the backup, the schema migration, and the version check. Open clients load the new build on their next open.
 - **Backup.** Stop the Deployment and run `neha deployment backup` before an upgrade; [Upgrade a Space](upgrading.md#back-up-the-deployment) covers the snapshot, `verify`, and `restore`. Keep each Space's master key or the deployment KEK with the home, and copy the objects in an S3-compatible File store separately; [Storage](storage.md#backup) covers the File store. A KEK-enabled Standalone or Cluster restore needs the same KEK. The same homes hold sealed notification keys and device subscriptions, so a backup restores notifications too.
-- **Notifications.** The Space reaches each browser's push service over outbound HTTPS, directly or through a configured outbound proxy. A phone must install the browser client from the public origin; on iOS and iPadOS, Web Push works only from the Space's Home Screen app. See [Notifications](notifications.md).
+- **Notifications.** The Space reaches each browser's push service over outbound HTTPS, directly or through a configured outbound proxy. A Host also serves a built-in Push Relay at `/api/push-relay` on its public HTTPS origin, on by default (`NEHA_PUSH_RELAY_ENABLED=0` turns it off), and a Space advertises it as `relay_url` in `GET /api/push`. In a Cluster Deployment, `NEHA_PUSH_RELAY_INTERNAL_URL` lets the Space deliver to that relay over a private address. A phone must install the browser client from the public origin; on iOS and iPadOS, Web Push works only from the Space's Home Screen app. See [Notifications](notifications.md#built-in-push-relay).
 - **Logs.** The Space writes JSON diagnostics to stderr; read them from the service manager, for example `journalctl -u neha -o cat | jq .`. [Diagnostics](diagnostics.md) covers `NEHA_LOG`, the fields, and the report a failed start leaves.
 
 ### Computer update sources

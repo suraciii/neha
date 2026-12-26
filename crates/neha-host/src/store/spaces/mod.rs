@@ -267,6 +267,7 @@ impl HostStore {
                 .bind(now)
                 .push(") ON CONFLICT (address) DO NOTHING");
             exec.execute(seal).await?;
+            super::push_relay::delete_push_relay_channels_for_space(&mut exec, id).await?;
             space.status = "deleted".to_owned();
             space.deleted_at = Some(now);
             space.directory_synced_seq = None;
@@ -357,6 +358,7 @@ impl HostStore {
                 .push("DELETE FROM space_invitations WHERE space_id = ")
                 .bind(id);
             exec.execute(del_invitations).await?;
+            super::push_relay::delete_push_relay_channels_for_space(&mut exec, id).await?;
 
             space.status = "active".to_owned();
             space.deleted_at = None;
@@ -444,6 +446,7 @@ impl HostStore {
                 .bind(id)
                 .push(" AND deleted_at IS NOT NULL");
             exec.execute(q).await?;
+            super::push_relay::delete_push_relay_channels_for_space(&mut exec, id).await?;
         }
         tx.commit().await?;
         Ok(())

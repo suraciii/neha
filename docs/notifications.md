@@ -108,6 +108,58 @@ Each mute belongs to you and applies across all your devices, including the desk
 - The browser's own site settings can also block notifications; Neha reports when that is the case.
 - The desktop app's native notices follow the operating system's notification settings, not the browser's.
 
+## Built-in Push Relay
+
+A Deployment can relay Web Push for phones that cannot reach a browser vendor's
+push service directly. The Host serves the relay at `/api/push-relay` on its
+public HTTPS origin, and a Space advertises it as `relay_url` in `GET /api/push`.
+A Local loopback deployment serves the relay routes on its loopback origin but
+does not advertise a `relay_url`, so a phone never picks an unreachable address.
+The relay accepts RFC 8030/8291 `aes128gcm` ciphertext and stores only the
+encrypted bytes; the Space still encrypts every payload for its subscribed
+device. A relay channel points at one device, belongs to the Account that
+created it, and is retired after thirty days without a stream or poll. Pushing
+to a channel does not count as activity, so a Space that keeps trying to reach
+an abandoned device cannot keep its channel alive.
+
+The channel management routes live on the Host plane. A client calls
+`POST /api/push-relay/channels` on the root origin with its Host Session as a
+bearer token or cookie, or with a Space Session cookie; a Space Session binds
+the channel to that Space, and removing the Member or deleting the Space deletes
+the channel and its queued ciphertexts. A Space subdomain serves only that
+Space, so a client on a Space subdomain sends relay requests to the root origin.
+Signing out a Host Session deletes the channels it created, and deleting an
+Account deletes all of its channels.
+
+The relay is on by default. An Operator can turn it off with
+`NEHA_PUSH_RELAY_ENABLED=0`; the whole `/api/push-relay` tree then answers
+`404`. Each Account may hold five live relay channels, each channel keeps the
+newest fifty undelivered messages for at most its TTL (at most 24 hours), and
+each channel accepts at most sixty pushes a minute by default. A device receives
+messages over one `POST /api/push-relay/stream` Server-Sent Events connection,
+which multiplexes several channels, replays the backlog, and sends a keep-alive
+comment every four minutes. The stream takes its channel credentials in the
+JSON body or the `Authorization` header, never in the URL.
+
+When a Deployment terminates TLS behind a reverse proxy, disable response
+buffering on `/api/push-relay/stream` and keep the proxy read timeout longer
+than four minutes, as [Serve a Space on a domain](deploying.md#terminate-tls)
+shows. Without that, proxies buffer the Server-Sent Events stream or close it
+between keep-alives.
+
+A Cluster Deployment can deliver to its own relay through a private address
+instead of the public origin. Set `NEHA_PUSH_RELAY_INTERNAL_URL` to the
+deployment-internal base (for example `http://neha-host:7337/api/push-relay`).
+Only a subscription whose endpoint is exactly the advertised relay URL plus
+`/push/<channel>` is sent there; every other push endpoint still resolves
+through the public address policy. The internal delivery skips the outbound
+proxy and the public-DNS check for that trusted address only.
+
+Subscriptions are bounded per Account and per Space: one Account may register
+up to ten devices in one Space, and one Space holds up to two hundred devices
+in total. Enabling push on a device past either bound reports that the device
+limit is reached.
+
 ## Self-hosting proxies
 
 Web Push must reach the browser vendor's push service. A network that requires

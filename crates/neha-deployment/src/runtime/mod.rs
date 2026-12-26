@@ -16,6 +16,7 @@ mod lifecycle;
 pub(crate) use lifecycle::ClusterRejoin;
 mod membership;
 mod placement;
+mod push_relay;
 mod space_import;
 mod space_routes;
 mod spaces;
@@ -83,6 +84,8 @@ pub struct RunningHosting {
     setup_url: Option<String>,
     #[cfg(feature = "postgres")]
     cluster_task: Option<JoinHandle<()>>,
+    /// The Push Relay maintenance and PostgreSQL listener task.
+    push_relay_task: Option<JoinHandle<()>>,
 }
 
 /// One Deployment's live Space runtime state.
@@ -1276,6 +1279,23 @@ impl DeploymentRuntime {
     }
 }
 
+/// Runs one Push Relay maintenance pass and logs a transient failure.
+async fn maintain_push_relay(hosting: &DeploymentRuntime) {
+    if let Err(error) = hosting
+        .cp
+        .store
+        .maintain_push_relay(neha_host::control_plane::push_relay::relay_now())
+        .await
+    {
+        tracing::warn!(
+            target: "neha::hosting",
+            event = "hosting.push_relay.maintenance_failed",
+            error = %error,
+            "Push Relay maintenance will be retried"
+        );
+    }
+}
+
 impl RunningHosting {
     /// Returns the one-time setup URL for an uninitialized SingleOrigin deployment.
     #[must_use]
@@ -1632,6 +1652,7 @@ impl RunningHosting {
         // in-flight requests finish. The WebSocket handlers already flushed
         // their 1012 when each Space closed, so this wait is only HTTP's.
         self.hosting.cp.stop_listener();
+        self.hosting.cp.push_relay.wake_all();
         if let Some(mut listener) = self.task.take()
             && !listener.is_finished()
             && tokio::time::timeout(LISTENER_GRACE, &mut listener)
@@ -1688,6 +1709,15 @@ impl RunningHosting {
                 let _ = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, node.drain()).await;
             }
         }
+        if let Some(mut task) = self.push_relay_task.take()
+            && !task.is_finished()
+            && tokio::time::timeout(CHANNEL_TASK_GRACE, &mut task)
+                .await
+                .is_err()
+        {
+            task.abort();
+            let _ = task.await;
+        }
         // A request that raced the first clear may have rebuilt the cache
         // before shutdown became visible; break the cycle again at the end.
         self.hosting.clear_host_router();
@@ -1708,6 +1738,9 @@ impl Drop for RunningHosting {
         }
         if let Some(channel_task) = self.channel_task.take() {
             channel_task.abort();
+        }
+        if let Some(push_relay_task) = self.push_relay_task.take() {
+            push_relay_task.abort();
         }
         #[cfg(feature = "postgres")]
         if let Some(cluster_task) = self.cluster_task.take() {
@@ -1950,6 +1983,7 @@ impl DeploymentRuntime {
                 desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
+                push_relay: neha_host::control_plane::push_relay::PushRelay::for_test(),
             }),
             feature_flags: Arc::new(neha::flags::FlagRuleSet::default()),
             placement: SpacePlacement::in_process(),
@@ -2635,6 +2669,7 @@ impl DeploymentRuntime {
                 desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
+                push_relay: neha_host::control_plane::push_relay::PushRelay::from_environment(),
             }),
             feature_flags,
             placement,
@@ -2794,6 +2829,65 @@ impl DeploymentRuntime {
                 }
             }
         });
+        let push_relay_task = if self.placement.serves_host_plane() && self.cp.push_relay.enabled()
+        {
+            let relay_hosting = Arc::downgrade(&self);
+            let relay_guard = BackgroundTaskGuard(relay_hosting.clone());
+            let mut relay_stop = self.cp.shutdown_receiver();
+            Some(tokio::spawn(async move {
+                let _fatal = relay_guard;
+                let mut listener: Option<push_relay::PushRelayListener> = None;
+                // The first tick fires at once, so maintenance starts at boot
+                // instead of waiting one interval.
+                let mut tick = tokio::time::interval(push_relay::PUSH_RELAY_TICK);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    if *relay_stop.borrow() {
+                        break;
+                    }
+                    let Some(hosting) = relay_hosting.upgrade() else {
+                        break;
+                    };
+                    if listener.is_none() {
+                        listener = push_relay::PushRelayListener::connect(&hosting.cp.store).await;
+                    }
+                    if let Some(active) = listener.as_mut() {
+                        let received = tokio::select! {
+                            biased;
+                            changed = relay_stop.changed() => {
+                                let _ = changed;
+                                false
+                            }
+                            received = active.recv() => received,
+                            _ = tick.tick() => {
+                                maintain_push_relay(&hosting).await;
+                                false
+                            }
+                        };
+                        if received {
+                            hosting.cp.push_relay.wake_all();
+                        } else if !active.is_connected() {
+                            // A dropped connection retries on the next tick;
+                            // every open SSE stream still rechecks its backlog
+                            // on its own interval.
+                            listener = None;
+                        }
+                    } else {
+                        tokio::select! {
+                            biased;
+                            changed = relay_stop.changed() => {
+                                let _ = changed;
+                            }
+                            _ = tick.tick() => {
+                                maintain_push_relay(&hosting).await;
+                            }
+                        }
+                    }
+                }
+            }))
+        } else {
+            None
+        };
         #[cfg(feature = "postgres")]
         let cluster_task = if self.placement.needs_cluster_task() {
             let cluster_round_interval = self.cluster_round_interval;
@@ -2860,6 +2954,7 @@ impl DeploymentRuntime {
             setup_url,
             #[cfg(feature = "postgres")]
             cluster_task,
+            push_relay_task,
         })
     }
 
@@ -3128,6 +3223,7 @@ impl DeploymentRuntime {
                 desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
+                push_relay: neha_host::control_plane::push_relay::PushRelay::for_test(),
             }),
             feature_flags: Arc::new(neha::flags::FlagRuleSet::default()),
             placement: SpacePlacement::cluster(role, node),

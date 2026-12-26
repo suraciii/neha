@@ -3555,3 +3555,205 @@ async fn a_computer_update_push_reaches_only_the_owners_live_devices() {
         "dead sessions and another account's device are never dialled"
     );
 }
+
+#[tokio::test]
+async fn a_computer_update_410_removes_the_gone_subscription() {
+    let (endpoint, server) = fake_push_service(410, 1).await;
+    let (_directory, push) = push().await;
+    let owner = Id::new();
+    let live_session = Id::new();
+    push.subscribe(
+        owner,
+        live_session,
+        endpoint.clone(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(push.store.lock().await.subscriptions.len(), 1);
+
+    let live = std::collections::HashSet::from([live_session]);
+    push.notify_computer_update(
+        owner,
+        &live,
+        Id::new(),
+        "Desk Mac",
+        "0.15.0",
+        Some("abc123"),
+    )
+    .await;
+    server.await.unwrap();
+    assert!(
+        push.store.lock().await.subscriptions.is_empty(),
+        "a 410 from the relay removes the stale subscription"
+    );
+    assert!(push.backoff.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn subscriptions_are_bounded_per_account_and_per_space() {
+    let (_directory, push) = push().await;
+    let account = Id::new();
+    let other = Id::new();
+    let sessions: Vec<Id> = (0..10).map(|_| Id::new()).collect();
+    let eleventh_session = Id::new();
+    let live: std::collections::HashSet<Id> =
+        sessions.iter().copied().chain([eleventh_session]).collect();
+    {
+        let mut store = push.store.lock().await;
+        for (index, session) in sessions.iter().enumerate() {
+            store.subscriptions.push(Subscription {
+                endpoint: format!("https://push.example.com/account/{index}"),
+                p256dh: P256DH.to_owned(),
+                auth: AUTH.to_owned(),
+                account,
+                session: Some(*session),
+            });
+        }
+    }
+    assert!(matches!(
+        push.subscribe(
+            account,
+            eleventh_session,
+            "https://push.example.com/account/overflow".to_owned(),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            Some(&live),
+        )
+        .await,
+        Err(SubscribeError::TooMany)
+    ));
+    assert_eq!(push.store.lock().await.subscriptions.len(), 10);
+    // Another Account still has room alongside a full one. (The assertion
+    // above proves the bound; the second Account's write extends the set.)
+    push.subscribe(
+        other,
+        eleventh_session,
+        "https://push.example.com/other/new".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        Some(&live),
+    )
+    .await
+    .expect("another Account is below its own limit");
+
+    // The Space-wide total is bounded separately from the per-Account limit.
+    let mut space_live: std::collections::HashSet<Id> = HashSet::new();
+    {
+        let mut store = push.store.lock().await;
+        store.subscriptions.clear();
+        for index in 0..200 {
+            let session = Id::new();
+            space_live.insert(session);
+            store.subscriptions.push(Subscription {
+                endpoint: format!("https://push.example.com/space/{index}"),
+                p256dh: P256DH.to_owned(),
+                auth: AUTH.to_owned(),
+                account: Id::new(),
+                session: Some(session),
+            });
+        }
+    }
+    let fresh_session = Id::new();
+    space_live.insert(fresh_session);
+    assert_eq!(push.store.lock().await.subscriptions.len(), 200);
+    assert!(matches!(
+        push.subscribe(
+            Id::new(),
+            fresh_session,
+            "https://push.example.com/space/overflow".to_owned(),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            Some(&space_live),
+        )
+        .await,
+        Err(SubscribeError::TooMany)
+    ));
+}
+
+#[tokio::test]
+async fn status_reports_the_relay_url_only_when_one_is_set() {
+    let (_directory, push) = push().await;
+    let status = push.status().await.expect("push status");
+    assert_eq!(status.relay_url, None);
+    push.set_relay_url(Some("https://neha.example.com/api/push-relay/".to_owned()));
+    let status = push.status().await.expect("push status");
+    assert_eq!(
+        status.relay_url.as_deref(),
+        Some("https://neha.example.com/api/push-relay")
+    );
+}
+
+#[tokio::test]
+async fn a_relay_endpoint_delivers_to_the_trusted_internal_url() {
+    let (_directory, push) = push().await;
+    let relay = "https://neha.example.com/api/push-relay";
+    let channel = "channel_0123456789_abcd";
+    push.set_relay_url(Some(relay.to_owned()));
+    push.set_internal_relay_url_for_test(Some("http://127.0.0.1:9/internal/base/".to_owned()));
+
+    // A local fake relay receives exactly the encrypted Web Push request.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 4096];
+            let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
+                .await
+                .unwrap();
+            request.extend_from_slice(&chunk[..read]);
+            if read == 0 || request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let head = String::from_utf8_lossy(&request).to_ascii_lowercase();
+        assert!(head.starts_with("post /internal/base/push/channel_0123456789_abcd "));
+        assert!(head.contains("content-encoding: aes128gcm"));
+        assert!(head.contains("ttl: 86400"));
+        assert!(head.contains("authorization: vapid "));
+        let response = b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n";
+        tokio::io::AsyncWriteExt::write_all(&mut socket, response)
+            .await
+            .unwrap();
+    });
+    let internal = format!("http://{address}/internal/base");
+    push.set_internal_relay_url_for_test(Some(internal.clone()));
+
+    let subscription = Subscription {
+        endpoint: format!("{relay}/push/{channel}"),
+        p256dh: P256DH.to_owned(),
+        auth: AUTH.to_owned(),
+        account: Id::new(),
+        session: Some(Id::new()),
+    };
+    let delivery = push.deliver(&subscription, br#"{"kind":"finished"}"#).await;
+    assert!(matches!(delivery, Delivery::Sent), "{delivery:?}");
+    server.await.unwrap();
+
+    // Every endpoint that is not exactly the advertised relay URL keeps the
+    // strict public SSRF check: a lookalike with an extra segment or query is
+    // never rewritten to the internal address.
+    for endpoint in [
+        format!("{relay}/push/{channel}/extra"),
+        format!("{relay}/push/{channel}?x=1"),
+        format!("{relay}/push/short"),
+        "http://127.0.0.1:8080/push/private".to_owned(),
+    ] {
+        let subscription = Subscription {
+            endpoint,
+            p256dh: P256DH.to_owned(),
+            auth: AUTH.to_owned(),
+            account: Id::new(),
+            session: Some(Id::new()),
+        };
+        let delivery = push.deliver(&subscription, br#"{"kind":"finished"}"#).await;
+        assert!(
+            matches!(delivery, Delivery::Failed(_)),
+            "an external private or lookalike endpoint must be refused: {delivery:?}"
+        );
+    }
+}

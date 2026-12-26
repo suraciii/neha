@@ -742,6 +742,7 @@ impl HostStore {
                 .push("DELETE FROM space_sessions WHERE account_id = ")
                 .bind(id);
             exec.execute(del_space_sessions).await?;
+            super::push_relay::delete_push_relay_channels_for_account(&mut exec, id).await?;
             sessions
         };
         tx.commit().await?;
