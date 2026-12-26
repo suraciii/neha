@@ -714,11 +714,13 @@ async fn stream(
                     .await;
                 last_touch = Instant::now();
             }
-            for message in messages {
+            let fetched: HashSet<&str> =
+                messages.iter().map(|message| message.id.as_str()).collect();
+            for message in &messages {
                 if !delivered.insert(message.id.clone()) {
                     continue;
                 }
-                let data = match serde_json::to_string(&MessageBody::from(&message)) {
+                let data = match serde_json::to_string(&MessageBody::from(message)) {
                     Ok(data) => data,
                     Err(_) => continue,
                 };
@@ -732,6 +734,9 @@ async fn stream(
                     return;
                 }
             }
+            // Only a message still in the backlog can be re-fetched, so drop
+            // every remembered id that has since been acked or expired.
+            delivered.retain(|id| fetched.contains(id.as_str()));
             tokio::select! {
                 biased;
                 _ = sender.closed() => break,

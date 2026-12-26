@@ -952,22 +952,28 @@ pub async fn push_relay_contract(store: &HostStore) {
     assert_eq!(retained[0].payload, 1_u64.to_be_bytes());
     assert_eq!(retained[49].payload, 50_u64.to_be_bytes());
 
-    // Ack deletes only the authenticated channel's ids.
+    // Ack deletes only the authenticated channel's ids. Check the foreign
+    // channel while the message still exists so the guard is actually tested.
     let first_id = retained[0].id.clone();
     let (foreign_id, foreign_token) = channels[1].clone();
-    assert_eq!(
-        store
-            .ack_push_relay_messages(&channel_id, std::slice::from_ref(&first_id))
-            .await
-            .expect("ack"),
-        1
-    );
     assert_eq!(
         store
             .ack_push_relay_messages(&foreign_id, std::slice::from_ref(&first_id))
             .await
             .expect("foreign ack"),
         0
+    );
+    let still_there = store
+        .push_relay_messages_for_channels(std::slice::from_ref(&channel_id), now + 100, 50)
+        .await
+        .expect("messages");
+    assert_eq!(still_there.len(), 50);
+    assert_eq!(
+        store
+            .ack_push_relay_messages(&channel_id, std::slice::from_ref(&first_id))
+            .await
+            .expect("ack"),
+        1
     );
     assert!(
         store

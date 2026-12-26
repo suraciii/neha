@@ -128,8 +128,8 @@ bearer token or cookie, or with a Space Session cookie; a Space Session binds
 the channel to that Space, and removing the Member or deleting the Space deletes
 the channel and its queued ciphertexts. A Space subdomain serves only that
 Space, so a client on a Space subdomain sends relay requests to the root origin.
-Signing out a Host Session deletes the channels it created, and deleting an
-Account deletes all of its channels.
+Signing out a Host Session deletes the channels it created, and disabling or
+deleting an Account deletes all of its channels.
 
 The relay is on by default. An Operator can turn it off with
 `NEHA_PUSH_RELAY_ENABLED=0`; the whole `/api/push-relay` tree then answers
@@ -152,8 +152,17 @@ instead of the public origin. Set `NEHA_PUSH_RELAY_INTERNAL_URL` to the
 deployment-internal base (for example `http://neha-host:7337/api/push-relay`).
 Only a subscription whose endpoint is exactly the advertised relay URL plus
 `/push/<channel>` is sent there; every other push endpoint still resolves
-through the public address policy. The internal delivery skips the outbound
-proxy and the public-DNS check for that trusted address only.
+through the public address policy. The private request still carries the public
+relay `Host`, so an internal ingress or proxy in front of the Host must route
+that hostname rather than the private service name. The internal delivery skips
+the outbound proxy and the public-DNS check for that trusted address only.
+
+Instant cross-Pod wake uses PostgreSQL `LISTEN`/`NOTIFY` on the Host connection.
+A transaction-pooling PgBouncer in front of the database does not keep the
+session, so an open stream on another Host Pod falls back to rechecking its
+backlog every two seconds: delivery remains bounded and reliable, just less
+immediate. Point the Host at a direct connection or a session-pooling endpoint
+when instant wake is required.
 
 Subscriptions are bounded per Account and per Space: one Account may register
 up to ten devices in one Space, and one Space holds up to two hundred devices

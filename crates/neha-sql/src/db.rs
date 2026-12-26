@@ -73,7 +73,7 @@ pub enum LockKey<'a> {
     HostSpaceDirectory(&'a str),
     /// Serializes Deployment plugin settings and OAuth client mutations (`734_220_112`).
     HostPlugins,
-    /// Serializes Push Relay channel quota and message pruning per account (`734_220_113`).
+    /// Serializes Push Relay channel quota and message pruning (`734_220_113`).
     PushRelay,
 }
 

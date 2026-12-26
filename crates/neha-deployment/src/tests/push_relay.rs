@@ -254,17 +254,45 @@ async fn push_relay_channel_push_stream_poll_ack_round_trip() {
     let live_id = data["id"].as_str().expect("live id").to_owned();
     drop(stream_response);
 
-    // Ack deletes only ids belonging to the authenticated channel.
+    // Ack deletes only ids belonging to the authenticated channel. Prove it
+    // while the target message still exists: another channel naming its id
+    // removes nothing, and the owner's own ack then removes it.
     let foreign = create_channel(&fixture, &cookie).await;
     let foreign_id = foreign["channel_id"].as_str().unwrap().to_owned();
     let foreign_token = foreign["stream_token"].as_str().unwrap().to_owned();
+    let foreign_ack = fixture
+        .post(
+            "/api/push-relay/ack",
+            None,
+            json!({"channels": [{"channel_id": foreign_id, "stream_token": foreign_token, "message_ids": [message_id]}]}),
+        )
+        .await;
+    assert_eq!(foreign_ack.status(), StatusCode::OK);
+    let foreign_ack: Value = foreign_ack.json().await.expect("foreign ack");
+    assert_eq!(
+        foreign_ack["acknowledged"],
+        json!(0),
+        "another channel cannot ack a message id it does not own"
+    );
+    let poll = fixture
+        .post(
+            "/api/push-relay/poll",
+            None,
+            json!({"channels": [{"channel_id": channel_id, "stream_token": stream_token}]}),
+        )
+        .await;
+    let poll: Value = poll.json().await.expect("poll body");
+    assert_eq!(
+        poll["messages"].as_array().expect("messages").len(),
+        2,
+        "the foreign ack did not remove the channel's message"
+    );
     let ack = fixture
         .post(
             "/api/push-relay/ack",
             None,
             json!({"channels": [
-                {"channel_id": channel_id, "stream_token": stream_token, "message_ids": [message_id, live_id, "foreign-id"]},
-                {"channel_id": foreign_id, "stream_token": foreign_token, "message_ids": [message_id]}
+                {"channel_id": channel_id, "stream_token": stream_token, "message_ids": [message_id, live_id, "foreign-id"]}
             ]}),
         )
         .await;
@@ -302,20 +330,6 @@ async fn push_relay_channel_push_stream_poll_ack_round_trip() {
         )
         .await;
     assert_eq!(query.status(), StatusCode::BAD_REQUEST);
-    let foreign_ack = fixture
-        .post(
-            "/api/push-relay/ack",
-            None,
-            json!({"channels": [{"channel_id": foreign_id, "stream_token": foreign_token, "message_ids": [message_id]}]}),
-        )
-        .await;
-    assert_eq!(foreign_ack.status(), StatusCode::OK);
-    let foreign_ack: Value = foreign_ack.json().await.expect("foreign ack");
-    assert_eq!(
-        foreign_ack["acknowledged"],
-        json!(0),
-        "another channel cannot ack a message id it does not own"
-    );
 
     // Deleting by session or by stream token removes the channel and its queue.
     let deleted = fixture

@@ -1642,7 +1642,8 @@ mod tests {
                 .expect("stored");
             assert_eq!(token_hash, super::super::hash_token(&stream_token).to_vec());
 
-            // The cascade helper runs on a v20 database as well as v21.
+            // The cascade helper also tolerates a physical database whose
+            // relay tables are not yet present.
             upgraded.revoke_session(session.id).await.expect("revoke");
             assert!(
                 upgraded
