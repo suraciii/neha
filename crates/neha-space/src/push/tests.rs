@@ -3712,6 +3712,10 @@ async fn a_relay_endpoint_delivers_to_the_trusted_internal_url() {
         }
         let head = String::from_utf8_lossy(&request).to_ascii_lowercase();
         assert!(head.starts_with("post /internal/base/push/channel_0123456789_abcd "));
+        assert!(
+            head.contains("host: neha.example.com\r\n"),
+            "the private connection still names the public relay Host: {head}"
+        );
         assert!(head.contains("content-encoding: aes128gcm"));
         assert!(head.contains("ttl: 86400"));
         assert!(head.contains("authorization: vapid "));

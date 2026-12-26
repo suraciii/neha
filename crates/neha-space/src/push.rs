@@ -575,7 +575,10 @@ impl Push {
     /// The rewrite applies only when the endpoint is exactly
     /// `<advertised relay_url>/push/<valid channel id>` and an internal relay
     /// base is configured. Every other endpoint keeps the public resolver.
-    fn internal_relay_target(&self, endpoint: &str) -> Option<String> {
+    /// The target carries the public relay's authority so the Host Pod, which
+    /// still routes and guards by its public `Host`, accepts the private
+    /// connection as the public origin.
+    fn internal_relay_target(&self, endpoint: &str) -> Option<(String, String)> {
         let internal = self
             .internal_relay_url
             .lock()
@@ -587,19 +590,29 @@ impl Push {
             .expect("push relay url lock")
             .clone()?;
         let channel = relay_channel_from_endpoint(&relay_url, endpoint)?;
-        Some(format!("{}/push/{channel}", internal.trim_end_matches('/')))
+        let relay = reqwest::Url::parse(&relay_url).ok()?;
+        let host = relay.host_str()?;
+        let authority = match relay.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        };
+        Some((
+            format!("{}/push/{channel}", internal.trim_end_matches('/')),
+            authority,
+        ))
     }
 
-    /// Returns the client and URL one delivery request actually uses.
+    /// Returns the client, URL, and optional public `Host` override one
+    /// delivery request actually uses.
     async fn delivery_client(
         &self,
         endpoint: &str,
-    ) -> Result<(Arc<reqwest::Client>, String), FailureKind> {
-        if let Some(target) = self.internal_relay_target(endpoint) {
-            return Ok((self.internal_http(), target));
+    ) -> Result<(Arc<reqwest::Client>, String, Option<String>), FailureKind> {
+        if let Some((target, authority)) = self.internal_relay_target(endpoint) {
+            return Ok((self.internal_http(), target, Some(authority)));
         }
         ensure_public_endpoint(endpoint, self.address_policy).await?;
-        Ok((self.http().clone(), endpoint.to_owned()))
+        Ok((self.http().clone(), endpoint.to_owned(), None))
     }
 
     /// Returns the internal relay client, building it on first use.
@@ -1013,16 +1026,20 @@ impl Push {
             .ok()
             .and_then(|url| url.host_str().map(ToOwned::to_owned))
             .unwrap_or_default();
-        let (client, target) = match self.delivery_client(&subscription.endpoint).await {
-            Ok(delivery) => delivery,
-            Err(kind) => {
-                crate::metrics::install().push_delivery("failed");
-                return self.failed(subscription, kind);
-            }
-        };
+        let (client, target, host_override) =
+            match self.delivery_client(&subscription.endpoint).await {
+                Ok(delivery) => delivery,
+                Err(kind) => {
+                    crate::metrics::install().push_delivery("failed");
+                    return self.failed(subscription, kind);
+                }
+            };
         let mut outgoing = client.request(method, target);
         for (name, value) in parts.headers.iter() {
             outgoing = outgoing.header(name.as_str(), value.as_bytes());
+        }
+        if let Some(authority) = host_override {
+            outgoing = outgoing.header(reqwest::header::HOST, authority);
         }
         let span = tracing::info_span!(
             target: "neha::push",
