@@ -83,6 +83,27 @@ export function argumentText(action: TraceAction, detail?: ActionDetail): string
       if (typeof command === "string") return command;
     }
   }
+  // A file write's content is more readable as its own lines than as JSON
+  // escapes, and the bounded detail body then slices it by lines.
+  if (action.tool === "write_file") {
+    let candidate = value;
+    if (typeof candidate === "string") {
+      try {
+        candidate = JSON.parse(candidate) as unknown;
+      } catch {
+        return typeof value === "string" ? value : "";
+      }
+    }
+    if (
+      candidate !== null &&
+      typeof candidate === "object" &&
+      !Array.isArray(candidate) &&
+      "content" in candidate
+    ) {
+      const content = (candidate as { content?: unknown }).content;
+      if (typeof content === "string") return content;
+    }
+  }
   if (typeof value === "string") return value;
   if (value === undefined) return "";
   return JSON.stringify(value, null, 2);

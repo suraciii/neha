@@ -82,6 +82,31 @@ describe("argumentText", () => {
     };
     expect(argumentText(action({ tool: "read_file" }), detail)).toBe('{\n  "path": "notes.txt"\n}');
   });
+  it("shows write_file content as plain lines instead of JSON escapes", () => {
+    const content = Array.from({ length: 300 }, (_, index) => `line ${index + 1}`).join("\n");
+    expect(
+      argumentText(action({ tool: "write_file" }), {
+        action: "a1",
+        tool: "write_file",
+        arguments: { path: "big.txt", content },
+        output: "ok",
+        truncated: false,
+        omitted_bytes: 0,
+      }),
+    ).toBe(content);
+    expect(
+      argumentText(
+        action({
+          tool: "write_file",
+          arguments: {
+            text: JSON.stringify({ path: "big.txt", content }),
+            inlined: true,
+            bytes: 10,
+          },
+        }),
+      ),
+    ).toBe(content);
+  });
 });
 
 describe("actionErrorLine", () => {
