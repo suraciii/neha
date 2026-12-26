@@ -869,16 +869,17 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                     <div class="run-details__meta">
                       <span class="run-details__meta-status">
                         <RunStatusMark status={current().status} class="run-details__run-mark" />
-                        <span>{runStatusLabel(current().status)}</span>
+                        <span>
+                          {runStatusLabel(current().status)}
+                          {metaFacts().length > 0 ? "\u00a0· " : ""}
+                        </span>
                       </span>
                       <For each={metaFacts()}>
-                        {(part) => (
-                          <>
-                            <span class="run-details__meta-sep" aria-hidden="true">
-                              {"\u00a0· "}
-                            </span>
-                            <span class="run-details__meta-text">{part}</span>
-                          </>
+                        {(part, index) => (
+                          <span class="run-details__meta-text">
+                            {part}
+                            {index() < metaFacts().length - 1 ? "\u00a0· " : ""}
+                          </span>
                         )}
                       </For>
                     </div>

@@ -1297,11 +1297,7 @@ describe("RunDetailsView", () => {
       const meta = element(h.view.baseElement, ".run-details__meta");
       expect(meta.textContent).toContain("Today ");
       expect(meta.textContent).not.toContain("Started ");
-      const separators = [...meta.querySelectorAll(".run-details__meta-sep")].map(
-        (node) => node.textContent ?? "",
-      );
-      expect(separators.length).toBeGreaterThan(0);
-      expect(separators.every((sep) => sep.startsWith("\u00a0· "))).toBe(true);
+      expect(meta.textContent).toContain("Running\u00a0· Today ");
       expect(
         h.view.baseElement.querySelector(".run-details__head-actions .run-details__stop"),
       ).toBeNull();

@@ -85,10 +85,6 @@
     vertical-align: middle;
   }
 
-  .run-details__meta-sep {
-    white-space: nowrap;
-  }
-
   .run-details__meta-text {
     color: var(--ink-4);
   }
