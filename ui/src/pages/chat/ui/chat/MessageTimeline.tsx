@@ -2077,6 +2077,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             const onBubbleContextMenu = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
               if (!bubbleMenuable()) return;
               if (shouldYieldToNativeContextMenu(event)) return;
+              // Files and quoted cards embedded in a bubble keep their own
+              // pointer behavior; a right-click on them is not a bubble menu.
+              if ((event.target as Element | null)?.closest(".message-files, .chat__sent-quote")) {
+                return;
+              }
               if (
                 !openBubbleMenu(event.currentTarget, {
                   x: event.clientX,
@@ -2370,6 +2375,21 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               >
                                 <Markdown text={shownText()} />
                               </Show>
+                              {/* A Message sent with text and Files is one
+                                  bubble: the Files follow the prose inside it
+                                  instead of reading as a second bubble. */}
+                              <Show when={messageFiles(message).length > 0}>
+                                <MessageFiles
+                                  ids={messageFiles(message)}
+                                  files={props.files}
+                                  enhanced={!props.group}
+                                  messageId={message.id}
+                                  chatId={props.conversationId}
+                                  fold={foldController()}
+                                  documentGroups={documentGroups().byMessage.get(message.id)}
+                                  playback={props.playback}
+                                />
+                              </Show>
                             </div>
                           </Show>
                           <Show when={isBot()}>
@@ -2425,9 +2445,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           </Show>
                         )}
                       </For>
-                      <Show when={messageFiles(message).length > 0}>
+                      <Show when={!hasBubble() && messageFiles(message).length > 0}>
                         <Show
-                          when={!hasBubble() && sourceChannel()}
+                          when={sourceChannel()}
                           fallback={
                             <MessageFiles
                               ids={messageFiles(message)}

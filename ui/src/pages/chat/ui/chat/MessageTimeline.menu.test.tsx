@@ -703,6 +703,40 @@ describe("Message bubble context menu", () => {
   });
 });
 
+describe("text and Files share one bubble", () => {
+  const files = {
+    f1: fileOf({
+      id: "f1",
+      chat: "h1",
+      name: "shot.png",
+      media_type: "image/png",
+    }),
+  };
+
+  it("keeps Files inside the bubble when a Message has text and Files", async () => {
+    const view = renderTimeline({
+      messages: [userMessage("m1", "look here", { chat: "h1", file: "f1", files: ["f1"] })],
+      files,
+    });
+    await waitFor(() => expect(view.container.querySelector(".chat__bubble")).toBeTruthy());
+    const bubbles = view.container.querySelectorAll('article[data-message="m1"] .chat__bubble');
+    expect(bubbles).toHaveLength(1);
+    const bubble = bubbles[0]!;
+    expect(bubble.querySelector(".chat__text")?.textContent).toContain("look here");
+    expect(bubble.querySelector(".message-files")).toBeTruthy();
+    expect(view.container.querySelector(".chat__files-row")).toBeNull();
+  });
+
+  it("keeps attachment-only Messages out of any bubble", async () => {
+    const view = renderTimeline({
+      messages: [userMessage("m1", "", { chat: "h1", file: "f1", files: ["f1"] })],
+      files,
+    });
+    await waitFor(() => expect(view.container.querySelector(".message-files")).toBeTruthy());
+    expect(view.container.querySelector(".chat__bubble")).toBeNull();
+  });
+});
+
 describe("Skill save Cards", () => {
   const draft = "a".repeat(64);
   const snapshot = "b".repeat(64);

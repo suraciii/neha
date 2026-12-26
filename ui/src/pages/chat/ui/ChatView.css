@@ -2046,6 +2046,14 @@
     overflow-wrap: anywhere;
   }
 
+  /* Text and Files sent together share one bubble; the Files sit 10px under
+     the prose and may take the bubble's full width. */
+
+  .chat__bubble > .message-files {
+    margin-top: 10px;
+    max-width: 100%;
+  }
+
   /* A Bot Message that uses Markdown keeps the same text and bubble contract,
    but lets block content own its spacing instead of pre-wrap. */
 
