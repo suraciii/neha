@@ -826,6 +826,7 @@ describe("RunDetailsView", () => {
     expect(image.alt).toBe("Screenshot");
     expect(lightbox.querySelector("a[download]")).toBeNull();
     expect(document.body.contains(lightbox)).toBe(true);
+    expect(sheet.compareDocumentPosition(lightbox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("renders Subagents with their title when present and opens the chosen child Run", async () => {

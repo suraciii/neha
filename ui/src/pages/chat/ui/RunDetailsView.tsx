@@ -1494,17 +1494,6 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
             </Show>
           </div>
         </div>
-
-        <Show when={lightbox()}>
-          {(image) => (
-            <FileLightbox
-              id={null}
-              src={image().src}
-              name={image().name}
-              onClose={() => setLightbox(null)}
-            />
-          )}
-        </Show>
       </DialogShell>
       <Show when={activeSheet()} keyed>
         {(target) => (
@@ -1526,6 +1515,16 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
               />
             )}
           </Show>
+        )}
+      </Show>
+      <Show when={lightbox()}>
+        {(image) => (
+          <FileLightbox
+            id={null}
+            src={image().src}
+            name={image().name}
+            onClose={() => setLightbox(null)}
+          />
         )}
       </Show>
       <Show when={conversation()} keyed>
