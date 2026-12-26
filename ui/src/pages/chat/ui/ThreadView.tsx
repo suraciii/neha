@@ -45,6 +45,7 @@ import { SubagentPanel } from "./chat/ChatHeader";
 import CodingOverlays from "./chat/CodingOverlays";
 import Composer from "./chat/Composer";
 import { codingDirectoryOptions, codingMessageAction, createCodingState } from "./chat/coding";
+import GroupMentionText from "./chat/GroupMentionText";
 import { createChatIdentity } from "./chat/identity";
 import MessageTimeline from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
@@ -594,6 +595,12 @@ export default function ThreadView(props: ThreadViewProps) {
     const root = threadRootMessage();
     return root !== null && !root.card;
   };
+  const rootPreview = () => plainPreview(threadRootMessage()?.text ?? "");
+  const rootMentionBots = (root: Message) =>
+    (root.mentions ?? []).flatMap((id) => {
+      const bot = identity.botOf(id);
+      return bot ? [{ name: bot.name, picture: bot.picture }] : [];
+    });
   const [rootExpanded, setRootExpanded] = createSignal(false);
   const [rootLightbox, setRootLightbox] = createSignal<number | null>(null);
   const rootImageFiles = createMemo(() => {
@@ -969,8 +976,7 @@ export default function ThreadView(props: ThreadViewProps) {
   const [threadMenuOpen, setThreadMenuOpen] = createSignal(false);
   const [threadMenuTrigger, setThreadMenuTrigger] = createSignal<HTMLButtonElement>();
   const threadMenuActions = () =>
-    (props.mobile === true && canQuickTrackThread()) ||
-    coding.hostDirectory().entries.length > 0;
+    (props.mobile === true && canQuickTrackThread()) || coding.hostDirectory().entries.length > 0;
   createEffect(
     () => threadMenuActions(),
     (available) => {
@@ -1182,7 +1188,13 @@ export default function ThreadView(props: ThreadViewProps) {
             >
               <span class="thread-root__copy">
                 <span class="thread-root__text">
-                  {plainPreview(root().text) || viewCardSummary(root().card) || title()}
+                  <Show when={rootPreview()} fallback={viewCardSummary(root().card) || title()}>
+                    <GroupMentionText
+                      text={rootPreview()}
+                      bots={rootMentionBots(root())}
+                      allBots={root().all_bots === true}
+                    />
+                  </Show>
                 </span>
                 <span class="thread-root__meta">
                   {root().author.kind === "bot"

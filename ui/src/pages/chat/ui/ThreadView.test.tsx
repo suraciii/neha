@@ -1378,6 +1378,16 @@ describe("ThreadView phone layout", () => {
     expect(bar.querySelector("use[href='/sprite.svg#i-chevron-up']")).toBeTruthy();
   });
 
+  it("chips a verified Bot mention in the folded origin bar", async () => {
+    const mentionRoot: Message = { ...root, text: "Ask @Scout to verify", mentions: ["b1"] };
+    const view = threadView({ mobile: true, messages: [mentionRoot, reply] });
+    const bar = await waitFor(() => originBar(view.container));
+    const toggle = element<HTMLButtonElement>(bar, "button");
+    expect(toggle.textContent).toContain("Ask @Scout to verify");
+    const token = view.getByText("@Scout");
+    expect(toggle.contains(token)).toBe(true);
+  });
+
   it("shows the compact origin bar only for a phone Thread", async () => {
     const view = threadView({ messages: [root, reply] });
     await waitFor(() =>
