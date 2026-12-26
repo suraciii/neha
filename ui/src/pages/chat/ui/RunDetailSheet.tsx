@@ -79,6 +79,8 @@ export interface RunDetailSheetProps {
   approvalCard?: ApprovalCard | null;
   // Session memory of run_item_detail answers, keyed by run + item.
   cache: Map<string, RunItemDetailResult>;
+  // Session memory of process_start session lookups, keyed by run + computer + session.
+  processCache?: Map<string, BackgroundProcessItem | null>;
   opener?: () => HTMLElement | undefined;
   onClose: () => void;
   onOpenConversation: (target: ProcessConversationTarget) => void;
@@ -921,6 +923,12 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
         setConversationItem(null);
         return;
       }
+      const cacheKey = `${props.run}:${computer}:${sessionId}`;
+      const cached = props.processCache?.get(cacheKey);
+      if (cached !== undefined) {
+        setConversationItem(cached);
+        return;
+      }
       void props.commands
         .command("background_process_list", { computer })
         .then((answer) => {
@@ -929,6 +937,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
             sessionsOf(answer).find(
               (item) => item.session_id === sessionId && hasReadableConversation(item),
             ) ?? null;
+          props.processCache?.set(cacheKey, match);
           setConversationItem(match);
         })
         .catch(() => {

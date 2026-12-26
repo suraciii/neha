@@ -330,6 +330,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   let approvalGeneration = 0;
   const actionOrder = new Map<string, number>();
   const detailCache = new Map<string, RunItemDetailResult>();
+  const processCache = new Map<string, ProcessConversationTarget["item"] | null>();
   // The last loaded Step whose newer calls may still be unloaded: a backward
   // tail that cut the Step leaves omitted_actions > 0, so the next forward
   // read starts from that Step instead of jumping past it.
@@ -351,6 +352,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     setApprovalCard(null);
     actionOrder.clear();
     detailCache.clear();
+    processCache.clear();
     openerRow = undefined;
     laterProbeStep = null;
     laterCursorStep = null;
@@ -1515,6 +1517,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                 trace={shown()}
                 approvalCard={approvalCard()}
                 cache={detailCache}
+                processCache={processCache}
                 opener={() => openerRow}
                 onClose={closeSheet}
                 onOpenConversation={openConversation}

@@ -13,6 +13,7 @@ import type {
   Usage,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import type { BackgroundProcessItem } from "@/shared/lib/computers";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
 import { stubClipboard } from "@/test/browserEnv";
 import RunDetailSheet, { type DetailTarget } from "./RunDetailSheet";
@@ -96,6 +97,7 @@ function setup(
     approvalCard?: ApprovalCard | null;
     answer?: Answer;
     cache?: Map<string, RunItemDetailResult>;
+    processCache?: Map<string, BackgroundProcessItem | null>;
   } = {},
 ) {
   const calls: Array<{ name: string; args: unknown }> = [];
@@ -140,6 +142,7 @@ function setup(
               trace={traceValue}
               approvalCard={options.approvalCard}
               cache={cache}
+              processCache={options.processCache}
               opener={() => opener}
               onClose={() => {
                 onClose();
@@ -924,6 +927,61 @@ describe("RunDetailSheet", () => {
       sessionId: "session-dsh",
       item: sessionItem,
     });
+  });
+
+  it("caches the process session lookup across sheet opens", async () => {
+    const sessionItem: BackgroundProcessItem = {
+      session_id: "session-dsh",
+      computer: "c1",
+      bot: "b1",
+      status: "running",
+      started_at: "2026-01-01T00:00:00.000Z",
+      can_inspect: true,
+      can_stop: true,
+      label: "Fix the preview",
+      command: "dsh --profile headless",
+      cwd: "/workspace/neha/ui",
+      agent_tool: "dsh",
+      agent_session_id: "session-abc",
+    };
+    const processCache = new Map<string, BackgroundProcessItem | null>();
+    const h = setup(
+      {
+        kind: "action",
+        step: 1,
+        action: action({
+          tool: "process_start",
+          computer: "c1",
+          summary: "Start the coding agent",
+          arguments: text('{"command":"dsh --profile headless"}'),
+          output: text('{"session":"session-dsh","computer":"c1"}'),
+        }),
+      },
+      {
+        answer: (name) => {
+          if (name !== "background_process_list") throw new Error(`unexpected ${name}`);
+          return { sessions: [sessionItem] };
+        },
+        processCache,
+      },
+    );
+    const dialog = await waitFor(() =>
+      screen.getByRole("dialog", { name: /Start the coding agent/ }),
+    );
+    await waitFor(() =>
+      expect(within(dialog).getByRole("button", { name: "Coding chat" })).toBeTruthy(),
+    );
+    expect(h.calls.filter((call) => call.name === "background_process_list")).toHaveLength(1);
+    h.close();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    h.open();
+    const reopened = await waitFor(() =>
+      screen.getByRole("dialog", { name: /Start the coding agent/ }),
+    );
+    await waitFor(() =>
+      expect(within(reopened).getByRole("button", { name: "Coding chat" })).toBeTruthy(),
+    );
+    expect(h.calls.filter((call) => call.name === "background_process_list")).toHaveLength(1);
   });
 
   it("keeps the conversation entry out when no readable session matches", async () => {
