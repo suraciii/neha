@@ -81,6 +81,7 @@ interface TimelineOptions {
   onReply?: (message: Message) => void;
   onPromoteTask?: (message: Message) => void;
   onOpenRun?: Parameters<typeof MessageTimeline>[0]["onOpenRun"];
+  onOpenThread?: Parameters<typeof MessageTimeline>[0]["onOpenThread"];
   onSend?: Parameters<typeof MessageTimeline>[0]["onSend"];
   busy?: boolean;
   botUsable?: boolean;
@@ -225,6 +226,7 @@ function renderTimeline(options: TimelineOptions) {
       onReply: options.onReply ?? (() => {}),
       onPromoteTask: options.onPromoteTask,
       onOpenRun: options.onOpenRun,
+      onOpenThread: options.onOpenThread,
       onOpenChannels: options.onOpenChannels,
       onSuggest: options.onSuggest,
       featureFlags: options.featureFlags,
@@ -944,20 +946,24 @@ describe("transient failure recovery action", () => {
     });
   });
 
-  it("retries only the failed Bot in a multi-Bot Group without re-triggering allBots", () => {
+  it("retries only the failed Bot in a multi-Bot Group Thread without re-triggering allBots", () => {
     const onSend = vi.fn(async () => "sent" as const);
     const view = renderTimeline({
       group,
+      thread: "u1",
       onSend,
       messages: [
         userMessage("u1", "@all Check status", {
           seq: "10",
           all_bots: true,
           mentions: [bot.id, "b2"],
+          runs: ["r1", "r2"],
         }),
         botMessage("b1", "I could not answer: the Provider failed (HTTP 502): error code: 502", {
           seq: "20",
           run: "r1",
+          thread_id: "u1",
+          reply_to: "u1",
           run_summary: {
             run: "r1",
             action_count: 0,
@@ -974,6 +980,73 @@ describe("transient failure recovery action", () => {
     expect(onSend).toHaveBeenCalledWith("@all Check status", [], {
       mentions: [bot.id],
     });
+  });
+
+  it("falls back to Continue instead of replaying unrelated User text on Group main stream, Automation failures, or mismatched runs", async () => {
+    // Group main stream: uses Continue and opens the Thread once sent.
+    const onSendGroup = vi.fn(async () => "sent" as const);
+    const onOpenThread = vi.fn();
+    const groupView = renderTimeline({
+      group,
+      onSend: onSendGroup,
+      onOpenThread,
+      messages: [
+        userMessage("u1", "Unrelated earlier thread root", { seq: "10", runs: ["r0"] }),
+        botMessage("b1", "I could not answer: the Provider failed (HTTP 502): error code: 502", {
+          seq: "20",
+          run: "r1",
+        }),
+      ],
+    });
+    expect(groupView.queryByRole("button", { name: "Retry" })).toBeNull();
+    const groupContinue = groupView.getByRole("button", {
+      name: "Continue from where it left off",
+    });
+    groupContinue.click();
+    expect(onSendGroup).toHaveBeenCalledWith(`@${bot.name} Continue from where you left off.`, [], {
+      mentions: [bot.id],
+      replyTo: "b1",
+      thread: "b1",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onOpenThread).toHaveBeenCalledWith("b1", false);
+
+    // Automation failure: never replays the preceding User message.
+    const onSendAuto = vi.fn(async () => "sent" as const);
+    const autoView = renderTimeline({
+      onSend: onSendAuto,
+      messages: [
+        userMessage("u1", "User prompt", { seq: "10" }),
+        botMessage("b1", "I could not answer: the Provider failed (HTTP 502): error code: 502", {
+          seq: "20",
+          run: "r-auto",
+          automation: {
+            id: "a1",
+            name: "Daily brief",
+          },
+        }),
+      ],
+    });
+    expect(autoView.queryByRole("button", { name: "Retry" })).toBeNull();
+    autoView.getByRole("button", { name: "Continue from where it left off" }).click();
+    expect(onSendAuto).toHaveBeenCalledWith("Continue from where you left off.", [], undefined);
+
+    // Mismatched prev.runs: never replays a User message whose runs do not include the failed run.
+    const onSendMismatch = vi.fn(async () => "sent" as const);
+    const mismatchView = renderTimeline({
+      onSend: onSendMismatch,
+      messages: [
+        userMessage("u1", "Earlier prompt", { seq: "10", runs: ["r-other"] }),
+        botMessage("b1", "I could not answer: the Provider failed (HTTP 502): error code: 502", {
+          seq: "20",
+          run: "r1",
+        }),
+      ],
+    });
+    expect(mismatchView.queryByRole("button", { name: "Retry" })).toBeNull();
+    mismatchView.getByRole("button", { name: "Continue from where it left off" }).click();
+    expect(onSendMismatch).toHaveBeenCalledWith("Continue from where you left off.", [], undefined);
   });
 
   it("hides the recovery button on non-transient failures, superseded turns, busy chats, or unusable bots", () => {

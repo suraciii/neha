@@ -59,6 +59,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Row from "@/shared/ui/DetailRow";
 import EmptyState from "@/shared/ui/EmptyState";
+import FaultBoundary from "@/shared/ui/FaultBoundary";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -2818,15 +2819,17 @@ export default function BotPanel(props: BotPanelProps) {
             </Show>
 
             <Show when={editingPicture() && isOwner()}>
-              <Loading fallback={null}>
-                <BotPictureDialog
-                  name={bot().name}
-                  initial={bot().picture}
-                  busy={props.busy}
-                  onClose={() => setEditingPicture(false)}
-                  onSave={(next) => props.onPicture(next)}
-                />
-              </Loading>
+              <FaultBoundary modal onClose={() => setEditingPicture(false)}>
+                <Loading fallback={null}>
+                  <BotPictureDialog
+                    name={bot().name}
+                    initial={bot().picture}
+                    busy={props.busy}
+                    onClose={() => setEditingPicture(false)}
+                    onSave={(next) => props.onPicture(next)}
+                  />
+                </Loading>
+              </FaultBoundary>
             </Show>
           </div>
         )}

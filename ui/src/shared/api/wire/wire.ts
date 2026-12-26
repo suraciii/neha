@@ -998,6 +998,11 @@ export interface RunActivity {
   // kept action rows may still say "running"; this client-only marker lets
   // the Screen stop naming a gesture once the Run is over.
   failed?: boolean;
+  // The Group Thread this Run belongs to, when known. Client-only.
+  threadId?: string | null;
+  // Whether this Run was triggered by a Group root Message rather than a
+  // Thread reply. Client-only.
+  rootRun?: boolean;
   // The Space's whole-Run token total. The client only displays this value;
   // step and reply counters never contribute to it in the browser.
   usage: Usage | null;

@@ -21,12 +21,40 @@ export const CLIENT_UPDATE_TICK_MS = 60_000;
 const INPUT_EVENTS = ["keydown", "pointerdown", "input", "wheel", "touchstart"] as const;
 
 export type ClientUpdateMoment = "hidden" | "navigation" | "idle" | "required";
+export type ClientUpdateGuardKind = "work" | "draft";
+
+const workGuards = new Set<() => boolean>();
+const draftGuards = new Set<() => boolean>();
+
+/**
+ * Registers a mounted surface's in-flight work or unsent draft guard so safe-moment
+ * auto-reload checks defer without prop drilling. Returns a cleanup function.
+ */
+export function registerClientUpdateGuard(
+  kind: ClientUpdateGuardKind,
+  check: () => boolean,
+): () => void {
+  const bucket = kind === "work" ? workGuards : draftGuards;
+  bucket.add(check);
+  return () => {
+    bucket.delete(check);
+  };
+}
+
+function hasRegisteredGuard(bucket: ReadonlySet<() => boolean>): boolean {
+  for (const check of bucket) {
+    if (check()) return true;
+  }
+  return false;
+}
 
 export interface ClientUpdateDeps {
   /** Whether an in-flight message send or upload would be lost on reload. */
   holdsWorkInFlight: () => boolean;
   /** Whether the active composer holds saved-but-unsent draft text. */
   hasUnsentDraft: () => boolean;
+  /** Called when a protocol refusal is deferred because active work or typing is in progress. */
+  onRequiredDeferred?: (release: string | null) => void;
   /** Called when a protocol refusal cannot silently reload immediately. */
   onShowExpired?: (release: string | null) => void;
   /** Performs the compatible `/api/shell` probe and reload. */
@@ -99,7 +127,8 @@ export function createClientUpdateController(deps: ClientUpdateDeps) {
       tryAutoReloadOutdatedShell(build, undefined, undefined, beforeNavigate));
 
   let availableRelease: string | null = null;
-  let requiredState: { release: string | null; retries: number } | null = null;
+  let requiredState: { release: string | null; retries: number; expiredShown: boolean } | null =
+    null;
   let pendingRequiredCheck = false;
   let lastInput = now();
   let lastCompatibleCheck = Number.NEGATIVE_INFINITY;
@@ -109,11 +138,16 @@ export function createClientUpdateController(deps: ClientUpdateDeps) {
   let generation = 0;
 
   function isSafe(moment: ClientUpdateMoment): boolean {
-    if (hasActiveTypedInput(doc) || hasOpenDialog(doc) || deps.holdsWorkInFlight()) {
+    if (
+      hasActiveTypedInput(doc) ||
+      hasOpenDialog(doc) ||
+      deps.holdsWorkInFlight() ||
+      hasRegisteredGuard(workGuards)
+    ) {
       return false;
     }
     if (moment === "required") return true;
-    if (deps.hasUnsentDraft()) return false;
+    if (deps.hasUnsentDraft() || hasRegisteredGuard(draftGuards)) return false;
     if (moment === "idle") {
       return now() - lastInput >= CLIENT_UPDATE_IDLE_MS;
     }
@@ -149,7 +183,7 @@ export function createClientUpdateController(deps: ClientUpdateDeps) {
       return false;
     }
     if (!isSafe("required")) {
-      if (immediate) deps.onShowExpired?.(state.release);
+      deps.onRequiredDeferred?.(state.release);
       return false;
     }
     const gen = generation;
@@ -164,7 +198,14 @@ export function createClientUpdateController(deps: ClientUpdateDeps) {
         requiredState = null;
         return true;
       }
-      if (immediate) deps.onShowExpired?.(state.release);
+      if (!isSafe("required")) {
+        deps.onRequiredDeferred?.(state.release);
+        return false;
+      }
+      if (!state.expiredShown) {
+        state.expiredShown = true;
+        deps.onShowExpired?.(state.release);
+      }
       if (!immediate && requiredState !== null) {
         requiredState.retries = Math.max(0, requiredState.retries - 1);
       }
@@ -186,11 +227,16 @@ export function createClientUpdateController(deps: ClientUpdateDeps) {
 
     /**
      * Records a protocol version refusal. Reloads immediately when safe and
-     * `/api/shell` already serves the matching build; otherwise surfaces the
-     * expired view and keeps re-checking during a rolling deployment window.
+     * `/api/shell` already serves the matching build; defers non-destructively
+     * while active work or typing is in progress, and surfaces the expired view
+     * once safe if HTTP still lags during a rolling deployment window.
      */
     noteRequired(release: string | null): Promise<boolean> {
-      requiredState = { release, retries: CLIENT_UPDATE_REQUIRED_RETRIES };
+      requiredState = {
+        release,
+        retries: CLIENT_UPDATE_REQUIRED_RETRIES,
+        expiredShown: false,
+      };
       return tryRequired(true);
     },
 

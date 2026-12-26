@@ -1272,4 +1272,62 @@ describe("ThreadView coding conversations", () => {
     flush(() => registry.setThread("r-wake-live", "t1"));
     await waitFor(() => expect(view.container.textContent).toContain("Wake token"));
   });
+
+  it("shows live activities stamped with this Thread's threadId even before a Message names the Run", async () => {
+    const view = threadView({
+      background: [],
+      messages: [root],
+      activities: [
+        {
+          run: "r-live-in-thread",
+          bot: "b1",
+          step: 4,
+          threadId: "t1",
+          actions: [
+            {
+              action: "a1",
+              step: 4,
+              tool: "shell",
+              server: null,
+              computer: null,
+              status: "running",
+              summary: "Inspecting thread logs",
+              error: null,
+              image: null,
+            } as RunActivity["actions"][number],
+          ],
+          plan: [],
+          files: [],
+          error: null,
+          usage: null,
+        },
+        {
+          run: "r-other-thread",
+          bot: "b1",
+          step: 9,
+          threadId: "t-other",
+          actions: [
+            {
+              action: "a2",
+              step: 9,
+              tool: "shell",
+              server: null,
+              computer: null,
+              status: "running",
+              summary: "Other thread work",
+              error: null,
+              image: null,
+            } as RunActivity["actions"][number],
+          ],
+          plan: [],
+          files: [],
+          error: null,
+          usage: null,
+        },
+      ],
+    });
+
+    await waitFor(() => expect(view.container.textContent).toContain("Step 4"));
+    expect(view.container.textContent).not.toContain("Step 9");
+  });
 });

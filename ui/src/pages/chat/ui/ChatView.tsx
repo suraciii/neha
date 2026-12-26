@@ -24,7 +24,7 @@ import { computerComputeSupported } from "@/shared/api";
 import type { VoiceSessionWaitKind } from "@/shared/audio";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import { resetAndReloadApp } from "@/shared/lib/browser";
+import { registerClientUpdateGuard, resetAndReloadApp } from "@/shared/lib/browser";
 import { createFoldController, viewCardSummary } from "@/shared/lib/chat";
 import {
   type CodingEntry,
@@ -343,6 +343,12 @@ export default function ChatView(props: ChatViewProps) {
     for (const attachment of attachments) threadComposerStash.delete(attachment.id);
     releasePendingAttachments(attachments);
   }
+  onCleanup(
+    registerClientUpdateGuard("draft", () =>
+      Array.from(threadComposerSlots.values()).some((slot) => slot.context.attachments.length > 0),
+    ),
+  );
+  onCleanup(registerClientUpdateGuard("work", () => threadComposerStash.size > 0));
   onCleanup(() => {
     threadComposerDisposed = true;
     for (const slot of threadComposerSlots.values()) {
@@ -1389,15 +1395,9 @@ export default function ChatView(props: ChatViewProps) {
     });
   }
 
-  function sendFromView(
-    text: string,
-    files: File[],
-    route?: Parameters<ChatViewProps["onSend"]>[2],
-    inFlightMode?: Parameters<ChatViewProps["onSend"]>[3],
-    onSent?: Parameters<ChatViewProps["onSend"]>[4],
-  ) {
-    if (!props.group) return props.onSend(text, files, route, inFlightMode, onSent);
-    return sendFromGroup(text, files, route, inFlightMode);
+  function sendFromView(...args: Parameters<ChatViewProps["onSend"]>) {
+    if (!props.group) return props.onSend(...args);
+    return sendFromGroup(args[0], args[1], args[2], args[3]);
   }
 
   const modelReadiness = createMemo<BotModelReadiness>(() => {
@@ -2042,10 +2042,11 @@ export default function ChatView(props: ChatViewProps) {
       for (const run of message.runs ?? []) rootRuns.add(run);
     }
     return all.filter((activity) => {
-      const thread = runThread.get(activity.run) ?? props.runThreadOf?.(activity.run);
+      const thread =
+        activity.threadId ?? runThread.get(activity.run) ?? props.runThreadOf?.(activity.run);
       if (!thread) return true;
       if (openThread !== null && thread === openThread) return false;
-      return rootRuns.has(activity.run);
+      return activity.rootRun === true || rootRuns.has(activity.run);
     });
   });
 
@@ -2056,6 +2057,7 @@ export default function ChatView(props: ChatViewProps) {
       </Show>
       <MessageTimeline
         {...props}
+        onSend={sendFromView}
         activities={props.group ? streamActivities() : props.activities}
         identity={identity}
         status={status}

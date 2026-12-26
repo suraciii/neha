@@ -26,6 +26,7 @@ import { sameJson } from "@/shared/lib/primitives";
 import Button from "@/shared/ui/Button";
 import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import DialogShell from "@/shared/ui/DialogShell";
+import FaultBoundary from "@/shared/ui/FaultBoundary";
 import { Field, Input, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
@@ -537,15 +538,17 @@ export default function NewBotForm(props: {
   return (
     <Switch>
       <Match when={route() === "picture"}>
-        <Loading fallback={null}>
-          <NewBotPictureDialog
-            name={trimmedName()}
-            picture={previewPicture()}
-            draft={pictureDraft()}
-            onCancel={leaveSubpage}
-            onDone={finishPicture}
-          />
-        </Loading>
+        <FaultBoundary modal onClose={leaveSubpage}>
+          <Loading fallback={null}>
+            <NewBotPictureDialog
+              name={trimmedName()}
+              picture={previewPicture()}
+              draft={pictureDraft()}
+              onCancel={leaveSubpage}
+              onDone={finishPicture}
+            />
+          </Loading>
+        </FaultBoundary>
       </Match>
       <Match when={route() === "template"}>
         <NewBotTemplateForm

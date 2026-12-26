@@ -61,7 +61,18 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   const [leavingSpace, setLeavingSpace] = createSignal<Space | null>(null);
   const [openingSpaceId, setOpeningSpaceId] = createSignal<string | null>(null);
   const [navigating, setNavigating] = createSignal(false);
+  type NavigationReleaseReason = "timeout" | "pagehide" | "reset";
   let navigationTimer: ReturnType<typeof setTimeout> | null = null;
+  let onNavigationRelease: ((reason: NavigationReleaseReason) => void) | null = null;
+  let refreshOnPageShow = false;
+
+  const handlePageHide = () => clearNavigationHold("pagehide");
+  const handlePageShow = (event: PageTransitionEvent) => {
+    if (event.persisted && refreshOnPageShow) {
+      refreshOnPageShow = false;
+      void deps.loadSpaces().catch(() => undefined);
+    }
+  };
 
   function stopNavigationTimer() {
     if (navigationTimer !== null) {
@@ -70,30 +81,45 @@ export function createSpaceActions(deps: SpaceActionDeps) {
     }
   }
 
-  function clearNavigationHold() {
+  function clearNavigationHold(reason: NavigationReleaseReason = "reset") {
     stopNavigationTimer();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pagehide", handlePageHide);
+    }
     setNavigating(false);
     setOpeningSpaceId(null);
+    const release = onNavigationRelease;
+    onNavigationRelease = null;
+    release?.(reason);
   }
 
-  function holdNavigation(spaceId: string | null) {
-    clearNavigationHold();
+  function holdNavigation(
+    spaceId: string | null,
+    onRelease?: (reason: NavigationReleaseReason) => void,
+  ) {
+    clearNavigationHold("reset");
+    onNavigationRelease = onRelease ?? null;
     setNavigating(true);
     setOpeningSpaceId(spaceId);
     // Cross-origin Space handoffs can take several seconds on cold starts;
     // keep buttons locked until the browser leaves this document, with a
     // safety release if navigation is cancelled.
-    navigationTimer = setTimeout(clearNavigationHold, 12_000);
+    navigationTimer = setTimeout(() => clearNavigationHold("timeout"), 12_000);
     if (typeof window !== "undefined") {
-      window.addEventListener("pagehide", clearNavigationHold, { once: true });
+      window.addEventListener("pagehide", handlePageHide, { once: true });
     }
   }
 
+  if (typeof window !== "undefined") {
+    window.addEventListener("pageshow", handlePageShow);
+  }
   if (getOwner() !== null) {
     onCleanup(() => {
       if (typeof window !== "undefined") {
-        window.removeEventListener("pagehide", clearNavigationHold);
+        window.removeEventListener("pagehide", handlePageHide);
+        window.removeEventListener("pageshow", handlePageShow);
       }
+      onNavigationRelease = null;
       stopNavigationTimer();
     });
   }
@@ -121,13 +147,17 @@ export function createSpaceActions(deps: SpaceActionDeps) {
 
   // Every entry into a Space uses the Control Plane's handoff answer. Creation
   // and the list's Open action therefore cannot drift into different routing.
-  async function enterSpace(spaceId: string, destination?: "settings") {
+  async function enterSpace(
+    spaceId: string,
+    destination?: "settings",
+    onRelease?: (reason: NavigationReleaseReason) => void,
+  ) {
     const value = await call<UrlResponse>(
       "POST",
       `/api/host/spaces/${encodeURIComponent(spaceId)}/enter`,
       destination === undefined ? undefined : { destination },
     );
-    holdNavigation(destination === undefined ? spaceId : null);
+    holdNavigation(destination === undefined ? spaceId : null, onRelease);
     browserLocation.assign(value.url);
   }
 
@@ -192,7 +222,17 @@ export function createSpaceActions(deps: SpaceActionDeps) {
         }
       }
       try {
-        await enterSpace(spaceId);
+        await enterSpace(spaceId, undefined, (reason) => {
+          setSpaceName("");
+          setSpaceAddressValue("");
+          setSpaceAddressEdited(false);
+          setSpaceCustomHostValue("");
+          if (reason === "timeout") {
+            void deps.loadSpaces().catch(() => undefined);
+          } else if (reason === "pagehide") {
+            refreshOnPageShow = true;
+          }
+        });
       } catch {
         enterFailed = true;
         // A cold Space can refuse the first enter. Clear the draft and refresh

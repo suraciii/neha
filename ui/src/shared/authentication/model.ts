@@ -14,6 +14,44 @@ export { formatDeviceCode, fragmentToken, normalizeDeviceCode, returnToFromLocat
 
 export type EntryMode = "login" | "setup" | "space-invite" | "register" | "reset";
 
+export interface DeviceLoginContext {
+  deviceCode: string | null;
+  inviteRegisterHref: string | undefined;
+}
+
+/**
+ * Extracts a pending terminal-approval code and invite-only registration link
+ * when `returnTo` targets `/device`.
+ */
+export function deviceLoginFromReturnTo(
+  returnTo: string,
+  config: Pick<DeploymentConfig, "registration_mode"> | null | undefined,
+  inviteToken?: string | null,
+): DeviceLoginContext {
+  if (returnTo === "" || !returnTo.startsWith("/") || returnTo.startsWith("//")) {
+    return { deviceCode: null, inviteRegisterHref: undefined };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(returnTo, "http://local.invalid");
+  } catch {
+    return { deviceCode: null, inviteRegisterHref: undefined };
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+  if (parsed.origin !== "http://local.invalid" || pathname !== "/device") {
+    return { deviceCode: null, inviteRegisterHref: undefined };
+  }
+  const rawCode = parsed.searchParams.get("code")?.trim() ?? "";
+  const normalized = rawCode === "" ? "" : normalizeDeviceCode(rawCode);
+  const deviceCode = normalized === "" ? null : normalized;
+  const token = inviteToken?.trim() ?? "";
+  const inviteRegisterHref =
+    token !== "" && config?.registration_mode !== "open"
+      ? `/space-invite${deviceCode === null ? "" : `?device=${encodeURIComponent(deviceCode)}`}#${encodeURIComponent(token)}`
+      : undefined;
+  return { deviceCode, inviteRegisterHref };
+}
+
 /**
  * The home target an entry or Console fallback links to.
  *

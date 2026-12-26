@@ -435,7 +435,9 @@ export default function ThreadView(props: ThreadViewProps) {
       (request) => threadRunIds().has(request.run) || threadSubagentRuns().has(request.run),
     );
   const threadActivities = (): RunActivity[] =>
-    (props.activities ?? []).filter((activity) => threadRunIds().has(activity.run));
+    (props.activities ?? []).filter(
+      (activity) => threadRunIds().has(activity.run) || activity.threadId === props.thread,
+    );
 
   const status = createChatStatus(
     {

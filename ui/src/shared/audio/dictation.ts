@@ -109,15 +109,46 @@ function recorderFailureKind(error: unknown): DictationFailureKind {
   return "recording";
 }
 
+const activeDictations = new Set<symbol>();
+
+/** Whether any mounted dictation controller is active or holding a retryable take. */
+export function hasActiveDictation(): boolean {
+  return activeDictations.size > 0;
+}
+
 export function createDictation(options: DictationOptions): DictationController {
-  const [phase, setPhase] = createSignal<DictationPhase>("idle");
+  const [phase, setPhaseSignal] = createSignal<DictationPhase>("idle");
   const [elapsedMs, setElapsedMs] = createSignal(0);
   const [level, setLevel] = createSignal(0);
   const [locked, setLocked] = createSignal(false);
   const [failure, setFailure] = createSignal<DictationFailure | null>(null);
-  const [pending, setPending] = createSignal<PendingTake | null>(null);
+  const [pending, setPendingSignal] = createSignal<PendingTake | null>(null);
 
   let disposed = false;
+  let currentPhase: DictationPhase = "idle";
+  let currentPending: PendingTake | null = null;
+  const activeToken = Symbol("dictation");
+  const syncActive = () => {
+    const activePhase =
+      currentPhase === "starting" ||
+      currentPhase === "recording" ||
+      currentPhase === "transcribing";
+    if (!disposed && (activePhase || currentPending !== null)) {
+      activeDictations.add(activeToken);
+    } else {
+      activeDictations.delete(activeToken);
+    }
+  };
+  const setPhase = (next: DictationPhase) => {
+    currentPhase = next;
+    setPhaseSignal(next);
+    syncActive();
+  };
+  const setPending = (next: PendingTake | null) => {
+    currentPending = next;
+    setPendingSignal(next);
+    syncActive();
+  };
   let generation = 0;
   let recorder: DictationRecorder | null = null;
   let abortController: AbortController | null = null;
@@ -466,6 +497,7 @@ export function createDictation(options: DictationOptions): DictationController 
   function dispose(): void {
     if (disposed) return;
     disposed = true;
+    activeDictations.delete(activeToken);
     generation += 1;
     clearElapsedTimer();
     pendingStop = false;

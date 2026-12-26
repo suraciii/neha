@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, Loading, onCleanup, Show } from "solid-js";
 import {
+  ApiError,
   api,
   type DeploymentConfig,
   type HostAccount,
@@ -260,7 +261,11 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
     setPendingAction("signout");
     setError(null);
     try {
-      await api.logout(false);
+      try {
+        await api.logout(false);
+      } catch (reason) {
+        if (!(reason instanceof ApiError && reason.status === 401)) throw reason;
+      }
       if (props.onSignedOut) {
         await props.onSignedOut();
       } else {

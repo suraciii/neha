@@ -380,6 +380,10 @@ export default function ChatPage(props: ChatPageProps) {
   const [groupSubagentsDismissedFor, setGroupSubagentsDismissedFor] = createSignal<string | null>(
     null,
   );
+  function dismissGroupSubagents() {
+    focusAfterClose = true;
+    setGroupSubagentsDismissedFor(chat.activeGroup?.id ?? null);
+  }
   const groupSubagentsPanelOpen = () =>
     chatSurface() &&
     chat.activeGroup !== null &&
@@ -389,27 +393,30 @@ export default function ChatPage(props: ChatPageProps) {
     groupSubagentsDismissedFor() !== chat.activeGroup.id;
 
   let previousGroupId: string | null = null;
-  let previousActiveSubagentCount = 0;
+  let previousActiveSubagentIds = new Set<string>();
   createEffect(
     () => ({
       groupId: chat.activeGroup?.id ?? null,
-      activeCount: chat.activeGroup?.background?.length ?? 0,
+      activeIds: (chat.activeGroup?.background ?? []).map((item) => item.subagent),
     }),
-    ({ groupId, activeCount }) => {
-      if (groupId === null) {
-        previousGroupId = null;
-        previousActiveSubagentCount = 0;
+    ({ groupId, activeIds }) => {
+      if (groupId !== previousGroupId) {
+        if (untrack(groupSubagentsDismissedFor) !== null) {
+          setGroupSubagentsDismissedFor(null);
+        }
+        previousGroupId = groupId;
+        previousActiveSubagentIds = new Set(activeIds);
         return;
       }
-      if (
-        groupId === previousGroupId &&
-        activeCount > previousActiveSubagentCount &&
-        untrack(groupSubagentsDismissedFor) === groupId
-      ) {
+      if (groupId === null) {
+        previousActiveSubagentIds = new Set();
+        return;
+      }
+      const hasNewSubagent = activeIds.some((id) => !previousActiveSubagentIds.has(id));
+      if (hasNewSubagent && untrack(groupSubagentsDismissedFor) === groupId) {
         setGroupSubagentsDismissedFor(null);
       }
-      previousGroupId = groupId;
-      previousActiveSubagentCount = activeCount;
+      previousActiveSubagentIds = new Set(activeIds);
     },
   );
 
@@ -1158,7 +1165,7 @@ export default function ChatPage(props: ChatPageProps) {
           paneLayout().viewport > 900
         }
       >
-        {resizer(() => setGroupSubagentsDismissedFor(chat.activeGroup?.id ?? null), {
+        {resizer(dismissGroupSubagents, {
           controls: "group-subagents",
           label: t("pane.subagents"),
         })}
@@ -1178,7 +1185,7 @@ export default function ChatPage(props: ChatPageProps) {
               icon="x"
               size="sm"
               label={t("common.close")}
-              onClick={() => setGroupSubagentsDismissedFor(chat.activeGroup?.id ?? null)}
+              onClick={dismissGroupSubagents}
             />
           </div>
           <Show when={groupSubagents().length > 0}>

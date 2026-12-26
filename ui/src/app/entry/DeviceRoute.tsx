@@ -1,6 +1,6 @@
 import { Show } from "solid-js";
 import type { Account, DeploymentConfig } from "@/shared/api";
-import { fragmentToken, LoginView } from "@/shared/authentication";
+import { deviceLoginFromReturnTo, fragmentToken, LoginView } from "@/shared/authentication";
 import { TerminalApprovalPage } from "@/shared/terminal";
 
 export default function DeviceRoute(props: {
@@ -12,16 +12,13 @@ export default function DeviceRoute(props: {
   onLeave: () => void;
   onOpenSessions: () => void;
 }) {
-  const invitationToken = () => {
-    const token = fragmentToken();
-    return token === "" ? undefined : token;
-  };
-  const inviteRegisterHref = () => {
-    const token = invitationToken();
-    if (!token || props.config?.registration_mode === "open") return undefined;
-    const code = props.deviceCode?.trim() ?? "";
-    const query = code === "" ? "" : `?device=${encodeURIComponent(code)}`;
-    return `/space-invite${query}#${encodeURIComponent(token)}`;
+  const deviceLogin = () => {
+    const explicit = props.deviceCode?.trim() ?? "";
+    const target =
+      explicit !== ""
+        ? `/device?code=${encodeURIComponent(explicit)}`
+        : props.returnTo || "/device";
+    return deviceLoginFromReturnTo(target, props.config, fragmentToken());
   };
   return (
     <Show
@@ -29,9 +26,9 @@ export default function DeviceRoute(props: {
       fallback={
         <LoginView
           config={props.config}
-          deviceCode={props.deviceCode}
+          deviceCode={deviceLogin().deviceCode}
           returnTo={props.returnTo}
-          inviteRegisterHref={inviteRegisterHref()}
+          inviteRegisterHref={deviceLogin().inviteRegisterHref}
           onAuthed={props.onAuthed}
         />
       }

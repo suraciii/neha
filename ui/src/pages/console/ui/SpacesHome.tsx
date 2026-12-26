@@ -203,7 +203,10 @@ export default function SpacesHome(props: SpacesHomeProps) {
     },
   );
 
+  let closeCreateAfterNavigation = false;
+
   function closeCreate(restoreTo?: HTMLButtonElement) {
+    closeCreateAfterNavigation = false;
     setCreating(false);
     queueMicrotask(() => {
       const target = [restoreTo, emptyCreateTrigger, createTrigger].find(
@@ -251,9 +254,25 @@ export default function SpacesHome(props: SpacesHomeProps) {
     return cooldown.active() ? `${label} (${cooldown.remaining()}s)` : label;
   };
 
+  createEffect(
+    () => props.state.navigating === true,
+    (isNavigating) => {
+      if (!isNavigating && closeCreateAfterNavigation) {
+        closeCreateAfterNavigation = false;
+        setCreating(false);
+        setNameEdited(false);
+        setEditingAddress(false);
+        queueMicrotask(() => headingElement?.focus());
+      }
+    },
+  );
+
   async function submitCreate(event: SubmitEvent) {
     if (await props.actions.create(event)) {
-      if (props.state.navigating) return;
+      if (props.state.navigating) {
+        closeCreateAfterNavigation = true;
+        return;
+      }
       setCreating(false);
       setNameEdited(false);
       setEditingAddress(false);

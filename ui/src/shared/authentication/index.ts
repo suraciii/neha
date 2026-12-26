@@ -18,6 +18,8 @@ export { default as LoginView } from "./LoginView";
 export {
   authHomeHref,
   clearFragment,
+  type DeviceLoginContext,
+  deviceLoginFromReturnTo,
   type EntryMode,
   entryError,
   formatDeviceCode,

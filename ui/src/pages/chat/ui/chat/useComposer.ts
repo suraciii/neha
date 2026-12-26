@@ -7,6 +7,7 @@ import {
   spacePageBridge,
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { registerClientUpdateGuard } from "@/shared/lib/browser";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import { type ChatQuote, withChatQuote } from "../../model/chatQuote";
 import type { ChatIdentity } from "./identity";
@@ -294,6 +295,7 @@ export function createComposer(
   let form: HTMLFormElement | undefined;
   let composer: HTMLTextAreaElement | undefined;
   let picker: HTMLInputElement | undefined;
+  let sendingInFlightCount = 0;
   let draftCursor: DraftCursor = { start: 0, end: 0, direction: "none" };
   const rememberDraftCursor = () => {
     if (!composer || document.activeElement !== composer) return;
@@ -555,6 +557,10 @@ export function createComposer(
       if (pending) setUnconfirmed({ ...pending, checking: false, checked: true, delivered: true });
     },
   );
+
+  // Keep safe-moment auto-reloads from discarding queued files or an active send.
+  onCleanup(registerClientUpdateGuard("draft", () => contextState.attachments.length > 0));
+  onCleanup(registerClientUpdateGuard("work", () => sendingInFlightCount > 0));
 
   // A composer with no Thread slot owns its pending object URLs outright.
   // A Thread's slot outlives the view, so the Chat view releases those when
@@ -884,11 +890,17 @@ export function createComposer(
         : undefined;
     // The recorded Sending preference decides how a Message behaves while the
     // Run works; the composer names no per-Message mode.
-    const outcome = await sendMessage(
-      sentText,
-      sentAttachments.map((attachment) => attachment.file),
-      route,
-    );
+    sendingInFlightCount += 1;
+    let outcome: Awaited<ReturnType<ComposerProps["onSend"]>>;
+    try {
+      outcome = await sendMessage(
+        sentText,
+        sentAttachments.map((attachment) => attachment.file),
+        route,
+      );
+    } finally {
+      sendingInFlightCount -= 1;
+    }
     // Nothing left the composer, so it takes its text back: the text it was
     // given, and only while the User has written nothing since. The File
     // belongs to that same draft, so it returns while no newer File replaced

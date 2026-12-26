@@ -106,16 +106,24 @@
   function isLocalHostName(rawHost) {
     let host = rawHost.toLowerCase();
     if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+    const bare = host.split("%")[0];
     if (
-      host === "localhost" ||
-      host.endsWith(".localhost") ||
-      host.endsWith(".local") ||
-      host.endsWith(".internal")
+      bare === "localhost" ||
+      bare.endsWith(".localhost") ||
+      bare.endsWith(".local") ||
+      bare.endsWith(".internal")
     ) {
       return true;
     }
-    if (host === "::1" || host === "::" || host.startsWith("::ffff:")) return true;
-    const parts = host.split(".");
+    if (
+      bare === "::1" ||
+      bare === "::" ||
+      bare.startsWith("::ffff:") ||
+      /^(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(bare)
+    ) {
+      return true;
+    }
+    const parts = bare.split(".");
     if (parts.length !== 4) return false;
     if (!parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return false;
     const [a, b] = parts.map(Number);

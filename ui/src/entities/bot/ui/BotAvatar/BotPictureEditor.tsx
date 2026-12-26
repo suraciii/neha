@@ -5,6 +5,7 @@ import type { BotPicture } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { sameJson } from "@/shared/lib/primitives";
 import DialogShell from "@/shared/ui/DialogShell";
+import FaultBoundary from "@/shared/ui/FaultBoundary";
 import BotAvatar from "./BotAvatar";
 import type { AnyAvatarEngine, AvatarChangeMeta } from "./engine";
 import {
@@ -185,21 +186,25 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
         </fieldset>
       </Show>
 
-      <Loading fallback={null}>
-        <Dynamic
-          component={resolved().engine.Controls}
-          picture={resolved().picture}
-          name={props.name}
-          disabled={props.disabled}
-          previewState={props.showPreview || props.onPreviewState ? previewState() : undefined}
-          onPreviewState={
-            props.showPreview || props.onPreviewState ? updatePreviewState : undefined
-          }
-          previewCue={props.showPreview ? previewCue() : undefined}
-          onPreviewCue={props.showPreview ? triggerPreviewCue : undefined}
-          onChange={handleControlChange}
-        />
-      </Loading>
+      <Show when={resolved().engine.id} keyed>
+        <FaultBoundary>
+          <Loading fallback={null}>
+            <Dynamic
+              component={resolved().engine.Controls}
+              picture={resolved().picture}
+              name={props.name}
+              disabled={props.disabled}
+              previewState={props.showPreview || props.onPreviewState ? previewState() : undefined}
+              onPreviewState={
+                props.showPreview || props.onPreviewState ? updatePreviewState : undefined
+              }
+              previewCue={props.showPreview ? previewCue() : undefined}
+              onPreviewCue={props.showPreview ? triggerPreviewCue : undefined}
+              onChange={handleControlChange}
+            />
+          </Loading>
+        </FaultBoundary>
+      </Show>
     </div>
   );
 }

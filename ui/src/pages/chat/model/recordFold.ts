@@ -478,6 +478,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         ? event.data.source_channel
         : undefined;
     const replied = replyTo ? host.chat.messages.find((message) => message.id === replyTo) : null;
+    const replyThread = replyTo
+      ? (replied?.thread_id ?? replied?.id ?? host.registry.threadOfMessage?.(replyTo))
+      : undefined;
     const runMessage = run
       ? host.chat.messages.find(
           (message) => message.run === run || (message.runs ?? []).includes(run),
@@ -495,8 +498,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const threadId =
       retiredField("thread_id", isString) ??
       retiredField("thread", isString) ??
-      replied?.thread_id ??
-      replied?.id ??
+      replyThread ??
       runThread;
     if (shown) {
       host.setChatState((draft) => {
@@ -505,13 +507,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     }
     const isActiveGroup = host.chat.activeGroup?.id === chat;
     const isGroup = isActiveGroup || host.isGroupConversation?.(chat) === true;
-    if (isGroup && threadId) {
-      for (const targetRun of [run, ...runs]) {
-        if (targetRun) host.registry.setThread?.(targetRun, threadId);
-      }
-    }
-    const isGroupThreadReply =
-      isActiveGroup && Boolean((threadId && threadId !== id) || replyTo !== null);
+    const isThreadReply = Boolean((threadId && threadId !== id) || replyTo !== null);
+    const isGroupThreadReply = isActiveGroup && isThreadReply;
     // Against an older Space that does not yet project `thread_id` onto live
     // `MessageAdded` events, a Run-scoped Bot Message whose Run is not mapped
     // to a root is almost always a Thread reply (e.g. ProcessEvent wake or
@@ -519,6 +516,29 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // `queueRefresh()` below brings any genuine Bot root authoritatively.
     const unattributedGroupBotMessage =
       isActiveGroup && event.author.kind === "bot" && run !== null && !threadId && !automation;
+    if (isGroup) {
+      if (id && isThreadReply) {
+        const resolvedThread = threadId ?? replyTo ?? undefined;
+        if (resolvedThread) {
+          host.registry.noteMessageThread?.(id, resolvedThread, chat);
+          for (const targetRun of [run, ...runs]) {
+            if (targetRun) host.registry.setThread?.(targetRun, resolvedThread);
+          }
+        }
+      } else if (id && !unattributedGroupBotMessage) {
+        host.registry.noteMessageThread?.(id, id, chat);
+        for (const targetRun of [run, ...runs]) {
+          if (targetRun) {
+            host.registry.setThread?.(targetRun, id);
+            host.registry.noteRootRun?.(targetRun);
+          }
+        }
+      } else if (threadId) {
+        for (const targetRun of [run, ...runs]) {
+          if (targetRun) host.registry.setThread?.(targetRun, threadId);
+        }
+      }
+    }
     if (shown && card && id && !known?.card) host.retention.keepCard(id, chat, card);
     // The read that follows may predate the record's write of this Message,
     // so the live event keeps the whole Message, not only its Card. Non-root
@@ -611,9 +631,12 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         typeof event.data.subagent_title === "string" ? event.data.subagent_title : "";
       const subagent = typeof event.data.subagent === "string" || event.data.origin === "subagent";
       host.registry.noteRun(run, chat, bot, event.data.subagent_title);
-      if (host.isGroupConversation?.(chat) === true) {
+      if (host.chat.activeGroup?.id === chat || host.isGroupConversation?.(chat) === true) {
         const queuedThread = resolveGroupRunThread(host, chat, run, event.data);
-        if (queuedThread) host.registry.setThread?.(run, queuedThread);
+        if (queuedThread) {
+          host.registry.setThread?.(run, queuedThread);
+          if (isRootTriggeredRun(event.data, queuedThread)) host.registry.noteRootRun?.(run);
+        }
       }
       // A Subagent's turn is its parent's work in the background: it is
       // recorded here so every later event about the Run is recognized, but
@@ -649,9 +672,12 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const bot = typeof event.data.bot === "string" ? event.data.bot : null;
     const subagentTitle = retiredField("subagent_title", isString);
     host.registry.noteRun(run, chat, bot, subagentTitle);
-    if (host.isGroupConversation?.(chat) === true) {
+    if (host.chat.activeGroup?.id === chat || host.isGroupConversation?.(chat) === true) {
       const startedThread = resolveGroupRunThread(host, chat, run, event.data);
-      if (startedThread) host.registry.setThread?.(run, startedThread);
+      if (startedThread) {
+        host.registry.setThread?.(run, startedThread);
+        if (isRootTriggeredRun(event.data, startedThread)) host.registry.noteRootRun?.(run);
+      }
     }
     if (typeof event.data.subagent === "string")
       host.registry.noteSubagent(run, chat, subagentTitle, bot);
@@ -1411,6 +1437,14 @@ function parseProcessWakeThread(origin: unknown, input: unknown): string | undef
   return thread.length > 0 ? thread : undefined;
 }
 
+// Whether a Group Run event was triggered directly by a root Message rather
+// than a Thread reply, wake event, or Subagent delivery.
+function isRootTriggeredRun(data: Record<string, unknown>, thread: string): boolean {
+  const origin = data.origin;
+  if (origin !== undefined && origin !== null && origin !== "message") return false;
+  return typeof data.message === "string" && data.message === thread;
+}
+
 // Resolves a Group Run's Thread from explicit fields, wake markers, anchor
 // Messages, parent Runs, or the Group's active_runs projection.
 function resolveGroupRunThread(
@@ -1425,6 +1459,8 @@ function resolveGroupRunThread(
   const wake = parseProcessWakeThread(data.origin, data.input);
   if (wake) return wake;
   if (typeof data.message === "string" && data.message.length > 0) {
+    const noted = host.registry.threadOfMessage?.(data.message);
+    if (noted) return noted;
     const anchor = host.chat.messages.find((message) => message.id === data.message);
     if (anchor) return anchor.thread_id ?? anchor.id;
   }

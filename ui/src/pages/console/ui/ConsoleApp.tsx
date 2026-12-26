@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Loading, onSettled, Show } from "solid-js";
 import type { AdmissionSettings, HostAccount, RegistrationMode } from "@/shared/api";
 import {
+  deviceLoginFromReturnTo,
   fragmentToken,
   LoginView,
   ResetView,
@@ -172,28 +173,19 @@ export default function ConsoleApp() {
       : returnSpaceId() !== ""
         ? `/login?space=${encodeURIComponent(returnSpaceId())}`
         : "";
-  // A desktop connect that carried a Space invitation opens the device page
-  // with the token in its fragment. An invite-only Deployment has no sign-up
-  // of its own, so a new invited Account is sent to the invitation's own
-  // registration route; the token keeps riding in the fragment there, and the
-  // pending device code rides in the query so the join can return to it.
-  const deviceCodeForInvite = () => {
-    const direct = deviceCodeFromLocation();
-    if (direct !== null) return direct;
-    // The signed-out device route rewrites its address to /login?return_to=…
-    // before the link is read back; the code then lives in that return target.
-    const returnTo = loginReturnTo();
-    if (returnTo === "") return null;
-    const code = new URL(returnTo, window.location.origin).searchParams.get("code")?.trim() ?? "";
-    return code === "" ? null : code;
-  };
-  const deviceInviteRegisterHref = () => {
-    const token = spaceInviteToken();
-    if (token === "" || config()?.registration_mode === "open") return undefined;
-    const code = deviceCodeForInvite();
-    const query = code === null ? "" : `?device=${encodeURIComponent(code)}`;
-    return `/space-invite${query}#${encodeURIComponent(token)}`;
-  };
+  const deviceReturnTarget = () =>
+    loginReturnTo() ||
+    `/device${
+      deviceCodeFromLocation() === null
+        ? ""
+        : `?code=${encodeURIComponent(deviceCodeFromLocation() ?? "")}`
+    }`;
+  const deviceLogin = () =>
+    deviceLoginFromReturnTo(
+      device() ? deviceReturnTarget() : loginReturnTarget(),
+      config(),
+      spaceInviteToken() || fragmentToken(),
+    );
   const joinRefs: JoinRefs = {};
   const spaceActionRefs: SpaceActionRefs = {};
   let emailCodeInput: HTMLInputElement | undefined;
@@ -1577,16 +1569,9 @@ export default function ConsoleApp() {
                     fallback={
                       <LoginView
                         config={known()}
-                        deviceCode={deviceCodeFromLocation()}
-                        returnTo={
-                          loginReturnTo() ||
-                          `/device${
-                            deviceCodeFromLocation() === null
-                              ? ""
-                              : `?code=${encodeURIComponent(deviceCodeFromLocation() ?? "")}`
-                          }`
-                        }
-                        inviteRegisterHref={deviceInviteRegisterHref()}
+                        deviceCode={deviceLogin().deviceCode}
+                        returnTo={deviceReturnTarget()}
+                        inviteRegisterHref={deviceLogin().inviteRegisterHref}
                         onAuthed={afterLogin}
                       />
                     }
@@ -1630,8 +1615,10 @@ export default function ConsoleApp() {
                 >
                   <LoginView
                     config={known()}
+                    deviceCode={deviceLogin().deviceCode}
                     returnTo={loginReturnTarget()}
                     invitationToken={loginJoin() ? spaceInviteToken() : undefined}
+                    inviteRegisterHref={deviceLogin().inviteRegisterHref}
                     onAuthed={afterLogin}
                   />
                 </Show>

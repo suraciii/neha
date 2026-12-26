@@ -1017,4 +1017,22 @@ describe("ConsoleApp email verification", () => {
     );
     expect(view.baseElement.querySelector(".banner")).toBeNull();
   });
+
+  it("preserves deviceCode and inviteRegisterHref on signed-out /login redirected from /device with an invite fragment", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/login?return_to=%2Fdevice%3Fcode%3Dabcd-efgh#invite-secret",
+    );
+    mockHostApi({
+      account: null,
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByText(/ABCD-EFGH/)).toBeTruthy());
+    const inviteLink = view.baseElement.querySelector<HTMLAnchorElement>(
+      'a[href="/space-invite?device=ABCD-EFGH#invite-secret"]',
+    );
+    expect(inviteLink).toBeTruthy();
+  });
 });

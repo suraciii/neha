@@ -12,6 +12,7 @@ import type { SettingsState } from "@/pages/settings";
 import { emptySettingsState } from "@/pages/settings";
 import type { Account, Commands } from "@/shared/api";
 import { ApiError, api } from "@/shared/api";
+import { currentVoiceSession, hasActiveDictation } from "@/shared/audio";
 import {
   clearPwaShellCache,
   createClientUpdateController,
@@ -21,6 +22,7 @@ import {
   syncPwaSpaceName,
 } from "@/shared/lib/browser";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
+import { hasQuestionDraft } from "@/widgets/answer-cards";
 
 // How the signed-in frame reads before it knows which face to show.
 export type AuthStep = "login" | "setup" | "reset" | "space-invite" | "register";
@@ -75,13 +77,27 @@ export function createSession(deps: SessionDeps) {
   let workspaceEntryDone = false;
 
   const clientUpdates = createClientUpdateController({
-    holdsWorkInFlight: () => untrack(() => deps.chat.submitting),
+    holdsWorkInFlight: () =>
+      untrack(
+        () =>
+          deps.chat.submitting ||
+          deps.chat.stopping ||
+          deps.chat.deciding !== null ||
+          deps.chat.answering !== null ||
+          deps.chat.decidingQuestion !== null ||
+          deps.chat.takeover !== null ||
+          currentVoiceSession() !== null ||
+          hasActiveDictation(),
+      ),
     hasUnsentDraft: () =>
       untrack(
         () =>
           Object.values(deps.chat.drafts).some((text) => text.trim().length > 0) ||
-          Object.values(deps.chat.threadDrafts).some((text) => text.trim().length > 0),
+          Object.values(deps.chat.threadDrafts).some((text) => text.trim().length > 0) ||
+          Object.values(deps.chat.draftQuotes).some((entry) => entry.quote !== null) ||
+          Object.values(deps.chat.questionDrafts).some((draft) => hasQuestionDraft(draft)),
       ),
+    onRequiredDeferred: (release) => setUpdateAvailable(release ?? ""),
     onShowExpired: (release) => setOutdated({ release }),
   });
   onCleanup(clientUpdates.install());
