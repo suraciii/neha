@@ -790,7 +790,7 @@ export default function ThreadView(props: ThreadViewProps) {
   });
 
   return (
-    <section class="thread-view" aria-label={title()} ref={threadRoot}>
+    <section id="thread-pane" class="thread-view" aria-label={title()} ref={threadRoot}>
       <header class="thread-view__head">
         <Show when={!props.mobile}>
           <IconButton

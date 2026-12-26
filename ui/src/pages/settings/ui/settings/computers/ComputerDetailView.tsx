@@ -720,7 +720,7 @@ export default function ComputerDetailView(props: {
           </div>
         </Show>
         <span class="computer-device__icon" aria-hidden="true">
-          <Icon name={computer().kind === "ssh" ? "server" : "monitor"} size="lg" />
+          <Icon name={computer().kind === "ssh" ? "server" : "monitor"} size="md" />
         </span>
         <div class="computer-device__id">
           <div class="computer-device__line">

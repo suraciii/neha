@@ -722,7 +722,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
         icon="more"
         label={menuLabel()}
         ref={(element) => setMoreMenuTrigger(element)}
-        size="md"
+        size="sm"
         shape="circle"
         variant={props.group ? "quiet" : "ghost"}
         ariaHasPopup="menu"
@@ -1065,7 +1065,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
             accountId={props.account.id}
           />
         </Show>
-        {props.group ? overflowMenu("chat__group-menu-wrap") : null}
         <Show when={available() && state().tone === "attention"}>
           {/* A single Chat names its wait once, on the jobline above the composer;
             its header pill stays as the compact jump-to-the-Card control. A
@@ -1109,7 +1108,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
               icon="pause"
               label={pauseLabel()}
               title={pauseLabel()}
-              size="md"
+              size="sm"
               shape="circle"
               variant="primary"
               data-audio-topbar-pause="true"
@@ -1122,6 +1121,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
               id="group-view-canvas"
               variant="quiet"
               size="sm"
+              shape="circle"
               icon="book"
               ariaHasPopup="dialog"
               ariaExpanded={props.canvasOpen}
@@ -1144,7 +1144,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
               onClick={props.onScreenToggle}
             />
           </Show>
-          <Show when={singleHasSecondary()}>{overflowMenu("chat__more-wrap")}</Show>
           {/* A single Chat keeps its Stop on the jobline above the composer,
             where the work it ends is named. A Group keeps the header control:
             its own composer is shared by several Bots' Runs. */}
@@ -1163,6 +1162,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
               onClick={props.onStop}
             />
           </Show>
+          <Show when={props.group}>{overflowMenu("chat__group-menu-wrap")}</Show>
+          <Show when={singleHasSecondary()}>{overflowMenu("chat__more-wrap")}</Show>
         </div>
         <Show when={available() && status.failed()}>
           <span class="chat__state-wrap" role="status" aria-label={t("chat.failed")}>

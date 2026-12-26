@@ -587,7 +587,7 @@ export default function BotShare(props: BotShareProps) {
                       onClick={openDirectory}
                     >
                       <span class="bot-share__disc bot-share__disc--find">
-                        <Icon name="search" size="md" />
+                        <Icon name="search" size="sm" />
                         <Show when={hiddenCheckedCount() > 0}>
                           <span class="bot-share__more-count" aria-hidden="true">
                             +{hiddenCheckedCount()}

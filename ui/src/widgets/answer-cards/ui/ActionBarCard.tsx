@@ -97,7 +97,7 @@ export default function ActionBarCard(props: ActionBarCardProps) {
           tabindex={-1}
         >
           <div class="action-bar__row">
-            <Icon name={targetIcon(parsed().target)} size="md" class="action-bar__icon" />
+            <Icon name={targetIcon(parsed().target)} size="sm" class="action-bar__icon" />
             <span class="action-bar__summary">
               <span class="action-bar__label" id={labelId}>
                 {parsed().label}

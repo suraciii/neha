@@ -86,8 +86,8 @@
   }
 
   .chat-pairing :where(.empty-state__icon) .icon {
-    width: 32px;
-    height: 32px;
+    width: 24px;
+    height: 24px;
   }
 
   .chat-pairing .empty-state__title {
@@ -426,7 +426,6 @@
     display: flex;
     flex: none;
     flex-direction: column;
-    width: min(440px, 46vw);
     min-width: 320px;
     min-height: 0;
     border-left: 1px solid var(--line);
@@ -438,8 +437,8 @@
     align-items: center;
     gap: var(--sp-2);
     flex: none;
-    min-height: 52px;
-    padding: 7px 12px;
+    min-height: var(--h-head-page);
+    padding: var(--sp-2) var(--sp-3);
   }
 
   .thread-view__head h2 {
@@ -472,10 +471,10 @@
     z-index: var(--z-sticky);
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--sp-2);
     flex: none;
-    min-height: 56px;
-    padding: 8px var(--sp-4);
+    min-height: var(--h-head-page);
+    padding: var(--sp-2) var(--sp-4);
     background: var(--bg);
   }
 
@@ -512,8 +511,8 @@
     gap: 6px;
     min-width: 0;
     max-width: 100%;
-    height: var(--h-pill-bar);
-    padding: 0 8px;
+    height: var(--h-ctl-sm);
+    padding: 0 var(--sp-2);
     border: 1px solid var(--line-strong);
     border-radius: var(--r-pill);
     background: var(--raised);
@@ -1763,8 +1762,8 @@
   }
 
   .chat__source-channel .icon {
-    width: 13px;
-    height: 13px;
+    width: 14px;
+    height: 14px;
   }
 
   /* An attachment-only Message from a channel places its origin glyph on the
@@ -1916,7 +1915,7 @@
     }
 
     .chat__stream--group .chat__text {
-      font-size: 15px;
+      font-size: var(--text-lg);
     }
   }
 
@@ -2805,21 +2804,29 @@
     color: var(--ink-4);
   }
 
-  /* The pill owns the keyboard ring through --elev-composer-focus; the bare
-     textarea keeps neither the browser outline nor the shared focus-ring
-     shadow that the global :focus-visible rule would add on top of it. */
+  /* The pill owns the keyboard ring: pointer clicks keep --elev-composer-focus,
+     while keyboard navigation draws the shared blue --focus-ring on the pill. */
   .composer:focus-within .composer__input {
     outline: none;
     box-shadow: none;
   }
 
-  /* A keyboard stop follows the shape of its control instead of drawing a
-     second, larger frame around it. Forced colors keep the native outline. */
   @media (forced-colors: none) {
+    .composer__pill:has(.composer__input:focus-visible) {
+      box-shadow: var(--focus-ring);
+    }
+
     :is(.chat__head, .composer, .chat__bot-actions) button:focus-visible,
     .activity__head:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .composer__pill:has(.composer__input:focus-visible) {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
     }
   }
 
@@ -3584,14 +3591,14 @@
     }
 
     .chat__screen .icon {
-      width: 15px;
-      height: 15px;
+      width: 16px;
+      height: 16px;
     }
 
     .chat__attention .icon,
     .chat__stop .icon {
-      width: 15px;
-      height: 15px;
+      width: 16px;
+      height: 16px;
     }
 
     .chat__stop {
@@ -3859,6 +3866,8 @@
 
     .chat--single .chat__back,
     .chat--single .chat__more {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
       background-color: var(--raised);
       color: var(--ink);
       box-shadow: var(--elev-composer);
@@ -3879,8 +3888,8 @@
     }
 
     .chat__more .icon {
-      width: 20px;
-      height: 20px;
+      width: 18px;
+      height: 18px;
     }
 
     .chat__identity {
@@ -4017,14 +4026,14 @@
 
     .chat--single .composer__attach .icon,
     .chat--single .composer__mic .icon {
-      width: 22px;
-      height: 22px;
+      width: 18px;
+      height: 18px;
     }
 
     .chat--single .composer__voice .icon,
     .chat--single .composer__send:not(.composer__send--word, .composer__primary) .icon {
-      width: 20px;
-      height: 20px;
+      width: 18px;
+      height: 18px;
     }
 
     .chat--single .btn.composer__send:not(.composer__send--word, .composer__primary) {
@@ -4354,11 +4363,10 @@
   .chat__canvas-entry {
     position: relative;
     flex: none;
-    width: var(--h-pill-bar);
-    min-width: var(--h-pill-bar);
-    height: var(--h-pill-bar);
+    width: var(--h-ctl-sm);
+    min-width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     padding: 0;
-    border-color: var(--line);
   }
 
   .chat__canvas-entry:hover,
@@ -4369,8 +4377,8 @@
 
   .chat__canvas-entry .chat__group-view-dot {
     position: absolute;
-    top: 4px;
-    inset-inline-end: 4px;
+    top: 5px;
+    inset-inline-end: 5px;
     margin-inline-start: 0;
   }
 
@@ -4513,8 +4521,14 @@
   /* Desktop layouts: the Thread opens beside the chat or expands across it,
      leaving a narrow Group edge that returns to the side-by-side layout. */
   .chat--thread .thread-view {
-    width: min(50%, 620px);
+    width: var(--workspace-pane-width, min(50%, 620px));
     min-width: 320px;
+  }
+
+  .chat--pane-closing .thread-view,
+  .chat--pane-closing .page-viewer--docked {
+    opacity: 0.55;
+    transition: opacity var(--dur-fast) var(--ease-soft);
   }
 
   .chat--thread-wide .thread-view {

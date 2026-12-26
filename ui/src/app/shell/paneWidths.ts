@@ -2,6 +2,16 @@
 // sidebar at the end edge. The Roster is fixed first; the remaining room decides
 // whether the Bot sidebar docks beside the Chat or covers only the Chat.
 import { type Accessor, createMemo, createSignal, onSettled } from "solid-js";
+import {
+  browserPaneStorage,
+  mergeStoredPaneWidths,
+  PANE_WIDTH_STORAGE_KEY,
+  type PaneStorage,
+  readStoredPaneWidths,
+  type StoredPaneWidths,
+} from "@/shared/lib/interaction";
+
+export { PANE_WIDTH_STORAGE_KEY, type PaneStorage };
 
 export type PaneSide = "roster" | "panel";
 
@@ -39,11 +49,6 @@ export const MOBILE_SHELL_WIDTH = 900;
 const PHONE_DETAIL_WIDTH = 560;
 const TABLET_DOCK_WIDTH = 768;
 const TABLET_PANEL_WIDTH = 320;
-
-export const PANE_WIDTH_STORAGE_KEY = "neha.pane-widths.v1";
-
-/** The parts of Storage this module reads, so a test can supply its own. */
-export type PaneStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 export type PanelPlacement = "hidden" | "full" | "overlay" | "dock";
 
@@ -88,20 +93,12 @@ export interface PaneWidths {
   style: Accessor<string>;
 }
 
-interface StoredWidths {
-  roster?: number;
-  panel?: number;
-  rosterCollapsed?: boolean;
-}
-
 interface Pending {
   side: PaneSide;
   raw: number;
   folded?: boolean;
   close?: boolean;
 }
-
-const SIDES: readonly PaneSide[] = ["roster", "panel"];
 
 function sizeOf(side: PaneSide): PaneSize {
   return side === "roster" ? ROSTER_PANE : PANEL_PANE;
@@ -112,32 +109,9 @@ function clampWidth(width: number, min: number, max: number): number {
   return Math.max(Math.min(min, max), Math.min(rounded, max));
 }
 
-function parseStored(raw: string | null): StoredWidths {
-  if (raw === null) return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed === null || typeof parsed !== "object") return {};
-    const widths: StoredWidths = {};
-    for (const side of SIDES) {
-      const width = (parsed as Record<string, unknown>)[side];
-      if (typeof width === "number" && Number.isFinite(width) && width > 0) {
-        widths[side] = Math.round(width);
-      }
-    }
-    if ((parsed as Record<string, unknown>).rosterCollapsed === true) widths.rosterCollapsed = true;
-    return widths;
-  } catch {
-    return {};
-  }
-}
-
 /** localStorage, or null where a browser forbids reading it. */
 export function browserStorage(): PaneStorage | null {
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
+  return browserPaneStorage();
 }
 
 /** The window's width, updated as the reader resizes it. */
@@ -158,31 +132,18 @@ export function createPaneWidths(options: PaneWidthsOptions = {}): PaneWidths {
   const storage = options.storage === undefined ? browserStorage() : options.storage;
   const key = options.key ?? PANE_WIDTH_STORAGE_KEY;
 
-  const [saved, setSaved] = createSignal<StoredWidths>(readStored());
+  const [saved, setSaved] = createSignal<StoredPaneWidths>(readStoredPaneWidths(storage, key));
   const [pending, setPending] = createSignal<Pending | null>(null);
   const [panelVisible, setPanelShown] = createSignal(false);
 
-  function readStored(): StoredWidths {
-    if (storage === null) return {};
-    try {
-      return parseStored(storage.getItem(key));
-    } catch {
-      return {};
-    }
-  }
-
-  function write(widths: StoredWidths): void {
-    const next: StoredWidths = { ...widths };
-    if (next.rosterCollapsed !== true) delete next.rosterCollapsed;
+  function write(widths: StoredPaneWidths): void {
+    const patch: Partial<StoredPaneWidths> = {
+      roster: widths.roster,
+      panel: widths.panel,
+      rosterCollapsed: widths.rosterCollapsed === true ? true : undefined,
+    };
+    const next = mergeStoredPaneWidths(storage, patch, key);
     setSaved(next);
-    if (storage === null) return;
-    try {
-      if (next.roster === undefined && next.panel === undefined && next.rosterCollapsed !== true) {
-        storage.removeItem(key);
-      } else storage.setItem(key, JSON.stringify(next));
-    } catch {
-      // A browser that refuses storage keeps the width for this visit.
-    }
   }
 
   const defaultWidth = (side: PaneSide): number =>

@@ -725,9 +725,17 @@ describe("ChatHeader unified control geometry", () => {
 
     const more = element<HTMLButtonElement>(view.container, ".chat__group-more");
     expect(more.classList.contains("icon-btn--circle")).toBe(true);
+    expect(more.classList.contains("icon-btn--sm")).toBe(true);
     expect(more.getAttribute("aria-haspopup")).toBe("menu");
     expect(more.getAttribute("aria-label")).toBe("More actions for Launch");
     expect(more.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-more");
+
+    // Canvas shares the same 32px circular quiet control geometry and sits to
+    // the left of the trailing More overflow trigger.
+    const canvas = view.getByRole("button", { name: "Canvas" });
+    expect(canvas.classList.contains("icon-btn--circle")).toBe(true);
+    expect(canvas.classList.contains("icon-btn--sm")).toBe(true);
+    expect(canvas.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("keeps the Screen control in the header and leaves a single Chat's Stop to the jobline", () => {

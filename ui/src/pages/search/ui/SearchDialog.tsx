@@ -156,7 +156,7 @@ function RowSourceIcon(props: { source: RowSource }) {
   };
   return (
     <span class="search__row-icon">
-      <Show when={bot()} fallback={<Icon name={icon()} size="md" />}>
+      <Show when={bot()} fallback={<Icon name={icon()} size="sm" />}>
         {(source) => <BotAvatar name={source().name} picture={source().picture} size="md" />}
       </Show>
     </span>

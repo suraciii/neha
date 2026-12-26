@@ -136,7 +136,8 @@ function pressOn(target: Element, key: string, init: KeyboardEventInit = {}) {
 // Opens the search surface from the roster entry and waits for its field.
 async function openSearch(view: View): Promise<HTMLButtonElement> {
   const entry = Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>("button")).find(
-    (known) => known.textContent?.trim() === "Search",
+    (known) =>
+      known.getAttribute("aria-label") === "Search" || known.textContent?.trim() === "Search",
   );
   if (!entry) throw new Error("no Search entry in the roster");
   entry.focus();

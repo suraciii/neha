@@ -163,7 +163,7 @@
     align-items: center;
     justify-content: center;
     gap: var(--gap-detail);
-    height: var(--h-pill-bar);
+    height: var(--h-ctl-sm);
     padding: 0 var(--sp-2);
     border: 1px solid var(--line-strong);
     border-radius: var(--r-pill);

@@ -744,7 +744,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     return (
       <div class="board-settings__grant board-settings__grant--owner board-settings__summary">
         <span class="board-settings__mark" aria-hidden="true">
-          <Icon name="kanban" size="md" />
+          <Icon name="kanban" size="sm" />
         </span>
         <span class="board-settings__person board-settings__summary-text">
           <strong class="board-settings__container">{props.board().name}</strong>

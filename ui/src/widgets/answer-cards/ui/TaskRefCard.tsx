@@ -79,7 +79,7 @@ export default function TaskRefCard(props: TaskRefCardProps) {
             tabindex={-1}
           >
             <div class="task-ref-card__row">
-              <Icon name="kanban" size="md" class="task-ref-card__icon" />
+              <Icon name="kanban" size="sm" class="task-ref-card__icon" />
               <div class="task-ref-card__body">
                 <div class="task-ref-card__title" id={titleId}>
                   {displayTitle()}

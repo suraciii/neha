@@ -1,0 +1,92 @@
+@layer primitives {
+  /* A transparent, full-height hit strip centred on a split column's border.
+     The border itself stays the resting mark; the 2px hairline only appears
+     while the divider is hovered, focused, or dragged. */
+
+  .split-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: var(--z-sticky);
+    width: 12px;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* Zero-width flex seam: sits directly between a left conversation column and
+     a right docked pane so the hit strip always hugs the exact border. */
+  .split-resizer-seam {
+    position: relative;
+    flex: none;
+    align-self: stretch;
+    width: 0;
+    z-index: var(--z-sticky);
+  }
+
+  .split-resizer-seam > .split-resizer {
+    left: -6px;
+  }
+
+  .split-resizer::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(50% - 1px);
+    width: 2px;
+    background: transparent;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .split-resizer:hover::before {
+    background: var(--line-strong);
+  }
+
+  .split-resizer.is-dragging::before,
+  .split-resizer:focus-visible::before {
+    background: var(--control-line);
+  }
+
+  @media (forced-colors: none) {
+    .split-resizer:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .split-resizer:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -1px;
+    }
+  }
+
+  /* While a pointer drags the divider, the whole window keeps the resize cursor
+     and stops selecting text, even when the pointer leaves the hit strip. */
+  body.pane-resizer-sizing,
+  body.pane-resizer-sizing * {
+    cursor: col-resize !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+  }
+
+  @media (pointer: coarse) {
+    .split-resizer {
+      width: 20px;
+    }
+
+    .split-resizer-seam > .split-resizer {
+      left: -10px;
+    }
+  }
+
+  /* One column at a time on a phone: there is no divider to drag. */
+  @media (max-width: 900px) {
+    .split-resizer,
+    .split-resizer-seam {
+      display: none;
+    }
+  }
+}

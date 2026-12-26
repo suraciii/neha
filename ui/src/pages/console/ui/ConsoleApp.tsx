@@ -1389,7 +1389,7 @@ export default function ConsoleApp() {
                   href="/"
                   ariaLabel={t("console.backToSpace", { name: spaceLabel() })}
                 >
-                  <Icon name="arrow-left" size="sm" class="console__back-icon" />
+                  <Icon name="chevron-left" size="sm" class="console__back-icon" />
                   <span class="console__back-label">
                     {t("console.backToSpace", { name: spaceLabel() })}
                   </span>
@@ -1404,7 +1404,7 @@ export default function ConsoleApp() {
                     disabled={busy()}
                     onClick={() => open(space())}
                   >
-                    <Icon name="arrow-left" size="sm" class="console__back-icon" />
+                    <Icon name="chevron-left" size="sm" class="console__back-icon" />
                     <span class="console__back-label">
                       {t("console.backToSpace", { name: space().name })}
                     </span>

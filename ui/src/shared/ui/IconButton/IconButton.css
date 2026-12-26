@@ -46,8 +46,8 @@
   }
 
   .icon-btn--xs .icon {
-    width: 15px;
-    height: 15px;
+    width: 14px;
+    height: 14px;
   }
 
   .icon-btn--sm {
@@ -165,6 +165,12 @@
     }
 
     .icon-btn--circle {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+
+    .icon-btn--circle.icon-btn--md,
+    .icon-btn--circle.icon-btn--lg {
       width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
     }

@@ -585,7 +585,7 @@
     inset: auto;
     z-index: auto;
     flex: none;
-    width: min(50%, 640px);
+    width: var(--workspace-pane-width, min(50%, 620px));
     min-width: 0;
     border-left: 1px solid var(--line);
   }

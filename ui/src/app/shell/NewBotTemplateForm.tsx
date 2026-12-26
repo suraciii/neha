@@ -447,7 +447,7 @@ export default function NewBotTemplateForm(props: NewBotTemplateFormProps) {
           disabled={busy()}
           onClick={chooseFile}
         >
-          <Icon name="file" size="md" />
+          <Icon name="file" size="sm" />
           <span class="new-bot-template__choice-copy">
             <span class="new-bot-template__choice-title">{t("bots.new.template.uploadFile")}</span>
             <span class="new-bot-template__choice-hint">{t("bots.new.template.choose")}</span>
@@ -461,7 +461,7 @@ export default function NewBotTemplateForm(props: NewBotTemplateFormProps) {
           disabled={busy()}
           onClick={openLink}
         >
-          <Icon name="link" size="md" />
+          <Icon name="link" size="sm" />
           <span class="new-bot-template__choice-copy">
             <span class="new-bot-template__choice-title">{t("bots.new.template.pasteLink")}</span>
             <span class="new-bot-template__choice-hint">

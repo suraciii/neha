@@ -4,13 +4,9 @@
   .dialog.task-dialog {
     --task-pad: var(--inset-dialog-inline);
     --task-surface: var(--raised);
-    --task-sheet: var(--sidebar);
+    --task-sheet: var(--sheet);
     position: relative;
     box-shadow: var(--elev-dialog);
-  }
-
-  :root[data-theme="dark"] .dialog.task-dialog {
-    --task-sheet: var(--ground);
   }
 
   .dialog-layer.task-dialog-layer {
@@ -432,6 +428,24 @@
     border-color: var(--ink-3);
   }
 
+  .task-dialog__input:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
+  @media (forced-colors: none) {
+    .task-dialog__type:has(.task-dialog__input:focus-visible) {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .task-dialog__type:has(.task-dialog__input:focus-visible) {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+  }
+
   .task-dialog__input {
     flex: 1;
     min-width: 0;
@@ -455,53 +469,6 @@
 
   .task-dialog__send {
     flex: none;
-  }
-
-  /* Dictation in the Task reply: one monochrome microphone beside Send, an
-     in-place recording strip, and quiet status/failure rows above the pill. */
-  .task-dialog__mic,
-  .task-dialog__dictation-cancel,
-  .task-dialog__dictation-done {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: var(--h-ctl-md);
-    height: var(--h-ctl-md);
-    padding: 0;
-    border-radius: 50%;
-    color: var(--ink-2);
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
-  }
-
-  .task-dialog__mic:hover:not(:disabled),
-  .task-dialog__dictation-cancel:hover:not(:disabled) {
-    background: var(--sunken);
-    color: var(--ink);
-  }
-
-  .task-dialog__mic:disabled {
-    color: var(--ink-4);
-    opacity: 0.7;
-    cursor: not-allowed;
-  }
-
-  .task-dialog__dictation-done {
-    background: var(--ink);
-    color: var(--bg);
-  }
-
-  .task-dialog__dictation-done:hover:not(:disabled) {
-    background: var(--ink-2);
-    color: var(--bg);
-  }
-
-  .task-dialog__mic .icon,
-  .task-dialog__dictation-cancel .icon,
-  .task-dialog__dictation-done .icon {
-    width: 16px;
-    height: 16px;
   }
 
   .task-dialog__dictation-status,

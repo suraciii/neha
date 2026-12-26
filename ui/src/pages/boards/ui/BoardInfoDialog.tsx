@@ -32,7 +32,7 @@ export default function BoardInfoDialog(props: BoardInfoDialogProps) {
       <div class="board-view__info">
         <div class="board-view__info-head">
           <span class="board-view__info-icon" aria-hidden="true">
-            <Icon name="kanban" size="lg" />
+            <Icon name="kanban" size="md" />
           </span>
           <div class="board-view__info-titles">
             <strong class="board-view__info-name">{props.board.name}</strong>

@@ -2424,6 +2424,9 @@ const app = {
   "roster.menu.viewDetails": "View Bot settings",
   "pane.roster": "Bot list width",
   "pane.overview": "Bot overview width",
+  "pane.thread": "Thread width",
+  "pane.page": "Page width",
+  "pane.subagents": "Background work width",
   "pane.width": "{width} pixels",
   "pane.roster.folded": "Bot list folded to icons, {width} pixels",
   "pane.hint":

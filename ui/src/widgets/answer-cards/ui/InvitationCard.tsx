@@ -260,7 +260,7 @@ export default function InvitationCard(props: InvitationCardProps) {
           >
             <div class="invitation-card__row">
               <span class="invitation-card__icon" aria-hidden="true">
-                <Icon name="link" size="md" />
+                <Icon name="link" size="sm" />
               </span>
               <div class="invitation-card__summary">
                 <h2 class="invitation-card__title">{title()}</h2>

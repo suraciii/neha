@@ -266,6 +266,9 @@ export interface ChatViewProps {
   // Re-reads the Computer list after the desktop shell reports this machine's
   // Local Computer connected, so an offline Chat updates without a reload.
   onRefreshComputers?: () => Promise<void> | void;
+  // Reports whether ChatView currently docks a right-hand pane (Thread or Page)
+  // so the enclosing page can yield any competing shell sidebar.
+  onDockedPaneChange?: (open: boolean) => void;
   // The draft the composer holds for this Chat. The page keeps one per Chat, so
   // a Chat the User returns to shows the text they left in it.
   draft: string;

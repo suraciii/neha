@@ -65,7 +65,7 @@ export default function LoadErrorView() {
           aria-labelledby="load-error-title"
         >
           <span class="load-error__mark" aria-hidden="true">
-            <Icon name="alert" size="lg" />
+            <Icon name="alert" size="md" />
           </span>
           <h1 id="load-error-title" class="load-error__title">
             {t("desktop.loadError.title")}

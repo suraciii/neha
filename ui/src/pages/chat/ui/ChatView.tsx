@@ -50,7 +50,11 @@ import {
   offlineFailureBelongsToComputer,
   quotaFailureOf,
 } from "@/shared/lib/errors";
-import { createAudioPlaybackController, createMediaQuery } from "@/shared/lib/interaction";
+import {
+  createAudioPlaybackController,
+  createMediaQuery,
+  createWorkspacePaneWidth,
+} from "@/shared/lib/interaction";
 import {
   type BotModelReadiness,
   botModelReadiness,
@@ -63,6 +67,7 @@ import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import SplitResizer from "@/shared/ui/SplitResizer";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import { taskRefCardReference } from "@/widgets/answer-cards";
 import { CodingSummaryBar } from "@/widgets/background-processes";
@@ -352,8 +357,10 @@ export default function ChatView(props: ChatViewProps) {
   const [threadWide, setThreadWide] = createSignal(false);
   // Whether the workspace left for this Chat is too narrow for two panes,
   // independent of the window width. A phone is always compact.
+  const [chatWidth, setChatWidth] = createSignal(0);
   const [chatNarrow, setChatNarrow] = createSignal(false);
   const compactThread = () => props.mobile || chatNarrow();
+  const workspacePane = createWorkspacePaneWidth({ containerWidth: chatWidth });
   // Each explicit "reply here" raises a request; reading never focuses the
   // composer and opening a Thread on a phone never summons the keyboard.
   let threadFocusSerial = 0;
@@ -1475,7 +1482,10 @@ export default function ChatView(props: ChatViewProps) {
   let chatSection: HTMLElement | undefined;
   onSettled(() => {
     if (!chatSection || typeof ResizeObserver !== "function") return;
-    const measure = (width: number) => setChatNarrow(width < 840);
+    const measure = (width: number) => {
+      setChatWidth(width);
+      setChatNarrow(width < 840);
+    };
     measure(chatSection.getBoundingClientRect().width);
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
@@ -2437,16 +2447,35 @@ export default function ChatView(props: ChatViewProps) {
     }
   }
 
+  // Report docking intent without gating on chatNarrow() so a competing shell
+  // sidebar (Group Subagents) yields first and lets ResizeObserver measure the
+  // full Chat width on 1280px–1475px viewports.
+  createEffect(
+    () =>
+      !props.mobile &&
+      (openedThread() !== null || (openPage() !== null && pageDockWide() && !canvasOpen())),
+    (docked) => {
+      props.onDockedPaneChange?.(docked);
+    },
+  );
+
   return (
     <section
       ref={chatSection}
+      style={
+        workspacePane.cssWidth()
+          ? { "--workspace-pane-width": workspacePane.cssWidth() }
+          : undefined
+      }
       class={`chat${props.group ? " chat--group" : " chat--single"}${
         firstRunWelcome() ? " chat--welcome" : ""
       }${
         threadId() !== null ? " chat--thread" : ""
       }${threadId() !== null && compactThread() ? " chat--thread-compact" : ""}${
         threadId() !== null && threadWide() && !compactThread() ? " chat--thread-wide" : ""
-      }${pageDocked() ? " chat--page" : ""}`}
+      }${pageDocked() ? " chat--page" : ""}${
+        workspacePane.willClose() ? " chat--pane-closing" : ""
+      }`}
       aria-label={
         props.group
           ? t("group.aria", { name: status.title() })
@@ -2847,6 +2876,25 @@ export default function ChatView(props: ChatViewProps) {
         />
       </Show>
 
+      <Show when={openedThread() !== null && !compactThread() && !threadWide()}>
+        <SplitResizer
+          edge="end"
+          mode="seam"
+          label={t("pane.thread")}
+          hint={t("pane.hint")}
+          controls="thread-pane"
+          width={workspacePane.width}
+          min={workspacePane.min}
+          max={workspacePane.max}
+          valueText={(width) => t("pane.width", { width })}
+          onPreview={workspacePane.preview}
+          onCommit={workspacePane.commit}
+          onReset={workspacePane.reset}
+          willClose={workspacePane.willClose}
+          onClose={closeThread}
+        />
+      </Show>
+
       <Show when={openedThread()} keyed>
         {(thread) => (
           <Show when={props.group}>
@@ -2973,6 +3021,25 @@ export default function ChatView(props: ChatViewProps) {
           to the same scroll, draft, and panels. On a wide viewport it stands
           beside the Chat instead, which keeps its keyboard, so the reader may
           keep writing while the Page refreshes from the record. */}
+      <Show when={openPage() !== null && pageDocked()}>
+        <SplitResizer
+          edge="end"
+          mode="seam"
+          label={t("pane.page")}
+          hint={t("pane.hint")}
+          controls="page-viewer-pane"
+          width={workspacePane.width}
+          min={workspacePane.min}
+          max={workspacePane.max}
+          valueText={(width) => t("pane.width", { width })}
+          onPreview={workspacePane.preview}
+          onCommit={workspacePane.commit}
+          onReset={workspacePane.reset}
+          willClose={workspacePane.willClose}
+          onClose={closePage}
+        />
+      </Show>
+
       <Show when={openPage()}>
         {(page) => (
           <Loading fallback={null}>

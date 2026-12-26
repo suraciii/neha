@@ -511,8 +511,6 @@ export default function Roster(props: RosterProps) {
   const [otherWaiting, setOtherWaiting] = createSignal(0);
   const [spacesOpen, setSpacesOpen] = createSignal(false);
   const [spaceChip, setSpaceChip] = createSignal<HTMLButtonElement>();
-  const [expandButton, setExpandButton] = createSignal<HTMLButtonElement>();
-  const [searchButton, setSearchButton] = createSignal<HTMLButtonElement>();
   const [updateButton, setUpdateButton] = createSignal<HTMLButtonElement>();
   const [updatingApp, setUpdatingApp] = createSignal(false);
   const [updateFailed, setUpdateFailed] = createSignal(false);
@@ -523,13 +521,6 @@ export default function Roster(props: RosterProps) {
       label: spaceName(),
       count: otherWaiting(),
     });
-  const expandTip = useTooltip({
-    content: () => t("roster.expand"),
-    anchor: expandButton,
-    disabled: () => !props.collapsed,
-    describe: () => false,
-    keyboardFocusOnly: true,
-  });
   const updateTip = useTooltip({
     content: () => (updateFailed() ? t("outdated.failed") : t("roster.updateTooltip")),
     anchor: updateButton,
@@ -560,13 +551,6 @@ export default function Roster(props: RosterProps) {
     content: spaceChipLabel,
     anchor: spaceChip,
     disabled: () => !spaces || spacesOpen(),
-    describe: () => false,
-    keyboardFocusOnly: true,
-  });
-  const searchTip = useTooltip({
-    content: () => t("search.open"),
-    anchor: searchButton,
-    disabled: () => Boolean(props.searchOpen),
     describe: () => false,
     keyboardFocusOnly: true,
   });
@@ -1136,26 +1120,14 @@ export default function Roster(props: RosterProps) {
     >
       <header class="roster__head">
         <Show when={props.collapsed}>
-          <button
-            ref={setExpandButton}
+          <IconButton
             class="roster__expand"
-            type="button"
-            aria-label={t("roster.expand")}
-            onMouseEnter={expandTip.onMouseEnter}
-            onMouseLeave={expandTip.onMouseLeave}
-            onPointerDown={expandTip.onPointerDown}
-            onFocus={expandTip.onFocusIn}
-            onBlur={expandTip.onFocusOut}
+            icon="columns"
+            label={t("roster.expand")}
+            size="sm"
+            shape="circle"
+            variant="quiet"
             onClick={() => props.onExpand?.()}
-          >
-            <Icon name="columns" />
-          </button>
-          <TooltipPopover
-            anchor={expandButton()}
-            open={expandTip.open()}
-            tooltipId={expandTip.tooltipId}
-            content={t("roster.expand")}
-            onClose={expandTip.hide}
           />
         </Show>
         <Show when={spaces}>
@@ -1205,6 +1177,9 @@ export default function Roster(props: RosterProps) {
             <IconButton
               icon="inbox"
               label={label()}
+              size="sm"
+              shape="circle"
+              variant="quiet"
               class="roster__inbox"
               data-attention-inbox
               ariaHasPopup="dialog"
@@ -1212,32 +1187,20 @@ export default function Roster(props: RosterProps) {
             />
           )}
         </Show>
-        <button
-          ref={setSearchButton}
+        <IconButton
           class="roster__search"
-          type="button"
-          aria-haspopup="dialog"
-          aria-expanded={props.searchOpen ? "true" : "false"}
-          aria-keyshortcuts="Meta+K Control+K"
-          onMouseEnter={searchTip.onMouseEnter}
-          onMouseLeave={searchTip.onMouseLeave}
-          onPointerDown={searchTip.onPointerDown}
-          onFocus={searchTip.onFocusIn}
-          onBlur={searchTip.onFocusOut}
+          icon="search"
+          label={t("search.open")}
+          size="sm"
+          shape="circle"
+          variant="quiet"
+          ariaHasPopup="dialog"
+          ariaExpanded={Boolean(props.searchOpen)}
+          ariaKeyshortcuts="Meta+K Control+K"
           onClick={() => {
             if (props.collapsed) props.onExpand?.();
             props.onSearch();
           }}
-        >
-          <Icon name="search" />
-          <span class="sr-only">{t("search.open")}</span>
-        </button>
-        <TooltipPopover
-          anchor={searchButton()}
-          open={searchTip.open()}
-          tooltipId={searchTip.tooltipId}
-          content={t("search.open")}
-          onClose={searchTip.hide}
         />
         <RosterNewMenu
           canCreateBot={props.canCreateBot}

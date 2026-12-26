@@ -40,24 +40,8 @@
     margin-inline-start: 0;
   }
 
-  .roster__search,
-  .roster__new,
-  .roster__inbox {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: var(--h-ctl-md);
-    height: var(--h-ctl-md);
-    background: var(--raised);
-    border: 1px solid var(--line);
-    border-radius: var(--r-pill);
-    color: var(--ink-2);
-  }
-
   .roster__search[aria-expanded="true"],
   .roster__new[aria-expanded="true"],
-  :where(html:not([data-touch]))
-    :is(.roster__search, .roster__new, .roster__inbox):is(:hover, :active),
   :is(.roster__search, .roster__new, .roster__inbox)[data-touch-press] {
     background: var(--sunken);
     color: var(--ink);
@@ -996,26 +980,18 @@
       display: none;
     }
     .roster__apps,
-    .roster__new,
-    .roster__search,
-    .roster__inbox,
     .roster__account {
       min-height: var(--h-ctl-lg);
     }
     .roster__search,
     .roster__new,
     .roster__inbox {
-      width: var(--h-ctl-lg);
-      height: var(--h-ctl-lg);
       border-color: transparent;
       background: transparent;
     }
-    .roster__search .icon,
-    .roster__new .icon,
-    .roster__inbox .icon,
     .roster__apps-mark {
-      width: 22px;
-      height: 22px;
+      width: 18px;
+      height: 18px;
     }
     .roster__apps {
       display: flex;
@@ -1046,8 +1022,8 @@
       min-height: var(--h-ctl-lg);
     }
     .roster__launcher .action-menu__item > .icon {
-      width: 20px;
-      height: 20px;
+      width: 18px;
+      height: 18px;
     }
 
     .roster {
@@ -1218,36 +1194,18 @@
   @media (width > 900px) {
     .roster--collapsed .roster__head {
       display: grid;
-      grid-template-columns: repeat(2, 36px);
+      grid-template-columns: repeat(2, var(--h-ctl-sm));
       justify-content: center;
       align-content: start;
-      gap: 4px;
+      gap: var(--sp-1);
       min-height: 0;
-      padding: 8px 4px 4px;
-    }
-
-    .roster--collapsed .roster__expand,
-    .roster--collapsed .roster__search,
-    .roster--collapsed .roster__new,
-    .roster--collapsed .roster__inbox {
-      display: grid;
-      place-items: center;
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
-      padding: 0;
-      border: 1px solid var(--line);
-      border-radius: var(--r-pill);
-      background: var(--raised);
-      color: var(--ink-2);
+      padding: var(--sp-2) var(--sp-1) var(--sp-1);
     }
 
     .roster--collapsed .roster__inbox {
       margin-inline-start: 0;
     }
 
-    :where(html:not([data-touch]))
-      .roster--collapsed
-      :is(.roster__expand, .roster__search, .roster__new, .roster__inbox):is(:hover, :active),
     .roster--collapsed
       :is(.roster__expand, .roster__search, .roster__new, .roster__inbox)[data-touch-press] {
       background: var(--sunken);
@@ -1256,8 +1214,8 @@
 
     .roster--collapsed .roster__head .spacechip {
       justify-content: center;
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
+      width: var(--h-ctl-sm);
+      height: var(--h-ctl-sm);
       padding: 0;
       overflow: hidden;
     }

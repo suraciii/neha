@@ -402,7 +402,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
 
           <Show when={state() === "approved"}>
             <div class="terminal-approval__check" aria-hidden="true">
-              <Icon name="check" size="lg" />
+              <Icon name="check" size="md" />
             </div>
             <h1 class="terminal-approval__title">{approvedTitle()}</h1>
             <p class="terminal-approval__sub">{approvedSub()}</p>

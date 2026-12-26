@@ -1045,6 +1045,7 @@
       height: 44px;
       padding-right: 8px;
       padding-left: 8px;
+      box-shadow: none;
     }
 
     .screen.screen--room .screen__chrome > .screen__foot .screen__tools--touch,

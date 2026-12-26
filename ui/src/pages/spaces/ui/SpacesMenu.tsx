@@ -509,7 +509,7 @@ export default function SpacesMenu() {
                 disabled={startingLocal()}
                 onClick={() => void chooseLocal()}
               >
-                <Icon name="monitor" size="md" />
+                <Icon name="monitor" size="sm" />
                 <span class="spaces__local-copy">
                   <span class="spaces__local-title">{t("desktop.local.title")}</span>
                   <span class="spaces__local-text">

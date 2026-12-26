@@ -48,6 +48,7 @@ export interface IconButtonProps {
   ariaHasPopup?: JSX.AriaAttributes["aria-haspopup"];
   ariaControls?: string;
   ariaDescribedBy?: string;
+  ariaKeyshortcuts?: string;
   onClick?: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent>;
   onKeyDown?: JSX.EventHandlerUnion<HTMLButtonElement, KeyboardEvent>;
   [key: `data-${string}`]: string | boolean | undefined;
@@ -106,9 +107,11 @@ function callKeyDown(
 }
 
 function iconContent(props: IconButtonProps, badge: () => JSX.Element): JSX.Element {
+  const iconSize = () =>
+    props.size === "xs" ? "xs" : props.size === "md" || props.size === "lg" ? "md" : "sm";
   return (
     <>
-      <Show when={props.loading} fallback={<Icon name={props.icon} size="sm" />}>
+      <Show when={props.loading} fallback={<Icon name={props.icon} size={iconSize()} />}>
         <Spinner size="sm" />
       </Show>
       {badge()}
@@ -161,6 +164,7 @@ export default function IconButton(props: IconButtonProps) {
             aria-haspopup={props.ariaHasPopup}
             aria-controls={props.ariaControls}
             aria-describedby={props.ariaDescribedBy}
+            aria-keyshortcuts={props.ariaKeyshortcuts}
             aria-busy={busy() ? "true" : undefined}
             disabled={pressBlocked(props)}
             onMouseEnter={tip.onMouseEnter}
@@ -194,6 +198,7 @@ export default function IconButton(props: IconButtonProps) {
           aria-haspopup={props.ariaHasPopup}
           aria-controls={props.ariaControls}
           aria-describedby={props.ariaDescribedBy}
+          aria-keyshortcuts={props.ariaKeyshortcuts}
           aria-busy={busy() ? "true" : undefined}
           aria-disabled={pressBlocked(props) ? "true" : undefined}
           onMouseEnter={tip.onMouseEnter}

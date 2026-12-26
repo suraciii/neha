@@ -1,22 +1,8 @@
 @layer shell {
-  /* A transparent, full-height hit strip centred on a column's border. The
-     border itself stays the resting mark; the line only appears while the
-     divider is hovered, focused, or dragged, so there is no short grab bar. */
+  /* Shell-specific placement for the Roster and Bot/Group overview separators;
+     the separator hit strip, hairline, cursor, and focus ring come from
+     shared/ui/SplitResizer/SplitResizer.css. */
 
-  .pane-resizer {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    z-index: var(--z-sticky);
-    width: 12px;
-    cursor: col-resize;
-    touch-action: none;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-
-  /* The Roster sits after the shell's safe-area padding, so the divider does
-     too. The Bot sidebar lives in the main cell and needs no inset. */
   .pane-resizer--roster {
     top: var(--safe-top);
     bottom: var(--safe-bottom);
@@ -27,54 +13,7 @@
     right: calc(var(--panel-width, 320px) - 6px);
   }
 
-  .pane-resizer::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: calc(50% - 1px);
-    width: 2px;
-    background: transparent;
-    transition: background-color var(--dur-fast) var(--ease-soft);
-  }
-
-  .pane-resizer:hover::before {
-    background: var(--line-strong);
-  }
-
-  .pane-resizer.is-dragging::before,
-  .pane-resizer:focus-visible::before {
-    background: var(--control-line);
-  }
-
-  @media (forced-colors: none) {
-    .pane-resizer:focus-visible {
-      outline: none;
-      box-shadow: var(--focus-ring);
-    }
-  }
-
-  @media (forced-colors: active) {
-    .pane-resizer:focus-visible {
-      outline: 2px solid Highlight;
-      outline-offset: -1px;
-    }
-  }
-
-  /* While a pointer drags the divider, the whole window keeps the resize cursor
-     and stops selecting text, even when the pointer leaves the hit strip. */
-  body.pane-resizer-sizing,
-  body.pane-resizer-sizing * {
-    cursor: col-resize !important;
-    user-select: none !important;
-    -webkit-user-select: none !important;
-  }
-
   @media (pointer: coarse) {
-    .pane-resizer {
-      width: 20px;
-    }
-
     .pane-resizer--roster {
       left: calc(var(--safe-left) + var(--roster-width, 316px) - 10px);
     }
@@ -83,20 +22,15 @@
       right: calc(var(--panel-width, 320px) - 10px);
     }
   }
-
-  /* One column at a time on a phone: there is no divider to drag. */
-  @media (max-width: 900px) {
-    .pane-resizer {
-      display: none;
-    }
-  }
 }
 
 @layer pages {
   /* The pane component owns this column's page geometry, which sits above the
      shell layer that positions the separator and the overlay. */
   .main--detail-dock > #bot-overview,
-  .main--detail-overlay > #bot-overview {
+  .main--detail-overlay > #bot-overview,
+  .main--detail-dock > .computer--group,
+  .main--detail-overlay > .computer--group {
     width: var(--panel-width, 320px);
   }
 }

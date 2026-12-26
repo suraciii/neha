@@ -18,7 +18,7 @@
 
   .package-bots__head h1 {
     margin: 0;
-    font-size: 20px;
+    font-size: var(--text-title);
     line-height: 1.35;
     font-weight: 600;
     letter-spacing: var(--tracking-heading);
@@ -57,7 +57,7 @@
   .package-bot__name {
     flex: 1;
     min-width: 0;
-    font-size: 15px;
+    font-size: var(--text-md);
     font-weight: 500;
     line-height: 1.4;
     overflow-wrap: anywhere;
@@ -95,7 +95,7 @@
 
   @media (max-width: 900px) {
     .package-bots__head h1 {
-      font-size: 19px;
+      font-size: var(--text-title);
     }
 
     .package-bot {
