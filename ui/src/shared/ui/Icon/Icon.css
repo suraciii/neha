@@ -1,4 +1,7 @@
 @layer primitives {
+  /* Four even icon steps aligned to the 24px sprite viewBox:
+     xs (14px) compact badges/chips, sm/default (16px) headers/controls/menus,
+     md (18px) prominent rows/inputs/mobile targets, lg (24px) empty states. */
   .icon {
     width: 16px;
     height: 16px;
@@ -10,13 +13,23 @@
     stroke-linejoin: round;
   }
 
+  .icon--xs {
+    width: 14px;
+    height: 14px;
+  }
+
   .icon--sm {
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
+  }
+
+  .icon--md {
+    width: 18px;
+    height: 18px;
   }
 
   .icon--lg {
-    width: 18px;
-    height: 18px;
+    width: 24px;
+    height: 24px;
   }
 }

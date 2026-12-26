@@ -462,6 +462,12 @@ const TEXT_PAIRS: [string, string][] = [
   // and the accent's wash all carry the same text roles.
   ["--ink-3", "--sidebar"],
   ["--ink-4", "--sidebar"],
+  ["--ink-2", "--desk"],
+  ["--ink-3", "--desk"],
+  ["--ink-4", "--desk"],
+  ["--ink-2", "--sheet"],
+  ["--ink-3", "--sheet"],
+  ["--ink-4", "--sheet"],
   ["--ink-2", "--sunken"],
   ["--ink-3", "--accent-wash"],
   ["--ink-4", "--accent-wash"],
@@ -530,6 +536,8 @@ const NEUTRAL_TOKENS = [
   "--raised",
   "--sunken",
   "--sidebar",
+  "--desk",
+  "--sheet",
   "--ink",
   "--ink-2",
   "--ink-3",
@@ -1551,6 +1559,19 @@ describe("the theme before the first paint", () => {
     // A browser that blocks storage follows the device, as System does.
     expect(prePaint("dark", true, true).theme).toBe("dark");
     expect(prePaint("dark", false, true).theme).toBe("light");
+  });
+
+  it('keeps [data-theme="dark"] overrides confined to shared/styles/tokens.css', () => {
+    const violations: string[] = [];
+    for (const { path, root } of readAllSheets()) {
+      if (path === "shared/styles/tokens.css") continue;
+      root.walkRules((rule) => {
+        if (/\[data-theme\b/i.test(rule.selector)) {
+          violations.push(`${path}: ${rule.selector}`);
+        }
+      });
+    }
+    expect(violations).toEqual([]);
   });
 
   it("reads the one storage key the client module exports", () => {

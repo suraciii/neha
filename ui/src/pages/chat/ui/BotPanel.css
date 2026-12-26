@@ -354,7 +354,7 @@
     border-radius: var(--r-sm);
     background: transparent;
     color: var(--ink);
-    font-size: 20px;
+    font-size: var(--text-title);
     font-weight: 600;
     letter-spacing: var(--tracking-tight);
     line-height: 1.35;
@@ -564,11 +564,16 @@
 
   .bot-settings__edit-note:focus-within {
     border-color: var(--ink);
-    box-shadow: var(--focus-ring);
+  }
+
+  @media (forced-colors: none) {
+    .bot-settings__edit-note:has(.bot-settings__instructions:focus-visible) {
+      box-shadow: var(--focus-ring);
+    }
   }
 
   @media (forced-colors: active) {
-    .bot-settings__edit-note:focus-within {
+    .bot-settings__edit-note:has(.bot-settings__instructions:focus-visible) {
       outline: 2px solid Highlight;
       outline-offset: -2px;
     }
@@ -642,7 +647,7 @@
     border: 0;
     background: transparent;
     color: var(--ink);
-    font-size: 15px;
+    font-size: var(--text-md);
     line-height: 22px;
     text-align: start;
   }
@@ -897,7 +902,7 @@
   }
 
   .bot-settings--detail .bot-section__title {
-    font-size: 20px;
+    font-size: var(--text-title);
     letter-spacing: var(--tracking-tight);
   }
 
@@ -1321,7 +1326,7 @@
     }
     .bot-settings__name,
     .bot-settings__name-text {
-      font-size: 19px;
+      font-size: var(--text-title);
     }
     .bot-settings {
       --bot-row-pad: 14px;

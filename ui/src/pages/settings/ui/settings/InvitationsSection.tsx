@@ -615,7 +615,7 @@ export default function InvitationsSection(
           <Show when={page() && space()}>
             <div class="settings-invites__space">
               <span class="settings-invites__space-mark" aria-hidden="true">
-                <Icon name="grid" size="lg" />
+                <Icon name="grid" size="md" />
               </span>
               <span class="row__text">
                 <span class="row__name">{space()}</span>
@@ -742,7 +742,7 @@ export default function InvitationsSection(
                     <div class="invite__details">
                       <div class="settings-invites__result-head">
                         <span class="settings-invites__result-icon">
-                          <Icon name="link" size="lg" />
+                          <Icon name="link" size="md" />
                         </span>
                         <span class="row__text">
                           <span class="row__name">{nameOf(known())}</span>
@@ -801,7 +801,7 @@ export default function InvitationsSection(
                 <div class="invite__details">
                   <div class="settings-invites__result-head">
                     <span class="settings-invites__result-icon">
-                      <Icon name="send" size="lg" />
+                      <Icon name="send" size="md" />
                     </span>
                     <span class="row__text">
                       <span class="row__name">{nameOf(invitation())}</span>

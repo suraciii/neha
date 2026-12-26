@@ -43,4 +43,17 @@ describe("the typed Icon names", () => {
     expect(sprite.length).toBeGreaterThan(0);
     expect(union).toEqual(sprite);
   });
+
+  it("defines a matching Icon.css rule for every IconSize variant", () => {
+    const source = readFileSync(resolve(process.cwd(), "src/shared/ui/Icon/Icon.tsx"), "utf8");
+    const css = readFileSync(resolve(process.cwd(), "src/shared/ui/Icon/Icon.css"), "utf8");
+    const sizeLine = source.match(/export type IconSize\s*=\s*([^;]+);/)?.[1] ?? "";
+    const sizes = [...sizeLine.matchAll(/"([^"]+)"/g)].flatMap((match) =>
+      match[1] ? [match[1]] : [],
+    );
+    expect(sizes).toEqual(["xs", "sm", "md", "lg"]);
+    for (const size of sizes) {
+      expect(css).toContain(`.icon--${size}`);
+    }
+  });
 });

@@ -85,7 +85,7 @@ export default function ComputerListView(props: { ctx: ComputersViewContext }) {
                 onClick={() => ctx.openDetail(computer)}
               >
                 <span class="computers-row__icon" aria-hidden="true">
-                  <Icon name={computer.kind === "ssh" ? "server" : "monitor"} size="lg" />
+                  <Icon name={computer.kind === "ssh" ? "server" : "monitor"} size="md" />
                 </span>
                 <span class="computers-row__text">
                   <span class="computers-row__line">

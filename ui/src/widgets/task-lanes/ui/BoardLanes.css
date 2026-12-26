@@ -169,16 +169,11 @@
     min-height: 48px;
     margin: 0;
     padding: 0;
-    background: var(--accent-wash);
+    background: var(--desk);
     color: var(--ink-2);
     font-size: var(--text-lg);
     font-weight: 600;
     line-height: 1.4;
-  }
-
-  :root[data-theme="dark"] .board-lanes__lane-title,
-  :root[data-theme="dark"] .board-lanes__current {
-    background: var(--bg);
   }
 
   .board-lanes__lane-title .icon {
@@ -206,7 +201,7 @@
     height: 48px;
     min-width: 0;
     border-bottom: 1px solid var(--line);
-    background: var(--accent-wash);
+    background: var(--desk);
     color: var(--ink-2);
     font-size: var(--text-lg);
     font-weight: 600;
@@ -480,8 +475,8 @@
 
   .board-lanes__ahead .icon {
     flex: none;
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
   }
 
   .board-lanes__attachment {
@@ -496,8 +491,8 @@
 
   .board-lanes__attachment .icon {
     flex: none;
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
   }
 
   .board-lanes__attachment span {
@@ -863,7 +858,7 @@
     }
 
     .board-lanes__card-head .board-lanes__card-name {
-      font-size: 15px;
+      font-size: var(--text-lg);
     }
 
     .board-lanes__card-meta .board-lanes__source {

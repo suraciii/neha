@@ -175,7 +175,7 @@ export default function ProviderDirectoryStep(props: { model: ProviderConnectMod
                       <small class="provider-directory__alias">{row.alias}</small>
                     </Show>
                   </span>
-                  <Show when={row.provider !== null} fallback={<Icon name="plus" size="md" />}>
+                  <Show when={row.provider !== null} fallback={<Icon name="plus" size="sm" />}>
                     <span class="provider-directory__state">
                       {t("settings.models.quick.added")}
                     </span>

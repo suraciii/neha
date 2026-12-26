@@ -777,7 +777,7 @@
   .computer__work--recent .computer__ongoing-title {
     display: -webkit-box;
     overflow: hidden;
-    font-size: 15px;
+    font-size: var(--text-md);
     font-weight: 500;
     line-height: 1.45;
     -webkit-box-orient: vertical;

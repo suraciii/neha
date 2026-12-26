@@ -1175,7 +1175,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
           <Show when={props.hasParent && props.onBack}>
             <IconButton
               class="coding-conv__back"
-              icon="arrow-left"
+              icon="chevron-left"
               label={t("common.back")}
               ref={(element) => {
                 backButton = element;

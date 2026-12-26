@@ -584,7 +584,7 @@ export default function GroupMembers(props: GroupMembersProps) {
         <section class="group-sheet__summary" aria-label={props.group.name}>
           <div class="group-members__row group-members__summary-row">
             <span class="group-members__mark" aria-hidden="true">
-              <Icon name="users" size="md" />
+              <Icon name="users" size="sm" />
             </span>
             <span class="group-members__name">
               <strong class="group-members__group-name">{props.group.name}</strong>

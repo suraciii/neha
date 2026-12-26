@@ -491,7 +491,7 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
         }}
       >
         <span class="voice-models__mark" aria-hidden="true">
-          <Icon name="voice" size="md" />
+          <Icon name="voice" size="sm" />
         </span>
         <span class="voice-models__label">{t("settings.voice.title")}</span>
         <span class="voice-models__scope">{t("settings.voice.device")}</span>

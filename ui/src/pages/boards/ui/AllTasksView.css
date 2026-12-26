@@ -31,12 +31,8 @@
     min-height: 0;
     overflow-y: auto;
     padding: 0 var(--gutter-page) var(--sp-7);
-    background: var(--accent-wash);
+    background: var(--desk);
     overscroll-behavior: contain;
-  }
-
-  :root[data-theme="dark"] .all-tasks__body {
-    background: var(--bg);
   }
 
   .all-tasks__banner,

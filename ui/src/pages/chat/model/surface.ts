@@ -133,7 +133,7 @@ export interface ChatShellPorts {
     // The panel resizer belongs to app/shell: the Chat page may not import it,
     // so the host composes it.
     failure: JSX.Element;
-    resizer: (onClose: () => void) => JSX.Element;
+    resizer: (onClose: () => void, options?: { controls?: string; label?: string }) => JSX.Element;
   };
 
   navigate: {

@@ -209,8 +209,8 @@ export default function PageViewer(props: PageViewerProps) {
   // Chat, and Escape closes it through the client's keyboard layer. The layer
   // registers once, for as long as the viewer is open, so a dialog or menu
   // that opens above it keeps its place there.
-  const back = () =>
-    root?.querySelector<HTMLButtonElement>(".page-viewer__head .icon-btn") ?? undefined;
+  let closeButton: HTMLButtonElement | undefined;
+  const back = () => closeButton;
   const modal = createNarrowViewport();
   // A phone viewer, and the presentation on any viewport, is modal; a wide
   // overlay and a docked pane leave the Roster keyboard-reachable.
@@ -532,6 +532,7 @@ export default function PageViewer(props: PageViewerProps) {
   // marker names the viewer as their owner.
   return (
     <div
+      id={props.docked === true ? "page-viewer-pane" : undefined}
       class={`page-viewer${props.docked === true ? " page-viewer--docked" : ""}${
         presenting() ? " page-viewer--presenting" : ""
       }`}
@@ -548,49 +549,70 @@ export default function PageViewer(props: PageViewerProps) {
         class="page-viewer__head"
         measure="wide"
         backLabel={t("common.back")}
-        onBack={props.onClose}
+        backRef={(element) => {
+          closeButton = element;
+        }}
+        onBack={props.docked === true ? undefined : props.onClose}
         title={title()}
         actions={
-          <Show when={view() && !renaming()}>
-            <div class="page-viewer__actions">
-              <PageExportMenu
-                label={exportLabel()}
-                icon={exportIcon()}
-                owner={owner()}
-                canShare={props.soloLocal !== true}
-                publicPagesEnabled={props.publicPagesEnabled === true}
-                accessLabel={accessLabel()}
-                link={publicLink()}
-                downloading={downloading()}
-                linkBusy={linkBusy()}
-                linkError={linkError()}
-                onDownload={() => void download()}
-                onPrint={beginPrint}
-                onShare={beginShare}
-                onEnableLink={() => void writePublicLink("page_public_link_enable")}
-                onRevokeLink={() => writePublicLink("page_public_link_revoke")}
-              />
+          <>
+            <Show when={view() && !renaming()}>
+              <div class="page-viewer__actions">
+                <PageExportMenu
+                  label={exportLabel()}
+                  icon={exportIcon()}
+                  owner={owner()}
+                  canShare={props.soloLocal !== true}
+                  publicPagesEnabled={props.publicPagesEnabled === true}
+                  accessLabel={accessLabel()}
+                  link={publicLink()}
+                  downloading={downloading()}
+                  linkBusy={linkBusy()}
+                  linkError={linkError()}
+                  onDownload={() => void download()}
+                  onPrint={beginPrint}
+                  onShare={beginShare}
+                  onEnableLink={() => void writePublicLink("page_public_link_enable")}
+                  onRevokeLink={() => writePublicLink("page_public_link_revoke")}
+                />
+                <IconButton
+                  ref={(element) => {
+                    presentToggle = element;
+                  }}
+                  icon="expand"
+                  label={t("chat.card.fullscreen.enter")}
+                  class="page-viewer__action"
+                  onClick={enterPresenting}
+                />
+                <Show when={owner()}>
+                  <ActionMenu
+                    label={t("page.more")}
+                    actionClass="page-viewer__action"
+                    items={[
+                      { label: t("page.rename"), icon: "edit", onSelect: beginRename },
+                      {
+                        label: t("page.delete"),
+                        icon: "trash",
+                        danger: true,
+                        onSelect: beginDelete,
+                      },
+                    ]}
+                  />
+                </Show>
+              </div>
+            </Show>
+            <Show when={props.docked === true}>
               <IconButton
                 ref={(element) => {
-                  presentToggle = element;
+                  closeButton = element;
                 }}
-                icon="expand"
-                label={t("chat.card.fullscreen.enter")}
-                class="page-viewer__action"
-                onClick={enterPresenting}
+                icon="x"
+                label={t("common.close")}
+                class="page-viewer__close"
+                onClick={props.onClose}
               />
-              <Show when={owner()}>
-                <ActionMenu
-                  label={t("page.more")}
-                  actionClass="page-viewer__action"
-                  items={[
-                    { label: t("page.rename"), icon: "edit", onSelect: beginRename },
-                    { label: t("page.delete"), icon: "trash", danger: true, onSelect: beginDelete },
-                  ]}
-                />
-              </Show>
-            </div>
-          </Show>
+            </Show>
+          </>
         }
       >
         {/* The rename field takes the title's place while the owner edits it;
@@ -669,7 +691,7 @@ export default function PageViewer(props: PageViewerProps) {
           fallback={
             <div class="page-viewer__state" role="status">
               <Show when={unavailable()} fallback={<span>{t("page.loading")}</span>}>
-                <Icon name="lock" size="md" />
+                <Icon name="lock" size="sm" />
                 <p>{t("page.unavailable")}</p>
               </Show>
             </div>

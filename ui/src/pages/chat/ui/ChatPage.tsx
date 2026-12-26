@@ -1,10 +1,11 @@
-import { createEffect, createSignal, For, Loading, lazy, Show } from "solid-js";
+import { createEffect, createSignal, For, Loading, lazy, Show, untrack } from "solid-js";
 import type { PlanEntry, RunActivity } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
+import IconButton from "@/shared/ui/IconButton";
 import {
   type BotTemplateCardReference,
   type BotTemplateCardStatus,
@@ -367,8 +368,51 @@ export default function ChatPage(props: ChatPageProps) {
       previousWideDetail = next.wide;
     },
   );
+  const [chatDockedPane, setChatDockedPane] = createSignal(false);
   createEffect(
-    () => !!sidebarBot(),
+    () => chat.activeChat?.id ?? chat.activeGroup?.id ?? null,
+    () => {
+      setChatDockedPane(false);
+    },
+  );
+  const [groupSubagentsDismissedFor, setGroupSubagentsDismissedFor] = createSignal<string | null>(
+    null,
+  );
+  const groupSubagentsPanelOpen = () =>
+    chatSurface() &&
+    chat.activeGroup !== null &&
+    isWide() &&
+    !chatDockedPane() &&
+    groupSubagents().length > 0 &&
+    groupSubagentsDismissedFor() !== chat.activeGroup.id;
+
+  let previousGroupId: string | null = null;
+  let previousActiveSubagentCount = 0;
+  createEffect(
+    () => ({
+      groupId: chat.activeGroup?.id ?? null,
+      activeCount: chat.activeGroup?.background?.length ?? 0,
+    }),
+    ({ groupId, activeCount }) => {
+      if (groupId === null) {
+        previousGroupId = null;
+        previousActiveSubagentCount = 0;
+        return;
+      }
+      if (
+        groupId === previousGroupId &&
+        activeCount > previousActiveSubagentCount &&
+        untrack(groupSubagentsDismissedFor) === groupId
+      ) {
+        setGroupSubagentsDismissedFor(null);
+      }
+      previousGroupId = groupId;
+      previousActiveSubagentCount = activeCount;
+    },
+  );
+
+  createEffect(
+    () => chatSurface() && (Boolean(sidebarBot()) || groupSubagentsPanelOpen()),
     (visible) => {
       pane.setPanelVisible(visible);
       if (!visible && focusAfterClose) {
@@ -1008,6 +1052,9 @@ export default function ChatPage(props: ChatPageProps) {
                 onBot={() => {
                   if (!retiring() && bot()) toggleSidebar();
                 }}
+                onDockedPaneChange={(docked) => {
+                  if (!untrack(retiring)) setChatDockedPane(docked);
+                }}
                 retiring={retiring()}
                 onRetired={() => finishChatRetire(pane.id)}
                 mobile={isMobile()}
@@ -1101,13 +1148,34 @@ export default function ChatPage(props: ChatPageProps) {
           still one conversation's work; a wide viewport gets the same
           read-only detail/Stop surface beside the Group. */}
       <Show
-        when={chatSurface() && chat.activeGroup !== null && isWide() && groupSubagents().length > 0}
+        when={
+          groupSubagentsPanelOpen() &&
+          paneLayout().panelPlacement === "dock" &&
+          paneLayout().viewport > 900
+        }
       >
-        <aside class="computer computer--group" aria-labelledby="group-subagents-title">
+        {resizer(() => setGroupSubagentsDismissedFor(chat.activeGroup?.id ?? null), {
+          controls: "group-subagents",
+          label: t("pane.subagents"),
+        })}
+      </Show>
+      <Show when={groupSubagentsPanelOpen()}>
+        <aside
+          id="group-subagents"
+          class="computer computer--group"
+          aria-labelledby="group-subagents-title"
+        >
           <div class="computer__head">
             <h2 class="computer__title" id="group-subagents-title">
               {t("chat.subagent.title")}
             </h2>
+            <IconButton
+              class="computer__close"
+              icon="x"
+              size="sm"
+              label={t("common.close")}
+              onClick={() => setGroupSubagentsDismissedFor(chat.activeGroup?.id ?? null)}
+            />
           </div>
           <Show when={groupSubagents().length > 0}>
             <section class="computer__subagents">

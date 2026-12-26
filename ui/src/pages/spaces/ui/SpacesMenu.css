@@ -102,7 +102,7 @@
 
   .spaces__local > .icon,
   .spaces__action > .icon {
-    width: var(--sp-7);
+    margin-inline: var(--sp-2);
     color: var(--ink-3);
   }
 

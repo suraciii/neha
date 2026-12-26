@@ -192,7 +192,7 @@ export default function WebSearchSection(props: WebSearchSectionProps) {
       <Show when={view() !== null && available()}>
         <div class="web-search__row">
           <span class="web-search__icon" aria-hidden="true">
-            <Icon name="globe" size="lg" />
+            <Icon name="globe" size="md" />
           </span>
           <span class="web-search__label">
             {t("settings.webSearch.title")}

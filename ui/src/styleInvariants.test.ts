@@ -50,6 +50,7 @@ const SHARED_CUSTOM_PROPS = new Set([
   "--dot-cutout",
   "--viewport-height",
   "--viewport-top",
+  "--workspace-pane-width",
 ]);
 
 // The one order reset.css declares; a top-level block may only open one of
@@ -4337,6 +4338,7 @@ describe("design-system convergence invariants", () => {
     // Selectors that explicitly delegate the forced-colors Highlight outline
     // to a parent or child element while clearing the default outline here.
     const DELEGATED_FORCED_COLORS_FOCUS = new Set([
+      "pages/boards/ui/TaskDialog.css :: .task-dialog__input:focus-visible",
       "pages/chat/ui/botPanel/BotShare.css :: .bot-share__face:focus-visible",
       "widgets/page-viewer/ui/PageViewer.css :: .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return])) > .file-card__preview",
       "widgets/space-switcher/ui/SpaceList/SpaceList.css :: .spacelist--compact .spacelist__open:focus-visible",
@@ -4468,5 +4470,35 @@ describe("design-system convergence invariants", () => {
     expect(segmentedMobile.find((decl) => decl.prop === "height")?.value.trim()).toBe(
       "var(--h-ctl-lg)",
     );
+  });
+
+  it("keeps every .icon size declaration on the four-step even icon scale (14/16/18/24px)", () => {
+    const ALLOWED_ICON_SIZES = new Set(["14px", "16px", "18px", "24px", "var(--sp-4)"]);
+    const ICON_SIZE_EXCEPTIONS = new Set([
+      // Prose link globe follows surrounding body copy size.
+      "shared/ui/Markdown/Markdown.css|.icon.md-link__icon|0.9em",
+      // Large device illustration glyph in Computer settings.
+      "pages/settings/ui/settings/ComputersSection.css|.computer-device__icon .icon|56px",
+      "pages/settings/ui/settings/ComputersSection.css|.computer-device__icon .icon|44px",
+    ]);
+    const violations: string[] = [];
+    for (const entry of flat) {
+      const iconSelectors = entry.selectors.filter((selector) =>
+        targetClasses(selector).some((cls) => cls === "icon" || cls.startsWith("icon--")),
+      );
+      if (iconSelectors.length === 0) continue;
+      for (const declaration of entry.declarations) {
+        if (declaration.prop !== "width" && declaration.prop !== "height") continue;
+        const value = declaration.value.trim();
+        if (ALLOWED_ICON_SIZES.has(value)) continue;
+        for (const selector of iconSelectors) {
+          const key = `${entry.path}|${selector}|${value}`;
+          if (!ICON_SIZE_EXCEPTIONS.has(key)) {
+            violations.push(`${entry.path}: ${selector} ${declaration.prop}: ${value}`);
+          }
+        }
+      }
+    }
+    expect(violations).toEqual([]);
   });
 });

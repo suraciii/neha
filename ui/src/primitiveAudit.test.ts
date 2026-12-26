@@ -86,7 +86,7 @@ const NATIVE_ROLE_EXCEPTIONS = new Set([
   "shared/ui/Menu/MenuItem.tsx|a|role()",
 ]);
 
-const MODIFIER = /(?<![\w-])((?:btn|badge|banner)--[a-z0-9_-]+)/g;
+const MODIFIER = /(?<![\w-])((?:btn|icon|icon-btn|badge|banner)--[a-z0-9_-]+)/g;
 const NATIVE_TAG = /^[a-z][a-z0-9-]*$/;
 const BANNED_INPUT_TYPES = new Set(["checkbox", "radio", "search"]);
 

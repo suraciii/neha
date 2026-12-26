@@ -377,7 +377,7 @@ describe("the static style audit", () => {
   it("ratchets raw font-size and nonzero px spacing declarations outside tokens.css", () => {
     // New stylesheets must draw type sizes from --text-* and spacing from
     // --sp-* / --gap-* / --inset-* instead of adding raw px literals.
-    const MAX_RAW_FONT_SIZES = 28;
+    const MAX_RAW_FONT_SIZES = 13;
     const MAX_RAW_SPACING_PX = 660;
     const SPACING_PROP =
       /^(?:gap|row-gap|column-gap|padding|margin)(?:-(?:top|right|bottom|left|inline|block|inline-start|inline-end|block-start|block-end))?$/;

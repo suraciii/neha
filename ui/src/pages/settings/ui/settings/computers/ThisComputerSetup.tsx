@@ -14,7 +14,7 @@ export default function ThisComputerSetup(props: { ctx: ComputersViewContext }) 
     <Show when={showThisComputerSetup()}>
       <section class="computer-setup" aria-labelledby="computer-setup-title">
         <span class="computer-device__icon" aria-hidden="true">
-          <Icon name="monitor" size="lg" />
+          <Icon name="monitor" size="md" />
         </span>
         <div class="computer-setup__body">
           <h3 class="computer-setup__title" id="computer-setup-title">

@@ -18,12 +18,12 @@ export interface ChatSurfacesDeps {
 export function createChatSurfaces(deps: ChatSurfacesDeps): ChatShellPorts["surfaces"] {
   return {
     failure: <WorkspaceFailure busy={deps.shellBusy()} onRetry={deps.retryWorkspace} />,
-    resizer: (onClose) => (
+    resizer: (onClose, options) => (
       <PaneResizer
         side="panel"
         layout={deps.paneWidths}
-        controls="bot-overview"
-        label={t("pane.overview")}
+        controls={options?.controls ?? "bot-overview"}
+        label={options?.label ?? t("pane.overview")}
         hint={t("pane.hint")}
         valueText={(width) => t("pane.width", { width })}
         onClose={onClose}

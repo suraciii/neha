@@ -81,8 +81,8 @@
   }
 
   .bot-model__trigger--capsule .icon {
-    width: 12px;
-    height: 12px;
+    width: 14px;
+    height: 14px;
   }
 
   /* A Bot still on an available Space default wears only the Model glyph: the
@@ -276,9 +276,8 @@
   }
 
   .bot-model__check .icon {
-    width: 20px;
-    height: 20px;
-    stroke-width: 2;
+    width: 18px;
+    height: 18px;
   }
 
   .bot-model__row--level {
@@ -510,8 +509,8 @@
 
   .bot-model__back > .icon {
     flex: none;
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
     color: var(--ink-3);
   }
 

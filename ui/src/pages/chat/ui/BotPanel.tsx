@@ -1895,7 +1895,7 @@ export default function BotPanel(props: BotPanelProps) {
                       aria-controls="bot-instructions-panel"
                       onClick={toggleInstructions}
                     >
-                      <Icon name="clipboard" size="lg" />
+                      <Icon name="clipboard" size="md" />
                       <span class="bot-settings__row-label">{t("bot.settings.instructions")}</span>
                       <Icon name="chevron-down" class="bot-settings__chevron" />
                     </button>
@@ -1998,7 +1998,7 @@ export default function BotPanel(props: BotPanelProps) {
                       data-bot-tab="memory"
                       onClick={() => openSection("memory")}
                     >
-                      <Icon name="book" size="lg" />
+                      <Icon name="book" size="md" />
                       <span class="bot-settings__row-label">{t("bot.section.memory")}</span>
                       <span class="bot-settings__row-value">{memoryValue()}</span>
                       <Icon name="chevron-right" class="bot-settings__chevron" />
@@ -2010,7 +2010,7 @@ export default function BotPanel(props: BotPanelProps) {
                         data-bot-tab="automations"
                         onClick={() => openSection("automations")}
                       >
-                        <Icon name="repeat" size="lg" />
+                        <Icon name="repeat" size="md" />
                         <span class="bot-settings__row-label">{t("bot.tab.automations")}</span>
                         <Icon name="chevron-right" class="bot-settings__chevron" />
                       </button>
@@ -2022,7 +2022,7 @@ export default function BotPanel(props: BotPanelProps) {
                       and never travels to the Space. */}
                   <div class="bot-settings__group">
                     <div class="bot-settings__row" data-bot-row="model">
-                      <Icon name="cpu" size="lg" />
+                      <Icon name="cpu" size="md" />
                       <span class="bot-settings__row-label">{t("bot.section.model")}</span>
                       <div class="bot-settings__row-value bot-settings__model">
                         <Show
@@ -2056,7 +2056,7 @@ export default function BotPanel(props: BotPanelProps) {
                       </div>
                     </div>
                     <div class="bot-settings__row" data-bot-row="voice">
-                      <Icon name="volume" size="lg" />
+                      <Icon name="volume" size="md" />
                       <Show
                         when={isOwner()}
                         fallback={
@@ -2147,7 +2147,7 @@ export default function BotPanel(props: BotPanelProps) {
                         data-bot-tab="share"
                         onClick={() => openSection("share")}
                       >
-                        <Icon name="users" size="lg" />
+                        <Icon name="users" size="md" />
                         <span class="bot-settings__row-label">{t("bot.settings.access")}</span>
                         <span class="bot-settings__row-value">{accessRowLabel()}</span>
                         <Icon name="chevron-right" class="bot-settings__chevron" />
@@ -2160,7 +2160,7 @@ export default function BotPanel(props: BotPanelProps) {
                         data-bot-row="channels"
                         onClick={() => props.onOpenChannels?.()}
                       >
-                        <Icon name="message" size="lg" />
+                        <Icon name="message" size="md" />
                         <span class="bot-settings__stack">
                           <span class="bot-settings__row-label">
                             {t("settings.section.channels")}
@@ -2171,7 +2171,7 @@ export default function BotPanel(props: BotPanelProps) {
                       </button>
                     </Show>
                     <div class="bot-settings__row bot-settings__row--switch">
-                      <Icon name="bell" size="lg" />
+                      <Icon name="bell" size="md" />
                       <label class="bot-settings__row-label" for="bot-notifications">
                         {t("bot.settings.notifications", { name: bot().name })}
                       </label>
@@ -2202,7 +2202,7 @@ export default function BotPanel(props: BotPanelProps) {
                       ]}
                       data-bot-row="response"
                     >
-                      <Icon name="users" size="lg" />
+                      <Icon name="users" size="md" />
                       <Show
                         when={isOwner()}
                         fallback={
@@ -2241,7 +2241,7 @@ export default function BotPanel(props: BotPanelProps) {
                               class="bot-template-link-panel__revoked"
                               data-template-link-status="revoked"
                             >
-                              <Icon name="link" size="lg" />
+                              <Icon name="link" size="md" />
                               <div class="bot-settings__stack">
                                 <span class="bot-settings__row-label">
                                   {t("bot.template.link.title")}
@@ -2276,7 +2276,7 @@ export default function BotPanel(props: BotPanelProps) {
                             data-template-link-status="active"
                           >
                             <div class="bot-template-link-panel__head">
-                              <Icon name="link" size="lg" />
+                              <Icon name="link" size="md" />
                               <div class="bot-settings__stack">
                                 <span class="bot-settings__row-label">
                                   {t("bot.template.link.title")}
@@ -2384,7 +2384,7 @@ export default function BotPanel(props: BotPanelProps) {
                       aria-controls="bot-advanced"
                       onClick={() => setAdvanced(!advanced())}
                     >
-                      <Icon name="wrench" size="lg" />
+                      <Icon name="wrench" size="md" />
                       <span class="bot-settings__row-label">{t("bot.settings.advanced")}</span>
                       <Icon name="chevron-down" class="bot-settings__chevron" />
                     </button>
@@ -2435,7 +2435,7 @@ export default function BotPanel(props: BotPanelProps) {
                       data-bot-tab="activity"
                       onClick={() => openSection("activity")}
                     >
-                      <Icon name="chart" size="lg" />
+                      <Icon name="chart" size="md" />
                       <span class="bot-settings__row-label">{t("bot.settings.usage")}</span>
                       <Icon name="chevron-right" class="bot-settings__chevron" />
                     </button>

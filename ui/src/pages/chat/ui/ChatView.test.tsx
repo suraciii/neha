@@ -1772,6 +1772,25 @@ describe("ChatView", () => {
     await waitFor(() =>
       expect(document.activeElement?.classList.contains("composer__input")).toBe(true),
     );
+
+    // An open desktop Group Thread exposes the shared vertical resizer,
+    // persists the resized workspace width, and restores it after wide mode.
+    const resizer = screen.getByRole("separator", { name: "Thread width" });
+    expect(resizer.getAttribute("aria-controls")).toBe("thread-pane");
+    const initial = Number(resizer.getAttribute("aria-valuenow"));
+    flush(() => fireEvent.keyDown(resizer, { key: "ArrowLeft", shiftKey: true }));
+    expect(Number(resizer.getAttribute("aria-valuenow"))).toBe(initial + 32);
+    expect(JSON.parse(localStorage.getItem("neha.pane-widths.v1") ?? "{}")).toMatchObject({
+      workspace: initial + 32,
+    });
+
+    flush(() => fireEvent.click(screen.getByRole("button", { name: t("group.thread.expand") })));
+    expect(screen.queryByRole("separator", { name: "Thread width" })).toBeNull();
+    const [beside] = screen.getAllByRole("button", { name: t("group.thread.besideAria") });
+    if (!beside) throw new Error("missing beside layout toggle");
+    flush(() => fireEvent.click(beside));
+    const restored = screen.getByRole("separator", { name: "Thread width" });
+    expect(Number(restored.getAttribute("aria-valuenow"))).toBe(initial + 32);
   });
 
   it("stays live while a Run works, with no mode control", () => {
@@ -6189,13 +6208,16 @@ describe("a Page another surface asked for", () => {
     expect(screen.container.querySelectorAll(".page-viewer")).toHaveLength(1);
     expect(screen.container.querySelector(".chat__conversation")).toBeTruthy();
 
-    // The replacement kept one Page layer: Back closes B to the Chat rather
-    // than revealing the Page A that was replaced.
-    flush(() =>
-      fireEvent.click(
-        screen.container.querySelector<HTMLButtonElement>(".page-viewer__head .icon-btn")!,
-      ),
-    );
+    // A docked Page exposes a resizable separator beside the conversation and
+    // closes from its right-hand Close button.
+    const resizer = screen.getByRole("separator", { name: "Page width" });
+    expect(resizer.getAttribute("aria-controls")).toBe("page-viewer-pane");
+    flush(() => fireEvent.keyDown(resizer, { key: "ArrowLeft", shiftKey: true }));
+    expect(resizer.getAttribute("aria-valuenow")).not.toBe("0");
+
+    // The replacement kept one Page layer: Close returns directly to the Chat
+    // rather than revealing the Page A that was replaced.
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close" })));
     await waitFor(() => expect(viewer()).toBeNull());
     requestPageOpen("h1", "pg3");
     await waitFor(() => expect(viewer()?.getAttribute("data-page-viewer")).toBe("pg3"));

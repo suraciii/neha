@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { createSignal, flush, Show } from "solid-js";
+import { createEffect, createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PaneResizer from "./PaneResizer";
 import { createPaneWidths, PANE_WIDTH_STORAGE_KEY, type PaneStorage } from "./paneWidths";
@@ -14,6 +14,10 @@ function Shell(props: {
   onClose?: () => void;
 }) {
   const layout = createPaneWidths({ viewport: () => props.viewport, storage: props.storage });
+  createEffect(
+    () => props.panelOpen,
+    (open) => layout.setPanelVisible(open),
+  );
   return (
     <div class="app" style={layout.style()}>
       <div class="roster" />

@@ -29,7 +29,7 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    font-size: 19px;
+    font-size: var(--text-title);
     line-height: 1.4;
     font-weight: 600;
     letter-spacing: var(--tracking-tight);
@@ -47,7 +47,7 @@
     padding: 0 8px 0 0;
     border-radius: var(--r-sm);
     color: var(--ink);
-    font-size: 15px;
+    font-size: var(--text-md);
     font-weight: 500;
     white-space: nowrap;
   }
@@ -58,8 +58,8 @@
   }
 
   .library__return .icon {
-    width: 19px;
-    height: 19px;
+    width: 18px;
+    height: 18px;
     flex: none;
   }
 
@@ -523,7 +523,7 @@
 
   .package-detail__name {
     margin: 0;
-    font-size: 21px;
+    font-size: var(--text-title);
     line-height: 1.35;
     font-weight: 600;
     letter-spacing: var(--tracking-tight);
@@ -769,8 +769,8 @@
   }
 
   .package-detail__homepage-link .icon {
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
     flex: none;
   }
 
@@ -1073,7 +1073,7 @@
     }
 
     .library__head h1 {
-      font-size: 19px;
+      font-size: var(--text-title);
     }
 
     .library__add,

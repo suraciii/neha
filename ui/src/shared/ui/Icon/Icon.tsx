@@ -105,20 +105,32 @@ export type IconName =
   | "share-ios"
   | "app-download";
 
+export type IconSize = "xs" | "sm" | "md" | "lg";
+
 interface IconProps {
   name: IconName;
-  size?: "sm" | "md" | "lg";
+  size?: IconSize;
   class?: string;
 }
 
 const SPRITE_URL = typeof __NEHA_SPRITE_URL__ === "string" ? __NEHA_SPRITE_URL__ : "/sprite.svg";
 
+function iconClass(props: IconProps): string {
+  return [
+    "icon",
+    props.size === "xs" ? "icon--xs" : "",
+    props.size === "sm" ? "icon--sm" : "",
+    props.size === "md" ? "icon--md" : "",
+    props.size === "lg" ? "icon--lg" : "",
+    props.class ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 export default function Icon(props: IconProps) {
   return (
-    <svg
-      class={`icon ${props.size ? `icon--${props.size}` : ""} ${props.class ?? ""}`}
-      aria-hidden="true"
-    >
+    <svg class={iconClass(props)} aria-hidden="true">
       <use href={`${SPRITE_URL}#i-${props.name}`} />
     </svg>
   );

@@ -66,7 +66,7 @@ export default function LibraryFrame(props: LibraryFrameProps) {
                 aria-label={label()}
                 onClick={() => props.onBack?.()}
               >
-                <Icon name="chevron-left" size="lg" />
+                <Icon name="chevron-left" size="md" />
                 <span>{label()}</span>
               </button>
             )}

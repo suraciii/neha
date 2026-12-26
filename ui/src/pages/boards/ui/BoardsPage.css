@@ -385,17 +385,12 @@
      cards and a compact head. The Task card opens above whichever list the
      reader is on, never beside the lanes. */
   .board-view[data-tab="tasks"] {
-    background: var(--accent-wash);
+    background: var(--desk);
   }
 
   .board-view[data-tab="tasks"] .board-view__body {
-    background: var(--accent-wash);
+    background: var(--desk);
     padding-top: 0;
-  }
-
-  :root[data-theme="dark"] .board-view[data-tab="tasks"],
-  :root[data-theme="dark"] .board-view[data-tab="tasks"] .board-view__body {
-    background: var(--bg);
   }
 
   .board-view[data-tab="tasks"] .board-view__head,

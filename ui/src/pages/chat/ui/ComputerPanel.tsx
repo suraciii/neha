@@ -1157,7 +1157,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                 const headContent = () => (
                   <>
                     <span class="computer__machine-icon" aria-hidden="true">
-                      <Icon name="monitor" size="lg" />
+                      <Icon name="monitor" size="md" />
                     </span>
                     <span class="computer__machine-body">
                       <span class="computer__machine-title">
