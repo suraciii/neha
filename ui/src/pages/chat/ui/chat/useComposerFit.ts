@@ -9,6 +9,7 @@ export interface ComposerFitOptions {
 
 const LINE_BREAK = /\r|\n|\u2028|\u2029/;
 const PHONE_QUERY = "(max-width: 560px)";
+const GROUP_PHONE_QUERY = "(max-width: 900px)";
 
 // A phone draft takes its own row above the controls only when it needs more
 // than one line. The check reads the real field in the compact row: the
@@ -19,6 +20,7 @@ const PHONE_QUERY = "(max-width: 560px)";
 export function useComposerFit(options: ComposerFitOptions): Accessor<boolean> {
   const [multiline, setMultiline] = createSignal(false);
   const phone = createMediaQuery(PHONE_QUERY);
+  const groupPhone = createMediaQuery(GROUP_PHONE_QUERY);
   let scheduled = false;
   let disposed = false;
 
@@ -27,8 +29,9 @@ export function useComposerFit(options: ComposerFitOptions): Accessor<boolean> {
   });
 
   function active(form: HTMLFormElement | undefined): form is HTMLFormElement {
-    if (!phone() || !form) return false;
-    return form.classList.contains("composer--group") || !!form.closest(".chat--single");
+    if (!form) return false;
+    if (form.classList.contains("composer--group")) return groupPhone();
+    return phone() && !!form.closest(".chat--single");
   }
 
   function measure() {

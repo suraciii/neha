@@ -7936,4 +7936,24 @@ describe("ChatView phone Group composer", () => {
     await waitFor(() => expect(form().classList.contains("composer--multiline")).toBe(true));
     expect(form().classList.contains("composer--composed")).toBe(true);
   });
+
+  it("expands a long Group draft up to the 900px Group phone breakpoint", async () => {
+    stubMatchMedia({ width: 700 });
+    const screen = view({
+      conversationId: "g1",
+      group,
+      bots: [bot],
+      commands: voiceCommands,
+      messages: [message("root", "user", "2026-01-01T09:00:00.000Z", "root")],
+    });
+    const form = () => {
+      const found = screen.container.querySelector<HTMLFormElement>("form");
+      if (!found) throw new Error("no composer form");
+      return found;
+    };
+    const input = screen.getByRole("combobox");
+    flush(() => fireEvent.input(input, { target: { value: "First line\nSecond line" } }));
+    await waitFor(() => expect(form().classList.contains("composer--multiline")).toBe(true));
+    expect(form().classList.contains("composer--composed")).toBe(true);
+  });
 });
