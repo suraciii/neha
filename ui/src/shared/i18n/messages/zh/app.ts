@@ -1856,6 +1856,7 @@ const app: Record<AppKey, string> = {
   "group.threads.participant.one": "{count} 位成员",
   "group.threads.participant.other": "{count} 位成员",
   "group.threads.reply": "在此话题中回复",
+  "group.threads.replyPlaceholder": "回复…",
   "group.threads.reply.one": "{count} 条回复",
   "group.threads.reply.other": "{count} 条回复",
   "group.threads.sendFailed": "消息未能送达 Space。",

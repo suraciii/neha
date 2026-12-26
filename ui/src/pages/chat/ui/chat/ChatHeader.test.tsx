@@ -103,6 +103,19 @@ function phoneViewport() {
   }));
 }
 
+function groupPhoneViewport() {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(max-width: 900px)" || query === "(max-width: 560px)",
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => true,
+  }));
+}
+
 function header(
   options: {
     account?: Account;
@@ -129,6 +142,7 @@ function header(
     audioPlayback?: AudioPlaybackController;
     retiring?: boolean;
     codingAvailable?: boolean;
+    codingRunning?: number;
     onOpenCoding?: () => void;
   } = {},
 ) {
@@ -228,6 +242,7 @@ function header(
         {...base}
         narrowColumn={options.narrowColumn}
         codingAvailable={options.codingAvailable}
+        codingRunning={options.codingRunning}
         onOpenCoding={options.onOpenCoding}
         status={status}
         groupNotifications={groupNotifications}
@@ -1283,5 +1298,39 @@ describe("ChatHeader audio playing out of view", () => {
     const again = await waitFor(() => observerFor(audio.element));
     view.unmount();
     expect(again.disconnected).toBe(true);
+  });
+});
+
+describe("ChatHeader phone Group coding count", () => {
+  const group: Group = {
+    id: "g1",
+    owner: "u1",
+    name: "Launch",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [{ member: { kind: "user", id: "u1" } }],
+    status: "idle",
+    active_runs: [],
+  };
+
+  it("shows the running count badge and opens Coding on a phone Group only", () => {
+    groupPhoneViewport();
+    const onOpenCoding = vi.fn();
+    const view = header({ group, codingRunning: 2, onOpenCoding });
+    const badge = view.getByRole("button", { name: "2 running" });
+    expect(badge.textContent?.trim()).toBe("2");
+    expect(badge.querySelector("span[aria-hidden='true']")).toBeTruthy();
+    flush(() => fireEvent.click(badge));
+    expect(onOpenCoding).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the badge with zero running conversations and on a wide desktop Group", () => {
+    groupPhoneViewport();
+    const idle = header({ group, codingRunning: 0, onOpenCoding: vi.fn() });
+    expect(idle.queryByRole("button", { name: "0 running" })).toBeNull();
+    idle.unmount();
+
+    vi.unstubAllGlobals();
+    const desktop = header({ group, codingRunning: 2, onOpenCoding: vi.fn() });
+    expect(desktop.queryByRole("button", { name: "2 running" })).toBeNull();
   });
 });

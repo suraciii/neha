@@ -1343,3 +1343,136 @@ describe("ThreadView coding conversations", () => {
     expect(view.container.textContent).not.toContain("Step 9");
   });
 });
+
+describe("ThreadView phone layout", () => {
+  const reply: Message = {
+    ...root,
+    id: "r-bot",
+    thread_id: "t1",
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    text: "Found the answer",
+    seq: "r1",
+    at: "2026-01-01T09:05:00.000Z",
+  };
+
+  function originBar(container: HTMLElement): HTMLElement {
+    const found = container.querySelector<HTMLElement>('section[aria-label="Threads"]');
+    if (!found) throw new Error("no phone Thread origin bar");
+    return found;
+  }
+
+  it("folds the root into an origin bar on a phone and toggles it in place", async () => {
+    const view = threadView({ mobile: true, messages: [root, reply] });
+    const bar = await waitFor(() => originBar(view.container));
+    expect(bar.dataset.expanded).toBe("false");
+    expect(bar.textContent).toContain("Research this");
+    expect(bar.textContent).toMatch(/Ada · \d{1,2}:\d{2}/);
+    expect(bar.querySelector("use[href='/sprite.svg#i-chevron-down']")).toBeTruthy();
+    // The mobile root stays out of the reply stream.
+    expect(view.container.querySelector('article[data-message="t1"]')).toBeNull();
+    const toggle = element<HTMLButtonElement>(bar, "button");
+    flush(() => fireEvent.click(toggle));
+    await waitFor(() => expect(bar.dataset.expanded).toBe("true"));
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(bar.querySelector("use[href='/sprite.svg#i-chevron-up']")).toBeTruthy();
+  });
+
+  it("shows the compact origin bar only for a phone Thread", async () => {
+    const view = threadView({ messages: [root, reply] });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector('section[aria-label="Threads"]')).toBeNull();
+  });
+
+  it("shows no empty Chat placeholder when the phone origin bar and QuestionDock own the stream", async () => {
+    const questionMessage: Message = {
+      ...root,
+      id: "r-question",
+      thread_id: "t1",
+      author: { kind: "bot", id: "b1" },
+      text: "Pick a time",
+      card: { kind: "question", question: "q1" },
+      seq: "r1",
+    };
+    const question: QuestionView = {
+      question: "q1",
+      answer: null,
+      message: "r-question",
+      run: "r1",
+      chat: "g1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "ask",
+      input: { text: "Pick a time", options: ["8:30", "20:00"] },
+      decision: null,
+      expired: false,
+      expires_at: null,
+      closed: false,
+      seq: "2",
+    };
+    const view = threadView({
+      mobile: true,
+      messages: [root, questionMessage],
+      questions: { q1: question },
+    });
+    await waitFor(() => expect(view.getByRole("region", { name: "Pick a time" })).toBeTruthy());
+    expect(view.queryByText(/This is the start of Team/)).toBeNull();
+    const form = element<HTMLFormElement>(view.container, "form");
+    expect(form.closest("[inert]")).toBeTruthy();
+  });
+
+  it("opens the bubble action sheet on a light tap and keeps the native long press", async () => {
+    const view = threadView({ mobile: true, messages: [root, reply] });
+    const article = await waitFor(() =>
+      element<HTMLElement>(view.container, 'article[data-message="r-bot"]'),
+    );
+    const bubble = element<HTMLElement>(article, "[tabindex='-1']");
+    const context = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 24,
+      clientY: 36,
+    });
+    flush(() => bubble.dispatchEvent(context));
+    expect(context.defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+
+    flush(() => fireEvent.click(bubble));
+    const sheet = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-message-menu="r-bot"]');
+      if (!found) throw new Error("no bubble action sheet");
+      return found;
+    });
+    expect(sheet.className).toContain("message-sheet");
+    expect(
+      [...sheet.querySelectorAll<HTMLButtonElement>("[data-message-menu-action]")].map((item) =>
+        item.textContent?.trim(),
+      ),
+    ).toContain("Copy message");
+  });
+
+  it("shows the reader's own reply time below the bubble and the reply placeholder", async () => {
+    const ownReply: Message = {
+      ...reply,
+      id: "r-own",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      text: "My follow-up",
+      seq: "r2",
+      at: "2026-01-01T09:07:00.000Z",
+    };
+    const view = threadView({ mobile: true, messages: [root, reply, ownReply] });
+    const article = await waitFor(() =>
+      element<HTMLElement>(view.container, 'article[data-message="r-own"]'),
+    );
+    const time = element<HTMLTimeElement>(article, "time");
+    expect(time.textContent).toMatch(/\d{1,2}:\d{2}/);
+    expect(time.getAttribute("datetime")).toBe(ownReply.at);
+    expect(view.getByRole("combobox").getAttribute("placeholder")).toBe("Reply…");
+  });
+});

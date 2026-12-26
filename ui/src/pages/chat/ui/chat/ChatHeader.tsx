@@ -491,6 +491,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const runningProcessesHere = processList.running;
 
   const phoneViewport = createMediaQuery("(max-width: 560px)");
+  const groupPhone = createMediaQuery("(max-width: 900px)");
   // A split desktop Chat can be narrower than a tablet. Give background
   // work the same menu as on phones, without hiding a lone Screen button.
   const compactActions = () =>
@@ -990,7 +991,14 @@ export default function ChatHeader(props: ChatHeaderProps) {
                   aria-label={t("group.members.open", { name: group().name })}
                   onClick={props.onOpenMembers}
                 >
+                  <MemberPictures
+                    group={group()}
+                    bots={props.bots ?? []}
+                    users={props.users}
+                    size="sm"
+                  />
                   <span class="chat__name-text">{group().name}</span>
+                  <Icon name="users" size="sm" class="chat__name-chev" />
                 </button>
               </h1>
               <Show when={group().description}>
@@ -1110,7 +1118,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
             </Button>
           </Show>
         </Show>
-        <Show when={props.group && (props.codingRunning ?? 0) > 0 && props.onOpenCoding}>
+        <Show
+          when={props.group && groupPhone() && (props.codingRunning ?? 0) > 0 && props.onOpenCoding}
+        >
           <button
             type="button"
             class="chat__head-coding"

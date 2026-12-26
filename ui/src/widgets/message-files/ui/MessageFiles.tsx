@@ -430,6 +430,9 @@ function DocumentSheet(props: {
 // consecutive ordinary documents into one paper list with a foldable header.
 export default function MessageFiles(props: MessageFilesProps) {
   const [failedImages, setFailedImages] = createSignal<Record<string, boolean>>({});
+  const [imageOrientations, setImageOrientations] = createSignal<
+    Record<string, "portrait" | "landscape">
+  >({});
   const [pointerReturnId, setPointerReturnId] = createSignal<string | null>(null);
   const [lightbox, setLightbox] = createSignal<{
     id: string;
@@ -555,6 +558,14 @@ export default function MessageFiles(props: MessageFilesProps) {
     setFailedImages((current) => ({ ...current, [id]: true }));
   }
 
+  function noteImageSize(id: string, image: HTMLImageElement) {
+    const orientation: "portrait" | "landscape" =
+      image.naturalWidth > image.naturalHeight ? "landscape" : "portrait";
+    setImageOrientations((current) =>
+      current[id] === orientation ? current : { ...current, [id]: orientation },
+    );
+  }
+
   function registerTrigger(id: string, element: HTMLButtonElement) {
     triggers.set(id, element);
   }
@@ -630,6 +641,11 @@ export default function MessageFiles(props: MessageFilesProps) {
           <div
             class="message-images"
             data-layout={imageGroupLayout(group.kind === "images" ? group.entries.length : 0)}
+            data-image-orientation={
+              group.kind === "images" && group.entries.length === 1
+                ? (imageOrientations()[group.entries[0]?.id ?? ""] ?? "portrait")
+                : undefined
+            }
           >
             <For each={group.kind === "images" ? group.entries : []}>
               {(entry) => (
@@ -653,6 +669,7 @@ export default function MessageFiles(props: MessageFilesProps) {
                     alt={entry.file?.name ?? entry.id}
                     loading="lazy"
                     decoding="async"
+                    onLoad={(event) => noteImageSize(entry.id, event.currentTarget)}
                     onError={() => markFailed(entry.id)}
                   />
                 </button>

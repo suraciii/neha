@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { FileLightbox, fileThumbUrl, isSafeRasterImage } from "@/entities/file";
 import type {
   Group,
   GroupApproval,
@@ -25,17 +26,20 @@ import {
   taskPermissions,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
+import { plainPreview, timeOfDay } from "@/shared/lib/format";
+import { createMediaQuery } from "@/shared/lib/interaction";
 import { compareSeq } from "@/shared/lib/primitives";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { BackgroundProcessPill, CodingSummaryBar } from "@/widgets/background-processes";
 import { appContextKey } from "../model/appContext";
 import { canManageGroup, canPostGroup } from "../model/groupAuthority";
-import { mergeRefreshedMessages, prependEarlierMessages } from "../model/messages";
+import { mergeRefreshedMessages, messageFiles, prependEarlierMessages } from "../model/messages";
 import { maxSeq } from "../model/readState";
 import { SubagentPanel } from "./chat/ChatHeader";
 import CodingOverlays from "./chat/CodingOverlays";
@@ -574,12 +578,47 @@ export default function ThreadView(props: ThreadViewProps) {
     const waiting = waitingQuestion();
     return waiting && dockQuestion() === null ? waiting : null;
   });
+  const groupPhone = createMediaQuery("(max-width: 900px)");
   const questionWait = () => waitingQuestion() !== null || unknownQuestion();
   const threadReady = () => loaded() && error() === null;
+  const threadRootMessage = createMemo(
+    () =>
+      messages().find((message) => message.id === props.thread) ??
+      props.messages.find((message) => message.id === props.thread) ??
+      null,
+  );
+  // A root that carries a Card (Page, App, Task, Question, ...) stays in the
+  // reply stream so its interactive Card remains where the reader expects it;
+  // the compact origin bar belongs to plain text and image starters.
+  const rootCollapsible = () => {
+    const root = threadRootMessage();
+    return root !== null && !root.card;
+  };
+  const [rootExpanded, setRootExpanded] = createSignal(false);
+  const [rootLightbox, setRootLightbox] = createSignal<number | null>(null);
+  const rootImageFiles = createMemo(() => {
+    const root = threadRootMessage();
+    if (!root) return [];
+    return messageFiles(root)
+      .map((id) => props.files[id])
+      .filter((file): file is NonNullable<typeof file> => Boolean(file))
+      .filter((file) => isSafeRasterImage(file.media_type));
+  });
+  createEffect(
+    () => `${props.group.id}:${props.thread}`,
+    () => {
+      setRootExpanded(false);
+      setRootLightbox(null);
+    },
+  );
   const dockMessageIds = createMemo(() => new Set(pendingQuestions().map((q) => q.message)));
   const visibleMessages = () =>
     messages().filter(
-      (message) => !(message.card?.kind === "question" && dockMessageIds().has(message.id)),
+      (message) =>
+        !(message.card?.kind === "question" && dockMessageIds().has(message.id)) &&
+        // A phone shows a plain text/image root in its compact origin bar
+        // instead of repeating it as the first bubble of the reply stream.
+        !(props.mobile === true && rootCollapsible() && message.id === props.thread),
     );
   // The credential request Cards of this Thread. Prefer the Space's
   // authoritative `thread` when present, falling back to Run/Subagent matching
@@ -870,18 +909,43 @@ export default function ThreadView(props: ThreadViewProps) {
       (hits.length === 1
         ? (hits[0]?.entry.title ?? t("chat.coding.entry"))
         : t("chat.coding.entry"));
-    return codingMessageAction(
+    const action = codingMessageAction(
       hits.map((hit) => hit.entry),
       title,
       () => coding.openMessageHits(hits, scope),
     );
+    if (action === null) return null;
+    const first = hits[0]?.entry;
+    const entries = hits.map((hit) => hit.entry);
+    const running = entries.find((entry) => entry.status === "running");
+    const primary = running ?? first;
+    const traceMs =
+      primary?.startedAt != null
+        ? Math.max(
+            0,
+            (primary.status === "running" ? Date.now() : (primary.endedAt ?? Date.now())) -
+              primary.startedAt,
+          )
+        : null;
+    const minutes = traceMs === null ? null : Math.max(1, Math.round(traceMs / 60_000));
+    const duration =
+      minutes === null
+        ? undefined
+        : minutes >= 60
+          ? `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+          : `${minutes}m`;
+    return {
+      ...action,
+      title: entries.length === 1 ? (primary?.title ?? title) : title,
+      toolLabel: primary?.toolLabel ?? "",
+      status: running ? ("running" as const) : ("ended" as const),
+      duration,
+    };
   };
-  const [threadMenuOpen, setThreadMenuOpen] = createSignal(false);
-  const [threadMenuTrigger, setThreadMenuTrigger] = createSignal<HTMLButtonElement>();
   let threadCodingBarEl: HTMLDivElement | undefined;
   let lastThreadCodingBarHeight = 0;
   createEffect(
-    () => coding.hostDirectory().active.length > 0,
+    () => !groupPhone() && coding.hostDirectory().active.length > 0,
     (visible, previous) => {
       if (visible) {
         queueMicrotask(() => {
@@ -902,6 +966,8 @@ export default function ThreadView(props: ThreadViewProps) {
       }
     },
   );
+  const [threadMenuOpen, setThreadMenuOpen] = createSignal(false);
+  const [threadMenuTrigger, setThreadMenuTrigger] = createSignal<HTMLButtonElement>();
   let handledLocateSeq = 0;
   createEffect(
     () => {
@@ -984,46 +1050,61 @@ export default function ThreadView(props: ThreadViewProps) {
             onClick={props.onClose}
           />
         </Show>
-        <h2>{title()}</h2>
-        <Show when={summary()}>
-          <span class={`thread-view__status thread-view__status--${statusTone()}`}>
-            {statusLabel()}
-          </span>
+        <Show when={props.mobile} fallback={<h2>{title()}</h2>}>
+          <span class="thread-view__group-name">{props.group.name}</span>
+          <Show when={summary()}>
+            <span class="thread-view__reply-count">
+              ·{" "}
+              {t(
+                (summary()?.thread.reply_count ?? 0) === 1
+                  ? "group.threads.reply.one"
+                  : "group.threads.reply.other",
+                { count: summary()?.thread.reply_count ?? 0 },
+              )}
+            </span>
+          </Show>
         </Show>
-        {/* The Thread's own processes: the Group container plus this Thread, so
-            another Thread's command never shows in this head. */}
-        <BackgroundProcessPill
-          items={processList.running()}
-          commands={props.commands}
-          resetKey={`${props.group.id}/${props.thread}`}
-          onOpen={processList.refresh}
-          onChanged={processList.refresh}
-        />
-        <Show when={background().length > 0}>
-          <SubagentPanel
-            items={background()}
+        <Show when={!props.mobile}>
+          <Show when={summary()}>
+            <span class={`thread-view__status thread-view__status--${statusTone()}`}>
+              {statusLabel()}
+            </span>
+          </Show>
+          {/* The Thread's own processes: the Group container plus this Thread, so
+              another Thread's command never shows in this head. */}
+          <BackgroundProcessPill
+            items={processList.running()}
             commands={props.commands}
-            accountId={props.account.id}
-            conversationKey={() => `${props.group.id}/${props.thread}`}
+            resetKey={`${props.group.id}/${props.thread}`}
+            onOpen={processList.refresh}
+            onChanged={processList.refresh}
           />
+          <Show when={background().length > 0}>
+            <SubagentPanel
+              items={background()}
+              commands={props.commands}
+              accountId={props.account.id}
+              conversationKey={() => `${props.group.id}/${props.thread}`}
+            />
+          </Show>
         </Show>
-        <Show when={!props.mobile && canQuickTrackThread()}>
-          <Button
-            variant="quiet"
-            size="sm"
-            icon="kanban"
-            class="thread-view__track"
-            disabled={taskBusy()}
-            onClick={() => void quickTrackThread()}
-          >
-            {t("task.trackOnBoard")}
-          </Button>
-        </Show>
+        {/* The Thread head keeps its phone overflow trigger in every state, so
+            the 44px ⋯ is always there beside the back and group name. */}
         <Show
-          when={
-            coding.hostDirectory().entries.length > 0 || (props.mobile && canQuickTrackThread())
-          }
+          when={props.mobile || coding.hostDirectory().entries.length > 0 || canQuickTrackThread()}
         >
+          <Show when={!props.mobile && canQuickTrackThread()}>
+            <Button
+              variant="quiet"
+              size="sm"
+              icon="kanban"
+              class="thread-view__track"
+              disabled={taskBusy()}
+              onClick={() => void quickTrackThread()}
+            >
+              {t("task.trackOnBoard")}
+            </Button>
+          </Show>
           <div class="thread-view__menu-wrap">
             <IconButton
               icon="more"
@@ -1079,6 +1160,74 @@ export default function ThreadView(props: ThreadViewProps) {
           />
         </Show>
       </header>
+      <Show when={props.mobile && rootCollapsible() && threadRootMessage()}>
+        {(root) => (
+          <section
+            class="thread-root"
+            data-expanded={rootExpanded() ? "true" : "false"}
+            aria-label={t("group.threads.label")}
+          >
+            <button
+              type="button"
+              class="thread-root__toggle"
+              aria-expanded={rootExpanded() ? "true" : "false"}
+              onClick={() => setRootExpanded((open) => !open)}
+            >
+              <span class="thread-root__copy">
+                <span class="thread-root__text">
+                  {plainPreview(root().text) || viewCardSummary(root().card) || title()}
+                </span>
+                <span class="thread-root__meta">
+                  {root().author.kind === "bot"
+                    ? identity.botNameOf(root().author.id)
+                    : identity.userNameOf(root().author.id)}{" "}
+                  · {timeOfDay(root().at)}
+                </span>
+              </span>
+              <Show when={rootImageFiles()[0]}>
+                {(file) => (
+                  <span class="thread-root__thumb" aria-hidden="true">
+                    <img src={fileThumbUrl(file().id, "sm")} alt="" />
+                  </span>
+                )}
+              </Show>
+              <Icon
+                name={rootExpanded() ? "chevron-up" : "chevron-down"}
+                size="sm"
+                class="thread-root__chev"
+              />
+            </button>
+            <Show when={rootExpanded() && rootImageFiles().length > 0}>
+              <div class="thread-root__images">
+                <For each={rootImageFiles()}>
+                  {(file, index) => (
+                    <button
+                      type="button"
+                      class="thread-root__image"
+                      aria-label={t("chat.file.view", { name: file.name })}
+                      onClick={() => setRootLightbox(index())}
+                    >
+                      <img src={fileThumbUrl(file.id, "md")} alt={file.name} />
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <Show when={rootLightbox()} keyed>
+              {(index) => (
+                <FileLightbox
+                  images={rootImageFiles().map((file) => ({
+                    id: file.id,
+                    name: file.name,
+                  }))}
+                  index={index}
+                  onClose={() => setRootLightbox(null)}
+                />
+              )}
+            </Show>
+          </section>
+        )}
+      </Show>
       <Show when={boundTask()}>
         {(task) => (
           <div class="thread-view__task-bar" data-thread-task={task().task}>
@@ -1195,7 +1344,7 @@ export default function ThreadView(props: ThreadViewProps) {
           {props.restoreGroupError ?? t("group.archived.banner")}
         </Banner>
       </Show>
-      <Show when={coding.hostDirectory().active.length > 0}>
+      <Show when={!groupPhone() && coding.hostDirectory().active.length > 0}>
         <div
           class="chat__coding-bar"
           ref={(element) => {
@@ -1252,6 +1401,7 @@ export default function ThreadView(props: ThreadViewProps) {
         }
         onReply={composer.replyTo}
         hideReply={questionWait() || props.group.archived === true}
+        hideEmpty={props.mobile === true && rootCollapsible()}
         codingAction={codingActionForThreadMessage}
       />
       <Show when={props.group.archived !== true}>
@@ -1266,7 +1416,7 @@ export default function ThreadView(props: ThreadViewProps) {
             identity={identity}
             status={status}
             composer={composer}
-            placeholder={t("group.threads.reply")}
+            placeholder={t(props.mobile ? "group.threads.replyPlaceholder" : "group.threads.reply")}
           />
         </div>
       </Show>

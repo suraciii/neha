@@ -39,6 +39,7 @@ import { COMPANION_START_DICTATION_EVENT, COMPANION_START_VOICE_EVENT } from "@/
 import { type MessageKey, t } from "@/shared/i18n";
 import { modelFieldSource } from "@/shared/lib/domain";
 import { isFeatureEnabled } from "@/shared/lib/flags";
+import { createMediaQuery } from "@/shared/lib/interaction";
 import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
@@ -1022,7 +1023,14 @@ export default function Composer(props: ComposerProps) {
   // A Group draft moves its text above the controls; an idle or attachment-only
   // composer stays one pill. Dictation replaces the field, so its strip keeps
   // the base row.
-  const composedGroup = () => mainGroup() && props.draft.trim() !== "" && !dictating();
+  // The phone Group composer swaps the microphone for the send arrow in
+  // place, hides the idle disabled arrow, and keeps the draft on the same
+  // pill until it wraps (useComposerFit). Desktop and one-to-one Chats keep
+  // the controls they always had.
+  const groupPhone = createMediaQuery("(max-width: 900px)");
+  const phoneGroup = () => props.group != null && groupPhone();
+  const composedGroup = () =>
+    mainGroup() && props.draft.trim() !== "" && !dictating() && (!groupPhone() || draftMultiline());
 
   return (
     <form
@@ -1581,12 +1589,7 @@ export default function Composer(props: ComposerProps) {
                     />
                   )}
                 </Show>
-                <Show
-                  when={
-                    voiceSupported() &&
-                    (!props.group || !composer.hasDraft())
-                  }
-                >
+                <Show when={voiceSupported() && (!phoneGroup() || !composer.hasDraft())}>
                   <ComposerTooltipButton
                     class="composer__mic"
                     icon="mic"
@@ -1603,7 +1606,7 @@ export default function Composer(props: ComposerProps) {
                     <Show
                       when={mergedStop()}
                       fallback={
-                        <Show when={!props.group || composer.hasDraft() || sendWord() !== undefined}>
+                        <Show when={!phoneGroup() || composer.hasDraft() || sendWord() !== null}>
                           <Button
                             variant="primary"
                             type="submit"

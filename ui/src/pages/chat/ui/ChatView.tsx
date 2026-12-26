@@ -542,6 +542,7 @@ export default function ChatView(props: ChatViewProps) {
   // the workspace left for this Chat has room for two panes. A Thread or the
   // Canvas dialog already takes that place, so a Page covers it instead.
   const pageDockWide = createMediaQuery(PAGE_DOCK_MEDIA);
+  const groupPhone = createMediaQuery("(max-width: 900px)");
   const pageDocked = () =>
     openPage() !== null &&
     pageDockWide() &&
@@ -2090,7 +2091,7 @@ export default function ChatView(props: ChatViewProps) {
   let codingBarEl: HTMLDivElement | undefined;
   let lastCodingBarHeight = 0;
   createEffect(
-    () => !props.group && coding.hostDirectory().active.length > 0,
+    () => (!props.group || !groupPhone()) && coding.hostDirectory().active.length > 0,
     (visible, previous) => {
       if (visible) {
         queueMicrotask(() => {
@@ -2768,7 +2769,7 @@ export default function ChatView(props: ChatViewProps) {
           onExportGroup={props.group ? () => void exportActiveGroup() : undefined}
           exportBusy={exportBusy()}
         />
-        <Show when={!props.group && coding.hostDirectory().active.length > 0}>
+        <Show when={(!props.group || !groupPhone()) && coding.hostDirectory().active.length > 0}>
           <div
             class="chat__coding-bar"
             ref={(element) => {
