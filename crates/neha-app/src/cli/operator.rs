@@ -357,13 +357,20 @@ pub(super) enum OperatorWebSearchCommand {
         /// Price in Credits per 1,000 successful searches (0 is Free).
         #[arg(
             long = "price-per-1k",
-            alias = "price-per-1k-usd",
             value_name = "CREDITS",
-            conflicts_with = "free"
+            conflicts_with_all = ["price_per_1k_usd", "free"]
+        )]
+        price_per_1k: Option<String>,
+        /// Legacy price in USD per 1,000 successful searches (0 is Free).
+        #[arg(
+            long = "price-per-1k-usd",
+            hide = true,
+            value_name = "USD",
+            conflicts_with_all = ["price_per_1k", "free"]
         )]
         price_per_1k_usd: Option<String>,
         /// Mark the selected dedicated backend explicitly Free.
-        #[arg(long, conflicts_with = "price_per_1k_usd")]
+        #[arg(long, conflicts_with_all = ["price_per_1k", "price_per_1k_usd"])]
         free: bool,
         /// Print raw JSON instead of text.
         #[arg(long)]
@@ -1689,10 +1696,22 @@ async fn resolve_operator_model(credential: &HostCredential, target: &str) -> Re
     }
 }
 
-/// The stored price is milli-credits per 1,000 successful searches, so the
-/// operator's Credits-per-1,000 input converts directly to milli-credits.
-fn parse_web_search_price(raw: &str) -> Result<u64, String> {
-    parse_credits_to_milli(raw)
+/// Resolves the Operator's web-search price flags to stored milli-credits
+/// (= micro-USD under `1,000 credits = 1,000,000 micro-USD`) per 1,000 searches.
+fn resolve_web_search_price(
+    price_per_1k: Option<&str>,
+    price_per_1k_usd: Option<&str>,
+    free: bool,
+) -> Result<Option<u64>, String> {
+    if free {
+        Ok(Some(0))
+    } else if let Some(raw) = price_per_1k {
+        parse_credits_to_milli(raw).map(Some)
+    } else if let Some(raw) = price_per_1k_usd {
+        parse_usd_to_micro_usd(raw).map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
 fn update_web_search_config(
@@ -1794,6 +1813,7 @@ async fn operator_web_search(
             mode,
             provider,
             base_url,
+            price_per_1k,
             price_per_1k_usd,
             free,
             json,
@@ -1801,6 +1821,7 @@ async fn operator_web_search(
             if mode.is_none()
                 && provider.is_none()
                 && base_url.is_none()
+                && price_per_1k.is_none()
                 && price_per_1k_usd.is_none()
                 && !free
             {
@@ -1808,15 +1829,12 @@ async fn operator_web_search(
                     "specify at least one of --mode, --provider, --base-url, --price-per-1k, or --free"
                 );
             }
-            let price = if free {
-                Some(0)
-            } else {
-                price_per_1k_usd
-                    .as_deref()
-                    .map(parse_web_search_price)
-                    .transpose()
-                    .map_err(anyhow::Error::msg)?
-            };
+            let price = resolve_web_search_price(
+                price_per_1k.as_deref(),
+                price_per_1k_usd.as_deref(),
+                free,
+            )
+            .map_err(anyhow::Error::msg)?;
             let explicit_base_url = base_url.is_some();
             let explicit_price = price.is_some();
             let current = host::admin_web_search(&credential).await?;
@@ -3350,8 +3368,8 @@ mod tests {
         apply_plugin_settings_update, build_oauth_client_input, client_secret_line,
         credit_grant_row, find_oauth_client, hosted_compute_text, import_refusal,
         invitation_status, invitation_token, normalized_client_url, oauth_client_lines,
-        oauth_secret_choice, operator_usage_text, parse_bool_flag, parse_web_search_price,
-        plugin_settings_lines, select_owner_account, update_web_search_config,
+        oauth_secret_choice, operator_usage_text, parse_bool_flag, plugin_settings_lines,
+        resolve_web_search_price, select_owner_account, update_web_search_config,
     };
     use crate::cli::usage::UsageKind;
     use crate::cli::{Cli, Top};
@@ -3472,11 +3490,106 @@ mod tests {
     }
 
     #[test]
-    fn web_search_price_input_converts_to_milli_credits_per_thousand() {
-        assert_eq!(parse_web_search_price("0").unwrap(), 0);
-        assert_eq!(parse_web_search_price("500").unwrap(), 500_000);
-        assert_eq!(parse_web_search_price("1250").unwrap(), 1_250_000);
-        assert_eq!(parse_web_search_price("0.5").unwrap(), 500);
+    fn web_search_price_flags_separate_credits_and_legacy_usd() {
+        let parse_set = |args: &[&str]| {
+            let Top::Operator {
+                command:
+                    OperatorCommand::WebSearch {
+                        command:
+                            OperatorWebSearchCommand::Set {
+                                price_per_1k,
+                                price_per_1k_usd,
+                                free,
+                                ..
+                            },
+                    },
+            } = Cli::try_parse_from(args).unwrap().command
+            else {
+                panic!("expected operator web-search set");
+            };
+            resolve_web_search_price(price_per_1k.as_deref(), price_per_1k_usd.as_deref(), free)
+                .unwrap()
+        };
+
+        // 500 Credits per 1,000 searches == $0.50 per 1,000 searches == 500_000 milli-credits.
+        let credits_price = parse_set(&[
+            "neha",
+            "operator",
+            "web-search",
+            "set",
+            "--price-per-1k",
+            "500",
+        ]);
+        let usd_price = parse_set(&[
+            "neha",
+            "operator",
+            "web-search",
+            "set",
+            "--price-per-1k-usd",
+            "0.50",
+        ]);
+        assert_eq!(credits_price, Some(500_000));
+        assert_eq!(usd_price, Some(500_000));
+        assert_eq!(credits_price, usd_price);
+
+        assert_eq!(
+            resolve_web_search_price(Some("0"), None, false).unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            resolve_web_search_price(Some("1250"), None, false).unwrap(),
+            Some(1_250_000)
+        );
+        assert_eq!(
+            resolve_web_search_price(Some("0.5"), None, false).unwrap(),
+            Some(500)
+        );
+        assert_eq!(
+            resolve_web_search_price(None, Some("0"), false).unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            resolve_web_search_price(None, Some("1.25"), false).unwrap(),
+            Some(1_250_000)
+        );
+        assert_eq!(resolve_web_search_price(None, None, true).unwrap(), Some(0));
+
+        // Combining --price-per-1k and --price-per-1k-usd (or either with --free) is refused.
+        for conflicting in [
+            vec![
+                "neha",
+                "operator",
+                "web-search",
+                "set",
+                "--price-per-1k",
+                "500",
+                "--price-per-1k-usd",
+                "0.50",
+            ],
+            vec![
+                "neha",
+                "operator",
+                "web-search",
+                "set",
+                "--price-per-1k",
+                "500",
+                "--free",
+            ],
+            vec![
+                "neha",
+                "operator",
+                "web-search",
+                "set",
+                "--price-per-1k-usd",
+                "0.50",
+                "--free",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(&conflicting).is_err(),
+                "conflicting flags should fail: {conflicting:?}"
+            );
+        }
     }
 
     #[test]

@@ -622,6 +622,7 @@ impl ControlPlane {
                     audience: &provider.client_id,
                     nonce: pending.nonce.as_deref(),
                     microsoft_tenant: provider.microsoft_tenant_mode(),
+                    require_email: provider.requires_email(self.policy.security.require_email),
                     now: neha::time::Timestamp::now().as_microseconds() / 1_000_000,
                 };
                 verify_id_token(
@@ -1301,9 +1302,18 @@ fn resolve_provider_email(
     deployment_requires_email: bool,
 ) -> Result<Option<String>, &'static str> {
     let provider_requires_email = provider.requires_email(deployment_requires_email);
-    match identity.email.as_deref() {
+    match identity
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+    {
         Some(raw_email) => {
-            let normalized = store::normalize_email(raw_email).map_err(|_| "refused")?;
+            let normalized = match store::normalize_email(raw_email) {
+                Ok(email) => email,
+                Err(_) if !provider_requires_email => return Ok(None),
+                Err(_) => return Err("refused"),
+            };
             if !admits_domain(provider, &normalized) {
                 return Err("domain");
             }
@@ -1357,6 +1367,54 @@ mod tests {
                 Err("failed")
             ),
             "an unreadable invitation must fail before registration commits"
+        );
+    }
+
+    #[test]
+    fn resolve_provider_email_degrades_blank_or_invalid_email_only_when_optional() {
+        let mut provider = ExternalProvider {
+            id: "oidc".to_owned(),
+            kind: ExternalProviderKind::Oidc,
+            display_name: "OIDC".to_owned(),
+            client_id: "client".to_owned(),
+            client_secret: "secret".to_owned(),
+            issuer: Some("https://idp.example.test".to_owned()),
+            tenant: None,
+            scopes: vec!["openid".to_owned()],
+            allowed_email_domains: Vec::new(),
+            allow_sign_up: Some(true),
+            trust_unverified_email: false,
+            require_email: Some(false),
+        };
+        let identity_with = |email: Option<&str>| Identity {
+            subject: "sub-1".to_owned(),
+            email: email.map(str::to_owned),
+            email_verified: Some(true),
+            name: None,
+            username: Some("octocat".to_owned()),
+        };
+
+        assert_eq!(
+            resolve_provider_email(&provider, &identity_with(Some("")), true),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_provider_email(&provider, &identity_with(Some("   ")), true),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_provider_email(&provider, &identity_with(Some("not-an-email")), true),
+            Ok(None)
+        );
+
+        provider.require_email = Some(true);
+        assert_eq!(
+            resolve_provider_email(&provider, &identity_with(Some("")), false),
+            Err("refused")
+        );
+        assert_eq!(
+            resolve_provider_email(&provider, &identity_with(Some("not-an-email")), false),
+            Err("refused")
         );
     }
 }

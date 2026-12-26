@@ -285,7 +285,7 @@ pub(super) async fn remove_linked_identity(
             account.id,
             identity,
             hosting.password_login(),
-            hosting.mailer().is_some(),
+            hosting.email_otp_enabled(),
             &providers,
         )
         .await?;

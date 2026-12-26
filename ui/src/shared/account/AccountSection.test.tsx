@@ -499,15 +499,22 @@ describe("AccountSection external sign-in", () => {
 });
 
 describe("AccountSection email change", () => {
-  it("stays hidden on a deployment without email", async () => {
+  it("hides email change for email-less or Local Accounts, and shows it for email-bearing Hosted Accounts even when require_email is false", async () => {
+    hostMe.mockResolvedValueOnce({ ...identity, email: null, username: "octocat" });
     const withoutEmail = renderSection({ require_email: false });
     await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+    await settle();
     expect(withoutEmail.queryByText("Change email")).toBeNull();
 
     cleanup();
     const local = renderSection({ require_email: true, deployment_mode: "local" });
     await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    await settle();
     expect(local.queryByText("Change email")).toBeNull();
+
+    cleanup();
+    const emailBearingHosted = renderSection({ require_email: false });
+    expect(await emailBearingHosted.findByRole("button", { name: "Change email" })).toBeTruthy();
   });
 
   it("sends the current password and keeps the code to six digits", async () => {

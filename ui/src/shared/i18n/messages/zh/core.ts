@@ -54,6 +54,7 @@ const core: Record<CoreKey, string> = {
   "auth.passkey.browserUnavailable": "此部署已启用通行密钥，当前浏览器无法使用。请用密码登录。",
   "auth.passkey.cancelled": "通行密钥的提示被关掉了。",
   "auth.passkey.refused": "没有通行密钥完成登录。仍然可以用密码。",
+  "auth.passkey.withIdentifier": "输入邮箱或用户名以使用通行密钥",
   "auth.password": "密码",
   "auth.password.hint": "至少 8 个字符。一个短语就够了。",
   "auth.register.action": "创建账号",

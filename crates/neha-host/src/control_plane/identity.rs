@@ -214,6 +214,7 @@ impl ControlPlane {
         }
         if self.verification_required()
             && self.policy.security.require_email
+            && account.email.is_some()
             && !account.email_verified
         {
             return false;
@@ -1107,10 +1108,14 @@ impl ControlPlane {
         account: &HostAccount,
         token: &str,
     ) -> Result<(HostAccount, bool), HostingError> {
-        Ok(self
+        let (updated, consumed) = self
             .store
             .accept_account_invitation(token, account.id)
-            .await?)
+            .await?;
+        if consumed {
+            self.grant_initial_credit_if_eligible(&updated).await;
+        }
+        Ok((updated, consumed))
     }
 
     /// Reconciles SingleOrigin Operator authority from the default Space Record
@@ -1483,7 +1488,7 @@ impl ControlPlane {
         authenticator: Option<&str>,
         locale: MailLocale,
     ) -> Result<EmailChangeOutcome, HostingError> {
-        if !self.policy.security.require_email {
+        if !self.email_change_allowed(account) {
             return Err(HostingError::Message(
                 EMAIL_INVITATIONS_UNAVAILABLE.to_owned(),
             ));
@@ -1569,7 +1574,7 @@ impl ControlPlane {
         code: &str,
         locale: MailLocale,
     ) -> Result<HostAccount, HostingError> {
-        if !self.policy.security.require_email {
+        if !self.email_change_allowed(account) {
             return Err(HostingError::Message(
                 EMAIL_INVITATIONS_UNAVAILABLE.to_owned(),
             ));

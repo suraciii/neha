@@ -83,6 +83,7 @@ export default function LoginView(props: LoginViewProps) {
     emailOtpEnabled() && (!passwordLogin() || openRegistration()) ? "otp" : "password",
   );
   const [identifier, setIdentifier] = createSignal("");
+  const [passkeyIdentifierOpen, setPasskeyIdentifierOpen] = createSignal(false);
   const [displayName, setDisplayName] = createSignal("");
   const [password, setPassword] = createSignal("");
   const [emailCode, setEmailCode] = createSignal("");
@@ -139,6 +140,13 @@ export default function LoginView(props: LoginViewProps) {
     props.config?.passkey_enabled === true &&
     !needsCode() &&
     !browserPasskey();
+  const showPasskeyIdentifier = () =>
+    !passwordLogin() && mode() !== "otp" && canUsePasskey() && passkeyIdentifierOpen();
+  const showIdentifierField = () => passwordLogin() || mode() === "otp" || showPasskeyIdentifier();
+  const emailOnlyIdentifier = () =>
+    mode() === "otp" ||
+    (props.config?.require_email === true &&
+      (mode() === "register" || (props.config?.external_providers?.length ?? 0) === 0));
   // The wait is appended to the button's own words instead of a second key, so
   // every translated label keeps its wording and only the seconds change.
   const withCooldown = (label: string) =>
@@ -163,6 +171,7 @@ export default function LoginView(props: LoginViewProps) {
 
   function switchMode(next: AuthMode) {
     setMode(next);
+    setPasskeyIdentifierOpen(false);
     setChallenge(null);
     setTotp("");
     setEmailCode("");
@@ -252,7 +261,10 @@ export default function LoginView(props: LoginViewProps) {
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (pending()) return;
-    if (!passwordLogin() && mode() !== "otp") return;
+    if (!passwordLogin() && mode() !== "otp") {
+      if (canUsePasskey()) void signInWithPasskey();
+      return;
+    }
     setError(null);
     setNote(null);
     setPending(true);
@@ -446,7 +458,7 @@ export default function LoginView(props: LoginViewProps) {
                 when={needsCode()}
                 fallback={
                   <>
-                    <Show when={passwordLogin() || mode() === "otp"}>
+                    <Show when={showIdentifierField()}>
                       <Field
                         label={identifierLabel(props.config)}
                         hint={
@@ -459,14 +471,13 @@ export default function LoginView(props: LoginViewProps) {
                           <Input
                             class="auth__email-input"
                             name="identifier"
-                            type={props.config?.require_email === true ? "email" : "text"}
-                            autocomplete={
-                              props.config?.require_email === true ? "email" : "username"
-                            }
+                            type={emailOnlyIdentifier() ? "email" : "text"}
+                            autocomplete={emailOnlyIdentifier() ? "email" : "username"}
                             autocapitalize="none"
                             spellcheck={false}
                             maxlength={254}
-                            required
+                            required={passwordLogin() || mode() === "otp"}
+                            autofocus={showPasskeyIdentifier()}
                             disabled={pending()}
                             value={identifier()}
                             onInput={(event) => {
@@ -645,6 +656,23 @@ export default function LoginView(props: LoginViewProps) {
                   onClick={() => void signInWithPasskey()}
                 >
                   {t("auth.passkey.action")}
+                </Button>
+              </Show>
+              <Show
+                when={
+                  !passwordLogin() &&
+                  mode() !== "otp" &&
+                  canUsePasskey() &&
+                  !passkeyIdentifierOpen()
+                }
+              >
+                <Button
+                  variant="link"
+                  type="button"
+                  disabled={pending()}
+                  onClick={() => setPasskeyIdentifierOpen(true)}
+                >
+                  {t("auth.passkey.withIdentifier")}
                 </Button>
               </Show>
               <Show when={passkeyUnavailable()}>
