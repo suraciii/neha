@@ -1905,6 +1905,80 @@ describe("RunDetailsView", () => {
     expect(h.view.baseElement.querySelectorAll("[data-action]")).toHaveLength(2);
   });
 
+  it("keeps the same detail sheet mounted and cached when its row is clicked again", async () => {
+    const first = action({
+      action: "a1",
+      summary: "check deploy",
+      arguments: text(undefined, false),
+      output: text(undefined, false),
+    });
+    const second = action({
+      action: "a2",
+      summary: "second command",
+      output: text("second inline output"),
+    });
+    const initial = trace({ steps: [step({ actions: [first, second] })] });
+    const h = setup(initial, (name, args) => {
+      if (name === "run_trace") return initial;
+      if (name !== "run_item_detail") throw new Error(`unexpected ${name}`);
+      const target = (args as RunItemDetail).target;
+      if (target.kind !== "action" || target.action !== "a1") throw new Error("wrong action");
+      return {
+        run: "r1",
+        action: {
+          action: "a1",
+          tool: "shell",
+          arguments: { command: "deploy" },
+          output: "first full output",
+          truncated: false,
+          omitted_bytes: 0,
+        } satisfies ActionDetail,
+      } satisfies RunItemDetailResult;
+    });
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a2"]')).toBeTruthy(),
+    );
+    const firstButton = element<HTMLButtonElement>(h.view.baseElement, '[data-action="a1"] button');
+    fireEvent.click(firstButton);
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    await waitFor(() => expect(sheet.textContent).toContain("first full output"));
+    expect(detailCalls(h.calls)).toHaveLength(1);
+
+    fireEvent.click(firstButton);
+    expect(screen.getByRole("dialog", { name: /Shell command/ })).toBe(sheet);
+    expect(detailCalls(h.calls)).toHaveLength(1);
+
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="a2"] button'));
+    const nextSheet = await waitFor(() =>
+      screen.getByRole("dialog", { name: /Shell command.*second command/ }),
+    );
+    expect(nextSheet.textContent).toContain("second inline output");
+    expect(detailCalls(h.calls)).toHaveLength(1);
+  });
+
+  it("closes only the open sheet on a desktop backdrop press, then closes the list on the next", async () => {
+    const initial = trace({
+      steps: [step({ actions: [action({ output: text("inline output") })] })],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector("[data-usage-entry]")).toBeTruthy(),
+    );
+    fireEvent.click(element(h.view.baseElement, "[data-usage-entry]"));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    const panel = element<HTMLElement>(h.view.baseElement, '[data-run-details="r1"]');
+    const layer = panel.parentElement;
+    if (!layer) throw new Error("main layer missing");
+
+    fireEvent.pointerDown(layer);
+    await waitFor(() => expect(sheet.isConnected).toBe(false));
+    expect(panel.isConnected).toBe(true);
+    expect(h.onClose).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(layer);
+    expect(h.onClose).toHaveBeenCalledOnce();
+  });
+
   it("shows a pending approval row and sheet, then closes and focuses the approval card", async () => {
     const initial = trace({ approval: "ap1" });
     const card: ApprovalCard = {

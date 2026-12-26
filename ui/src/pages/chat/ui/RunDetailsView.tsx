@@ -283,6 +283,27 @@ function stepSummary(step: TraceStep): string {
   return parts.join(" · ");
 }
 
+function sameDetailTarget(current: DetailTarget | null, next: DetailTarget): boolean {
+  if (current === null || current.kind !== next.kind) return false;
+  if (current.kind === "action" && next.kind === "action") {
+    return current.step === next.step && current.action.action === next.action.action;
+  }
+  if (current.kind === "reasoning" && next.kind === "reasoning") {
+    return current.step === next.step;
+  }
+  if (current.kind === "web" && next.kind === "web") {
+    return (
+      current.step === next.step &&
+      current.activity.kind === next.activity.kind &&
+      webActivityTarget(current.activity) === webActivityTarget(next.activity)
+    );
+  }
+  if (current.kind === "approval" && next.kind === "approval") {
+    return current.approval === next.approval;
+  }
+  return current.kind === "usage";
+}
+
 export default function RunDetailsView(props: RunDetailsViewProps) {
   const titleId = createUniqueId();
   const narrow = createNarrowViewport();
@@ -753,6 +774,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   };
 
   function openSheet(target: DetailTarget, opener?: HTMLElement) {
+    if (sameDetailTarget(activeSheet(), target)) return;
     if (opener) openerRow = opener;
     setActiveSheet(target);
   }
@@ -892,6 +914,13 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
           </div>
         }
         onClose={props.onClose}
+        onBackdrop={() => {
+          if (activeSheet() !== null) {
+            setActiveSheet(null);
+            return false;
+          }
+          return true;
+        }}
       >
         <div class="run-details__head-tray" data-error={stopError() ? "true" : undefined}>
           <div class="run-details__head-tray-inner">
