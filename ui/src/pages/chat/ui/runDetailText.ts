@@ -2,13 +2,22 @@
 // a call's readable command/input, the failure line, and the process session
 // a `process_start` result names. Pure: no DOM and no network.
 
-import type { ActionDetail, TraceAction } from "@/shared/api";
+import type { ActionDetail, ApprovalCard, TraceAction } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { rawApprovalDetail } from "@/shared/lib/chat";
 import { failureLooksLikeQueueExhausted } from "@/shared/lib/errors";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/tools";
 import { localizeResultHint, localizeScreenActFallback } from "../model/actionIntent";
 import { firstLine } from "./runTraceSlice";
+
+export function actionStatusLabel(action: TraceAction): string {
+  if (action.in_progress === true) return t("runDetails.status.running");
+  if (action.status === "succeeded") return t("runDetails.status.succeeded");
+  if (action.status === "failed") return t("runDetails.status.failed");
+  if (action.status === "timed_out") return t("runDetails.status.timed_out");
+  return t("runDetails.status.unknown");
+}
 
 export interface ActionHeadline {
   lead: string | null;
@@ -98,6 +107,21 @@ export function actionErrorLine(action: TraceAction, detail?: ActionDetail): str
     if (hint !== "" && !summary.includes(hint)) parts.push(hint);
   }
   return parts.join(" · ");
+}
+
+// The readable target an approval card asks about: its summary detail, or its
+// raw command/arguments when the summary is empty.
+export function approvalTargetText(card: ApprovalCard | null): string {
+  if (!card) return "";
+  const external = card.server !== undefined && card.server !== null;
+  const detail = rawApprovalDetail(card, toolDisplayName(card.tool, external)).trim();
+  if (detail !== "") return detail;
+  const value = card.arguments;
+  if (value === undefined || value === null) return "";
+  if (typeof value === "string") return value;
+  const command = (value as { command?: unknown }).command;
+  if (typeof command === "string") return command;
+  return JSON.stringify(value, null, 2);
 }
 
 // The session a `process_start` answer names. Only a whole JSON object names

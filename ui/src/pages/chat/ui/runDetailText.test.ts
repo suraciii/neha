@@ -1,10 +1,12 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ActionDetail, TraceAction } from "@/shared/api";
+import type { ActionDetail, ApprovalCard, TraceAction } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
   actionErrorLine,
   actionHeadline,
+  actionStatusLabel,
+  approvalTargetText,
   argumentText,
   processStartSession,
 } from "./runDetailText";
@@ -129,5 +131,44 @@ describe("processStartSession", () => {
     expect(processStartSession('{"session":"session-dsh"')).toBeNull();
     expect(processStartSession("plain text")).toBeNull();
     expect(processStartSession("null")).toBeNull();
+  });
+});
+
+describe("actionStatusLabel", () => {
+  it("localizes each action status", () => {
+    expect(actionStatusLabel(action())).toBe("Succeeded");
+    flush(() => setLocale("zh-CN"));
+    expect(actionStatusLabel(action({ status: "failed" }))).toBe("失败");
+    expect(actionStatusLabel(action({ status: "timed_out" }))).toBe("已超时");
+  });
+});
+
+describe("approvalTargetText", () => {
+  const card = (overrides: Record<string, unknown>) =>
+    ({
+      approval: "ap1",
+      run: "r1",
+      bot: "b1",
+      chat: "h1",
+      action: "a1",
+      step: 1,
+      tool: "shell",
+      summary: "shell: rm -rf target",
+      reason: "rule",
+      ...overrides,
+    }) as unknown as ApprovalCard;
+
+  it("strips the tool prefix from a shell approval summary", () => {
+    expect(approvalTargetText(card({}))).toBe("rm -rf target");
+  });
+
+  it("falls back to the command or compact JSON arguments when the summary is empty", () => {
+    expect(approvalTargetText(card({ summary: "", arguments: { command: "echo hi" } }))).toBe(
+      "echo hi",
+    );
+    expect(approvalTargetText(card({ summary: "", arguments: { path: "notes.txt" } }))).toBe(
+      '{\n  "path": "notes.txt"\n}',
+    );
+    expect(approvalTargetText(null)).toBe("");
   });
 });
