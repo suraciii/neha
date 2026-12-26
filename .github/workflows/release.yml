@@ -11,6 +11,11 @@ on:
         description: Existing Stable or Beta tag whose draft release to rebuild
         required: true
         type: string
+      keep_draft:
+        description: Build, sign, and verify every asset into the draft without publishing or moving channel tags
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -28,6 +33,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
@@ -35,19 +41,27 @@ jobs:
       prerelease: ${{ steps.version.outputs.prerelease }}
       commit_sha: ${{ steps.commit.outputs.commit_sha }}
       build_id: ${{ steps.commit.outputs.build_id }}
+      keep_draft: ${{ steps.tag.outputs.keep_draft }}
     steps:
       - name: Resolve the release tag
         id: tag
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_KEEP_DRAFT: ${{ inputs.keep_draft }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             tag="$INPUT_TAG"
+            if [ "$INPUT_KEEP_DRAFT" = "true" ]; then
+              keep_draft="true"
+            else
+              keep_draft="false"
+            fi
           else
             tag="$REF_NAME"
+            keep_draft="false"
           fi
           python3 - "$tag" <<'PY'
           import re
@@ -61,6 +75,7 @@ jobs:
               )
           PY
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "keep_draft=$keep_draft" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,6 +89,30 @@ jobs:
           sha="$(git rev-parse HEAD)"
           echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
           echo "build_id=${sha:0:12}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the tagged commit is on main and passed CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          COMMIT_SHA: ${{ steps.commit.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          compare_status="$(gh api "repos/$GH_REPO/compare/main...$COMMIT_SHA" --jq '.status')"
+          if [ "$compare_status" != "identical" ] && [ "$compare_status" != "behind" ]; then
+            echo "::error::Tag $TAG ($COMMIT_SHA) is not on main (compare status: $compare_status). Cut releases only from main."
+            exit 1
+          fi
+          for workflow in ci.yml cross-platform.yml; do
+            passed="$(gh run list --repo "$GH_REPO" --workflow "$workflow" --commit "$COMMIT_SHA" \
+              --status completed --json conclusion \
+              --jq '[.[] | select(.conclusion == "success")] | length')"
+            if [ "${passed:-0}" -lt 1 ]; then
+              echo "::error::Tag $TAG ($COMMIT_SHA) has no passing $workflow run on main. Wait for CI to finish green before releasing."
+              exit 1
+            fi
+          done
+          echo "verified $TAG ($COMMIT_SHA) is on main and passed ci.yml and cross-platform.yml"
 
       - name: Validate the workspace version
         id: version
@@ -588,6 +627,139 @@ jobs:
             xcrun stapler validate "$app"
           fi
 
+      - name: Smoke test the installed macOS arm64 app
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/Neha-arm64.app"
+          desktop="$app/Contents/MacOS/Neha"
+          test -x "$desktop"
+
+          print_logs() {
+            local stdout="$1" stderr="$2"
+            if [ -f "$stdout" ]; then
+              echo "--- stdout ---"
+              sed -E 's/#[^[:space:]]*/#<redacted>/g; s/([?&](code|token|secret|invite)=)[^[:space:]&]*/\1<redacted>/g' "$stdout"
+            fi
+            if [ -f "$stderr" ]; then
+              echo "--- stderr ---"
+              sed -E 's/#[^[:space:]]*/#<redacted>/g; s/([?&](code|token|secret|invite)=)[^[:space:]&]*/\1<redacted>/g' "$stderr"
+            fi
+          }
+
+          fail_smoke() {
+            local message="$1" stdout="$2" stderr="$3"
+            echo "::error::$message" >&2
+            print_logs "$stdout" "$stderr"
+            exit 1
+          }
+
+          run_smoke() {
+            local name="$1" home="$2" expected_stdout="$3" expected_stderr="$4"
+            shift 4
+            local rejected=("$@")
+            local capture="$RUNNER_TEMP/neha-desktop-$name.png"
+            local stdout="$RUNNER_TEMP/neha-desktop-$name.out.log"
+            local stderr="$RUNNER_TEMP/neha-desktop-$name.err.log"
+            local status=0
+            rm -f "$capture" "$stdout" "$stderr"
+            NEHA_DESKTOP_HOME="$home" NEHA_DESKTOP_CAPTURE="$capture" \
+              /usr/bin/perl -e 'alarm 180; exec @ARGV or die $!' \
+              "$desktop" --no-sandbox --disable-gpu --headless \
+              >"$stdout" 2>"$stderr" || status=$?
+            if [ "$status" -ne 0 ]; then
+              fail_smoke "$name desktop launch exited $status" "$stdout" "$stderr"
+            fi
+            if [ ! -s "$capture" ]; then
+              fail_smoke "$name desktop launch did not write a screenshot" "$stdout" "$stderr"
+            fi
+            if [ -n "$expected_stdout" ] && ! grep -Fq "$expected_stdout" "$stdout"; then
+              fail_smoke "$name stdout is missing '$expected_stdout'" "$stdout" "$stderr"
+            fi
+            if [ -n "$expected_stderr" ] && ! grep -Fq "$expected_stderr" "$stderr"; then
+              fail_smoke "$name stderr is missing '$expected_stderr'" "$stdout" "$stderr"
+            fi
+            if [ "${#rejected[@]}" -gt 0 ]; then
+              for pattern in "${rejected[@]}"; do
+                if [ -n "$pattern" ] && grep -Fq "$pattern" "$stderr"; then
+                  fail_smoke "$name stderr unexpectedly contains '$pattern'" "$stdout" "$stderr"
+                fi
+              done
+            fi
+            echo "$name screenshot: $capture"
+          }
+
+          chooser_home="$RUNNER_TEMP/neha-desktop-home"
+          rm -rf "$chooser_home"
+          mkdir -p "$chooser_home"
+          run_smoke chooser "$chooser_home" "" "loading the Space chooser" "starting the local Space"
+
+          local_home="$RUNNER_TEMP/neha-desktop-local"
+          rm -rf "$local_home"
+          mkdir -p "$local_home"
+          printf '%s\n' '{"version":1,"mode":"local"}' > "$local_home/desktop-space.json"
+          run_smoke local "$local_home" "Setup: http://" \
+            "the Local Space desktop account is ready" "loading the Space chooser"
+
+          remote_home="$RUNNER_TEMP/neha-remote-space"
+          desktop_home="$RUNNER_TEMP/neha-desktop-remote"
+          rm -rf "$remote_home" "$desktop_home"
+          mkdir -p "$remote_home" "$desktop_home"
+          remote_stdout="$RUNNER_TEMP/neha-remote-space.out.log"
+          remote_stderr="$RUNNER_TEMP/neha-remote-space.err.log"
+          NEHA_HOME="$remote_home" "$app/Contents/Resources/neha" \
+            serve --port 0 --ui "$app/Contents/Resources/ui" \
+            >"$remote_stdout" 2>"$remote_stderr" &
+          space_pid=$!
+          cleanup_space() {
+            local status=$?
+            if [ "$status" -ne 0 ]; then
+              echo "::error::The remote Space smoke test failed."
+              print_logs "$remote_stdout" "$remote_stderr"
+            fi
+            kill "$space_pid" >/dev/null 2>&1 || true
+            wait "$space_pid" 2>/dev/null || true
+          }
+          trap cleanup_space EXIT
+
+          url=""
+          for _ in $(seq 1 60); do
+            if [ -f "$remote_stdout" ]; then
+              url="$(awk '/(Local browser|Open in a browser): https?:\/\// { sub(/^.*(Local browser|Open in a browser): /, ""); sub(/[[:space:]]+$/, ""); print; exit }' "$remote_stdout")"
+            fi
+            if [ -n "$url" ]; then break; fi
+            if ! kill -0 "$space_pid" 2>/dev/null; then break; fi
+            sleep 0.5
+          done
+          if [ -z "$url" ]; then
+            echo "::error::The remote Space did not print a browser URL." >&2
+            exit 1
+          fi
+          if ! kill -0 "$space_pid" 2>/dev/null; then
+            echo "::error::The remote Space exited before the desktop could open it." >&2
+            exit 1
+          fi
+          port="$(/usr/bin/python3 -c 'import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).port)' "$url")"
+          /usr/bin/python3 - "$port" <<'PY'
+          import socket
+          import sys
+
+          with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5):
+              pass
+          PY
+          /usr/bin/python3 - "$desktop_home/desktop-space.json" "$url" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          selection = {"version": 1, "mode": "remote", "spaceUrl": sys.argv[2]}
+          pathlib.Path(sys.argv[1]).write_text(json.dumps(selection) + "\n", encoding="utf-8")
+          PY
+          run_smoke remote "$desktop_home" "" "opened the remote Space at" "starting the local Space"
+          kill "$space_pid" >/dev/null 2>&1 || true
+          wait "$space_pid" 2>/dev/null || true
+          trap - EXIT
+
       - name: Attest macOS arm64 release DMG provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -984,33 +1156,12 @@ jobs:
       packages: write
     env:
       GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.validate.outputs.version }}
-      PRERELEASE: ${{ needs.validate.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.commit_sha }}
           persist-credentials: false
-
-      - name: Resolve the channel tags
-        id: tags
-        run: |
-          set -euo pipefail
-          released="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
-            --jq '.[] | select(.draft == false) | .tag_name')"
-          if [ "$PRERELEASE" = "true" ]; then
-            # A rebuilt old Beta must not move :beta back below a newer
-            # published Beta or Stable release.
-            overall="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
-            echo "latest=false" >> "$GITHUB_OUTPUT"
-            echo "beta=$overall" >> "$GITHUB_OUTPUT"
-          else
-            latest="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION")"
-            beta="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
-            echo "latest=$latest" >> "$GITHUB_OUTPUT"
-            echo "beta=$beta" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -1022,67 +1173,29 @@ jobs:
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-      - name: Merge each image into one multi-architecture manifest
-        env:
-          TAGS_LATEST: ${{ steps.tags.outputs.latest }}
-          TAGS_BETA: ${{ steps.tags.outputs.beta }}
+      # Publish only the immutable versioned multi-arch manifest here. Channel
+      # tags (:latest / :beta) are promoted in `publish` only after every
+      # platform build, signature, and draft asset check succeeds.
+      - name: Merge each image into one immutable multi-architecture manifest
         run: |
           set -euo pipefail
           for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
-            args=(-t "ghcr.io/suraciii/${image}:${VERSION}")
-            if [ "$TAGS_LATEST" = "true" ]; then
-              args+=(-t "ghcr.io/suraciii/${image}:latest")
-            fi
-            if [ "$TAGS_BETA" = "true" ]; then
-              args+=(-t "ghcr.io/suraciii/${image}:beta")
-            fi
-            docker buildx imagetools create "${args[@]}" \
+            docker buildx imagetools create \
+              -t "ghcr.io/suraciii/${image}:${VERSION}" \
               "ghcr.io/suraciii/${image}:${VERSION}-amd64" \
               "ghcr.io/suraciii/${image}:${VERSION}-arm64"
           done
 
-      - name: Verify every merged image and channel tag
-        env:
-          TAGS_LATEST: ${{ steps.tags.outputs.latest }}
-          TAGS_BETA: ${{ steps.tags.outputs.beta }}
+      - name: Verify and smoke test every merged multi-architecture image
         run: |
           set -euo pipefail
-          for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
-            reference="ghcr.io/suraciii/${image}:${VERSION}"
-            tags=("$VERSION")
-            if [ "$TAGS_LATEST" = "true" ]; then tags+=(latest); fi
-            if [ "$TAGS_BETA" = "true" ]; then tags+=(beta); fi
-            for tag in "${tags[@]}"; do
-              docker manifest inspect "ghcr.io/suraciii/${image}:${tag}" > /dev/null
-            done
-            docker buildx imagetools inspect "$reference" \
-              --format '{{json .Manifest}}' > "$RUNNER_TEMP/${image}.json"
-            python3 - "$RUNNER_TEMP/${image}.json" "$image" <<'PY'
-          import json
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as source:
-              manifest = json.load(source)
-          image = sys.argv[2]
-          platforms = {
-              (
-                  entry.get("platform", {}).get("os"),
-                  entry.get("platform", {}).get("architecture"),
-              )
-              for entry in manifest.get("manifests", [])
-          }
-          missing = [
-              platform
-              for platform in (("linux", "amd64"), ("linux", "arm64"))
-              if platform not in platforms
-          ]
-          if missing:
-              raise SystemExit(
-                  f"{image}: the merged manifest lacks {missing}; saw {sorted(platforms)}"
-              )
-          print(f"{image}: linux/amd64 and linux/arm64")
-          PY
-          done
+          python3 deploy/smoke_nightly_containers.py \
+            --registry ghcr.io/suraciii \
+            --tag "$VERSION" \
+            --channel-tag "" \
+            --platform linux/amd64 \
+            --require-platform linux/amd64 \
+            --require-platform linux/arm64
 
   android:
     name: Android release APK
@@ -1241,6 +1354,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      packages: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -1248,6 +1362,7 @@ jobs:
       VERSION: ${{ needs.validate.outputs.version }}
       PRERELEASE: ${{ needs.validate.outputs.prerelease }}
       BUILD_ID: ${{ needs.validate.outputs.build_id }}
+      KEEP_DRAFT: ${{ needs.validate.outputs.keep_draft }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1298,39 +1413,38 @@ jobs:
             --artifact "client/android=$assets/Neha-${VERSION}-release.apk"
           test -s "$RUNNER_TEMP/manifest.json"
 
-      - name: Sign and upload the release manifest
-        id: manifest_sign
+      - name: Sign, verify, and upload the release manifest
         env:
           NEHA_RELEASE_SIGNING_KEY: ${{ secrets.NEHA_RELEASE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          assets=("$RUNNER_TEMP/manifest.json")
           if [ -z "$NEHA_RELEASE_SIGNING_KEY" ]; then
-            echo "::warning::NEHA_RELEASE_SIGNING_KEY is not configured; publishing manifest.json without manifest.json.sig."
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-          else
-            target/release/neha-release-manifest sign "$RUNNER_TEMP/manifest.json" "$RUNNER_TEMP/manifest.json.sig"
-            test -s "$RUNNER_TEMP/manifest.json.sig"
-            assets+=("$RUNNER_TEMP/manifest.json.sig")
-            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "::error::Missing NEHA_RELEASE_SIGNING_KEY secret; refusing to publish an unsigned release manifest."
+            exit 1
           fi
-          gh release upload "$TAG" "${assets[@]}" --repo "$GH_REPO" --clobber
+          target/release/neha-release-manifest sign "$RUNNER_TEMP/manifest.json" "$RUNNER_TEMP/manifest.json.sig"
+          test -s "$RUNNER_TEMP/manifest.json.sig"
+          # Verify against the compiled-in OFFICIAL_RELEASE_PUBKEY before upload
+          # so a mismatched secret/public-key pair can never ship.
+          target/release/neha-release-manifest verify "$RUNNER_TEMP/manifest.json" "$RUNNER_TEMP/manifest.json.sig"
+          gh release upload "$TAG" \
+            "$RUNNER_TEMP/manifest.json" \
+            "$RUNNER_TEMP/manifest.json.sig" \
+            --repo "$GH_REPO" \
+            --clobber
 
-      - name: Verify every draft asset and publish
-        id: publish_release
-        env:
-          SIGNED: ${{ steps.manifest_sign.outputs.signed }}
+      - name: Verify every draft asset
         run: |
           set -euo pipefail
           gh release view "$TAG" --repo "$GH_REPO" \
             --json isDraft,isPrerelease,body,assets > "$RUNNER_TEMP/neha-release.json"
-          python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$VERSION" "$PRERELEASE" "$SIGNED" "$RUNNER_TEMP/manifest.json" <<'PY'
+          python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$VERSION" "$PRERELEASE" "$RUNNER_TEMP/manifest.json" <<'PY'
           import json
           import sys
 
           with open(sys.argv[1], encoding="utf-8") as source:
               release = json.load(source)
-          tag, version, prerelease, signed, manifest_path = sys.argv[2:]
+          tag, version, prerelease, manifest_path = sys.argv[2:]
           expected_prerelease = prerelease == "true"
           if not release["isDraft"]:
               raise SystemExit(f"release {tag} is not a draft")
@@ -1362,9 +1476,8 @@ jobs:
               f"neha-relay-v{version}-linux-aarch64.tar.gz",
               f"neha-relay-v{version}-linux-aarch64.tar.gz.sha256",
               "manifest.json",
+              "manifest.json.sig",
           }
-          if signed == "true":
-              expected.add("manifest.json.sig")
           assets = {asset["name"]: asset for asset in release["assets"]}
           missing = sorted(expected - set(assets))
           unexpected = sorted(set(assets) - expected)
@@ -1406,32 +1519,97 @@ jobs:
               raise SystemExit(f"release {tag} has no release notes")
           print(f"verified {len(expected)} assets and the release notes for {tag}")
           PY
+
+      - name: Summarize draft-only verification run
+        if: needs.validate.outputs.keep_draft == 'true'
+        run: |
+          set -euo pipefail
+          {
+            echo "## Draft release verified: $TAG"
+            echo ""
+            echo "All 23 release assets, the signed manifest, and the immutable \`ghcr.io/suraciii/*:${VERSION}\` container manifests passed verification."
+            echo "Because \`keep_draft=true\`, the GitHub Release remains a draft, GHCR \`:latest\`/\`:beta\` tags were not moved, and downstream deployment dispatch was skipped."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Resolve release channel flags
+        id: channels
+        if: needs.validate.outputs.keep_draft != 'true'
+        run: |
+          set -euo pipefail
           released="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
-            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
+            --jq '.[] | select(.draft == false) | .tag_name')"
           if [ "$PRERELEASE" = "true" ]; then
-            latest=false
+            # A rebuilt old Beta must not move :beta back below a newer
+            # published Beta or Stable release.
+            beta="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
+            latest="false"
           else
             latest="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION")"
+            beta="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
           fi
-          echo "release $TAG is latest=$latest"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "beta=$beta" >> "$GITHUB_OUTPUT"
+          echo "release $TAG channel flags: latest=$latest beta=$beta"
+
+      - name: Set up Buildx for channel tag promotion
+        if: needs.validate.outputs.keep_draft != 'true' && (steps.channels.outputs.latest == 'true' || steps.channels.outputs.beta == 'true')
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sign in to GHCR for channel tag promotion
+        if: needs.validate.outputs.keep_draft != 'true' && (steps.channels.outputs.latest == 'true' || steps.channels.outputs.beta == 'true')
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Promote GHCR container channel tags
+        if: needs.validate.outputs.keep_draft != 'true' && (steps.channels.outputs.latest == 'true' || steps.channels.outputs.beta == 'true')
+        env:
+          TAGS_LATEST: ${{ steps.channels.outputs.latest }}
+          TAGS_BETA: ${{ steps.channels.outputs.beta }}
+        run: |
+          set -euo pipefail
+          for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
+            args=()
+            tags=()
+            if [ "$TAGS_LATEST" = "true" ]; then
+              args+=(-t "ghcr.io/suraciii/${image}:latest")
+              tags+=(latest)
+            fi
+            if [ "$TAGS_BETA" = "true" ]; then
+              args+=(-t "ghcr.io/suraciii/${image}:beta")
+              tags+=(beta)
+            fi
+            docker buildx imagetools create "${args[@]}" "ghcr.io/suraciii/${image}:${VERSION}"
+            for channel_tag in "${tags[@]}"; do
+              docker manifest inspect "ghcr.io/suraciii/${image}:${channel_tag}" > /dev/null
+            done
+          done
+
+      - name: Publish the GitHub Release
+        if: needs.validate.outputs.keep_draft != 'true'
+        env:
+          LATEST: ${{ steps.channels.outputs.latest }}
+        run: |
+          set -euo pipefail
           gh release edit "$TAG" \
             --repo "$GH_REPO" \
             --draft=false \
             --prerelease="$PRERELEASE" \
-            --latest="$latest"
+            --latest="$LATEST"
           draft="$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft --jq '.isDraft')"
           published_prerelease="$(gh release view "$TAG" --repo "$GH_REPO" --json isPrerelease --jq '.isPrerelease')"
           test "$draft" = "false"
           test "$published_prerelease" = "$PRERELEASE"
-          echo "latest=$latest" >> "$GITHUB_OUTPUT"
 
       - name: Notify optional deployment repository
-        if: vars.DEPLOY_DISPATCH_REPO != ''
+        if: needs.validate.outputs.keep_draft != 'true' && vars.DEPLOY_DISPATCH_REPO != ''
         continue-on-error: true
         env:
           DISPATCH_REPO: ${{ vars.DEPLOY_DISPATCH_REPO }}
           DISPATCH_TOKEN: ${{ secrets.DEPLOY_DISPATCH_TOKEN }}
-          LATEST: ${{ steps.publish_release.outputs.latest }}
+          LATEST: ${{ steps.channels.outputs.latest }}
         run: |
           set -euo pipefail
           if [ -z "$DISPATCH_TOKEN" ]; then

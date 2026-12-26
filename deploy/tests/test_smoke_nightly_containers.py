@@ -93,6 +93,73 @@ class SmokeNightlyContainersTests(unittest.TestCase):
                 runner=fake_run,
             )
 
+    def test_verify_and_smoke_supports_multiarch_release_without_channel_tag(self) -> None:
+        inspected_refs: list[str] = []
+
+        def fake_run(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["docker", "manifest", "inspect"]:
+                inspected_refs.append(cmd[3])
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if cmd[:4] == ["docker", "buildx", "imagetools", "inspect"]:
+                payload = (
+                    '{"manifests":['
+                    '{"platform":{"os":"linux","architecture":"amd64"}},'
+                    '{"platform":{"os":"linux","architecture":"arm64"}}'
+                    "]}"
+                )
+                return subprocess.CompletedProcess(cmd, 0, payload, "")
+            if cmd[:2] in (["docker", "pull"], ["docker", "image"]):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if cmd[:2] == ["docker", "inspect"]:
+                if "{{.Os}}/{{.Architecture}}" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, "linux/amd64\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "1\n", "")
+            if cmd[:2] == ["docker", "run"]:
+                if "--entrypoint" not in cmd:
+                    return subprocess.CompletedProcess(cmd, 2, "", "neha-supervisor-k8s: missing env\n")
+                entrypoint = cmd[cmd.index("--entrypoint") + 1]
+                if entrypoint == "test":
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if entrypoint == "neha":
+                    image = cmd[cmd.index("--entrypoint") + 2]
+                    if "neha-worker" in image:
+                        return subprocess.CompletedProcess(cmd, 0, "neha-worker 2026.12.1\n", "")
+                    return subprocess.CompletedProcess(cmd, 0, "neha 2026.12.1\n", "")
+                return subprocess.CompletedProcess(cmd, 0, f"{entrypoint} 2026.12.1\n", "")
+            raise AssertionError(f"unexpected command: {cmd}")
+
+        smoke.verify_and_smoke(
+            registry="ghcr.io/suraciii",
+            tag="2026.12.1",
+            channel_tag=None,
+            workspace_version="2026.12.1",
+            platform="linux/amd64",
+            required_platforms=("linux/amd64", "linux/arm64"),
+            runner=fake_run,
+        )
+        self.assertEqual(
+            inspected_refs,
+            [f"ghcr.io/suraciii/{image}:2026.12.1" for image in smoke.IMAGES],
+        )
+
+    def test_verify_and_smoke_rejects_missing_secondary_required_platform(self) -> None:
+        def fake_run(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+            if cmd[:4] == ["docker", "buildx", "imagetools", "inspect"]:
+                payload = '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"}}]}'
+                return subprocess.CompletedProcess(cmd, 0, payload, "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with self.assertRaisesRegex(RuntimeError, "lacks linux/arm64"):
+            smoke.verify_and_smoke(
+                registry="ghcr.io/suraciii",
+                tag="2026.12.1",
+                channel_tag=None,
+                workspace_version="2026.12.1",
+                platform="linux/amd64",
+                required_platforms=("linux/amd64", "linux/arm64"),
+                runner=fake_run,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

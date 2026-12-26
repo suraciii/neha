@@ -69,6 +69,16 @@ smoke-browser profile='release-fast': (build profile)
     pnpm --dir scripts/e2e install --frozen-lockfile
     NEHA_SMOKE_BINARY="$bin" NEHA_SMOKE_UI="ui/dist" node scripts/e2e/smoke.mjs
 
+# Check local release readiness (pass --online to verify GitHub secrets and CI).
+[group('release')]
+release-check *args:
+    @PYTHONDONTWRITEBYTECODE=1 python3 scripts/release_prep.py check {{args}}
+
+# Bump Cargo.toml + apps/android/package.json and cut CHANGELOG.md for a release.
+[group('release')]
+release-cut version *args:
+    @PYTHONDONTWRITEBYTECODE=1 python3 scripts/release_prep.py cut {{quote(version)}} {{args}}
+
 # --- Static and domain checks ---
 
 # Check formatting without modifying files.
@@ -306,6 +316,11 @@ check-ci-changes:
 check-local-dx:
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_local_dx.py
 
+# Verify release preflight and version-cut helpers.
+[group('check')]
+check-release-prep:
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_release_prep.py -v
+
 # Check the N-1 generator's later-edit, stale-origin, and shallow cases.
 [group('check')]
 check-chaos-baseline:
@@ -313,7 +328,7 @@ check-chaos-baseline:
 
 # Documentation, Python, architecture, and CI classifier hygiene; needs no Rust, Node, or Java.
 [group('check')]
-checks-docs: check-python-cache check-windows-paths check-python check-arch check-test-hygiene check-specs check-ci-changes check-local-dx check-chaos-baseline
+checks-docs: check-python-cache check-windows-paths check-python check-arch check-test-hygiene check-specs check-ci-changes check-local-dx check-release-prep check-chaos-baseline
 
 # Fast Rust formatting, architecture boundaries, dependency policy, and clippy lint checks.
 # `check-arch-metadata` runs every `check-arch` rule plus `--with-metadata`; `Preflight`

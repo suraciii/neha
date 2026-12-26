@@ -152,7 +152,7 @@ fn make_sign_verify_and_tamper_rejection_round_trip() {
     ]);
     assert!(
         !without_key.status.success(),
-        "a test signature must not verify against the unconfigured official key"
+        "a test signature must not verify against the official key"
     );
 
     let mut tampered = manifest.clone();

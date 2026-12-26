@@ -319,7 +319,9 @@ def test_ci_infrastructure_and_unknown_paths_fail_closed() -> None:
                 "scripts/ci_changed.py",
                 "scripts/doctor.py",
                 "scripts/install.py",
+                "scripts/release_prep.py",
                 "scripts/test_local_dx.py",
+                "scripts/test_release_prep.py",
             ]
         )
     ) == {"docs"}
