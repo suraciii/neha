@@ -5382,6 +5382,7 @@
       white-space: nowrap;
     }
 
+    .chat__stream--group .group-thread-root.is-unread .group-thread-root__count,
     .chat__stream--group .group-thread-root[data-thread-state="running"] .group-thread-root__count {
       color: var(--ink);
       font-weight: 600;

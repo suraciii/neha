@@ -2963,9 +2963,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           if (prompt !== null) {
                             return `${prompt} · ${t("group.threads.openRow", { preview: preview() })}`;
                           }
-                          return `${replyLabel(replyCount())} · ${t("group.threads.openRow", {
-                            preview: preview(),
-                          })}`;
+                          const unreadLabel = unread() ? `${t("group.threads.newReplies")} · ` : "";
+                          return `${unreadLabel}${replyLabel(replyCount())} · ${t(
+                            "group.threads.openRow",
+                            {
+                              preview: preview(),
+                            },
+                          )}`;
                         };
                         return (
                           <>
@@ -3000,11 +3004,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                                 class="group-thread-root__dot"
                                                 aria-hidden="true"
                                               />
-                                            </Show>
-                                            <Show when={unread()}>
-                                              <span class="group-thread-root__new">
-                                                {t("group.threads.newReplies")}
-                                              </span>
                                             </Show>
                                             <span class="group-thread-root__count">
                                               {replyLabel(replyCount())}
