@@ -25,7 +25,7 @@ import type {
   TraceDirection,
   TraceStep,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import { computerNameOf } from "@/shared/lib/computers";
 import { failureLooksLikeModel, failureLooksLikeQueueExhausted } from "@/shared/lib/errors";
 import {
@@ -33,8 +33,12 @@ import {
   cacheHitPercent,
   compactTokens,
   dateTimeLabel,
+  dayLabel,
   durationLabel,
+  isToday,
+  timeOfDay,
 } from "@/shared/lib/format";
+import { createNarrowViewport } from "@/shared/lib/interaction";
 import { webActionSources, webActivityTarget, webSourcesOf } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -281,6 +285,8 @@ function stepSummary(step: TraceStep): string {
 
 export default function RunDetailsView(props: RunDetailsViewProps) {
   const titleId = createUniqueId();
+  const narrow = createNarrowViewport();
+  const [clock, setClock] = createSignal(Date.now());
   const [trace, setTrace] = createSignal<RunTraceResult | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [pageError, setPageError] = createSignal(false);
@@ -615,19 +621,46 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     }
     return run()?.total_tokens ?? 0;
   };
-  const usageSummary = (): string => {
-    const parts: string[] = [];
-    const total = totalTokens();
-    if (total > 0) parts.push(compactTokens(total));
+  const cachePercentText = (): string => {
     const current = usage();
     const hit = current ? cacheHitPercent(current) : null;
-    if (hit !== null && hit > 0) {
-      const rounded = Math.round(hit);
-      const percent = hit >= 100 ? "100" : rounded >= 100 ? hit.toFixed(1) : String(rounded);
-      parts.push(t("runDetails.cachePercent", { percent }));
-    }
-    return parts.join(" · ");
+    if (hit === null || hit <= 0) return "";
+    const rounded = Math.round(hit);
+    const percent = hit >= 100 ? "100" : rounded >= 100 ? hit.toFixed(1) : String(rounded);
+    return t("runDetails.cachePercent", { percent });
   };
+  const usageSummary = (): string =>
+    [totalTokens() > 0 ? compactTokens(totalTokens()) : "", cachePercentText()]
+      .filter((part) => part !== "")
+      .join(" · ");
+
+  const durationValue = (): string => {
+    const current = run();
+    if (!current) return "";
+    if (current.duration_ms !== undefined && current.duration_ms !== null) {
+      return durationLabel(current.duration_ms);
+    }
+    if (!runActive()) return "";
+    const started = current.started_at?.trim() ?? "";
+    if (started === "") return "";
+    const timestamp = new Date(started).getTime();
+    if (!Number.isFinite(timestamp)) return "";
+    return durationLabel(Math.max(0, clock() - timestamp));
+  };
+
+  createEffect(
+    () => ({
+      active: runActive(),
+      started: run()?.started_at?.trim() ?? "",
+      duration: run()?.duration_ms ?? null,
+    }),
+    ({ active, started, duration }) => {
+      if (!active || duration !== null || started === "") return;
+      setClock(Date.now());
+      const timer = window.setInterval(() => setClock(Date.now()), 1_000);
+      return () => window.clearInterval(timer);
+    },
+  );
 
   const botName = (): string | null => {
     const current = run();
@@ -637,20 +670,43 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     return name === "" ? null : name;
   };
 
-  // The meta line names who and when; the Model and usage facts live in their
-  // own detail card below the timeline.
-  const metaParts = (): string[] => {
+  // The meta line names who and when; duration, call counts, tokens, and the
+  // Model facts sit in the Glance band and subline directly below it.
+  const metaFacts = (): string[] => {
     const current = run();
     if (!current) return [];
     const parts: string[] = [];
     const name = botName();
     if (name !== null) parts.push(name);
     const started = current.started_at?.trim() ?? "";
-    if (started !== "") parts.push(t("runDetails.started", { time: dateTimeLabel(started) }));
-    if (current.duration_ms !== undefined && current.duration_ms !== null) {
-      parts.push(durationLabel(current.duration_ms));
+    if (started !== "") {
+      if (narrow()) {
+        const time = timeOfDay(started);
+        if (time !== "") {
+          parts.push(
+            isToday(new Date(started))
+              ? `${t("format.today")} ${time}`
+              : `${dayLabel(started, locale())} ${time}`.trim(),
+          );
+        }
+      } else {
+        parts.push(t("runDetails.started", { time: dateTimeLabel(started) }));
+      }
     }
     return parts;
+  };
+
+  const modelLine = (): string => {
+    const current = run();
+    if (!current) return "";
+    const parts: string[] = [];
+    const model = current.model?.trim() ?? "";
+    if (model !== "") parts.push(model);
+    const thinking = current.thinking;
+    if (thinking) {
+      parts.push(t("runDetails.thinkingLevel", { level: t(`level.${thinking}`) }));
+    }
+    return parts.join(" · ");
   };
 
   // The Computer one call ran on, named the way the Chat names it. A call that
@@ -770,31 +826,48 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
             </h2>
             <Show when={run()}>
               {(current) => (
-                <div class="run-details__meta">
-                  <span class="run-details__meta-group run-details__meta-group--lead">
-                    <span class="run-details__meta-part">
-                      <RunStatusMark status={current().status} class="run-details__run-mark" />
-                      <span class="run-details__meta-text">{runStatusLabel(current().status)}</span>
-                    </span>
-                    <For each={metaParts()}>
-                      {(part) => (
-                        <span class="run-details__meta-part">
-                          <span class="run-details__dot" aria-hidden="true">
-                            ·
-                          </span>
-                          <span class="run-details__meta-text">{part}</span>
-                        </span>
-                      )}
-                    </For>
-                  </span>
-                </div>
+                <>
+                  <div class="run-details__meta-row">
+                    <div class="run-details__meta">
+                      <span class="run-details__meta-status">
+                        <RunStatusMark status={current().status} class="run-details__run-mark" />
+                        <span>{runStatusLabel(current().status)}</span>
+                      </span>
+                      <For each={metaFacts()}>
+                        {(part) => (
+                          <>
+                            <span class="run-details__meta-sep" aria-hidden="true">
+                              {"\u00a0· "}
+                            </span>
+                            <span class="run-details__meta-text">{part}</span>
+                          </>
+                        )}
+                      </For>
+                    </div>
+                    <Show when={narrow() && runActive()}>
+                      <IconButton
+                        class="run-details__stop run-details__stop--inline"
+                        variant="soft"
+                        shape="circle"
+                        icon="stop"
+                        label={stopping() ? t("chat.stopping") : t("chat.stop")}
+                        loading={stopping()}
+                        disabled={stopping()}
+                        onClick={() => void stopRun()}
+                      />
+                    </Show>
+                  </div>
+                  <Show when={modelLine() !== ""}>
+                    <div class="run-details__model-line">{modelLine()}</div>
+                  </Show>
+                </>
               )}
             </Show>
           </div>
         )}
         headerActions={
           <div class="run-details__head-actions">
-            <Show when={runActive()}>
+            <Show when={runActive() && !narrow()}>
               <IconButton
                 class="run-details__stop"
                 variant="soft"
@@ -859,6 +932,51 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
               >
                 {(shown) => (
                   <>
+                    <Show
+                      when={
+                        durationValue() !== "" ||
+                        (shown().run.action_count ?? 0) > 0 ||
+                        totalTokens() > 0
+                      }
+                    >
+                      <section
+                        class="run-details__glance"
+                        data-run-glance
+                        aria-label={t("runDetails.glance")}
+                      >
+                        <Show when={durationValue() !== ""}>
+                          <div class="run-details__glance-cell">
+                            <span class="run-details__glance-label">
+                              {t("runDetails.glanceDuration")}
+                            </span>
+                            <span class="run-details__glance-value">{durationValue()}</span>
+                          </div>
+                        </Show>
+                        <Show when={(shown().run.action_count ?? 0) > 0}>
+                          <div class="run-details__glance-cell">
+                            <span class="run-details__glance-label">
+                              {t("runDetails.glanceCalls")}
+                            </span>
+                            <span class="run-details__glance-value">
+                              {t("runDetails.calls", { count: shown().run.action_count })}
+                            </span>
+                          </div>
+                        </Show>
+                        <Show when={totalTokens() > 0}>
+                          <div class="run-details__glance-cell">
+                            <span class="run-details__glance-label">
+                              {t("runDetails.glanceTokens")}
+                            </span>
+                            <span class="run-details__glance-value">
+                              {compactTokens(totalTokens())}
+                            </span>
+                            <Show when={cachePercentText() !== ""}>
+                              <span class="run-details__glance-sub">{cachePercentText()}</span>
+                            </Show>
+                          </div>
+                        </Show>
+                      </section>
+                    </Show>
                     <Show when={(shown().subagents?.length ?? 0) > 0}>
                       <section
                         class="run-details__subagents"

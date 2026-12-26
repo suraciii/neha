@@ -1097,9 +1097,12 @@ describe("RunDetailsView", () => {
     expect(element<HTMLElement>(h.view.baseElement, ".run-details__title").textContent).toBe(
       "运行详情",
     );
-    expect(element<HTMLElement>(h.view.baseElement, ".run-details__meta").textContent).toContain(
+    expect(element<HTMLElement>(h.view.baseElement, ".run-details__glance").textContent).toContain(
       "2 s",
     );
+    expect(
+      element<HTMLElement>(h.view.baseElement, ".run-details__model-line").textContent,
+    ).toContain("test-model");
     // A root card has no Back control: Close is the stable keyboard target.
     expect(h.view.baseElement.querySelector(".run-details__back")).toBeNull();
     const close = element<HTMLButtonElement>(h.view.baseElement, ".run-details__close");
@@ -1182,6 +1185,8 @@ describe("RunDetailsView", () => {
           started_at: "2026-01-01T00:00:00.000Z",
           duration_ms: 1_000,
           bot: "b1",
+          model: "deepseek-flash",
+          thinking: "low",
         }),
       }),
       undefined,
@@ -1200,10 +1205,108 @@ describe("RunDetailsView", () => {
     expect(meta.textContent).toContain("Running");
     expect(meta.textContent).toContain("Scout");
     expect(meta.textContent).toContain("Started ");
-    expect(meta.textContent).toContain("1 s");
+    const glance = element<HTMLElement>(h.view.baseElement, ".run-details__glance");
+    expect(glance.textContent).toContain("Duration");
+    expect(glance.textContent).toContain("1 s");
+    expect(glance.textContent).toContain("1 call");
+    const model = element<HTMLElement>(h.view.baseElement, ".run-details__model-line");
+    expect(model.textContent).toContain("deepseek-flash");
+    expect(model.textContent).toContain("Thinking: Low");
     const mark = element<HTMLElement>(meta, ".run-details__run-mark");
     expect(mark.dataset.status).toBe("running");
     expect(mark.querySelector(".spinner")).toBeTruthy();
+  });
+
+  it("shows duration, calls, tokens with cache share in Glance and omits missing metrics", async () => {
+    const h = setup(
+      trace({
+        run: runItem({
+          duration_ms: 13_000,
+          action_count: 4,
+          total_tokens: 5_270_000,
+          model: "deepseek-flash",
+          thinking: "max",
+        }),
+        usage: {
+          uncached_input: 2_710_000,
+          cache_read: 2_490_000,
+          cache_write: 0,
+          output: 70_000,
+          reasoning: 0,
+          web_search_requests: 0,
+        },
+      }),
+    );
+    await waitFor(() => expect(h.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy());
+    const glance = element(h.view.baseElement, "[data-run-glance]");
+    expect(glance.textContent).toContain("Duration");
+    expect(glance.textContent).toContain("13 s");
+    expect(glance.textContent).toContain("Calls");
+    expect(glance.textContent).toContain("4 calls");
+    expect(glance.textContent).toContain("Tokens");
+    expect(glance.textContent).toContain("5.27M");
+    expect(glance.textContent).toContain("Cache 48%");
+    const model = element(h.view.baseElement, ".run-details__model-line");
+    expect(model.textContent).toContain("deepseek-flash");
+    expect(model.textContent).toContain("Thinking: Max");
+    cleanup();
+
+    const bare = setup(trace({ run: runItem({ action_count: 0, total_tokens: 0 }) }));
+    await waitFor(() =>
+      expect(bare.view.baseElement.querySelector(".run-details__meta")).toBeTruthy(),
+    );
+    expect(bare.view.baseElement.querySelector("[data-run-glance]")).toBeNull();
+    expect(bare.view.baseElement.querySelector(".run-details__model-line")).toBeNull();
+  });
+
+  it("uses a compact mobile time, avoids orphaned separator dots, and isolates Stop from Close", async () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(max-width: 900px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const started = new Date().toISOString();
+      const h = setup(
+        trace({
+          run: runItem({
+            status: "running",
+            started_at: started,
+            model: "deepseek-flash",
+            thinking: "low",
+            action_count: 2,
+          }),
+        }),
+      );
+      await waitFor(() =>
+        expect(h.view.baseElement.querySelector(".run-details__meta")).toBeTruthy(),
+      );
+      const meta = element(h.view.baseElement, ".run-details__meta");
+      expect(meta.textContent).toContain("Today ");
+      expect(meta.textContent).not.toContain("Started ");
+      const separators = [...meta.querySelectorAll(".run-details__meta-sep")].map(
+        (node) => node.textContent ?? "",
+      );
+      expect(separators.length).toBeGreaterThan(0);
+      expect(separators.every((sep) => sep.startsWith("\u00a0· "))).toBe(true);
+      expect(
+        h.view.baseElement.querySelector(".run-details__head-actions .run-details__stop"),
+      ).toBeNull();
+      expect(
+        h.view.baseElement.querySelector(".run-details__titles .run-details__stop"),
+      ).toBeTruthy();
+      expect(
+        h.view.baseElement.querySelector(".run-details__head-actions .run-details__close"),
+      ).toBeTruthy();
+    } finally {
+      window.matchMedia = original;
+    }
   });
 
   it("draws one shape per Run status beside its short word", async () => {

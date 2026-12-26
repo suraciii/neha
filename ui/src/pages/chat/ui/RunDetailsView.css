@@ -53,43 +53,101 @@
     overflow-wrap: anywhere;
   }
 
-  .run-details__meta {
+  /* The meta line flows as inline text with a no-break separator before each
+     middle dot, so a wrapped phone line starts with the next fact instead of
+     an orphaned leading dot. */
+  .run-details__meta-row {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: var(--gap-cluster);
     margin: var(--sp-1) 0 0;
+    min-width: 0;
+  }
+
+  .run-details__meta {
     min-width: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 
-  /* Keep the status and the Bot/start/duration facts in one wrapping group so a
-     narrow screen wraps between facts, never between a separator and its label. */
-  .run-details__meta-group {
+  .run-details__meta-status {
     display: inline-flex;
     align-items: center;
     gap: var(--gap-cluster);
-    min-width: 0;
+    white-space: nowrap;
+    vertical-align: baseline;
   }
 
-  .run-details__meta-group--lead {
-    flex: 1 1 auto;
-    flex-wrap: wrap;
-    min-width: 0;
+  .run-details__meta-status .run-details__run-mark {
+    vertical-align: middle;
   }
 
-  .run-details__meta-part {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--gap-cluster);
-    min-width: 0;
-    max-width: 100%;
+  .run-details__meta-sep {
+    white-space: nowrap;
   }
 
   .run-details__meta-text {
-    min-width: 0;
+    color: var(--ink-4);
+  }
+
+  .run-details__model-line {
+    margin: var(--sp-1) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .run-details__glance {
+    display: flex;
+    margin: 0 0 var(--sp-3);
     overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--sidebar);
+  }
+
+  .run-details__glance-cell {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    min-width: 0;
+    padding: var(--sp-2) var(--sp-3);
+  }
+
+  .run-details__glance-cell + .run-details__glance-cell {
+    border-left: 1px solid var(--line);
+  }
+
+  .run-details__glance-label {
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .run-details__glance-value {
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .run-details__glance-sub {
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.3;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -654,15 +712,16 @@
       height: 18px;
     }
 
-    .run-details__meta {
-      flex-wrap: wrap;
-      row-gap: 0;
-      white-space: normal;
+    .run-details__meta-row {
+      align-items: flex-start;
     }
 
-    .run-details__meta-group--lead {
-      flex: 1 1 100%;
-      flex-wrap: wrap;
+    .run-details__glance-cell {
+      padding: var(--sp-2);
+    }
+
+    .run-details__stop--inline {
+      margin-left: auto;
     }
 
     .run-details__head-tray-inner {
