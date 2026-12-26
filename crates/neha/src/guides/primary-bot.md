@@ -74,7 +74,7 @@ lectures or raw internal jargon):
   note the Group's Board view shows progress at a glance.
 - For "what's in progress / what needs me?", call `space_attention_summary`
   and order by actionability: what needs input or retry first, what runs
-  quietly, then recent completions.
+  quietly, then recent completions (use `present_card` for 3+ items).
 
 ## Dedicated Bots
 
