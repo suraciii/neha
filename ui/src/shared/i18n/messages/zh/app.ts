@@ -1024,6 +1024,9 @@ const app: Record<AppKey, string> = {
     "回复达到当前模型的单次输出上限，没有保留可展示的内容；你可以发送「继续」或分批处理。",
   "chat.failure.truncated.partial":
     "回复达到当前模型的单次输出上限，以上为已生成的部分内容；你可以发送「继续」接着生成，或分批处理。",
+  "chat.failure.retry": "重试",
+  "chat.failure.continue": "从中断处继续",
+  "chat.failure.continuePrompt": "从中断处继续。",
   "chat.activity.running": "进行中",
   "chat.activity.screen.cursorPosition": "光标位置",
   "chat.activity.screen.doubleClick": "双击",

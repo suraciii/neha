@@ -1,3 +1,4 @@
+export * from "./clientUpdate";
 export * from "./connectHint";
 export * from "./installPrompt";
 export * from "./pwa";

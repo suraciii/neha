@@ -81,6 +81,9 @@ interface TimelineOptions {
   onReply?: (message: Message) => void;
   onPromoteTask?: (message: Message) => void;
   onOpenRun?: Parameters<typeof MessageTimeline>[0]["onOpenRun"];
+  onSend?: Parameters<typeof MessageTimeline>[0]["onSend"];
+  busy?: boolean;
+  botUsable?: boolean;
   onOpenPage?: (page: string) => void;
   primary?: boolean;
   featureFlags?: Record<string, boolean>;
@@ -97,7 +100,11 @@ function renderTimeline(options: TimelineOptions) {
   return render(() => {
     const viewer = options.account ?? account;
     const grouped = options.group ?? null;
-    const chatValue = grouped ? null : chat;
+    const chatValue = grouped
+      ? null
+      : options.botUsable === undefined
+        ? chat
+        : { ...chat, bot_usable: options.botUsable };
     const botValue = grouped
       ? null
       : options.primary === undefined
@@ -180,7 +187,7 @@ function renderTimeline(options: TimelineOptions) {
       submitting: false,
       inFlightMode: "steer" as const,
       queue: null,
-      busy: false,
+      busy: options.busy ?? false,
       canStop: false,
       stopping: false,
       activity: null,
@@ -204,7 +211,7 @@ function renderTimeline(options: TimelineOptions) {
       edits: 0,
       onDraft: () => {},
       onEdit: () => {},
-      onSend: async () => "sent" as const,
+      onSend: options.onSend ?? (async () => "sent" as const),
       onDecide: () => {},
       onDecideQuestion: () => {},
       onSaveCredential: () => {},
@@ -871,5 +878,155 @@ describe("Skill save Cards", () => {
     );
     expect(streamOrder(view.container)).toEqual(["row:m1", "approval:ae1"]);
     expect(view.container.querySelector('article[data-message="m2"]')).toBeNull();
+  });
+});
+
+describe("transient failure recovery action", () => {
+  it("offers Retry on a 0-step provider 502 failure and re-sends the preceding User message", () => {
+    const onSend = vi.fn(async () => "sent" as const);
+    const view = renderTimeline({
+      onSend,
+      messages: [
+        userMessage("u1", "Check the latest deploy", { seq: "10" }),
+        botMessage("b1", "I could not answer: the Provider failed (HTTP 502): error code: 502", {
+          seq: "20",
+          run: "r1",
+          run_summary: {
+            run: "r1",
+            action_count: 0,
+            has_reasoning: false,
+            has_details: false,
+            actions: [],
+            action_counts: [],
+          },
+        }),
+      ],
+    });
+    const button = view.getByRole("button", { name: "Retry" });
+    button.click();
+    expect(onSend).toHaveBeenCalledWith("Check the latest deploy", [], undefined);
+  });
+
+  it("offers Continue on a multi-step stream_ended failure in a Group with prior thread replies and stays in the same Thread", () => {
+    const onSend = vi.fn(async () => "sent" as const);
+    const view = renderTimeline({
+      group,
+      onSend,
+      messages: [
+        userMessage("u0", "Earlier root", { seq: "5" }),
+        botMessage("b0", "Earlier reply in thread", { seq: "6", thread_id: "u0", reply_to: "u0" }),
+        userMessage("u1", `@${bot.name} Ship PR 2`, { seq: "10", mentions: [bot.id] }),
+        botMessage(
+          "b1",
+          "I could not answer: the Provider closed the stream before the reply was complete",
+          {
+            seq: "20",
+            run: "r1",
+            run_summary: {
+              run: "r1",
+              action_count: 14,
+              has_reasoning: true,
+              has_details: true,
+              actions: [],
+              action_counts: [],
+            },
+          },
+        ),
+      ],
+    });
+    // Because b0 is filtered out of the Group main stream, timeline rows are shorter than props.messages.
+    const button = view.getByRole("button", { name: "Continue from where it left off" });
+    button.click();
+    expect(onSend).toHaveBeenCalledWith(`@${bot.name} Continue from where you left off.`, [], {
+      mentions: [bot.id],
+      replyTo: "b1",
+      thread: "b1",
+    });
+  });
+
+  it("retries only the failed Bot in a multi-Bot Group without re-triggering allBots", () => {
+    const onSend = vi.fn(async () => "sent" as const);
+    const view = renderTimeline({
+      group,
+      onSend,
+      messages: [
+        userMessage("u1", "@all Check status", {
+          seq: "10",
+          all_bots: true,
+          mentions: [bot.id, "b2"],
+        }),
+        botMessage("b1", "I could not answer: the Provider failed (HTTP 502): error code: 502", {
+          seq: "20",
+          run: "r1",
+          run_summary: {
+            run: "r1",
+            action_count: 0,
+            has_reasoning: false,
+            has_details: false,
+            actions: [],
+            action_counts: [],
+          },
+        }),
+      ],
+    });
+    const button = view.getByRole("button", { name: "Retry" });
+    button.click();
+    expect(onSend).toHaveBeenCalledWith("@all Check status", [], {
+      mentions: [bot.id],
+    });
+  });
+
+  it("hides the recovery button on non-transient failures, superseded turns, busy chats, or unusable bots", () => {
+    const authView = renderTimeline({
+      messages: [
+        userMessage("u1", "Hello", { seq: "10" }),
+        botMessage(
+          "b1",
+          "I could not answer: the Provider rejected the credential (HTTP 401): invalid key",
+          { seq: "20", run: "r1" },
+        ),
+      ],
+    });
+    expect(authView.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(authView.queryByRole("button", { name: "Continue from where it left off" })).toBeNull();
+
+    const supersededView = renderTimeline({
+      messages: [
+        userMessage("u1", "Hello", { seq: "10" }),
+        botMessage("b1", "I could not answer: the Provider failed (HTTP 502): error code: 502", {
+          seq: "20",
+          run: "r1",
+        }),
+        userMessage("u2", "Never mind", { seq: "30" }),
+      ],
+    });
+    expect(supersededView.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(
+      supersededView.queryByRole("button", { name: "Continue from where it left off" }),
+    ).toBeNull();
+
+    const busyView = renderTimeline({
+      busy: true,
+      messages: [
+        userMessage("u1", "Hello", { seq: "10" }),
+        botMessage("b1", "I could not answer: the Provider failed (HTTP 502): error code: 502", {
+          seq: "20",
+          run: "r1",
+        }),
+      ],
+    });
+    expect(busyView.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    const unusableView = renderTimeline({
+      botUsable: false,
+      messages: [
+        userMessage("u1", "Hello", { seq: "10" }),
+        botMessage("b1", "I could not answer: the Provider failed (HTTP 502): error code: 502", {
+          seq: "20",
+          run: "r1",
+        }),
+      ],
+    });
+    expect(unusableView.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 });

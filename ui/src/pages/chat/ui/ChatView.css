@@ -1557,6 +1557,11 @@
     max-width: 560px;
   }
 
+  .chat__retry-row {
+    display: flex;
+    align-items: center;
+  }
+
   .chat__bot-actions[data-compact],
   .chat__bubble-row:hover .chat__bot-actions,
   .chat__bubble-row:hover .chat__user-actions,

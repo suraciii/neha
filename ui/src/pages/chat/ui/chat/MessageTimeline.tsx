@@ -44,6 +44,7 @@ import {
   failureCodeOf,
   failureKey,
   failureLooksLikeQueueExhausted,
+  isTransientRunFailure,
   quotaFailureKey,
   quotaFailureOf,
 } from "@/shared/lib/errors";
@@ -179,6 +180,7 @@ type MessageTimelineProps = Pick<
   | "onAllowAll"
   | "onSend"
   | "submitting"
+  | "busy"
   | "draft"
   | "onCreatedBot"
   | "onOpenTemplateCard"
@@ -335,6 +337,7 @@ function TimelineTooltipButton(props: {
 export default function MessageTimeline(props: MessageTimelineProps) {
   const compactActions = createMediaQuery(`${NARROW_QUERY}, (hover: none), (pointer: coarse)`);
   const unavailable = () => props.chat?.bot_usable === false;
+  const [retryingRun, setRetryingRun] = createSignal(false);
   // The newest draft Bot template Card in the stream is the active one; every
   // earlier draft Card in the same Chat reads as Replaced. Import Cards never
   // take part in that rule. The derivation lives here because a Card's state is
@@ -1826,6 +1829,98 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               }
               return code === null ? message.text : t(failureKey(code));
             });
+            // When the latest Bot turn ended from a transient Provider fault
+            // (or an output-limit cut), offer one quiet plain-text recovery
+            // action right below the bubble: Retry when no tool step ran, or
+            // Continue so the Space's interrupted-run handoff carries forward
+            // the completed steps.
+            const transientRetry = createMemo(() => {
+              if (!isBot() || message.run === null) return null;
+              if (position() !== props.timeline.rows().length - 1) return null;
+              if (
+                unavailable() ||
+                props.submitting ||
+                props.busy ||
+                props.retiring ||
+                retryingRun()
+              ) {
+                return null;
+              }
+              if (
+                props.status.waitingForAnswer() ||
+                props.status.questionWaiting() ||
+                props.status.approvalWaiting() ||
+                props.status.credentialWaiting() ||
+                props.status.controlRequest() !== null ||
+                props.status.queueLabel() !== null
+              ) {
+                return null;
+              }
+              if (activities().some((entry) => !entry.failed)) return null;
+              if (props.group) {
+                if (props.group.archived === true || !canPostGroup(props.group, props.account)) {
+                  return null;
+                }
+                const botInGroup = props.group.members.some(
+                  (entry) => entry.member.kind === "bot" && entry.member.id === message.author.id,
+                );
+                if (!botInGroup) return null;
+              }
+              const activity = runActivity();
+              if (activity && !activity.failed) return null;
+              const code =
+                activity?.failed && activity.error !== null
+                  ? failureCodeOf(activity.errorCode, activity.error)
+                  : failureCodeOf(undefined, message.text);
+              if (!isTransientRunFailure(code)) return null;
+              const threadTarget = !props.thread
+                ? (message.thread_id ?? message.reply_to ?? message.id)
+                : undefined;
+              const groupRoute = (keepInThread: boolean) =>
+                props.group
+                  ? {
+                      mentions: [message.author.id],
+                      ...(keepInThread && threadTarget !== undefined
+                        ? { replyTo: threadTarget, thread: threadTarget }
+                        : {}),
+                    }
+                  : undefined;
+              const hasPriorWork =
+                (activity?.actions.length ?? 0) > 0 || (message.run_summary?.action_count ?? 0) > 0;
+              if (code === "truncated" || hasPriorWork) {
+                const prompt = t("chat.failure.continuePrompt");
+                const botName = props.identity.authorName(message);
+                return {
+                  mode: "continue" as const,
+                  label: t("chat.failure.continue"),
+                  text: props.group ? `@${botName} ${prompt}` : prompt,
+                  route: groupRoute(true),
+                };
+              }
+              const prev = previous();
+              if (
+                prev &&
+                prev.author.kind === "user" &&
+                prev.author.id === props.account.id &&
+                prev.text.trim().length > 0 &&
+                messageFiles(prev).length === 0
+              ) {
+                return {
+                  mode: "retry" as const,
+                  label: t("chat.failure.retry"),
+                  text: prev.text,
+                  route: groupRoute(message.thread_id != null),
+                };
+              }
+              const prompt = t("chat.failure.continuePrompt");
+              const botName = props.identity.authorName(message);
+              return {
+                mode: "continue" as const,
+                label: t("chat.failure.continue"),
+                text: props.group ? `@${botName} ${prompt}` : prompt,
+                route: groupRoute(true),
+              };
+            });
             const summary = () => {
               const entry = message.run_summary;
               if (!isBot() || !entry?.has_details || !props.onOpenRun) return null;
@@ -2250,6 +2345,27 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             <MessageActions controller={actions} compact={compactActions()} />
                           </Show>
                         </div>
+                      </Show>
+                      <Show when={transientRetry()}>
+                        {(action) => (
+                          <div class="chat__retry-row">
+                            <Button
+                              variant="quiet"
+                              size="sm"
+                              class="chat__retry-action"
+                              disabled={props.submitting || retryingRun()}
+                              onClick={() => {
+                                if (retryingRun()) return;
+                                setRetryingRun(true);
+                                void Promise.resolve(
+                                  props.onSend(action().text, [], action().route),
+                                ).finally(() => setRetryingRun(false));
+                              }}
+                            >
+                              {action().label}
+                            </Button>
+                          </div>
+                        )}
                       </Show>
                       <For each={createdBots()}>
                         {(result) => (

@@ -1075,6 +1075,9 @@ const app = {
     'Reply reached this Model\'s output limit and nothing could be kept; reply "continue" or split into smaller steps.',
   "chat.failure.truncated.partial":
     'Reply reached this Model\'s output limit. The generated portion is kept above; reply "continue" or split into smaller steps.',
+  "chat.failure.retry": "Retry",
+  "chat.failure.continue": "Continue from where it left off",
+  "chat.failure.continuePrompt": "Continue from where you left off.",
   "chat.activity.running": "Running",
   "chat.activity.screen.cursorPosition": "cursor position",
   "chat.activity.screen.doubleClick": "double click",
