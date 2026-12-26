@@ -924,6 +924,38 @@ describe("RunDetailSheet", () => {
     await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
   });
 
+  it("captures the pointer and resets without closing when a touch drag is cancelled", async () => {
+    const h = setup({ kind: "usage" });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    const heading = within(dialog).getByRole("heading", { name: "Model and usage" });
+    const capture = vi.fn();
+    const release = vi.fn();
+    Object.assign(dialog, { setPointerCapture: capture, releasePointerCapture: release });
+    const touch = (type: string, y: number) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: 100,
+        clientY: y,
+        button: 0,
+      });
+      Object.defineProperty(event, "pointerId", { value: 7 });
+      Object.defineProperty(event, "pointerType", { value: "touch" });
+      Object.defineProperty(event, "isPrimary", { value: true });
+      return event;
+    };
+    heading.dispatchEvent(touch("pointerdown", 100));
+    expect(capture).toHaveBeenCalledWith(7);
+    window.dispatchEvent(touch("pointermove", 220));
+    expect(dialog.style.transform).toBe("translateY(120px)");
+    window.dispatchEvent(touch("pointercancel", 220));
+    expect(dialog.style.transform).toBe("");
+    expect(release).toHaveBeenCalledWith(7);
+    expect(h.onClose).not.toHaveBeenCalled();
+    window.dispatchEvent(touch("pointerup", 220));
+    expect(h.onClose).not.toHaveBeenCalled();
+  });
+
   it("shows step and source chips on a web/action sheet and renders localized labels", async () => {
     setLocale("zh-CN");
     const trace = runTrace({ run: runItem({ status: "succeeded" }) });

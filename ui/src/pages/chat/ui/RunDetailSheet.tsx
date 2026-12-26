@@ -227,6 +227,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   let backButton: HTMLButtonElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
   let dragStart: number | null = null;
+  let dragPointerId: number | null = null;
 
   const copyCommand = createCopyFeedback();
   const copyOutput = createCopyFeedback();
@@ -862,21 +863,47 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     },
   );
 
+  function dragMatches(event: PointerEvent): boolean {
+    return (
+      dragPointerId === null || event.pointerId === undefined || event.pointerId === dragPointerId
+    );
+  }
+
+  function stopDrag() {
+    dragStart = null;
+    window.removeEventListener("pointermove", dragMove);
+    window.removeEventListener("pointerup", dragEnd);
+    window.removeEventListener("pointercancel", dragCancel);
+    if (panel && dragPointerId !== null) {
+      try {
+        panel.releasePointerCapture?.(dragPointerId);
+      } catch {
+        // Capture may already be gone after the pointer ends.
+      }
+    }
+    dragPointerId = null;
+  }
+
   function dragMove(event: PointerEvent) {
-    if (dragStart === null || !panel) return;
+    if (dragStart === null || !panel || !dragMatches(event)) return;
     const delta = event.clientY - dragStart;
     panel.style.transform = delta > 0 ? `translateY(${delta}px)` : "";
   }
 
   function dragEnd(event: PointerEvent) {
-    if (dragStart === null) return;
+    if (dragStart === null || !dragMatches(event)) return;
     const delta = event.clientY - dragStart;
-    dragStart = null;
-    window.removeEventListener("pointermove", dragMove);
-    window.removeEventListener("pointerup", dragEnd);
-    window.removeEventListener("pointercancel", dragEnd);
+    stopDrag();
     if (panel) panel.style.transform = "";
     if (delta > 80) props.onClose();
+  }
+
+  function dragCancel(event: PointerEvent) {
+    if (dragStart === null || !dragMatches(event)) return;
+    // The browser took over the gesture (scroll/refresh/cancel): snap back
+    // and keep the card open.
+    stopDrag();
+    if (panel) panel.style.transform = "";
   }
 
   function dragStartHandler(event: PointerEvent) {
@@ -885,10 +912,20 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     if (!(eventTarget instanceof Element)) return;
     if (!eventTarget.closest(".dialog__head") || eventTarget.closest("button")) return;
     if (event.pointerType === "mouse") return;
+    if (event.isPrimary === false) return;
     dragStart = event.clientY;
+    dragPointerId = event.pointerId ?? null;
+    if (panel && dragPointerId !== null) {
+      try {
+        panel.setPointerCapture?.(dragPointerId);
+      } catch {
+        // Synthetic events and older engines may not own a real pointer.
+      }
+    }
+    event.preventDefault();
     window.addEventListener("pointermove", dragMove);
     window.addEventListener("pointerup", dragEnd);
-    window.addEventListener("pointercancel", dragEnd);
+    window.addEventListener("pointercancel", dragCancel);
   }
 
   function setPanel(element: HTMLDivElement) {
@@ -901,9 +938,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     generation += 1;
     conversationGeneration += 1;
     panel?.removeEventListener("pointerdown", dragStartHandler);
-    window.removeEventListener("pointermove", dragMove);
-    window.removeEventListener("pointerup", dragEnd);
-    window.removeEventListener("pointercancel", dragEnd);
+    stopDrag();
     if (panel) panel.style.transform = "";
   });
 

@@ -433,19 +433,27 @@
     }
 
     .run-detail-sheet .dialog__head {
-      padding-top: var(--sp-4);
+      padding-top: var(--sp-6);
+    }
+
+    .run-detail-sheet:not(.run-detail-sheet--full) .dialog__head {
+      touch-action: none;
     }
 
     .run-detail-sheet__grabber {
       display: block;
       position: absolute;
-      top: calc(var(--sp-1) * -1);
+      top: calc(var(--sp-4) * -1);
       left: 50%;
       width: 36px;
       height: 4px;
       border-radius: var(--r-pill);
       background: var(--line-strong);
       transform: translateX(-50%);
+    }
+
+    .run-detail-sheet--full .run-detail-sheet__grabber {
+      display: none;
     }
 
     .run-detail-sheet__back {
