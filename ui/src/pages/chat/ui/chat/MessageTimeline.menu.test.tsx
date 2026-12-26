@@ -86,6 +86,7 @@ interface TimelineOptions {
   onOpenRun?: Parameters<typeof MessageTimeline>[0]["onOpenRun"];
   onOpenThread?: Parameters<typeof MessageTimeline>[0]["onOpenThread"];
   onSend?: Parameters<typeof MessageTimeline>[0]["onSend"];
+  unreadThreads?: Parameters<typeof MessageTimeline>[0]["unreadThreads"];
   busy?: boolean;
   botUsable?: boolean;
   onOpenPage?: (page: string) => void;
@@ -239,6 +240,7 @@ function renderTimeline(options: TimelineOptions) {
       mobile: options.mobile,
       onOpenThread: options.onOpenThread,
       threadSummaries: options.threadSummaries,
+      unreadThreads: options.unreadThreads,
       codingThread: options.codingThread,
       onOpenChannels: options.onOpenChannels,
       onSuggest: options.onSuggest,
@@ -618,6 +620,71 @@ describe("Message bubble context menu", () => {
       ...document.querySelectorAll<HTMLElement>("[data-message-menu] [data-message-menu-action]"),
     ].map((item) => item.dataset.messageMenuAction);
     expect(actions).toEqual(["reply", "copy"]);
+  });
+
+  it("opens the bottom action sheet on a phone Group main-stream tap", async () => {
+    stubMatchMedia({ width: 390 });
+    const onReply = vi.fn();
+    const onPromoteTask = vi.fn();
+    const view = renderTimeline({
+      group,
+      onReply,
+      onPromoteTask,
+      messages: [userMessage("t-fresh", "Fresh topic", { chat: "g1", seq: "t-fresh" })],
+    });
+    await waitFor(() => expect(view.getByText("Fresh topic")).toBeTruthy());
+
+    const target = bubble(view.container, "t-fresh");
+    const context = rightClick(target);
+    expect(context.defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+
+    flush(() => fireEvent.click(target));
+    const sheet = await waitFor(() => {
+      const found = menuFor("t-fresh");
+      if (!found) throw new Error("no phone bubble action sheet");
+      return found;
+    });
+    expect(sheet.className).toContain("message-sheet");
+    expect(menuLabels()).toEqual(["Reply to Ada", "Track as Task", "Copy message"]);
+
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="reply"]')!));
+    expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: "t-fresh" }));
+    await waitFor(() => expect(menuFor("t-fresh")).toBeNull());
+
+    flush(() => fireEvent.click(target));
+    await waitFor(() => expect(menuFor("t-fresh")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="promote"]')!));
+    expect(onPromoteTask).toHaveBeenCalledWith(expect.objectContaining({ id: "t-fresh" }));
+  });
+
+  it("keeps the phone tap sheet off the desktop Group stream and off a Thread without the phone flag", async () => {
+    const view = renderTimeline({
+      group,
+      messages: [userMessage("t-desktop", "Desktop root", { chat: "g1", seq: "t-desktop" })],
+    });
+    await waitFor(() => expect(view.getByText("Desktop root")).toBeTruthy());
+    const desktopBubble = bubble(view.container, "t-desktop");
+    flush(() => fireEvent.click(desktopBubble));
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+    expect(rightClick(desktopBubble).defaultPrevented).toBe(true);
+    await waitFor(() => expect(menuFor("t-desktop")).toBeTruthy());
+    expect(menuFor("t-desktop")?.className).not.toContain("message-sheet");
+    view.unmount();
+    document.body.replaceChildren();
+
+    stubMatchMedia({ width: 390 });
+    const threadView = renderTimeline({
+      group,
+      thread: "t1",
+      messages: [userMessage("t1", "Thread root", { chat: "g1", thread_id: "t1", seq: "t1" })],
+    });
+    await waitFor(() => expect(threadView.getByText("Thread root")).toBeTruthy());
+    const threadBubble = bubble(threadView.container, "t1");
+    flush(() => fireEvent.click(threadBubble));
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+    expect(rightClick(threadBubble).defaultPrevented).toBe(true);
+    await waitFor(() => expect(menuFor("t1")).toBeTruthy());
   });
 
   it("yields to the native menu inside a selection, link, code, and editable target", async () => {
@@ -1230,6 +1297,42 @@ describe("phone Group thread rows", () => {
     expect(row.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-chevron-right");
     flush(() => fireEvent.click(row));
     expect(onOpenThread).toHaveBeenCalledWith("t1");
+  });
+
+  it("marks an unread phone row with its dot and accessible label instead of a text sticker", async () => {
+    stubMatchMedia({ width: 390 });
+    const root = userMessage("t1", "Unread root", { chat: "g1", seq: "t1" });
+    const view = renderTimeline({
+      group,
+      threadSummaries: [threadSummary("t1", { replies: 2 })],
+      unreadThreads: {
+        t1: {
+          thread: "t1",
+          root_preview: "Unread root",
+          reply_count: 2,
+          read_seq: "1",
+          latest_seq: "2",
+          latest_at: "2026-01-01T09:05:00.000Z",
+          latest_author: { kind: "bot", id: "b1" },
+          latest_preview: "Latest reply",
+          latest_file: false,
+          latest_card: false,
+          has_mention: false,
+        },
+      },
+      messages: [root],
+    });
+    const row = await waitFor(() => threadRow(view.container));
+    expect(row.dataset.threadUnread).toBe("true");
+    expect(row.textContent).not.toContain("New replies");
+    expect(row.textContent).toContain("2 replies");
+    expect(row.getAttribute("aria-label")).toContain("New replies");
+    expect(row.getAttribute("aria-label")).toContain("2 replies");
+    expect(
+      [...row.querySelectorAll("[aria-hidden='true']")].some(
+        (node) => node.childElementCount === 0 && (node.textContent ?? "") === "",
+      ),
+    ).toBe(true);
   });
 
   it("marks a working topic running with its live coding count and no reply preview", async () => {

@@ -5382,6 +5382,7 @@
       white-space: nowrap;
     }
 
+    .chat__stream--group .group-thread-root.is-unread .group-thread-root__count,
     .chat__stream--group .group-thread-root[data-thread-state="running"] .group-thread-root__count {
       color: var(--ink);
       font-weight: 600;
@@ -5982,6 +5983,7 @@
       min-height: var(--h-ctl-md);
       align-items: flex-start;
       margin-top: 0;
+      margin-bottom: calc(-1 * var(--sp-3));
       padding: 0 var(--sp-1);
       color: var(--ink-4);
       font-family: var(--font-mono);
