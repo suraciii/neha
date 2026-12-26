@@ -518,8 +518,11 @@ async fn resume_run_inner(
         // The Model adapter decides whether a replayed picture may reach the
         // Provider, for live and recovered results alike.
         let pictures = replay_pictures(blobs_port, picture_computer, run).await;
+        let yielded_run = plane.worker_runtime.as_deref().and_then(|worker| {
+            worker.yielded_run_for_conversation(run.chat, run.bot, run.thread_id)
+        });
         let (history, history_cursors, resume, base_usage) =
-            match prepare_resume(store, state, run, &offered.mcp, &pictures).await {
+            match prepare_resume(store, state, run, &offered.mcp, &pictures, yielded_run).await {
                 Ok(plan) => plan,
                 Err(error) => {
                     eprintln!("neha: cannot resume run {}: {error}", run.id);
@@ -548,6 +551,7 @@ async fn resume_run_inner(
                 meter: None,
                 channel_plain_text: None,
                 memory_cutoff_seq: None,
+                yielded_run,
             },
         ))
         .await;
@@ -788,6 +792,7 @@ async fn resume_run_inner(
                         meter: None,
                         channel_plain_text: None,
                         memory_cutoff_seq: None,
+                        yielded_run: None,
                     },
                 ))
                 .await;
@@ -832,6 +837,7 @@ pub(crate) async fn prepare_resume(
     run: &neha_record::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
+    yielded_run: Option<Id>,
 ) -> Result<
     (
         Vec<neha_loop::Message>,
@@ -853,18 +859,35 @@ pub(crate) async fn prepare_resume(
         .vault_requests_for_run(run.id)
         .await
         .map_err(store_error)?;
-    let (mut input, run) = {
+    let (mut input, run, memory_window) = {
         let (snapshot, state_guard) = load_history_snapshot(store, state, run.id).await?;
         let run = state_guard
             .runs
             .get(&run.id)
             .cloned()
             .ok_or_else(|| ApiError::internal("the Run is gone"))?;
+        let memory_window = if run.subagent.is_some() {
+            None
+        } else {
+            neha_bot::run::history_memory_window(&snapshot, Some(run.message))
+        };
         let input =
             recovery_input_from_snapshot(snapshot, &state_guard, &run, mcp, &prerequisite_evidence);
-        (input, run)
+        (input, run, memory_window)
     };
     if run.subagent.is_none() {
+        let interrupted_context = Box::pin(neha_bot::run::load_interrupted_context(
+            store,
+            &input.snapshot,
+            yielded_run,
+        ))
+        .await;
+        neha_bot::run::apply_interrupted_context(
+            &mut input.history,
+            &input.history_cursors,
+            memory_window,
+            &interrupted_context,
+        );
         let task_context = Box::pin(neha_bot::run::load_task_context(store, &input.snapshot)).await;
         neha_bot::run::append_task_context(&mut input.history, task_context.as_deref());
     }

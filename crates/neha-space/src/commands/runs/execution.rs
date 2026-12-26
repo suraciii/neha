@@ -842,8 +842,7 @@ pub(crate) async fn finish_run(
         worker.yielded_run_for_conversation(pending.chat.id(), pending.bot.id, thread)
     });
     let interrupted_context =
-        neha_bot::run::load_interrupted_context(store, &pending, &history_snapshot, yielded_run)
-            .await;
+        neha_bot::run::load_interrupted_context(store, &history_snapshot, yielded_run).await;
     let background_processes = Box::pin(neha_bot::run::load_background_processes(
         store,
         state,
@@ -980,6 +979,7 @@ pub(crate) async fn finish_run(
         history_cursors,
         memory_window,
         &history_snapshot,
+        &interrupted_context.stopped_message_seqs,
     )
     .await;
     let memory_cutoff_seq = memory_window.map(|window| window.cutoff_seq);
@@ -1009,6 +1009,7 @@ pub(crate) async fn finish_run(
             meter: Some(meter),
             channel_plain_text: Some(channel_plain_text),
             memory_cutoff_seq,
+            yielded_run,
         },
     ))
     .await
@@ -1037,6 +1038,9 @@ pub(crate) struct FinishInput {
     /// were attached to `history` (`None` on recovery or Subagent Runs, which
     /// keep all active memories in the system prompt).
     pub(super) memory_cutoff_seq: Option<neha::seq::Seq>,
+    /// Yielded prior Run in this Conversation/Thread that must be excluded from
+    /// interrupted-Run handoff and stopped-message annotation.
+    pub(super) yielded_run: Option<Id>,
 }
 
 pub(crate) async fn finish_run_with(
@@ -1057,6 +1061,7 @@ pub(crate) async fn finish_run_with(
         meter,
         channel_plain_text,
         memory_cutoff_seq,
+        yielded_run,
     } = input;
     let store: &ProjectedStore = plane.store.as_ref();
     let state: neha_record::state::StateRef<'_> = &plane.state;
@@ -1414,6 +1419,7 @@ pub(crate) async fn finish_run_with(
         runtime,
         provider_protocol,
         meter: Some(meter),
+        yielded_run,
     }))
     .await
     .map_err(ApiError::from);

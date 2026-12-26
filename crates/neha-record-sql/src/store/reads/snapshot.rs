@@ -493,6 +493,13 @@ pub async fn read_projection_snapshot_with_batch(
             Ok(ReadResponse::RunIdentity(Box::new(identity)))
         }
         ReadRequest::Runs(request) => Ok(ReadResponse::Runs(read_runs(exec, request).await?)),
+        ReadRequest::RunInputMessages {
+            runs,
+            min_seq,
+            max_seq,
+        } => Ok(ReadResponse::RunInputMessages(
+            read_run_input_messages(exec, runs, min_seq, max_seq).await?,
+        )),
         ReadRequest::Subagents(query) => {
             Ok(ReadResponse::Subagents(read_subagents(exec, query).await?))
         }

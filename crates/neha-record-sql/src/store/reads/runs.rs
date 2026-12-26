@@ -473,12 +473,123 @@ pub(super) async fn read_runs(
                 snapshots.push(RunReadRow::from_db_row(&row)?.into_snapshot()?);
             }
         }
+        RunReadRequest::ConversationUserHistory(query) => {
+            if query.limit == 0 {
+                return Ok(RunSnapshotBatch {
+                    runs: Vec::new(),
+                    watermark,
+                });
+            }
+            let limit =
+                i64::try_from(query.limit).map_err(|_| corrupt("Run page limit is too large"))?;
+            let mut q = exec.sql();
+            push_run_read_select(&mut q, false);
+            q.push(" WHERE ")
+                .where_space_of("runs")
+                .push("chat_id = ")
+                .bind(query.chat)
+                .push(" AND bot_id = ")
+                .bind(query.bot)
+                .push(" AND subagent IS NULL AND origin = 'user' AND status IN (")
+                .push(TERMINAL_RUN_STATUSES)
+                .push(") AND COALESCE(started_seq, seq) < ")
+                .bind(query.before_seq.as_i64());
+            match query.thread {
+                Some(thread) => {
+                    q.push(" AND thread_id = ").bind(thread);
+                }
+                None => {
+                    q.push(" AND thread_id IS NULL");
+                }
+            }
+            if let Some(acting) = query.acting {
+                q.push(" AND acting_id = ").bind(acting);
+            }
+            q.push(" ORDER BY COALESCE(started_seq, seq) DESC, run_id DESC LIMIT ")
+                .bind(limit);
+            for row in exec.fetch_all(q).await? {
+                snapshots.push(RunReadRow::from_db_row(&row)?.into_snapshot()?);
+            }
+            if snapshots
+                .first()
+                .is_some_and(|snapshot| snapshot.run.status == RunStatus::Failed)
+            {
+                load_run_actions(exec, &mut snapshots[..1], false).await?;
+            }
+            return Ok(RunSnapshotBatch {
+                runs: snapshots,
+                watermark,
+            });
+        }
     }
     load_run_actions(exec, &mut snapshots, detail).await?;
     Ok(RunSnapshotBatch {
         runs: snapshots,
         watermark,
     })
+}
+
+/// Reads follow-up input Message IDs (answered Questions and steered Messages)
+/// associated with the named Runs in `(min_seq, max_seq]` inside one read
+/// transaction.
+pub(super) async fn read_run_input_messages(
+    exec: &mut DbExec<'_>,
+    runs: Vec<Id>,
+    min_seq: Seq,
+    max_seq: Seq,
+) -> Result<HashMap<Id, Vec<Id>>, StoreError> {
+    let unique_runs = sorted_unique_ids(runs);
+    if unique_runs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut by_run: HashMap<Id, Vec<Id>> = HashMap::new();
+    for chunk in batch_chunks(exec.dialect(), &unique_runs) {
+        let run_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT run_id, answer_id FROM questions WHERE ")
+            .where_space()
+            .push("run_id ")
+            .in_strings(&run_ids)
+            .push(" AND answer_id IS NOT NULL ORDER BY seq ASC");
+        for row in exec.fetch_all(q).await? {
+            let run_id = required_id(row.get_str("run_id")?)?;
+            if let Some(answer_id) = parse_id(row.get_opt_str("answer_id")?)? {
+                let list = by_run.entry(run_id).or_default();
+                if !list.contains(&answer_id) {
+                    list.push(answer_id);
+                }
+            }
+        }
+    }
+    if max_seq > min_seq {
+        for chunk in batch_chunks(exec.dialect(), &unique_runs) {
+            let run_ids = id_strings(chunk);
+            let mut q = exec.sql();
+            q.push("SELECT data FROM events WHERE ")
+                .where_space()
+                .push("kind = ")
+                .bind(EventKind::RunSteered.as_str())
+                .push(" AND seq > ")
+                .bind(min_seq.as_i64())
+                .push(" AND seq <= ")
+                .bind(max_seq.as_i64())
+                .push(" AND ")
+                .json_text_field("data", "run")
+                .push(" ")
+                .in_strings(&run_ids)
+                .push(" ORDER BY seq ASC");
+            for row in exec.fetch_all(q).await? {
+                let data = row.get_str("data")?;
+                if let Ok(steered) = serde_json::from_str::<neha::record::RunSteered>(&data) {
+                    let list = by_run.entry(steered.run).or_default();
+                    if !list.contains(&steered.message) {
+                        list.push(steered.message);
+                    }
+                }
+            }
+        }
+    }
+    Ok(by_run)
 }
 
 pub(super) async fn read_subagents(

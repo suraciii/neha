@@ -398,6 +398,38 @@ impl StoreReader {
             .runs()
     }
 
+    /// Reads prior terminal User Runs in one Conversation/Thread for
+    /// stopped-Run isolation and conditional failed-Run handoff.
+    pub async fn conversation_user_runs(
+        &self,
+        query: read::ConversationUserRunsQuery,
+    ) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Runs(
+                read::RunReadRequest::ConversationUserHistory(query),
+            ))
+            .await?
+            .runs()
+    }
+
+    /// Reads follow-up input Message IDs (Question answers and steer Messages)
+    /// associated with the named Runs in `(min_seq, max_seq]`.
+    pub async fn run_input_messages(
+        &self,
+        runs: Vec<Id>,
+        min_seq: Seq,
+        max_seq: Seq,
+    ) -> Result<HashMap<Id, Vec<Id>>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::RunInputMessages {
+                runs,
+                min_seq,
+                max_seq,
+            })
+            .await?
+            .run_input_messages()
+    }
+
     /// Reads Subagent history without scanning Hot Runs or Messages.
     pub async fn subagent_runs(
         &self,

@@ -11269,6 +11269,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
         &recorder.mcp,
         &std::collections::HashMap::new(),
         None,
+        None,
     )
     .await
     .expect("fresh recovery succeeds");
@@ -11365,6 +11366,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
         &stepped_run,
         &recorder.mcp,
         &std::collections::HashMap::new(),
+        None,
         None,
     )
     .await
@@ -11928,6 +11930,7 @@ async fn memory_cutoff_keeps_system_prompt_frozen_until_compaction_commits() {
         &next_run_recorder.mcp,
         &std::collections::HashMap::new(),
         Some(trigger_msg_seq),
+        None,
     )
     .await
     .expect("steered recovery snapshot succeeds");
@@ -12546,4 +12549,1256 @@ async fn stopping_one_subagent_leaves_its_parent_and_sibling_active() {
             .expect("the ended Run stays in the projection");
         assert_eq!(view.status, RunStatus::Cancelled);
     }
+}
+
+#[tokio::test]
+async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
+    let (space, owner, bot, chat, _initial_run) = vault_recorder_space().await;
+    // Finish the fixture's initial active run cleanly so it does not interfere.
+    space
+        .record(
+            Id::new(),
+            "parity-close-initial",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": _initial_run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // 1. Stopped Run R1 with anchor M1, steer M1_steer, answered Question
+    //    M1_answer, and skipped Question (which must not pollute annotations).
+    let (m1, r1, m1_steer, m1_answer, q1, q1_card, q1_skip, q1_skip_card) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    space
+        .record(
+            Id::new(),
+            "parity-stopped-r1",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m1, "chat": chat, "text": "stopped draft task"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r1, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r1, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": q1_card,
+                        "chat": chat,
+                        "text": "Format?",
+                        "run": r1,
+                        "card": {
+                            "kind": "question",
+                            "question": q1,
+                            "input": {"text": "Format?"},
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "question": q1,
+                        "message": q1_card,
+                        "run": r1,
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": owner,
+                        "step": 1,
+                        "index": 0,
+                        "call": "q-1",
+                        "input": {"text": "Format?"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m1_answer, "chat": chat, "text": "Use PDF"}),
+                ),
+                EventDraft::new(
+                    EventKind::QuestionDecided,
+                    Author::User(owner),
+                    json!({
+                        "question": q1,
+                        "run": r1,
+                        "user": owner,
+                        "message": m1_answer,
+                        "decision": {"kind": "answered", "text": "Use PDF"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": q1_skip_card,
+                        "chat": chat,
+                        "text": "Optional?",
+                        "run": r1,
+                        "card": {
+                            "kind": "question",
+                            "question": q1_skip,
+                            "input": {"text": "Optional?"},
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "question": q1_skip,
+                        "message": q1_skip_card,
+                        "run": r1,
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": owner,
+                        "step": 2,
+                        "index": 0,
+                        "call": "q-skip",
+                        "input": {"text": "Optional?"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::QuestionDecided,
+                    Author::User(owner),
+                    json!({
+                        "question": q1_skip,
+                        "run": r1,
+                        "user": owner,
+                        "message": null,
+                        "decision": {"kind": "skipped"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m1_steer, "chat": chat, "text": "add cover page"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(owner),
+                    json!({"run": r1, "message": m1_steer}),
+                ),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r1, "status": "cancelled", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // 2. Immediately preceding Failed Run R2 with an action so `failed_handoff` fires.
+    let (m2, r2, a2) = (Id::new(), Id::new(), Id::new());
+    space
+        .record(
+            Id::new(),
+            "parity-failed-r2",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m2, "chat": chat, "text": "build report"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r2, "chat": chat, "bot": bot, "command": Id::new(), "message": m2}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r2, "chat": chat, "bot": bot, "command": Id::new(), "message": m2}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a2,
+                        "run": r2,
+                        "step": 1,
+                        "tool": "read_file",
+                        "arguments": {"path": "/ws/report.md"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a2,
+                        "run": r2,
+                        "step": 1,
+                        "tool": "read_file",
+                        "status": "succeeded",
+                        "output": "ok",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r2, "status": "failed", "reply": null, "usage": null, "error": "upstream timeout"}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // 3. Current Run R3 asks a Question in Step 1 and gets answered, so it can
+    //    be replayed through BOTH `prepare_resume` and
+    //    `prepare_recovery_snapshot_with_memory_cutoff`!
+    let (m3, r3, q3, q3_card, q3_answer) = (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    space
+        .record(
+            Id::new(),
+            "parity-current-r3",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m3, "chat": chat, "text": "continue"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r3, "chat": chat, "bot": bot, "command": Id::new(), "message": m3}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r3, "chat": chat, "bot": bot, "command": Id::new(), "message": m3}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r3,
+                        "step": 1,
+                        "content": "Checking first.",
+                        "calls": [{
+                            "call": "ask-r3",
+                            "tool": neha_loop::tools::ASK_USER,
+                            "arguments": {"text": "Confirm target?"},
+                        }],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": q3_card,
+                        "chat": chat,
+                        "text": "Confirm target?",
+                        "run": r3,
+                        "card": {
+                            "kind": "question",
+                            "question": q3,
+                            "input": {"text": "Confirm target?"},
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "question": q3,
+                        "message": q3_card,
+                        "run": r3,
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": owner,
+                        "step": 1,
+                        "index": 0,
+                        "call": "ask-r3",
+                        "input": {"text": "Confirm target?"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": q3_answer, "chat": chat, "text": "Yes"}),
+                ),
+                EventDraft::new(
+                    EventKind::QuestionDecided,
+                    Author::User(owner),
+                    json!({
+                        "question": q3,
+                        "run": r3,
+                        "user": owner,
+                        "message": q3_answer,
+                        "decision": {"kind": "answered", "text": "Yes"},
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let store = space.plane.store.as_ref();
+    let state = &space.plane.state;
+    let r3_view = state.read().unwrap().runs[&r3].clone();
+
+    // Baseline: `finish_run`'s exact history-projection sequence.
+    let finish_history = {
+        let (snapshot, mut history, cursors, window) = {
+            let (snapshot, guard) = neha_bot::run::load_history_snapshot(store, state, r3)
+                .await
+                .unwrap();
+            let history = neha_bot::run::history_messages_from_snapshot(
+                &snapshot,
+                &guard,
+                Some(r3_view.message),
+                &HashMap::new(),
+            );
+            let cursors =
+                neha_bot::run::history_cursors_from_snapshot(&snapshot, Some(r3_view.message));
+            let window = neha_bot::run::history_memory_window(&snapshot, Some(r3_view.message));
+            (snapshot, history, cursors, window)
+        };
+        let interrupted = neha_bot::run::load_interrupted_context(store, &snapshot, None).await;
+        neha_bot::run::apply_interrupted_context(&mut history, &cursors, window, &interrupted);
+        let task = neha_bot::run::load_task_context(store, &snapshot).await;
+        neha_bot::run::append_task_context(&mut history, task.as_deref());
+        history
+    };
+
+    // Every stopped input message (anchor, Question answer, and steer) carries
+    // `STOPPED_RUN_MESSAGE_NOTE`, and the latest User turn carries `R2`'s
+    // conditional `failed_handoff`.
+    let has_annotated = |history: &[neha_loop::Message], snippet: &str| {
+        history.iter().any(|m| {
+            m.content.as_deref().is_some_and(|c| {
+                c.contains(snippet) && c.contains(neha_bot::run::STOPPED_RUN_MESSAGE_NOTE)
+            })
+        })
+    };
+    assert!(has_annotated(&finish_history, "stopped draft task"));
+    assert!(has_annotated(&finish_history, "Use PDF"));
+    assert!(has_annotated(&finish_history, "add cover page"));
+    assert!(
+        finish_history
+            .last()
+            .and_then(|m| m.content.as_deref())
+            .is_some_and(|c| c.contains(neha_bot::run::INTERRUPTED_HANDOFF_PREFIX)
+                && c.contains("/ws/report.md")),
+        "finish_run attaches R2's failed_handoff: {finish_history:?}"
+    );
+
+    // Path 1: `prepare_resume` (after `ask_user` / approval) matches byte-for-byte.
+    let (resume_history, _, _, _) = crate::commands::runs::recovery::prepare_resume(
+        store,
+        state,
+        &r3_view,
+        &McpCatalog::default(),
+        &HashMap::new(),
+        None,
+    )
+    .await
+    .expect("prepare_resume succeeds");
+    assert_eq!(
+        &resume_history[..finish_history.len()],
+        finish_history.as_slice(),
+        "prepare_resume pre-Step-1 history must match finish_run byte-for-byte"
+    );
+
+    // Path 2: `prepare_recovery_snapshot_with_memory_cutoff` (steered
+    // continuation & crash recovery) matches byte-for-byte.
+    let recovery_plan = neha_bot::run::prepare_recovery_snapshot_with_memory_cutoff(
+        store,
+        state,
+        &r3_view,
+        &McpCatalog::default(),
+        &HashMap::new(),
+        None,
+        None,
+    )
+    .await
+    .expect("recovery snapshot succeeds");
+    let recovery_history = match recovery_plan {
+        neha_bot::run::RecoveryPlan::Continue(plan) => plan.history,
+        _ => panic!("expected Continue recovery plan"),
+    };
+    assert_eq!(
+        &recovery_history[..finish_history.len()],
+        finish_history.as_slice(),
+        "prepare_recovery_snapshot_with_memory_cutoff pre-Step-1 history must match finish_run byte-for-byte"
+    );
+
+    // Passing `yielded_run = Some(r2)` suppresses R2's failed handoff across
+    // resume and recovery while preserving R1's stopped-message notes.
+    let (yielded_resume, _, _, _) = crate::commands::runs::recovery::prepare_resume(
+        store,
+        state,
+        &r3_view,
+        &McpCatalog::default(),
+        &HashMap::new(),
+        Some(r2),
+    )
+    .await
+    .expect("prepare_resume with yielded_run succeeds");
+    assert!(has_annotated(&yielded_resume, "stopped draft task"));
+    assert!(
+        !yielded_resume.iter().any(|m| m
+            .content
+            .as_deref()
+            .is_some_and(|c| c.contains(neha_bot::run::INTERRUPTED_HANDOFF_PREFIX))),
+        "yielded_run suppresses failed handoff on prepare_resume"
+    );
+}
+
+#[tokio::test]
+async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
+    use neha_bot::ports::{BotModelPort, PrivateModelCall, ResolvedRunModel};
+    use neha_bot::run::auto_review::{ReviewResolution, ReviewTarget};
+
+    struct CaptureCompactionModel {
+        requests: std::sync::Mutex<Vec<Vec<neha_loop::Message>>>,
+    }
+
+    impl BotModelPort for CaptureCompactionModel {
+        fn complete<'a>(
+            &'a self,
+            _call: &'a PrivateModelCall<'a>,
+            request: neha_loop::ModelRequest,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<neha_loop::ModelReply, neha_loop::ModelFailure>,
+        > {
+            self.requests.lock().unwrap().push(request.messages);
+            Box::pin(async {
+                Ok(neha_loop::ModelReply {
+                    content: Some("Compact summary.".to_owned()),
+                    reasoning: None,
+                    tool_calls: Vec::new(),
+                    usage: neha::usage::Usage::default(),
+                    continuation: None,
+                    web_activities: Vec::new(),
+                })
+            })
+        }
+
+        fn resolve_review<'a>(
+            &'a self,
+            _acting: Id,
+        ) -> futures_util::future::BoxFuture<'a, ReviewResolution> {
+            Box::pin(async { unreachable!("compaction resolves no review") })
+        }
+
+        fn review_chat<'a>(
+            &'a self,
+            _target: &'a ReviewTarget,
+            _system: &'a str,
+            _user: &'a str,
+            _max_output: u32,
+            _draining: &'a (dyn Fn() -> Result<(), String> + Send + Sync),
+            _meter: Option<&'a dyn neha_record::billing::UsageMeter>,
+        ) -> futures_util::future::BoxFuture<'a, Result<String, ()>> {
+            Box::pin(async { unreachable!("compaction runs no review") })
+        }
+
+        fn resolve_run_model<'a>(
+            &'a self,
+            _store: Option<&'a dyn neha_record::store::RecordBackend>,
+            _state: neha_record::state::StateRef<'a>,
+            _bot: &'a neha_record::state::BotView,
+            _chat: Id,
+            _acting: Id,
+            _default_thinking: Option<neha::surface::ThinkingLevel>,
+        ) -> futures_util::future::BoxFuture<'a, Result<ResolvedRunModel, neha_bot::error::BotError>>
+        {
+            Box::pin(async { unreachable!("compaction resolves no run model") })
+        }
+    }
+
+    let (space, owner, bot, chat, initial_run) = vault_recorder_space().await;
+    space
+        .record(
+            Id::new(),
+            "compact-close-initial",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": initial_run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // Stopped Run R1 with anchor M1 + steer M1_steer, then a large finished
+    // exchange, then current Run R3 so pre-run compaction summarizes M1 and M1_steer.
+    let (m1, m1_steer, r1, m2, m2_reply, r2, m3, r3) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    let filler = "padding context words ".repeat(140);
+    space
+        .record(
+            Id::new(),
+            "compact-stopped-corpus",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m1, "chat": chat, "text": format!("cancelled essay task {filler}")}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r1, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r1, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m1_steer, "chat": chat, "text": format!("cancelled steer detail {filler}")}),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(owner),
+                    json!({"run": r1, "message": m1_steer}),
+                ),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r1, "status": "cancelled", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m2, "chat": chat, "text": format!("second question {filler}")}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r2, "chat": chat, "bot": bot, "command": Id::new(), "message": m2}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r2, "chat": chat, "bot": bot, "command": Id::new(), "message": m2}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({"message": m2_reply, "chat": chat, "run": r2, "text": format!("second answer {filler}")}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r2, "status": "succeeded", "reply": m2_reply, "usage": null, "error": null}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m3, "chat": chat, "text": "fresh question"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r3, "chat": chat, "bot": bot, "command": Id::new(), "message": m3}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r3, "chat": chat, "bot": bot, "command": Id::new(), "message": m3}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let store = space.plane.store.as_ref();
+    let state = &space.plane.state;
+    let capture = CaptureCompactionModel {
+        requests: std::sync::Mutex::new(Vec::new()),
+    };
+    let recorder = vault_recorder(&space, &capture, (owner, bot, chat, r3), Vec::new());
+    let mut pending = {
+        let guard = state.read().unwrap();
+        pending(&guard, bot, chat, owner)
+    };
+    pending.run = r3;
+    pending.message = m3;
+    // Small context window forces pre-run compaction while retaining the newest turn.
+    pending.model.context_limit = 3_000;
+    pending.model.max_output = 500;
+
+    let (snapshot, mut history) = {
+        let (snapshot, guard) = neha_bot::run::load_history_snapshot(store, state, r3)
+            .await
+            .unwrap();
+        let history = neha_bot::run::history_messages_from_snapshot(
+            &snapshot,
+            &guard,
+            Some(m3),
+            &HashMap::new(),
+        );
+        (snapshot, history)
+    };
+    let cursors = neha_bot::run::history_cursors_from_snapshot(&snapshot, Some(m3));
+    let window = neha_bot::run::history_memory_window(&snapshot, Some(m3));
+    let interrupted = neha_bot::run::load_interrupted_context(store, &snapshot, None).await;
+    neha_bot::run::apply_interrupted_context(&mut history, &cursors, window, &interrupted);
+
+    let compactor = neha_bot::run::Compactor::new(
+        &capture,
+        &pending,
+        neha_bot::run::provider_protocol(&pending.provider).unwrap(),
+    );
+    let offered = neha_bot::run::OfferedTools {
+        tools: Vec::new(),
+        skills: String::new(),
+        mcp: McpCatalog::default(),
+        unavailable_mcps: Vec::new(),
+        screens: neha_bot::run::ScreenOffer::None,
+    };
+
+    let _ = neha_bot::run::compact_history(
+        store,
+        state,
+        &recorder.log,
+        &compactor,
+        &pending,
+        &offered,
+        history,
+        cursors,
+        window,
+        &snapshot,
+        &interrupted.stopped_message_seqs,
+    )
+    .await;
+
+    let requests = capture.requests.lock().unwrap();
+    assert!(
+        requests.len() >= 2,
+        "pre-run compaction runs flush + summarize, got {} call(s)",
+        requests.len()
+    );
+    let summarize_messages = requests.last().unwrap();
+    assert!(
+        summarize_messages.iter().any(|m| {
+            m.content.as_deref().is_some_and(|c| {
+                c.contains("cancelled essay task")
+                    && c.contains(neha_bot::run::STOPPED_RUN_MESSAGE_NOTE)
+            })
+        }),
+        "compactor.summarize plan.span must annotate stopped anchor message: {summarize_messages:?}"
+    );
+    assert!(
+        summarize_messages.iter().any(|m| {
+            m.content.as_deref().is_some_and(|c| {
+                c.contains("cancelled steer detail")
+                    && c.contains(neha_bot::run::STOPPED_RUN_MESSAGE_NOTE)
+            })
+        }),
+        "compactor.summarize plan.span must annotate stopped steer message: {summarize_messages:?}"
+    );
+}
+
+#[tokio::test]
+async fn unattended_wake_mid_run_compaction_and_group_thread_stopped_isolation() {
+    let (space, alice, bot, chat, initial_run) = vault_recorder_space().await;
+    let bob = Id::new();
+    let group = Id::new();
+    space
+        .record(
+            Id::new(),
+            "iso-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": initial_run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(bob),
+                    json!({"display_name": "Bob", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(alice),
+                    json!({"group": group, "name": "Shared", "owner": alice}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(alice),
+                    json!({"group": group, "member": {"kind": "user", "id": bob}, "added_by": alice}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(alice),
+                    json!({"group": group, "member": {"kind": "bot", "id": bot}, "added_by": alice}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // 1. Unattended ProcessEvent & SubagentDelivery wake Runs annotate their
+    //    stopped anchor M1 (Pitfall 4A) and never receive failed_handoff.
+    let (m1, m1_steer, r1, r_proc, r_sub) = (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    space
+        .record(
+            Id::new(),
+            "iso-unattended-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": m1, "chat": chat, "text": "stopped anchor task"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r1, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r1, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": m1_steer, "chat": chat, "text": "stopped anchor steer"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(alice),
+                    json!({"run": r1, "message": m1_steer}),
+                ),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r1, "status": "cancelled", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_proc, "chat": chat, "bot": bot, "command": Id::new(), "message": m1, "origin": "process_event"}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_proc, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_sub, "chat": chat, "bot": bot, "command": Id::new(), "message": m1, "origin": "subagent_delivery"}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_sub, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(alice),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let store = space.plane.store.as_ref();
+    let state = &space.plane.state;
+    for wake_run in [r_proc, r_sub] {
+        let (snapshot, mut history, cursors, window) = {
+            let (snapshot, guard) = neha_bot::run::load_history_snapshot(store, state, wake_run)
+                .await
+                .unwrap();
+            let history = neha_bot::run::history_messages_from_snapshot(
+                &snapshot,
+                &guard,
+                Some(m1),
+                &HashMap::new(),
+            );
+            let cursors = neha_bot::run::history_cursors_from_snapshot(&snapshot, Some(m1));
+            let window = neha_bot::run::history_memory_window(&snapshot, Some(m1));
+            (snapshot, history, cursors, window)
+        };
+        let ctx = neha_bot::run::load_interrupted_context(store, &snapshot, None).await;
+        assert!(ctx.failed_handoff.is_none());
+        neha_bot::run::apply_interrupted_context(&mut history, &cursors, window, &ctx);
+        assert!(
+            history.iter().any(|m| {
+                m.content.as_deref().is_some_and(|c| {
+                    c.contains("stopped anchor task")
+                        && c.contains(neha_bot::run::STOPPED_RUN_MESSAGE_NOTE)
+                })
+            }),
+            "unattended wake must annotate its stopped anchor M1: {history:?}"
+        );
+        assert!(
+            history.iter().any(|m| {
+                m.content.as_deref().is_some_and(|c| {
+                    c.contains("stopped anchor steer")
+                        && c.contains(neha_bot::run::STOPPED_RUN_MESSAGE_NOTE)
+                })
+            }),
+            "unattended wake must annotate stopped steer M1_steer: {history:?}"
+        );
+    }
+
+    // 2. Mid-run compaction on a stopped Run followed by a steer (Pitfall 3A):
+    //    `r_compact.seq < m_mid.seq == compaction.up_to_seq < m_post_steer.seq < r_compact.usage_seq`.
+    let (m_pre, r_compact, m_mid, m_post_steer, m_next, r_next) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    space
+        .record(
+            Id::new(),
+            "iso-midrun-compact-start",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": m_pre, "chat": chat, "text": "pre-compaction anchor"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_compact, "chat": chat, "bot": bot, "command": Id::new(), "message": m_pre}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_compact, "chat": chat, "bot": bot, "command": Id::new(), "message": m_pre}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": m_mid, "chat": chat, "text": "mid-run steer before compact"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(alice),
+                    json!({"run": r_compact, "message": m_mid}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let m_mid_seq = store
+        .reader()
+        .message_by_id(m_mid)
+        .await
+        .unwrap()
+        .unwrap()
+        .seq;
+    let r_compact_seq = state.read().unwrap().runs[&r_compact].seq;
+    assert!(m_mid_seq > r_compact_seq);
+    space
+        .record(
+            Id::new(),
+            "iso-midrun-compact-and-cancel",
+            vec![
+                EventDraft::new(
+                    EventKind::ChatCompacted,
+                    Author::Bot(bot),
+                    json!({
+                        "chat": chat,
+                        "bot": bot,
+                        "up_to_seq": m_mid_seq,
+                        "summary": "Compacted mid-run.",
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": m_post_steer, "chat": chat, "text": "post-compaction steer"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(alice),
+                    json!({"run": r_compact, "message": m_post_steer}),
+                ),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r_compact, "status": "cancelled", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": m_next, "chat": chat, "text": "brand new turn"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_next, "chat": chat, "bot": bot, "command": Id::new(), "message": m_next}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_next, "chat": chat, "bot": bot, "command": Id::new(), "message": m_next}),
+                )
+                .acting(alice),
+            ],
+            json!({}),
+        )
+        .await;
+    let (next_snapshot, mut next_history, next_cursors, next_window) = {
+        let (next_snapshot, next_guard) =
+            neha_bot::run::load_history_snapshot(store, state, r_next)
+                .await
+                .unwrap();
+        let next_history = neha_bot::run::history_messages_from_snapshot(
+            &next_snapshot,
+            &next_guard,
+            Some(m_next),
+            &HashMap::new(),
+        );
+        let next_cursors =
+            neha_bot::run::history_cursors_from_snapshot(&next_snapshot, Some(m_next));
+        let next_window = neha_bot::run::history_memory_window(&next_snapshot, Some(m_next));
+        (next_snapshot, next_history, next_cursors, next_window)
+    };
+    let next_ctx = neha_bot::run::load_interrupted_context(store, &next_snapshot, None).await;
+    neha_bot::run::apply_interrupted_context(
+        &mut next_history,
+        &next_cursors,
+        next_window,
+        &next_ctx,
+    );
+    assert!(
+        next_history.iter().any(|m| {
+            m.content.as_deref().is_some_and(|c| {
+                c.contains("post-compaction steer")
+                    && c.contains(neha_bot::run::STOPPED_RUN_MESSAGE_NOTE)
+            })
+        }),
+        "post-compaction steer on a stopped Run must still be annotated: {next_history:?}"
+    );
+
+    // 3. Shared Group Thread: Bob sees STOPPED_RUN_MESSAGE_NOTE on Alice's
+    //    stopped M1 + steer + question answer, while NEVER seeing Alice's
+    //    failed_handoff!
+    let (t1_root, t1_steer, t1_q, t1_q_card, t1_ans, r_alice_stop, t1_bob_msg, r_bob_after_stop) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    let (t2_root, r_alice_fail, a_alice_fail, t2_bob_msg, r_bob_after_fail) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    space
+        .record(
+            Id::new(),
+            "iso-group-threads",
+            vec![
+                // Thread 1: Alice stopped with steer + question answer, then Bob replies.
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": t1_root, "chat": group, "text": "alice group stopped root"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_alice_stop, "chat": group, "bot": bot, "command": Id::new(), "message": t1_root}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_alice_stop, "chat": group, "bot": bot, "command": Id::new(), "message": t1_root}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": t1_q_card,
+                        "chat": group,
+                        "reply_to": t1_root,
+                        "text": "Which region?",
+                        "run": r_alice_stop,
+                        "card": {
+                            "kind": "question",
+                            "question": t1_q,
+                            "input": {"text": "Which region?"},
+                        },
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "question": t1_q,
+                        "message": t1_q_card,
+                        "run": r_alice_stop,
+                        "chat": group,
+                        "bot": bot,
+                        "acting": alice,
+                        "step": 1,
+                        "index": 0,
+                        "call": "gq-1",
+                        "input": {"text": "Which region?"},
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": t1_ans, "chat": group, "reply_to": t1_root, "text": "EU-West"}),
+                ),
+                EventDraft::new(
+                    EventKind::QuestionDecided,
+                    Author::User(alice),
+                    json!({
+                        "question": t1_q,
+                        "run": r_alice_stop,
+                        "user": alice,
+                        "message": t1_ans,
+                        "decision": {"kind": "answered", "text": "EU-West"},
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": t1_steer, "chat": group, "reply_to": t1_root, "text": "alice group steer"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(alice),
+                    json!({"run": r_alice_stop, "message": t1_steer}),
+                ),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r_alice_stop, "status": "cancelled", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(bob),
+                    json!({"message": t1_bob_msg, "chat": group, "reply_to": t1_root, "text": "bob new request"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_bob_after_stop, "chat": group, "bot": bot, "command": Id::new(), "message": t1_bob_msg}),
+                )
+                .acting(bob),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_bob_after_stop, "chat": group, "bot": bot, "command": Id::new(), "message": t1_bob_msg}),
+                )
+                .acting(bob),
+                // Thread 2: Alice failed with a recorded action, then Bob replies.
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": t2_root, "chat": group, "text": "alice failed task"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_alice_fail, "chat": group, "bot": bot, "command": Id::new(), "message": t2_root}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_alice_fail, "chat": group, "bot": bot, "command": Id::new(), "message": t2_root}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a_alice_fail,
+                        "run": r_alice_fail,
+                        "step": 1,
+                        "tool": "read_file",
+                        "arguments": {"path": "/ws/alice-private.txt"},
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a_alice_fail,
+                        "run": r_alice_fail,
+                        "step": 1,
+                        "tool": "read_file",
+                        "status": "succeeded",
+                        "output": "ok",
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r_alice_fail, "status": "failed", "reply": null, "usage": null, "error": "secret fail"}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(bob),
+                    json!({"message": t2_bob_msg, "chat": group, "reply_to": t2_root, "text": "bob checks in"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_bob_after_fail, "chat": group, "bot": bot, "command": Id::new(), "message": t2_bob_msg}),
+                )
+                .acting(bob),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_bob_after_fail, "chat": group, "bot": bot, "command": Id::new(), "message": t2_bob_msg}),
+                )
+                .acting(bob),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // Thread 1: Bob sees STOPPED_RUN_MESSAGE_NOTE on all of Alice's stopped messages.
+    let (t1_snap, mut t1_history, t1_cursors, t1_window) = {
+        let (t1_snap, t1_guard) =
+            neha_bot::run::load_history_snapshot(store, state, r_bob_after_stop)
+                .await
+                .unwrap();
+        let t1_history = neha_bot::run::history_messages_from_snapshot(
+            &t1_snap,
+            &t1_guard,
+            Some(t1_bob_msg),
+            &HashMap::new(),
+        );
+        let t1_cursors = neha_bot::run::history_cursors_from_snapshot(&t1_snap, Some(t1_bob_msg));
+        let t1_window = neha_bot::run::history_memory_window(&t1_snap, Some(t1_bob_msg));
+        (t1_snap, t1_history, t1_cursors, t1_window)
+    };
+    let t1_ctx = neha_bot::run::load_interrupted_context(store, &t1_snap, None).await;
+    neha_bot::run::apply_interrupted_context(&mut t1_history, &t1_cursors, t1_window, &t1_ctx);
+    for expected in ["alice group stopped root", "EU-West", "alice group steer"] {
+        assert!(
+            t1_history.iter().any(|m| {
+                m.content.as_deref().is_some_and(|c| {
+                    c.contains(expected) && c.contains(neha_bot::run::STOPPED_RUN_MESSAGE_NOTE)
+                })
+            }),
+            "Bob must see stopped note on Alice's '{expected}' in shared Group Thread: {t1_history:?}"
+        );
+    }
+
+    // Thread 2: Bob NEVER sees Alice's failed_handoff!
+    let t2_snap = {
+        let (t2_snap, _t2_guard) =
+            neha_bot::run::load_history_snapshot(store, state, r_bob_after_fail)
+                .await
+                .unwrap();
+        t2_snap
+    };
+    let t2_ctx = neha_bot::run::load_interrupted_context(store, &t2_snap, None).await;
+    assert!(
+        t2_ctx.failed_handoff.is_none(),
+        "Bob must NEVER receive Alice's failed_handoff in a shared Group Thread: {:?}",
+        t2_ctx.failed_handoff
+    );
 }

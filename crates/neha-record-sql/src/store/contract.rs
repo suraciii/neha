@@ -20,9 +20,9 @@ use tempfile::TempDir;
 use crate::store::archive::{ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState};
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use crate::store::read::{
-    AutomationBaselineRequest, BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistoryRequest,
-    HistorySearchRequest, HistoryWindowRequest, PushNotificationRequest, RunListQuery,
-    SubagentQuery, WakeupHydrationRequest,
+    AutomationBaselineRequest, BotReplyQuery, ConversationUserRunsQuery, HandoffBudgetRequest,
+    HistoryAuthor, HistoryRequest, HistorySearchRequest, HistoryWindowRequest,
+    PushNotificationRequest, RunListQuery, SubagentQuery, WakeupHydrationRequest,
 };
 use crate::store::{
     AppendRequest, ContinuationWrite, DigestWatermark, InboundClaim, MemberQuotaWrite, P2pPeer,
@@ -13561,6 +13561,519 @@ async fn outcome_pages_chunk_groups_past_the_sqlite_in_chunk_bound<F: ContractFi
     );
 }
 
+async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let alice = Id::new();
+    let bob = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let root_msg = Id::new();
+    let bob_reply = Id::new();
+    let sibling_root = Id::new();
+    let alice_steer = Id::new();
+    let alice_answer = Id::new();
+    let q_card_answered = Id::new();
+    let q_card_skipped = Id::new();
+    let q_answered = Id::new();
+    let q_skipped = Id::new();
+    let r_alice_failed = Id::new();
+    let r_bob_cancelled = Id::new();
+    let r_proc_event = Id::new();
+    let r_sibling_thread = Id::new();
+    let r_active = Id::new();
+    let r_subagent = Id::new();
+    let subagent = Id::new();
+
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "conv-user-runs:setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(alice),
+                    json!({"display_name": "Alice", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(bob),
+                    json!({"display_name": "Bob", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(alice),
+                    json!({"computer": computer, "owner": alice, "kind": "hosted", "workspace": "/tmp/ws"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(alice),
+                    json!({"bot": bot, "owner": alice, "name": "Scout", "computer": computer, "chat": chat}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(alice),
+                    json!({"chat": chat, "owner": alice, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(alice),
+                    json!({"group": group, "name": "Team", "owner": alice}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(alice),
+                    json!({"group": group, "member": {"kind": "user", "id": bob}, "added_by": alice}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(alice),
+                    json!({"group": group, "member": {"kind": "bot", "id": bot}, "added_by": alice}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": root_msg, "chat": group, "text": "alice root"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(bob),
+                    json!({"message": bob_reply, "chat": group, "reply_to": root_msg, "text": "bob reply"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": sibling_root, "chat": group, "text": "sibling thread"}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    // 1. Alice's terminal Failed User Run with a recorded tool action, one
+    //    answered Question, one skipped Question, and one steer Message.
+    let a1 = Id::new();
+    let failed_append = fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "conv-user-runs:alice-failed",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_alice_failed, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_alice_failed, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a1,
+                        "run": r_alice_failed,
+                        "step": 1,
+                        "tool": "read_file",
+                        "arguments": {"path": "/ws/plan.md"},
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a1,
+                        "run": r_alice_failed,
+                        "step": 1,
+                        "tool": "read_file",
+                        "status": "succeeded",
+                        "output": "ok",
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": q_card_answered,
+                        "chat": group,
+                        "reply_to": root_msg,
+                        "text": "Which mode?",
+                        "run": r_alice_failed,
+                        "card": {
+                            "kind": "question",
+                            "question": q_answered,
+                            "input": {"text": "Which mode?"},
+                        },
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "question": q_answered,
+                        "message": q_card_answered,
+                        "run": r_alice_failed,
+                        "chat": group,
+                        "bot": bot,
+                        "acting": alice,
+                        "step": 1,
+                        "index": 0,
+                        "call": "q-1",
+                        "input": {"text": "Which mode?"},
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": alice_answer, "chat": group, "reply_to": root_msg, "text": "fast mode"}),
+                ),
+                EventDraft::new(
+                    EventKind::QuestionDecided,
+                    Author::User(alice),
+                    json!({
+                        "question": q_answered,
+                        "run": r_alice_failed,
+                        "user": alice,
+                        "message": alice_answer,
+                        "decision": {"kind": "answered", "text": "fast mode"},
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": q_card_skipped,
+                        "chat": group,
+                        "reply_to": root_msg,
+                        "text": "Optional?",
+                        "run": r_alice_failed,
+                        "card": {
+                            "kind": "question",
+                            "question": q_skipped,
+                            "input": {"text": "Optional?"},
+                        },
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "question": q_skipped,
+                        "message": q_card_skipped,
+                        "run": r_alice_failed,
+                        "chat": group,
+                        "bot": bot,
+                        "acting": alice,
+                        "step": 2,
+                        "index": 0,
+                        "call": "q-2",
+                        "input": {"text": "Optional?"},
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::QuestionDecided,
+                    Author::User(alice),
+                    json!({
+                        "question": q_skipped,
+                        "run": r_alice_failed,
+                        "user": alice,
+                        "message": null,
+                        "decision": {"kind": "skipped"},
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": alice_steer, "chat": group, "reply_to": root_msg, "text": "also check logs"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(alice),
+                    json!({"run": r_alice_failed, "message": alice_steer}),
+                ),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r_alice_failed, "status": "failed", "reply": null, "usage": null, "error": "boom"}),
+                )
+                .acting(alice),
+            ],
+        ))
+        .await
+        .unwrap();
+    let after_alice_failed_seq = failed_append.last_seq;
+
+    // 2. Non-user ProcessEvent run, sibling-thread run, Subagent run, and Bob's
+    //    newer Cancelled User run (with an action) plus an active run.
+    let a2 = Id::new();
+    let bob_steer = Id::new();
+    let second_append = fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "conv-user-runs:bob-and-noise",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_proc_event, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg, "origin": "process_event"}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_proc_event, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r_proc_event, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_sibling_thread, "chat": group, "bot": bot, "command": Id::new(), "message": sibling_root}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_sibling_thread, "chat": group, "bot": bot, "command": Id::new(), "message": sibling_root}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r_sibling_thread, "status": "cancelled", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r_subagent,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": root_msg,
+                        "origin": "subagent",
+                        "subagent": subagent,
+                        "subagent_title": "Helper",
+                        "subagent_parent": r_alice_failed,
+                        "input": "check",
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_subagent, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg, "subagent": subagent}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r_subagent, "status": "cancelled", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_bob_cancelled, "chat": group, "bot": bot, "command": Id::new(), "message": bob_reply}),
+                )
+                .acting(bob),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_bob_cancelled, "chat": group, "bot": bot, "command": Id::new(), "message": bob_reply}),
+                )
+                .acting(bob),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a2,
+                        "run": r_bob_cancelled,
+                        "step": 1,
+                        "tool": "read_file",
+                        "arguments": {"path": "/ws/bob.md"},
+                    }),
+                )
+                .acting(bob),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a2,
+                        "run": r_bob_cancelled,
+                        "step": 1,
+                        "tool": "read_file",
+                        "status": "succeeded",
+                        "output": "ok",
+                    }),
+                )
+                .acting(bob),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(bob),
+                    json!({"message": bob_steer, "chat": group, "reply_to": root_msg, "text": "bob steer"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(bob),
+                    json!({"run": r_bob_cancelled, "message": bob_steer}),
+                ),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r_bob_cancelled, "status": "cancelled", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(bob),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_active, "chat": group, "bot": bot, "command": Id::new(), "message": bob_reply}),
+                )
+                .acting(bob),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_active, "chat": group, "bot": bot, "command": Id::new(), "message": bob_reply}),
+                )
+                .acting(bob),
+            ],
+        ))
+        .await
+        .unwrap();
+    let max_seq = second_append.last_seq;
+    fixture.rebuild_projections().await;
+    let reader = fixture.store.reader();
+
+    // Shared Group Thread (`acting: None`) returns both Bob's and Alice's
+    // terminal User runs (excluding ProcessEvent, Subagent, sibling Thread, and
+    // active runs). Because the newest run is Cancelled (not Failed), NO
+    // action rows are loaded for either run.
+    let shared = reader
+        .conversation_user_runs(ConversationUserRunsQuery {
+            chat: group,
+            bot,
+            thread: Some(root_msg),
+            acting: None,
+            before_seq: max_seq,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        shared.runs.iter().map(|s| s.run.id).collect::<Vec<_>>(),
+        vec![r_bob_cancelled, r_alice_failed],
+        "acting=None returns only terminal User runs in this Thread, newest first"
+    );
+    assert!(
+        shared.runs.iter().all(|s| s.action_tools.is_empty()),
+        "action_tools stay unloaded when newest run is not Failed"
+    );
+
+    // Scoped to Alice (`acting: Some(alice)`): newest run is `r_alice_failed`
+    // (Failed), so ONLY snapshots[0] lazily loads action_tools.
+    let alice_only = reader
+        .conversation_user_runs(ConversationUserRunsQuery {
+            chat: group,
+            bot,
+            thread: Some(root_msg),
+            acting: Some(alice),
+            before_seq: max_seq,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        alice_only.runs.iter().map(|s| s.run.id).collect::<Vec<_>>(),
+        vec![r_alice_failed]
+    );
+    assert_eq!(alice_only.runs[0].action_tools.len(), 1);
+    assert_eq!(
+        alice_only.runs[0].action_tools[0].path.as_deref(),
+        Some("/ws/plan.md")
+    );
+
+    // `before_seq` strictly filters by `COALESCE(started_seq, seq) < before_seq`.
+    let before_bob = reader
+        .conversation_user_runs(ConversationUserRunsQuery {
+            chat: group,
+            bot,
+            thread: Some(root_msg),
+            acting: None,
+            before_seq: after_alice_failed_seq,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        before_bob.runs.iter().map(|s| s.run.id).collect::<Vec<_>>(),
+        vec![r_alice_failed]
+    );
+    assert_eq!(before_bob.runs[0].action_tools.len(), 1);
+
+    // `RunInputMessages` returns both answered Question messages and steered
+    // messages across multiple Runs in one read, ignoring skipped Questions and
+    // steers outside `(min_seq, max_seq]`.
+    let inputs = reader
+        .run_input_messages(vec![r_alice_failed, r_bob_cancelled], Seq::ZERO, max_seq)
+        .await
+        .unwrap();
+    assert_eq!(
+        inputs.get(&r_alice_failed).cloned().unwrap_or_default(),
+        vec![alice_answer, alice_steer],
+        "answered Question and steer are returned; skipped Question is ignored"
+    );
+    assert_eq!(
+        inputs.get(&r_bob_cancelled).cloned().unwrap_or_default(),
+        vec![bob_steer]
+    );
+
+    // Narrowing `max_seq` to `after_alice_failed_seq` excludes Bob's later steer.
+    let narrowed = reader
+        .run_input_messages(
+            vec![r_alice_failed, r_bob_cancelled],
+            Seq::ZERO,
+            after_alice_failed_seq,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        narrowed.get(&r_alice_failed).cloned().unwrap_or_default(),
+        vec![alice_answer, alice_steer]
+    );
+    assert!(
+        !narrowed.contains_key(&r_bob_cancelled),
+        "steers past max_seq must not be returned"
+    );
+    assert!(
+        reader
+            .run_input_messages(Vec::new(), Seq::ZERO, max_seq)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -13709,6 +14222,8 @@ macro_rules! contract_tests {
             contract_case!(tasks_by_assignee_and_outcome_pages_walk_keyset_batches);
 
             contract_case!(outcome_pages_chunk_groups_past_the_sqlite_in_chunk_bound);
+
+            contract_case!(conversation_user_runs_and_run_input_messages);
         }
     };
 }

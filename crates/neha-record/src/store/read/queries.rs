@@ -469,6 +469,21 @@ pub struct RunListQuery {
     pub terminal_limit: usize,
 }
 
+/// Prior terminal User Runs in one Conversation (and optional Thread), used for
+/// stopped-Run isolation and conditional failed-Run handoffs without relaxing
+/// [`RunListQuery`]'s mandatory `acting` boundary.
+#[derive(Clone, Debug)]
+pub struct ConversationUserRunsQuery {
+    pub chat: Id,
+    pub bot: Id,
+    pub thread: Option<Id>,
+    /// `Some(acting)` scopes to one User (1:1 Chats); `None` spans every
+    /// participant in a shared Group or Board Thread.
+    pub acting: Option<Id>,
+    pub before_seq: Seq,
+    pub limit: usize,
+}
+
 /// The child Runs one trace header lists.
 #[derive(Clone, Debug)]
 pub struct RunChildrenQuery {

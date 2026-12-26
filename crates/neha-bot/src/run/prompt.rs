@@ -27,7 +27,7 @@ use crate::ports::{BotBlobPort, BotLinksPort};
 use neha_record::state::{ComputerView, FileView, State, StateCollections as _};
 use neha_record::store::ProjectedStore;
 use neha_record::store::read::{
-    HistoryRequest, HistorySnapshot, HistoryWindowRequest, RunListQuery,
+    ConversationUserRunsQuery, HistoryRequest, HistorySnapshot, HistoryWindowRequest,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -538,11 +538,11 @@ pub const NON_VISION_USER_TURN_NOTE: &str = "[this Model does not read images] B
 /// Framed explicitly as an automated, conditional data note so the Model uses
 /// it only when the User's latest Message asks to continue or retry the failed
 /// task, and ignores it completely when the User has moved to a new request.
-const INTERRUPTED_HANDOFF_PREFIX: &str = "[Automated note (not from the User) — context from the previous interrupted run that failed; reference ONLY if the User's latest message asks to continue or retry that task, otherwise ignore it completely and answer only the User's latest message:";
+pub const INTERRUPTED_HANDOFF_PREFIX: &str = "[Automated note (not from the User) — context from the previous interrupted run that failed; reference ONLY if the User's latest message asks to continue or retry that task, otherwise ignore it completely and answer only the User's latest message:";
 
 /// Inline factual closing marker annotated onto historical User Messages whose
 /// Run was manually stopped (`Cancelled`) by the User before finishing.
-const STOPPED_RUN_MESSAGE_NOTE: &str =
+pub const STOPPED_RUN_MESSAGE_NOTE: &str =
     "[Automated note: the User stopped the run for this message before it finished.]";
 
 /// Maximum characters emitted for one failed-Run handoff note.
@@ -3294,27 +3294,33 @@ pub struct InterruptedRunContext {
 
 /// Loads deterministic context from prior terminal User Runs in the same
 /// Conversation/Thread:
-/// - Earlier User Messages whose Run was manually stopped (`Cancelled`) are
-///   recorded in `stopped_message_seqs` so those old Messages carry a factual
-///   closing note in place instead of injecting stale work onto the new turn.
-/// - Only when the immediately preceding terminal User Run ended as `Failed`
-///   does `failed_handoff` carry a bounded, conditional recovery note for
-///   follow-up retries (such as "continue").
+/// - Earlier User Messages (and any steered or Question-answer follow-ups)
+///   whose Run was manually stopped (`Cancelled`) are recorded in
+///   `stopped_message_seqs` so those old Messages carry a factual closing note
+///   in place instead of injecting stale work onto the new turn.
+/// - Only when the current Run is a `User` Run and the immediately preceding
+///   terminal User Run in the Conversation/Thread belongs to the same acting
+///   User and ended as `Failed` does `failed_handoff` carry a bounded,
+///   conditional recovery note for follow-up retries (such as "continue").
 pub async fn load_interrupted_context(
     store: &dyn neha_record::store::RecordBackend,
-    pending: &PendingRun,
     snapshot: &HistorySnapshot,
     ignore_run: Option<Id>,
 ) -> InterruptedRunContext {
-    if pending.subagent.is_some() || pending.origin != RunOrigin::User {
+    let Some(current_run) = snapshot.run(snapshot.run) else {
+        return InterruptedRunContext::default();
+    };
+    if current_run.subagent.is_some() {
         return InterruptedRunContext::default();
     }
-    let thread = snapshot
-        .message(pending.message)
-        .and_then(|message| message.thread_id);
-    // In a Group or Board, every User Run belongs to one Thread; fail closed
-    // rather than scanning across sibling Threads if the trigger Message's
-    // thread_id is missing from the snapshot.
+    let thread = current_run.thread_id.or_else(|| {
+        snapshot
+            .message(current_run.message)
+            .and_then(|message| message.thread_id)
+    });
+    // In a Group or Board, every Run belongs to one Thread; fail closed
+    // rather than scanning across sibling Threads if the Thread id is missing
+    // from both the Run and its anchor Message.
     if snapshot.group && thread.is_none() {
         return InterruptedRunContext::default();
     }
@@ -3325,16 +3331,16 @@ pub async fn load_interrupted_context(
             view.bot == snapshot.bot && view.thread == thread && view.up_to_seq < snapshot.cutoff
         })
         .map_or(Seq::ZERO, |view| view.up_to_seq);
+    let acting = (!snapshot.group).then_some(current_run.acting);
     let Ok(batch) = store
         .reader()
-        .run_page(RunListQuery {
-            acting: pending.acting,
-            chats: vec![pending.chat.id()],
-            bot: Some(pending.bot.id),
-            chat: Some(pending.chat.id()),
+        .conversation_user_runs(ConversationUserRunsQuery {
+            chat: snapshot.chat,
+            bot: snapshot.bot,
             thread,
-            before_seq: Some(snapshot.cutoff),
-            terminal_limit: 64,
+            acting,
+            before_seq: snapshot.cutoff,
+            limit: 64,
         })
         .await
     else {
@@ -3345,20 +3351,72 @@ pub async fn load_interrupted_context(
         .into_iter()
         .filter(|item| {
             item.run.subagent.is_none()
-                && item.run.id != pending.run
-                && item.run.acting == pending.acting
+                && item.run.id != current_run.id
+                && (snapshot.group || item.run.acting == current_run.acting)
                 && item.run.origin == RunOrigin::User
                 && item.run.thread_id == thread
                 && item.run.status.is_terminal()
-                && item.run.seq > compaction_cutoff
+                && item.run.usage_seq.max(item.run.seq) > compaction_cutoff
         })
         .collect();
 
-    let (stopped_message_ids, previous_failed) =
-        select_interrupted_runs(terminal_runs, pending.message, ignore_run);
+    // Unattended wake Runs (ProcessEvent / Automation / SubagentDelivery) reuse
+    // an earlier User Message as their Thread anchor; they must NOT exclude
+    // that anchor from stopped-message annotation.
+    let exclude_message = (current_run.origin == RunOrigin::User).then_some(current_run.message);
+    let selected = select_interrupted_runs(
+        terminal_runs,
+        current_run.origin,
+        current_run.acting,
+        exclude_message,
+        ignore_run,
+        compaction_cutoff,
+    );
+    let mut stopped_message_ids = selected.stopped_message_ids;
+    if !selected.stopped_runs.is_empty() {
+        let stopped_run_ids: Vec<Id> = selected
+            .stopped_runs
+            .iter()
+            .map(|&(run_id, _, _)| run_id)
+            .collect();
+        let min_seq = selected
+            .stopped_runs
+            .iter()
+            .map(|&(_, run_seq, _)| run_seq)
+            .min()
+            .unwrap_or(Seq::ZERO);
+        if let Ok(input_messages) = store
+            .reader()
+            .run_input_messages(stopped_run_ids, min_seq, snapshot.cutoff)
+            .await
+        {
+            for &(run_id, _, stopped_order) in &selected.stopped_runs {
+                if let Some(messages) = input_messages.get(&run_id) {
+                    for &msg_id in messages {
+                        if exclude_message == Some(msg_id) {
+                            continue;
+                        }
+                        let superseded = selected.latest_by_message.get(&msg_id).is_some_and(
+                            |&(order, _, status)| {
+                                status != RunStatus::Cancelled && order >= stopped_order
+                            },
+                        );
+                        if !superseded {
+                            stopped_message_ids.push(msg_id);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let mut stopped_message_seqs: Vec<Seq> = stopped_message_ids
         .into_iter()
-        .filter_map(|msg_id| snapshot.message(msg_id).map(|message| message.seq))
+        .filter_map(|msg_id| {
+            snapshot
+                .message(msg_id)
+                .filter(|message| message.seq > compaction_cutoff)
+                .map(|message| message.seq)
+        })
         .collect();
     stopped_message_seqs.sort();
     stopped_message_seqs.dedup();
@@ -3367,10 +3425,11 @@ pub async fn load_interrupted_context(
     // handoff; a User-stopped (Cancelled) Run never injects stale plan/actions
     // onto the next Message.
     let mut failed_handoff = None;
-    if let Some(mut previous) = previous_failed {
-        // `run_page` loads `action_tools` but omits `plan`, while `run_snapshot`
-        // loads `plan` and full `actions` without `action_tools`. Merge `plan`
-        // onto the list snapshot so the handoff keeps both.
+    if let Some(mut previous) = selected.previous_failed {
+        // `conversation_user_runs` loads `action_tools` for a leading Failed
+        // Run but omits `plan`, while `run_snapshot` loads `plan` and full
+        // `actions` without `action_tools`. Merge `plan` onto the list snapshot
+        // so the handoff keeps both.
         if let Ok(Some(detail)) = store.reader().run_snapshot(previous.run.id).await {
             previous.run.plan = detail.run.plan;
         }
@@ -3394,56 +3453,85 @@ pub async fn load_interrupted_context(
     }
 }
 
+struct SelectedInterruptedRuns {
+    stopped_message_ids: Vec<Id>,
+    /// `(run_id, run.seq, order_seq)` for each terminal `Cancelled` User Run
+    /// (excluding `ignore_run`) whose follow-up steers/answers should also be
+    /// annotated.
+    stopped_runs: Vec<(Id, Seq, Seq)>,
+    /// Latest terminal User Run `(order_seq, run_id, status)` per anchor
+    /// Message ID.
+    latest_by_message: HashMap<Id, (Seq, Id, RunStatus)>,
+    previous_failed: Option<neha_record::store::read::RunSnapshot>,
+}
+
 /// Selects earlier User Messages whose latest terminal Run was manually stopped
-/// (`Cancelled`) and the immediately preceding `Failed` Run (if any).
+/// (`Cancelled`), the cancelled Runs whose steer/answer Messages should also be
+/// annotated, and the immediately preceding `Failed` Run (if any).
 ///
-/// Keeps `ignore_run` in contention during recency comparison so a yielded
-/// newer Run prevents an older `Failed` Run from resurfacing past it, then
-/// excludes `ignore_run` itself from both results.
+/// Keeps `ignore_run` and sibling participants' Runs in contention during
+/// recency comparison so a newer Run prevents an older `Failed` Run from
+/// resurfacing past it, then enforces the per-User security boundary and
+/// excludes `ignore_run` from all outputs.
 fn select_interrupted_runs(
     terminal_runs: Vec<neha_record::store::read::RunSnapshot>,
-    pending_message: Id,
+    current_origin: RunOrigin,
+    current_acting: Id,
+    exclude_message: Option<Id>,
     ignore_run: Option<Id>,
-) -> (Vec<Id>, Option<neha_record::store::read::RunSnapshot>) {
-    // Track the latest terminal Run per earlier User Message so a manually
-    // stopped Message gets a factual closing marker in place (never if a later
-    // Run for that same Message succeeded or if it is the current trigger).
+    compaction_cutoff: Seq,
+) -> SelectedInterruptedRuns {
+    // Track the latest terminal Run per User Message so a manually stopped
+    // Message gets a factual closing marker in place (never if a later Run for
+    // that same Message succeeded or if it is the current User trigger).
     let mut latest_by_message: HashMap<Id, (Seq, Id, RunStatus)> = HashMap::new();
+    let mut stopped_runs: Vec<(Id, Seq, Seq)> = Vec::new();
     for item in &terminal_runs {
-        if item.run.message == pending_message {
-            continue;
-        }
         let order = item.run.started.unwrap_or(item.run.seq);
         latest_by_message
             .entry(item.run.message)
             .and_modify(|entry| {
-                if order >= entry.0 {
+                if (order, item.run.id) >= (entry.0, entry.1) {
                     *entry = (order, item.run.id, item.run.status);
                 }
             })
             .or_insert((order, item.run.id, item.run.status));
+        if item.run.status == RunStatus::Cancelled && ignore_run != Some(item.run.id) {
+            stopped_runs.push((item.run.id, item.run.seq, order));
+        }
     }
     let stopped_message_ids: Vec<Id> = latest_by_message
-        .into_iter()
-        .filter(|(_, (_, run_id, status))| {
-            *status == RunStatus::Cancelled && ignore_run != Some(*run_id)
+        .iter()
+        .filter(|&(msg_id, &(_, run_id, status))| {
+            exclude_message != Some(*msg_id)
+                && status == RunStatus::Cancelled
+                && ignore_run != Some(run_id)
         })
-        .map(|(msg_id, _)| msg_id)
+        .map(|(&msg_id, _)| msg_id)
         .collect();
 
     let previous_failed = terminal_runs
         .into_iter()
-        .max_by_key(|item| item.run.started.unwrap_or(item.run.seq))
+        .max_by_key(|item| (item.run.started.unwrap_or(item.run.seq), item.run.id))
         .filter(|previous| {
-            ignore_run != Some(previous.run.id) && previous.run.status == RunStatus::Failed
+            current_origin == RunOrigin::User
+                && previous.run.acting == current_acting
+                && ignore_run != Some(previous.run.id)
+                && previous.run.status == RunStatus::Failed
+                && previous.run.seq > compaction_cutoff
         });
 
-    (stopped_message_ids, previous_failed)
+    SelectedInterruptedRuns {
+        stopped_message_ids,
+        stopped_runs,
+        latest_by_message,
+        previous_failed,
+    }
 }
 
 /// Annotates historical User Messages whose Run was manually stopped by the
 /// User in place, preserving `history.len()` and `history_cursors` alignment.
-fn annotate_stopped_messages(
+pub(super) fn annotate_stopped_messages(
     history: &mut [LoopMessage],
     history_cursors: &[HistoryCursor],
     has_summary: bool,
@@ -10821,20 +10909,23 @@ mod tests {
 
         let (m1, m2, m3) = (Id::new(), Id::new(), Id::new());
         let (r1, r2) = (Id::new(), Id::new());
-        let (stopped, failed) = select_interrupted_runs(
+        let selected = select_interrupted_runs(
             vec![
                 make_run(r1, m1, 10, RunStatus::Failed),
                 make_run(r2, m2, 20, RunStatus::Cancelled),
             ],
-            m3,
+            RunOrigin::User,
+            template.acting,
+            Some(m3),
             Some(r2),
+            Seq::ZERO,
         );
         assert!(
-            stopped.is_empty(),
+            selected.stopped_message_ids.is_empty() && selected.stopped_runs.is_empty(),
             "ignored run must not be marked as a stopped message"
         );
         assert!(
-            failed.is_none(),
+            selected.previous_failed.is_none(),
             "older failed run must not resurface past a newer ignored run"
         );
     }
