@@ -1475,6 +1475,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 task: arguments.task,
                 state,
                 title,
+                assignee: arguments.assignee,
             })))
         }
         TASK_PLAN => {

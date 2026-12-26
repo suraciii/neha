@@ -12,6 +12,7 @@ import type {
   ThreadSummary,
   User,
 } from "@/shared/api";
+import { messageFor } from "@/shared/lib/errors";
 import { botUsageOf } from "@/test/fakeSpace";
 import AllTasksView from "./AllTasksView";
 
@@ -998,5 +999,56 @@ describe("AllTasksView quick menu", () => {
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
     expect(document.querySelector('[data-task-menu-action="source"]')).toBeNull();
     expect(document.querySelector('[data-task-menu-action="open"]')).toBeTruthy();
+  });
+
+  it("still shows the error banner when events() ticks between sole-Bot task_update and a failing task_set_state", async () => {
+    const [events, setEvents] = createSignal(0);
+    const singleBotGroup: Group = {
+      ...designGroup,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "bot", id: "bot-1" }, role: "post" },
+      ],
+    };
+    const draftTask = task("t-draft", "g1", { state: "draft", assignee: null });
+    const failure = new Error("cannot move task to ready");
+    const command = vi.fn(async (name: string) => {
+      if (name === "task_list") return [draftTask];
+      if (name === "group_threads_list") return [threadSummary("m-t-draft", "Draft work")];
+      if (name === "task_update") {
+        // Simulate live neha.task.updated arriving and triggering load() -> ++generation.
+        setEvents((count) => count + 1);
+        return {};
+      }
+      if (name === "task_set_state") {
+        throw failure;
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        groups={[singleBotGroup]}
+        bots={[bot("bot-1", "Scout")]}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={events}
+        openings={() => 0}
+        onOpenTask={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector('[data-task="t-draft"]')).toBeTruthy());
+
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="t-draft"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    const readyAction = document.querySelector<HTMLButtonElement>(
+      '[data-task-menu-action="set-ready"]',
+    );
+    if (!readyAction) throw new Error("no set-ready menu action");
+    flush(() => fireEvent.click(readyAction));
+
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain(messageFor(failure)));
+    expect(command).toHaveBeenCalledWith("task_update", { task: "t-draft", assignee: "bot-1" });
+    expect(command).toHaveBeenCalledWith("task_set_state", { task: "t-draft", state: "ready" });
   });
 });

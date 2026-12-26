@@ -20,6 +20,7 @@ import {
   assignableBots,
   cleanTaskTitleText,
   inferThreadTaskTitle,
+  planPlainGroupReady,
   taskBotOwner,
   taskPermissions,
 } from "@/shared/lib/domain";
@@ -58,7 +59,6 @@ type ThreadViewProps = ChatViewProps & {
   summaries: ThreadSummary[];
   tasks: TaskView[];
   titles?: Record<string, string>;
-  onPromoteTask: (root: Message, threadMessages?: readonly Message[]) => void;
   onEditTask: (task: TaskView, options?: { thenSetReady?: boolean }) => void;
   onTaskChanged: () => void;
   onClose: () => void;
@@ -192,13 +192,15 @@ export default function ThreadView(props: ThreadViewProps) {
   async function changeBoundTaskState(state: "draft" | "ready") {
     const task = boundTask();
     if (!task || taskBusy()) return;
-    const needsPlainGroupAssignee = state === "ready" && !props.group.board_id && !task.assignee;
-    const groupBots = needsPlainGroupAssignee ? assignableBots(props.group, props.bots ?? []) : [];
-    if (needsPlainGroupAssignee && groupBots.length === 0) {
+    const plan =
+      state === "ready"
+        ? planPlainGroupReady(props.group, task, props.bots ?? [])
+        : ({ kind: "ready" } as const);
+    if (plan.kind === "no_assignee") {
       setTaskActionError(t("task.create.noAssignee"));
       return;
     }
-    if (needsPlainGroupAssignee && groupBots.length > 1) {
+    if (plan.kind === "pick_assignee") {
       setTaskActionError(null);
       props.onEditTask(task, { thenSetReady: true });
       return;
@@ -208,10 +210,10 @@ export default function ThreadView(props: ThreadViewProps) {
     setTaskBusy(true);
     setTaskActionError(null);
     try {
-      if (needsPlainGroupAssignee && groupBots.length === 1 && groupBots[0]) {
+      if (plan.kind === "assign_sole") {
         await props.commands.command("task_update", {
           task: task.task,
-          assignee: groupBots[0].id,
+          assignee: plan.botId,
         });
         updatedAssignee = true;
       }
@@ -526,13 +528,14 @@ export default function ThreadView(props: ThreadViewProps) {
     messages().filter(
       (message) => !(message.card?.kind === "question" && dockMessageIds().has(message.id)),
     );
-  // The credential request Cards of this Thread. A Vault request names the Run
-  // that waits, not a Thread, so a Card belongs here the way an Approval does:
-  // the Run is one this Thread's Messages started, or a Subagent Run this
-  // Thread's background read anchors here.
+  // The credential request Cards of this Thread. Prefer the Space's
+  // authoritative `thread` when present, falling back to Run/Subagent matching
+  // for older Spaces or unattributed live events.
   const threadCredentials = (): VaultRequest[] =>
-    (props.credentials ?? []).filter(
-      (request) => threadRunIds().has(request.run) || threadSubagentRuns().has(request.run),
+    (props.credentials ?? []).filter((request) =>
+      request.thread != null
+        ? request.thread === props.thread
+        : threadRunIds().has(request.run) || threadSubagentRuns().has(request.run),
     );
   const threadActivities = (): RunActivity[] =>
     (props.activities ?? []).filter(
@@ -1176,7 +1179,7 @@ export default function ThreadView(props: ThreadViewProps) {
         timeline={timeline}
         tasks={props.tasks}
         titles={props.titles}
-        onPromoteTask={(root) => props.onPromoteTask(root, messages())}
+        onPromoteTask={() => void quickTrackThread()}
         onEditTask={props.onEditTask}
         onTaskChanged={props.onTaskChanged}
         onOpenPage={props.onOpenPage}

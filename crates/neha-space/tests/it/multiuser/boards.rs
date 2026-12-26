@@ -929,8 +929,9 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
         "deleted Library File must also 404 on the user-facing /api/files route"
     );
 
-    // Revoking the acting User's Board Grant mid-Run must refuse further downloads
-    // and Board Library reads.
+    // Revoking the acting User's Board Grant mid-Run cancels their active Runs
+    // on the Board, invalidating their Bot tokens so further downloads and
+    // Board Library reads fail with 401 Unauthorized.
     command(
         &mut fixture.owner,
         CommandCall::BoardGrantRevoke {
@@ -946,21 +947,20 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
         "/api/bot/library".to_owned(),
         format!("/api/bot/pages/{page_id}"),
     ] {
-        let denied = client
-            .get(format!("{}{path}", fixture.running.url()))
-            .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(
-            denied.status(),
-            reqwest::StatusCode::NOT_FOUND,
-            "revoking a User's Board Grant mid-Run must refuse {path}"
-        );
+        for revoked_token in [&token, &subagent_token] {
+            let denied = client
+                .get(format!("{}{path}", fixture.running.url()))
+                .bearer_auth(revoked_token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                denied.status(),
+                reqwest::StatusCode::UNAUTHORIZED,
+                "revoking a User's Board Grant mid-Run must cancel the Run and reject {path}"
+            );
+        }
     }
-
-    fixture.running.finish_run_for_test(subagent_run);
-    fixture.running.finish_run_for_test(run);
 
     // Archiving a Board refuses File deletion even for its Owner.
     command(

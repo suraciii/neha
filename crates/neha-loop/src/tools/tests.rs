@@ -1924,20 +1924,38 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
         ),
         Ok(Call::Space(SpaceCall::Task(super::TaskCall::Attach { .. })))
     ));
+    let assignee = neha::id::Id::new();
     assert!(matches!(
         parse(
             TASK_SET_STATE,
             &serde_json::json!({
                 "task": neha::id::Id::new(),
                 "state": "ready",
-                "title": "Ready to build"
+                "title": "Ready to build",
+                "assignee": assignee,
             })
             .to_string()
         ),
         Ok(Call::Space(SpaceCall::Task(
-            super::TaskCall::SetState { .. }
-        )))
+            super::TaskCall::SetState {
+                assignee: Some(parsed),
+                ..
+            }
+        ))) if parsed == assignee
     ));
+    assert!(
+        parse(
+            TASK_SET_STATE,
+            &serde_json::json!({
+                "task": neha::id::Id::new(),
+                "state": "ready",
+                "unknown_field": true,
+            })
+            .to_string()
+        )
+        .is_err(),
+        "task_set_state must still reject unknown fields"
+    );
 }
 
 #[test]

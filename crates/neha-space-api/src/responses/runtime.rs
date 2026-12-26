@@ -649,6 +649,10 @@ pub struct VaultRequest {
     pub run: Id,
     /// The Chat its Card appears in.
     pub chat: Id,
+    /// The Thread the asking Run belongs to in a Group or Board; absent in a 1:1 Chat or when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub thread: Option<Id>,
     /// The Bot that asks.
     pub bot: Id,
     /// The kind of entry it asks for.

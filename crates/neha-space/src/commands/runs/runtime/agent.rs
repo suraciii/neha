@@ -258,19 +258,39 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     };
                     match call {
                         neha_loop::tools::TaskCall::List => {
-                            match crate::commands::list_from_bot(
-                                log.store(),
-                                self.state,
-                                log.chat,
-                                log.acting,
-                            )
-                            .await
-                            {
-                                Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
-                                    serde_json::to_string(&value)
-                                        .unwrap_or_else(|_| "[]".to_owned()),
-                                ))),
+                            let allowed = {
+                                match self
+                                    .state
+                                    .read()
+                                    .map_err(|_| crate::error::ApiError::internal("state lock"))
+                                {
+                                    Ok(state) => {
+                                        Ok(state.bot_container_role(log.chat, log.bot).is_some_and(
+                                            |role| role.includes(neha::record::GroupRole::Post),
+                                        ))
+                                    }
+                                    Err(error) => Err(error),
+                                }
+                            };
+                            match allowed {
                                 Err(error) => Ok(ActionResult::failed(error.to_string())),
+                                Ok(false) => Ok(ActionResult::failed(
+                                    "the Bot cannot post in the Group".to_owned(),
+                                )),
+                                Ok(true) => match crate::commands::list_from_bot(
+                                    log.store(),
+                                    self.state,
+                                    log.chat,
+                                    log.acting,
+                                )
+                                .await
+                                {
+                                    Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
+                                        serde_json::to_string(&value)
+                                            .unwrap_or_else(|_| "[]".to_owned()),
+                                    ))),
+                                    Err(error) => Ok(ActionResult::failed(error.to_string())),
+                                },
                             }
                         }
                         neha_loop::tools::TaskCall::Create { .. }
@@ -322,9 +342,14 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     )
                                     .await
                                 }
-                                neha_loop::tools::TaskCall::SetState { task, state, title } => {
+                                neha_loop::tools::TaskCall::SetState {
+                                    task,
+                                    state,
+                                    title,
+                                    assignee,
+                                } => {
                                     crate::commands::set_state_from_bot(
-                                        write, run, log.chat, task, state, title,
+                                        write, run, log.chat, task, state, title, assignee,
                                     )
                                     .await
                                 }

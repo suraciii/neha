@@ -4963,6 +4963,10 @@ run: string,
  */
 chat: string,
 /**
+ * The Thread the asking Run belongs to in a Group or Board; absent in a 1:1 Chat or when unknown.
+ */
+thread?: string | null,
+/**
  * The Bot that asks.
  */
 bot: string,

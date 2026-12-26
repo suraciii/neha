@@ -2329,6 +2329,7 @@ mod tests {
             request: Id::new(),
             run: Id::new(),
             chat: Id::new(),
+            thread: None,
             bot: Id::new(),
             kind: VaultKind::Secret,
             name: "site-api-key".to_owned(),

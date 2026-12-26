@@ -33,6 +33,7 @@ import { locale, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import {
   canReadBoard,
+  planPlainGroupReady,
   type TaskSourceKind,
   type TaskTarget,
   taskDisplayTitle,
@@ -103,7 +104,13 @@ export default function TaskDialog(props: TaskDialogProps) {
   const [taskBusy, setTaskBusy] = createSignal(false);
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [editing, setEditing] = createSignal(false);
+  const [editThenSetReady, setEditThenSetReady] = createSignal(false);
   const [cancelArmed, setCancelArmed] = createSignal(false);
+
+  function closeEdit() {
+    setEditing(false);
+    setEditThenSetReady(false);
+  }
   const [page, setPage] = createSignal<string | null>(null);
   const [refreshTick, setRefreshTick] = createSignal(0);
   const [threadRefresh, setThreadRefresh] = createSignal(0);
@@ -446,7 +453,7 @@ export default function TaskDialog(props: TaskDialogProps) {
       setPage(null);
       pageTrigger = null;
       setMenuOpen(false);
-      setEditing(false);
+      closeEdit();
       setCancelArmed(false);
       setTask(null);
       setReadError(null);
@@ -665,7 +672,7 @@ export default function TaskDialog(props: TaskDialogProps) {
     setPage(null);
     pageTrigger = null;
     setMenuOpen(false);
-    setEditing(false);
+    closeEdit();
     setCancelArmed(false);
     setActionError(null);
     setReadError(null);
@@ -693,7 +700,7 @@ export default function TaskDialog(props: TaskDialogProps) {
     setPage(null);
     pageTrigger = null;
     setMenuOpen(false);
-    setEditing(false);
+    closeEdit();
     setCancelArmed(false);
     setActionError(null);
     setReadError(null);
@@ -802,7 +809,7 @@ export default function TaskDialog(props: TaskDialogProps) {
       return true;
     }
     if (editing()) {
-      setEditing(false);
+      closeEdit();
       return true;
     }
     if (trail().length > 1) {
@@ -911,7 +918,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   }
 
   function onFormSaved() {
-    setEditing(false);
+    closeEdit();
     refreshAfterAction(resolvedTarget());
   }
 
@@ -1176,13 +1183,39 @@ export default function TaskDialog(props: TaskDialogProps) {
   async function setTaskState(state: "draft" | "ready"): Promise<void> {
     const current = shownTask();
     if (current === null || taskBusy()) return;
+    const plan =
+      state === "ready" && resolvedKind() === "group"
+        ? planPlainGroupReady(group(), current, props.bots)
+        : ({ kind: "ready" } as const);
+    if (plan.kind === "no_assignee") {
+      setActionError(t("task.create.noAssignee"));
+      return;
+    }
+    if (plan.kind === "pick_assignee") {
+      setActionError(null);
+      setEditThenSetReady(true);
+      setEditing(true);
+      return;
+    }
+    let updatedAssignee = false;
     setTaskBusy(true);
     setActionError(null);
     try {
+      if (plan.kind === "assign_sole") {
+        await props.commands.command("task_update", {
+          task: current.task,
+          assignee: plan.botId,
+        });
+        updatedAssignee = true;
+      }
       await props.commands.command("task_set_state", { task: current.task, state });
       setRefreshTick((value) => value + 1);
       props.onTaskChanged?.(resolvedTarget());
     } catch (reason) {
+      if (updatedAssignee) {
+        setRefreshTick((value) => value + 1);
+        props.onTaskChanged?.(resolvedTarget());
+      }
       setActionError(messageFor(reason));
     } finally {
       setTaskBusy(false);
@@ -1239,7 +1272,10 @@ export default function TaskDialog(props: TaskDialogProps) {
         label: t("task.edit"),
         icon: "edit",
         disabled: taskBusy(),
-        onSelect: () => setEditing(true),
+        onSelect: () => {
+          setEditThenSetReady(false);
+          setEditing(true);
+        },
       });
     }
     if (policy.canStop) {
@@ -1763,12 +1799,18 @@ export default function TaskDialog(props: TaskDialogProps) {
           <TaskFormSheet
             mode="edit"
             group={(kind() === "board" ? board() : group()) as BoardView | Group}
+            account={props.account}
+            thenSetReady={editThenSetReady()}
+            onPartialUpdate={() => {
+              setRefreshTick((value) => value + 1);
+              props.onTaskChanged?.(resolvedTarget());
+            }}
             task={shownTask() ?? undefined}
             tasks={tasks()}
             titles={titles()}
             bots={props.bots}
             commands={props.commands}
-            onClose={() => setEditing(false)}
+            onClose={closeEdit}
             onSaved={onFormSaved}
           />
         </Loading>

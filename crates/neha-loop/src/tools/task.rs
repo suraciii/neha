@@ -118,16 +118,17 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: TASK_SET_STATE.to_owned(),
             description: "Move a Task between \"draft\" (Backlog alignment) and \"ready\" \
-                          (autonomous execution), optionally refining its title. When setting this \
-                          Thread's Task to \"ready\" for yourself, confirm briefly and end your \
-                          turn."
+                          (autonomous execution), optionally refining its title or assignee. When \
+                          setting this Thread's Task to \"ready\" for yourself, confirm briefly \
+                          and end your turn."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "task": {"type": "string"},
                     "state": task_backlog_state_schema(),
-                    "title": task_title_schema()
+                    "title": task_title_schema(),
+                    "assignee": task_assignee_schema()
                 },
                 "required": ["task", "state"],
                 "additionalProperties": false
@@ -242,7 +243,7 @@ pub enum TaskCall {
         /// The Bot that works it, defaulting to the calling Bot.
         assignee: Option<Id>,
     },
-    /// Moves a Task between `draft` and `ready` (optionally refining its title).
+    /// Moves a Task between `draft` and `ready` (optionally refining its title or assignee).
     SetState {
         /// The Task to update.
         task: Id,
@@ -250,6 +251,8 @@ pub enum TaskCall {
         state: TaskState,
         /// Optional updated title.
         title: Option<String>,
+        /// Optional Bot assignee to set before changing state.
+        assignee: Option<Id>,
     },
     /// Creates several dependent Tasks in the current Group or Board at once.
     Plan {
@@ -320,6 +323,8 @@ pub(super) struct TaskSetStateArguments {
     pub(super) state: TaskState,
     #[serde(default)]
     pub(super) title: Option<String>,
+    #[serde(default)]
+    pub(super) assignee: Option<Id>,
 }
 
 /// One Task of a `task_plan` call, as the Model wrote it.

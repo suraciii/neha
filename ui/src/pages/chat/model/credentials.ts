@@ -36,15 +36,20 @@ export function mergeCredentials(listed: VaultRequest[], shown: VaultRequest[]):
     }
     // The answer this page watched is newer than the read's.
     if (isRequestClosed(current) && !isRequestClosed(request)) continue;
+    const next =
+      request.thread == null && current.thread != null
+        ? { ...request, thread: current.thread }
+        : request;
     // The Card answers the same way: keep the object the element is keyed by.
     if (
-      current.saved === request.saved &&
-      current.declined === request.declined &&
-      (current.expired === true) === (request.expired === true) &&
-      (current.granted_entry ?? null) === (request.granted_entry ?? null)
+      current.saved === next.saved &&
+      current.declined === next.declined &&
+      (current.expired === true) === (next.expired === true) &&
+      (current.granted_entry ?? null) === (next.granted_entry ?? null) &&
+      (current.thread ?? null) === (next.thread ?? null)
     )
       continue;
-    merged.set(request.request, request);
+    merged.set(request.request, next);
   }
   return [...merged.values()].sort(byRequest);
 }
