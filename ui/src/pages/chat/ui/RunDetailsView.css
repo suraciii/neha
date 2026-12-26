@@ -73,15 +73,16 @@
     overflow-wrap: anywhere;
   }
 
+  /* Inline, not inline-flex: the status word has to stay in the same text run
+     as the separators that follow it, otherwise a wrapped phone line can start
+     with a bare middle dot and the innerText flow splits at the flex box. */
   .run-details__meta-status {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--gap-cluster);
+    display: inline;
     white-space: nowrap;
-    vertical-align: baseline;
   }
 
   .run-details__meta-status .run-details__run-mark {
+    margin-right: var(--gap-cluster);
     vertical-align: middle;
   }
 
