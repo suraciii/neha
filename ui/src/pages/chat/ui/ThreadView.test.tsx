@@ -1386,6 +1386,30 @@ describe("ThreadView phone layout", () => {
     expect(view.container.querySelector('section[aria-label="Threads"]')).toBeNull();
   });
 
+  it("shows the phone overflow trigger only when a Thread menu action is available", async () => {
+    const view = threadView({ mobile: true, messages: [root, reply] });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="r-bot"]')).toBeTruthy(),
+    );
+    const more = view.getByRole("button", { name: "More actions" });
+    flush(() => fireEvent.click(more));
+    await waitFor(() =>
+      expect(document.querySelector('[data-thread-action="track-on-board"]')).toBeTruthy(),
+    );
+    view.unmount();
+    document.querySelector("[role='menu']")?.remove();
+
+    const archived = threadView({
+      mobile: true,
+      group: { ...group, archived: true },
+      messages: [root, reply],
+    });
+    await waitFor(() =>
+      expect(archived.container.querySelector('article[data-message="r-bot"]')).toBeTruthy(),
+    );
+    expect(archived.queryByRole("button", { name: "More actions" })).toBeNull();
+  });
+
   it("shows no empty Chat placeholder when the phone origin bar and QuestionDock own the stream", async () => {
     const questionMessage: Message = {
       ...root,

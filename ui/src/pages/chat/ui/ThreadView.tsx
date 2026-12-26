@@ -968,6 +968,15 @@ export default function ThreadView(props: ThreadViewProps) {
   );
   const [threadMenuOpen, setThreadMenuOpen] = createSignal(false);
   const [threadMenuTrigger, setThreadMenuTrigger] = createSignal<HTMLButtonElement>();
+  const threadMenuActions = () =>
+    (props.mobile === true && canQuickTrackThread()) ||
+    coding.hostDirectory().entries.length > 0;
+  createEffect(
+    () => threadMenuActions(),
+    (available) => {
+      if (!available) setThreadMenuOpen(false);
+    },
+  );
   let handledLocateSeq = 0;
   createEffect(
     () => {
@@ -1088,23 +1097,21 @@ export default function ThreadView(props: ThreadViewProps) {
             />
           </Show>
         </Show>
-        {/* The Thread head keeps its phone overflow trigger in every state, so
-            the 44px ⋯ is always there beside the back and group name. */}
-        <Show
-          when={props.mobile || coding.hostDirectory().entries.length > 0 || canQuickTrackThread()}
-        >
-          <Show when={!props.mobile && canQuickTrackThread()}>
-            <Button
-              variant="quiet"
-              size="sm"
-              icon="kanban"
-              class="thread-view__track"
-              disabled={taskBusy()}
-              onClick={() => void quickTrackThread()}
-            >
-              {t("task.trackOnBoard")}
-            </Button>
-          </Show>
+        <Show when={!props.mobile && canQuickTrackThread()}>
+          <Button
+            variant="quiet"
+            size="sm"
+            icon="kanban"
+            class="thread-view__track"
+            disabled={taskBusy()}
+            onClick={() => void quickTrackThread()}
+          >
+            {t("task.trackOnBoard")}
+          </Button>
+        </Show>
+        {/* The overflow trigger exists only while at least one Thread menu
+            action is available, so it never opens an empty MenuPanel. */}
+        <Show when={threadMenuActions()}>
           <div class="thread-view__menu-wrap">
             <IconButton
               icon="more"
