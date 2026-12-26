@@ -622,10 +622,10 @@ pub(super) fn final_reply(content: Option<String>, usage: Usage, allow_silent: b
 }
 
 /// Step milestones at which a long single-turn tool loop receives a calm,
-/// one-shot checkpoint hint so it considers summarizing progress or delegating
-/// heavy work to a background process instead of running unboundedly.
-const LONG_RUN_CHECKPOINT_FIRST: u32 = 60;
-const LONG_RUN_CHECKPOINT_SECOND: u32 = 120;
+/// one-shot checkpoint hint so it considers delivering a working draft or
+/// summarizing progress instead of running unboundedly without replying.
+const LONG_RUN_CHECKPOINT_FIRST: u32 = 25;
+const LONG_RUN_CHECKPOINT_SECOND: u32 = 60;
 
 /// Returns a one-shot checkpoint hint when a Run reaches a long consecutive
 /// step milestone without replying.
@@ -650,18 +650,18 @@ pub(super) fn long_run_checkpoint_hint(
         {
             Some(format!(
                 "This Run has reached step {step} without replying to the User. Before \
-                 continuing, evaluate whether you should give the User a brief progress update or \
-                 delegate long-running investigation, builds, or coding work to a background \
-                 process / coding agent so a single transient Provider drop cannot lose \
-                 accumulated work. This is a temporary runtime reminder for this turn only; do \
-                 not save it to Memory or Skills."
+                 continuing, evaluate whether you already have enough to deliver a working draft \
+                 or concise progress update, or delegate long-running investigation, builds, or \
+                 coding work to a background process / coding agent so a single transient \
+                 Provider drop cannot lose accumulated work. This is a temporary runtime reminder \
+                 for this turn only; do not save it to Memory or Skills."
             ))
         }
         LongRunCheckpoint::Interactive | LongRunCheckpoint::NoBackground => Some(format!(
             "This Run has reached step {step} without replying to the User. Before continuing, \
-             evaluate whether you already have enough to deliver a concise progress update or \
-             final answer. This is a temporary runtime reminder for this turn only; do not save \
-             it to Memory or Skills."
+             evaluate whether you already have enough to deliver a working draft, concise \
+             progress update, or final answer. This is a temporary runtime reminder for this \
+             turn only; do not save it to Memory or Skills."
         )),
     }
 }
@@ -869,44 +869,48 @@ mod tests {
             LongRunCheckpoint::Subagent,
         ] {
             assert_eq!(long_run_checkpoint_hint(1, &with_bg, mode), None);
+            assert_eq!(long_run_checkpoint_hint(24, &with_bg, mode), None);
+            assert_eq!(long_run_checkpoint_hint(26, &with_bg, mode), None);
             assert_eq!(long_run_checkpoint_hint(59, &with_bg, mode), None);
             assert_eq!(long_run_checkpoint_hint(61, &with_bg, mode), None);
-            assert_eq!(long_run_checkpoint_hint(119, &with_bg, mode), None);
+            assert_eq!(long_run_checkpoint_hint(120, &with_bg, mode), None);
         }
 
-        let interactive_bg = long_run_checkpoint_hint(60, &with_bg, LongRunCheckpoint::Interactive)
-            .expect("step 60 milestone");
-        assert!(interactive_bg.contains("reached step 60"));
+        let interactive_bg = long_run_checkpoint_hint(25, &with_bg, LongRunCheckpoint::Interactive)
+            .expect("step 25 milestone");
+        assert!(interactive_bg.contains("reached step 25"));
+        assert!(interactive_bg.contains("working draft"));
         assert!(interactive_bg.contains("background process"));
         assert!(interactive_bg.contains("do not save it to Memory"));
 
         let interactive_no_bg =
-            long_run_checkpoint_hint(120, &without_bg, LongRunCheckpoint::Interactive)
-                .expect("step 120 milestone");
-        assert!(interactive_no_bg.contains("reached step 120"));
+            long_run_checkpoint_hint(60, &without_bg, LongRunCheckpoint::Interactive)
+                .expect("step 60 milestone");
+        assert!(interactive_no_bg.contains("reached step 60"));
+        assert!(interactive_no_bg.contains("working draft"));
         assert!(!interactive_no_bg.contains("background process"));
         assert!(interactive_no_bg.contains("do not save it to Memory"));
 
         // NoBackground suppresses background delegation advice even when
         // `process_start` is in the tool table.
-        let no_bg_60 = long_run_checkpoint_hint(60, &with_bg, LongRunCheckpoint::NoBackground)
-            .expect("no-background step 60 milestone");
-        assert!(no_bg_60.contains("reached step 60"));
-        assert!(!no_bg_60.contains("background process"));
-        assert!(no_bg_60.contains("do not save it to Memory"));
+        let no_bg_25 = long_run_checkpoint_hint(25, &with_bg, LongRunCheckpoint::NoBackground)
+            .expect("no-background step 25 milestone");
+        assert!(no_bg_25.contains("reached step 25"));
+        assert!(!no_bg_25.contains("background process"));
+        assert!(no_bg_25.contains("do not save it to Memory"));
 
         // Subagent addresses the parent Bot rather than a User and never
         // suggests background delegation.
-        let subagent_60 = long_run_checkpoint_hint(60, &with_bg, LongRunCheckpoint::Subagent)
-            .expect("subagent step 60 milestone");
+        let subagent_25 = long_run_checkpoint_hint(25, &with_bg, LongRunCheckpoint::Subagent)
+            .expect("subagent step 25 milestone");
         assert_eq!(
-            subagent_60,
-            "This Subagent Run has reached step 60. Before continuing, evaluate whether you \
+            subagent_25,
+            "This Subagent Run has reached step 25. Before continuing, evaluate whether you \
              already have enough to return a concise final answer to the parent Bot. This is a \
              temporary runtime reminder for this turn only; do not save it to Memory or Skills."
         );
-        let subagent_120 = long_run_checkpoint_hint(120, &without_bg, LongRunCheckpoint::Subagent)
-            .expect("subagent step 120 milestone");
-        assert!(subagent_120.contains("This Subagent Run has reached step 120."));
+        let subagent_60 = long_run_checkpoint_hint(60, &without_bg, LongRunCheckpoint::Subagent)
+            .expect("subagent step 60 milestone");
+        assert!(subagent_60.contains("This Subagent Run has reached step 60."));
     }
 }

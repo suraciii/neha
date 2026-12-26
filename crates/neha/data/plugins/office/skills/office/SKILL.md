@@ -9,6 +9,7 @@ description: "Create, read, edit, convert, recalculate, or visually inspect Word
 
 - Build and edit Office files with clean Python scripts written via `write_file` and run directly (avoid chaining long inline shell pipelines so Local Computer approvals stay readable); never hand-write XML or use GUI automation.
 - **Draft-first**: read the source once, generate the complete openable file in one script, reopen it in the same Python process to verify structure, text, and fonts, then deliver that verified draft immediately (aim for 30–60 s for a 5–10 page file).
+- **Bounded image & scan reading**: read handwriting photos and scanned pages whole (or at most 1–2 coarse halves if genuinely blurry); never slice dozens of line/word crops chasing 100% certainty—mark unreadable glyphs `[unclear]` and move straight to building and delivering the draft.
 - **Large decks & multi-file requests** (>15 slides or multiple deliverables): deliver each verified file with `neha chat send --file` as soon as it is ready, and batch independent decks or long scanned PDFs (>5 pages) with Subagents when helpful. When a formatting choice carries high rework (such as renumbering labels, editable vs image-only scanned PDF conversion, or authoring new content before a full deck rebuild), clarify briefly with `ask_user` first. When an answer key accompanies a worksheet or exam, lock the official answers before writing explanations.
 - Keep the original file unless the User asks to replace it; write edited copies to a new filename.
 - For multi-step document tasks, call `plan` with short milestones (`read source -> generate -> validate -> deliver`).
@@ -41,7 +42,7 @@ Call `load_tools` with query `document` to enable `document_render`, `document_c
 
 - **Legacy formats** (`.doc`, `.ppt`, `.xls`, `.odt`, `.odp`, `.ods`): convert with `document_convert` to `.docx`/`.pptx`/`.xlsx` before reading or editing in Python.
 - **Scanned PDFs**: when `pypdf` extracts empty or sparse text from a PDF, call `document_render` on its pages to inspect them directly with a vision-capable Model instead of installing OCR tools (see `pdf.md`).
-- **Visual checks** (vision-capable Models only): call `document_render` on 1–2 dense slides or pages (max one fix round); fix only obvious clipping, overlap, or substituted fonts reported in `missingFonts`, then deliver. Non-vision Models skip `document_render` and rely on Python structural validation.
+- **Visual checks** (vision-capable Models only): new `.docx`/`.xlsx` files and content edits need no render—deliver once Python structural validation passes unless the User requests visual review. For layout-critical `.pptx` decks or requested visual checks, call `document_render` on 1–2 dense slides/pages (max one fix round) and fix only obvious clipping, overlap, or `missingFonts`. Non-vision Models skip `document_render`.
 - **Excel cached values**: call `document_recalculate` when formula results must display in viewers that do not recalculate.
 - **PDF export**: call `document_convert` with `format: "pdf"`.
 - If a `document_*` tool reports `unavailable`, fall back to Python structural validation and note the limitation — never install LibreOffice or substitute ad-hoc shell converters.

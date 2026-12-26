@@ -1861,6 +1861,126 @@ async fn continuing_after_a_failed_run_carries_its_completed_work_and_plan() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_run_isolates_later_requests_from_stale_plan_and_actions() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        tool(
+            "plan",
+            json!({"entries": [
+                {"title": "Crop essay regions", "state": "doing"},
+                {"title": "Write Word report", "state": "pending"}
+            ]}),
+        ),
+        tool(
+            "write_file",
+            json!({"path": "work_baduanjin/x_L4.png", "content": "crop"}),
+        ),
+        hold("run 1 held before finishing"),
+        hold("run 2 held before finishing"),
+        text("形容词性物主代词后接名词，名词性物主代词独立作成分。"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+
+    // Run 1 records a plan and workspace file, then the User manually stops it.
+    let first = run_of(&submit(&mut socket, chat, "按高考标准批改这篇作文并生成 Word", None).await);
+    wait_for_requests(&recorded, 3).await;
+    let stopped_first = command(&mut socket, Id::new(), CommandCall::RunStop { run: first }).await;
+    assert_eq!(stopped_first["status"], "cancelled");
+    gates[0].open();
+    assert_eq!(show_run(&mut socket, first).await["status"], "cancelled");
+
+    // Run 2 starts a new document task and is also manually stopped by the User.
+    let second = run_of(
+        &submit(
+            &mut socket,
+            chat,
+            "根据说课 PPT 生成英文教学设计 Word",
+            None,
+        )
+        .await,
+    );
+    wait_for_requests(&recorded, 4).await;
+    let stopped_second =
+        command(&mut socket, Id::new(), CommandCall::RunStop { run: second }).await;
+    assert_eq!(stopped_second["status"], "cancelled");
+    gates[1].open();
+    assert_eq!(show_run(&mut socket, second).await["status"], "cancelled");
+
+    // Run 3 asks a completely unrelated short grammar question.
+    let third = send(&mut socket, chat, "名词性物主代词和形容词性物主代词的用法").await;
+    assert_eq!(third["status"], "succeeded", "{third}");
+
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        5,
+        "3 steps in run 1 + 1 in run 2 + 1 in run 3"
+    );
+
+    // Verify single-stop isolation immediately on Run 2 after Run 1 is stopped.
+    let second_users: Vec<&str> = requests[3]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "user")
+        .filter_map(|message| message["content"].as_str())
+        .collect();
+    assert_eq!(second_users.len(), 2, "{second_users:?}");
+    assert!(
+        second_users[0].contains("stopped the run for this message before it finished"),
+        "run 1 message must be marked stopped before run 2: {}",
+        second_users[0]
+    );
+    assert!(
+        second_users[1].contains("根据说课 PPT 生成英文教学设计 Word")
+            && !second_users[1].contains("previous interrupted run")
+            && !second_users[1].contains("work_baduanjin")
+            && !second_users[1].contains("Crop essay regions")
+            && !second_users[1].contains("Write Word report"),
+        "run 2 must not inherit stale plan or actions from stopped run 1: {}",
+        second_users[1]
+    );
+
+    // Verify chained-stop isolation on Run 3 after both Run 1 and Run 2 are stopped.
+    let third_messages = requests[4]["messages"].as_array().unwrap();
+    let user_messages: Vec<&str> = third_messages
+        .iter()
+        .filter(|message| message["role"] == "user")
+        .filter_map(|message| message["content"].as_str())
+        .collect();
+    assert_eq!(user_messages.len(), 3, "{user_messages:?}");
+
+    // Both earlier stopped Messages carry the factual closing marker in place.
+    assert!(
+        user_messages[0].contains("stopped the run for this message before it finished"),
+        "run 1 message must be marked stopped in place: {}",
+        user_messages[0]
+    );
+    assert!(
+        user_messages[1].contains("stopped the run for this message before it finished"),
+        "run 2 message must be marked stopped in place: {}",
+        user_messages[1]
+    );
+
+    // The latest User turn stays completely clean: no stale handoff, plan, or paths.
+    let latest_user = user_messages[2];
+    assert!(latest_user.contains("名词性物主代词和形容词性物主代词的用法"));
+    assert!(
+        !latest_user.contains("previous interrupted run")
+            && !latest_user.contains("work_baduanjin")
+            && !latest_user.contains("Crop essay regions")
+            && !latest_user.contains("Write Word report"),
+        "stopped prior runs must never leak stale plan or actions onto the next User message: {latest_user}"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_queued_run_uses_the_default_it_sees_at_start() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;

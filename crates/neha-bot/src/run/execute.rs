@@ -165,22 +165,22 @@ pub async fn compact_history(
     offered: &OfferedTools,
     history: Vec<LoopMessage>,
     history_cursors: Vec<crate::run::HistoryCursor>,
+    initial_memory_window: Option<crate::run::HistoryMemoryWindow>,
     snapshot: &neha_record::store::read::HistorySnapshot,
 ) -> (
     Vec<LoopMessage>,
     Vec<crate::run::HistoryCursor>,
-    Option<neha::seq::Seq>,
+    Option<crate::run::HistoryMemoryWindow>,
 ) {
-    let initial_memory_cutoff = log.parts.capabilities.memory_cutoff_seq;
     if pending.subagent.is_some() || pending.model.context_limit == 0 {
-        return (history, history_cursors, initial_memory_cutoff);
+        return (history, history_cursors, initial_memory_window);
     }
     // The stop command signals this channel after it records the Run's end.
     let (_cancel_hold, mut cancel) = log.runs().hold_cancel(pending.run);
     let Some(threshold) =
         neha_loop::context_threshold(pending.model.context_limit, pending.model.max_output)
     else {
-        return (history, history_cursors, initial_memory_cutoff);
+        return (history, history_cursors, initial_memory_window);
     };
     // Pressure compaction keeps the input budget's retention share of recent
     // Chat history raw; a short conversation stays whole.
@@ -214,7 +214,7 @@ pub async fn compact_history(
     // cached prefix or counted in its budget.
     let tools = web_offered_tools(pending, &offered.tools);
     if neha_loop::estimate_tokens_with_system(Some(&system), &history, &tools) < threshold {
-        return (history, history_cursors, initial_memory_cutoff);
+        return (history, history_cursors, initial_memory_window);
     }
     // The Bot-reply gate keeps the event history: every Bot write in the
     // Thread after the prior summary counts, even when a later human write
@@ -242,24 +242,24 @@ pub async fn compact_history(
             .await
         {
             Ok(replied) => replied,
-            Err(_) => return (history, history_cursors, initial_memory_cutoff),
+            Err(_) => return (history, history_cursors, initial_memory_window),
         },
     };
     let plan = {
         let Ok(state) = state.read() else {
-            return (history, history_cursors, initial_memory_cutoff);
+            return (history, history_cursors, initial_memory_window);
         };
         compaction_span_from_snapshot(snapshot, &state, Some(pending.message), bot_replied, retain)
     };
     let Some(plan) = plan else {
-        return (history, history_cursors, initial_memory_cutoff);
+        return (history, history_cursors, initial_memory_window);
     };
     // A stop that landed while the plan was read starts no Model work. This
     // run attempts one compaction: a summary that fails after a flush that
     // wrote notes leaves the notes in the record and the run with its
     // original history; the loop does not flush the same cut again.
     if cancel.is_cancelled() {
-        return (history, history_cursors, initial_memory_cutoff);
+        return (history, history_cursors, initial_memory_window);
     }
     log.attempted.store(true, Ordering::SeqCst);
     let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
@@ -272,11 +272,11 @@ pub async fn compact_history(
             .await;
         let notes = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return (history, history_cursors, initial_memory_cutoff),
+            _ = cancel.cancelled() => return (history, history_cursors, initial_memory_window),
             notes = compactor.flush(&conversation, &tools) => notes,
         };
         if cancel.is_cancelled() {
-            return (history, history_cursors, initial_memory_cutoff);
+            return (history, history_cursors, initial_memory_window);
         }
         log.write_flushed_notes(notes).await;
     }
@@ -285,14 +285,14 @@ pub async fn compact_history(
     // while it is in flight ends it: the Run the User ended gets no compaction.
     let summary = tokio::select! {
         biased;
-        _ = cancel.cancelled() => return (history, history_cursors, initial_memory_cutoff),
+        _ = cancel.cancelled() => return (history, history_cursors, initial_memory_window),
         summary = compactor.summarize(Some(&system), &plan.span, &tools) => summary,
     };
     let Some(summary) = summary else {
-        return (history, history_cursors, initial_memory_cutoff);
+        return (history, history_cursors, initial_memory_window);
     };
     if cancel.is_cancelled() {
-        return (history, history_cursors, initial_memory_cutoff);
+        return (history, history_cursors, initial_memory_window);
     }
     let summary = Box::pin(append_compacted_references(
         store,
@@ -305,7 +305,7 @@ pub async fn compact_history(
     ))
     .await;
     if cancel.is_cancelled() {
-        return (history, history_cursors, initial_memory_cutoff);
+        return (history, history_cursors, initial_memory_window);
     }
     if let Err(error) = log
         .record_compaction(plan.thread, plan.up_to_seq, summary)
@@ -318,12 +318,12 @@ pub async fn compact_history(
             error_message = scrub_error(&error.to_string()).as_str(),
             "cannot record a compaction"
         );
-        return (history, history_cursors, initial_memory_cutoff);
+        return (history, history_cursors, initial_memory_window);
     }
     let (mut history, history_cursors, memory_window) = {
         let Ok((snapshot, state_guard)) = load_history_snapshot(store, state, pending.run).await
         else {
-            return (history, history_cursors, initial_memory_cutoff);
+            return (history, history_cursors, initial_memory_window);
         };
         let history = history_messages_from_snapshot(
             &snapshot,
@@ -354,11 +354,7 @@ pub async fn compact_history(
             window.cutoff_seq,
         );
     }
-    (
-        history,
-        history_cursors,
-        memory_window.map(|window| window.cutoff_seq),
-    )
+    (history, history_cursors, memory_window)
 }
 
 /// Finishes a recovered run whose final answer is already in the record.

@@ -533,13 +533,22 @@ const PROGRESSIVE_DELIVERY_PROMPT: &str = " When a request has multiple independ
 /// stays authoritative while steering the Model away from unrequested OCR setup.
 pub const NON_VISION_USER_TURN_NOTE: &str = "[this Model does not read images] By default, let the User know this Model cannot see images and suggest switching to a vision-capable Model or sharing text, rather than installing or running OCR unless the User asks for it.";
 
-/// Prefix marking the deterministic handoff note from an interrupted prior Run.
-const INTERRUPTED_HANDOFF_PREFIX: &str = "[Context from the previous interrupted run (data; reuse existing verified work and workspace files instead of redoing completed steps):";
+/// Prefix marking the deterministic handoff note from a failed prior Run.
+///
+/// Framed explicitly as an automated, conditional data note so the Model uses
+/// it only when the User's latest Message asks to continue or retry the failed
+/// task, and ignores it completely when the User has moved to a new request.
+const INTERRUPTED_HANDOFF_PREFIX: &str = "[Automated note (not from the User) — context from the previous interrupted run that failed; reference ONLY if the User's latest message asks to continue or retry that task, otherwise ignore it completely and answer only the User's latest message:";
 
-/// Maximum characters emitted for one interrupted-Run handoff note.
+/// Inline factual closing marker annotated onto historical User Messages whose
+/// Run was manually stopped (`Cancelled`) by the User before finishing.
+const STOPPED_RUN_MESSAGE_NOTE: &str =
+    "[Automated note: the User stopped the run for this message before it finished.]";
+
+/// Maximum characters emitted for one failed-Run handoff note.
 const MAX_INTERRUPTED_HANDOFF_CHARS: usize = 1_800;
 
-/// Maximum recorded tool actions listed in one interrupted-Run handoff note.
+/// Maximum recorded tool actions listed in one failed-Run handoff note.
 const MAX_INTERRUPTED_HANDOFF_ACTIONS: usize = 12;
 
 /// The language rule every optional tool `summary` and `label` follows.
@@ -2219,6 +2228,10 @@ pub struct HistoryMemoryWindow {
     /// Baseline `Seq` for system-prompt memories (`entry.seq <= cutoff_seq`
     /// stay in the system prompt; `entry.seq > cutoff_seq` attach to history).
     pub cutoff_seq: Seq,
+    /// Last Message `Seq` absorbed by the active compaction summary, if any.
+    /// Distinct from `cutoff_seq` (`compaction.seq`), which is the compaction
+    /// event's own `Seq` used to partition memory writes.
+    pub summary_up_to_seq: Option<Seq>,
     /// Whether `history_messages_from_snapshot` prepends a compaction summary
     /// message at index `0` ahead of `history_cursors`.
     pub has_summary: bool,
@@ -2244,10 +2257,12 @@ pub fn history_memory_window(
     match summary {
         Some(compaction) => Some(HistoryMemoryWindow {
             cutoff_seq: compaction.seq,
+            summary_up_to_seq: Some(compaction.up_to_seq),
             has_summary: true,
         }),
         None => messages.first().map(|message| HistoryMemoryWindow {
             cutoff_seq: message.seq,
+            summary_up_to_seq: None,
             has_summary: false,
         }),
     }
@@ -3263,17 +3278,36 @@ pub async fn load_history_snapshot<'a>(
     ))
 }
 
-/// Builds a bounded, deterministic context note from the immediately preceding
-/// failed or stopped Run in the same Conversation/Thread so a follow-up turn
-/// (such as "continue") knows what steps, files, and deliverables already ran.
-pub async fn load_interrupted_handoff(
+/// Deterministic annotations derived from prior terminal User Runs in the same
+/// Conversation/Thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InterruptedRunContext {
+    /// Sequence numbers of earlier User Messages whose latest terminal Run was
+    /// manually stopped (`Cancelled`) by the User before finishing.
+    pub stopped_message_seqs: Vec<Seq>,
+    /// Optional conditional handoff note from an immediately preceding `Failed`
+    /// Run, paired with that Run's sequence number so post-compaction runs drop
+    /// it once absorbed by a compaction summary. Never emitted for `Cancelled`
+    /// Runs.
+    pub failed_handoff: Option<(Seq, String)>,
+}
+
+/// Loads deterministic context from prior terminal User Runs in the same
+/// Conversation/Thread:
+/// - Earlier User Messages whose Run was manually stopped (`Cancelled`) are
+///   recorded in `stopped_message_seqs` so those old Messages carry a factual
+///   closing note in place instead of injecting stale work onto the new turn.
+/// - Only when the immediately preceding terminal User Run ended as `Failed`
+///   does `failed_handoff` carry a bounded, conditional recovery note for
+///   follow-up retries (such as "continue").
+pub async fn load_interrupted_context(
     store: &dyn neha_record::store::RecordBackend,
     pending: &PendingRun,
     snapshot: &HistorySnapshot,
     ignore_run: Option<Id>,
-) -> Option<String> {
+) -> InterruptedRunContext {
     if pending.subagent.is_some() || pending.origin != RunOrigin::User {
-        return None;
+        return InterruptedRunContext::default();
     }
     let thread = snapshot
         .message(pending.message)
@@ -3282,7 +3316,7 @@ pub async fn load_interrupted_handoff(
     // rather than scanning across sibling Threads if the trigger Message's
     // thread_id is missing from the snapshot.
     if snapshot.group && thread.is_none() {
-        return None;
+        return InterruptedRunContext::default();
     }
     let compaction_cutoff = snapshot
         .compactions
@@ -3291,7 +3325,7 @@ pub async fn load_interrupted_handoff(
             view.bot == snapshot.bot && view.thread == thread && view.up_to_seq < snapshot.cutoff
         })
         .map_or(Seq::ZERO, |view| view.up_to_seq);
-    let batch = store
+    let Ok(batch) = store
         .reader()
         .run_page(RunListQuery {
             acting: pending.acting,
@@ -3300,11 +3334,13 @@ pub async fn load_interrupted_handoff(
             chat: Some(pending.chat.id()),
             thread,
             before_seq: Some(snapshot.cutoff),
-            terminal_limit: 8,
+            terminal_limit: 64,
         })
         .await
-        .ok()?;
-    let previous = batch
+    else {
+        return InterruptedRunContext::default();
+    };
+    let terminal_runs: Vec<neha_record::store::read::RunSnapshot> = batch
         .runs
         .into_iter()
         .filter(|item| {
@@ -3314,36 +3350,164 @@ pub async fn load_interrupted_handoff(
                 && item.run.origin == RunOrigin::User
                 && item.run.thread_id == thread
                 && item.run.status.is_terminal()
+                && item.run.seq > compaction_cutoff
         })
-        .max_by_key(|item| item.run.started.unwrap_or(item.run.seq))?;
-    if previous.run.status == RunStatus::Succeeded
-        || previous.run.seq <= compaction_cutoff
-        || ignore_run == Some(previous.run.id)
-    {
-        return None;
+        .collect();
+
+    let (stopped_message_ids, previous_failed) =
+        select_interrupted_runs(terminal_runs, pending.message, ignore_run);
+    let mut stopped_message_seqs: Vec<Seq> = stopped_message_ids
+        .into_iter()
+        .filter_map(|msg_id| snapshot.message(msg_id).map(|message| message.seq))
+        .collect();
+    stopped_message_seqs.sort();
+    stopped_message_seqs.dedup();
+
+    // Only an immediately preceding Failed Run produces a conditional recovery
+    // handoff; a User-stopped (Cancelled) Run never injects stale plan/actions
+    // onto the next Message.
+    let mut failed_handoff = None;
+    if let Some(mut previous) = previous_failed {
+        // `run_page` loads `action_tools` but omits `plan`, while `run_snapshot`
+        // loads `plan` and full `actions` without `action_tools`. Merge `plan`
+        // onto the list snapshot so the handoff keeps both.
+        if let Ok(Some(detail)) = store.reader().run_snapshot(previous.run.id).await {
+            previous.run.plan = detail.run.plan;
+        }
+        let delivered = delivered_by_run(snapshot, previous.run.id);
+        // If a failed Run produced no actions, plan, or deliverables, the Chat's
+        // own failure Message already carries everything there is to know.
+        if !previous.action_tools.is_empty()
+            || !previous.run.plan.is_empty()
+            || !delivered.is_empty()
+        {
+            failed_handoff = Some((
+                previous.run.seq,
+                format_interrupted_handoff(&previous, &delivered),
+            ));
+        }
     }
-    // `run_page` loads `action_tools` but omits `plan`, while `run_snapshot`
-    // loads `plan` and full `actions` without `action_tools`. Merge `plan`
-    // onto the list snapshot so the handoff keeps both.
-    let mut previous = previous;
-    if let Ok(Some(detail)) = store.reader().run_snapshot(previous.run.id).await {
-        previous.run.plan = detail.run.plan;
+
+    InterruptedRunContext {
+        stopped_message_seqs,
+        failed_handoff,
     }
-    let delivered = delivered_by_run(snapshot, previous.run.id);
-    // If a failed Run produced no actions, plan, or deliverables, the Chat's
-    // own failure Message already carries everything there is to know.
-    if previous.run.status == RunStatus::Failed
-        && previous.action_tools.is_empty()
-        && previous.run.plan.is_empty()
-        && delivered.is_empty()
-    {
-        return None;
-    }
-    Some(format_interrupted_handoff(&previous, &delivered))
 }
 
-/// Appends an interrupted-Run handoff note onto the current User turn in
-/// `history`, keeping `history.len()` and `history_cursors` aligned.
+/// Selects earlier User Messages whose latest terminal Run was manually stopped
+/// (`Cancelled`) and the immediately preceding `Failed` Run (if any).
+///
+/// Keeps `ignore_run` in contention during recency comparison so a yielded
+/// newer Run prevents an older `Failed` Run from resurfacing past it, then
+/// excludes `ignore_run` itself from both results.
+fn select_interrupted_runs(
+    terminal_runs: Vec<neha_record::store::read::RunSnapshot>,
+    pending_message: Id,
+    ignore_run: Option<Id>,
+) -> (Vec<Id>, Option<neha_record::store::read::RunSnapshot>) {
+    // Track the latest terminal Run per earlier User Message so a manually
+    // stopped Message gets a factual closing marker in place (never if a later
+    // Run for that same Message succeeded or if it is the current trigger).
+    let mut latest_by_message: HashMap<Id, (Seq, Id, RunStatus)> = HashMap::new();
+    for item in &terminal_runs {
+        if item.run.message == pending_message {
+            continue;
+        }
+        let order = item.run.started.unwrap_or(item.run.seq);
+        latest_by_message
+            .entry(item.run.message)
+            .and_modify(|entry| {
+                if order >= entry.0 {
+                    *entry = (order, item.run.id, item.run.status);
+                }
+            })
+            .or_insert((order, item.run.id, item.run.status));
+    }
+    let stopped_message_ids: Vec<Id> = latest_by_message
+        .into_iter()
+        .filter(|(_, (_, run_id, status))| {
+            *status == RunStatus::Cancelled && ignore_run != Some(*run_id)
+        })
+        .map(|(msg_id, _)| msg_id)
+        .collect();
+
+    let previous_failed = terminal_runs
+        .into_iter()
+        .max_by_key(|item| item.run.started.unwrap_or(item.run.seq))
+        .filter(|previous| {
+            ignore_run != Some(previous.run.id) && previous.run.status == RunStatus::Failed
+        });
+
+    (stopped_message_ids, previous_failed)
+}
+
+/// Annotates historical User Messages whose Run was manually stopped by the
+/// User in place, preserving `history.len()` and `history_cursors` alignment.
+fn annotate_stopped_messages(
+    history: &mut [LoopMessage],
+    history_cursors: &[HistoryCursor],
+    has_summary: bool,
+    stopped_seqs: &[Seq],
+) {
+    if stopped_seqs.is_empty() {
+        return;
+    }
+    let summary_offset = usize::from(has_summary);
+    for (cursor_idx, cursor) in history_cursors.iter().enumerate() {
+        if !stopped_seqs.contains(&cursor.seq) {
+            continue;
+        }
+        let Some(message) = history.get_mut(summary_offset + cursor_idx) else {
+            continue;
+        };
+        if message.role != LoopRole::User {
+            continue;
+        }
+        if message
+            .content
+            .as_deref()
+            .is_some_and(|content| content.contains(STOPPED_RUN_MESSAGE_NOTE))
+        {
+            continue;
+        }
+        let content = message.content.get_or_insert_default();
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str(STOPPED_RUN_MESSAGE_NOTE);
+    }
+}
+
+/// Applies stopped-message closing markers (in place on old User Messages) and
+/// any conditional failed-Run handoff note onto `history`, keeping
+/// `history.len()` and `history_cursors` aligned.
+pub fn apply_interrupted_context(
+    history: &mut [LoopMessage],
+    history_cursors: &[HistoryCursor],
+    memory_window: Option<HistoryMemoryWindow>,
+    context: &InterruptedRunContext,
+) {
+    let has_summary = memory_window.is_some_and(|window| window.has_summary);
+    annotate_stopped_messages(
+        history,
+        history_cursors,
+        has_summary,
+        &context.stopped_message_seqs,
+    );
+    if let Some((failed_seq, handoff)) = &context.failed_handoff {
+        let absorbed = memory_window.is_some_and(|window| {
+            window
+                .summary_up_to_seq
+                .is_some_and(|up_to| *failed_seq <= up_to)
+        });
+        if !absorbed {
+            append_interrupted_handoff(history, Some(handoff.as_str()));
+        }
+    }
+}
+
+/// Appends a failed-Run handoff note onto the current User turn in `history`,
+/// keeping `history.len()` and `history_cursors` aligned.
 pub fn append_interrupted_handoff(history: &mut [LoopMessage], handoff: Option<&str>) {
     let Some(handoff) = handoff else {
         return;
@@ -3726,7 +3890,6 @@ fn format_interrupted_handoff(
             Some(code) => format!("failed ({code})"),
             None => "failed".to_owned(),
         },
-        RunStatus::Cancelled => "stopped by User".to_owned(),
         _ => "ended".to_owned(),
     };
     out.push_str("\n- Status: ");
@@ -10528,6 +10691,152 @@ mod tests {
         let tail_text = assistant_tail[2].content.as_deref().unwrap();
         assert_eq!(tail_text.matches(BACKGROUND_PROCESSES_PREFIX).count(), 1);
         assert_eq!(tail_text.matches(INTERRUPTED_HANDOFF_PREFIX).count(), 1);
+    }
+
+    #[test]
+    fn stopped_run_context_closes_old_user_message_without_polluting_new_turn() {
+        let mut history = vec![
+            LoopMessage::user("Summary of earlier messages...".to_owned()),
+            LoopMessage::user("grade this essay".to_owned()),
+            LoopMessage::user("名词性物主代词和形容词性物主代词的用法".to_owned()),
+        ];
+        let cursors = vec![
+            HistoryCursor {
+                seq: Seq::from_i64(10).unwrap(),
+                at: Timestamp::UNIX_EPOCH,
+            },
+            HistoryCursor {
+                seq: Seq::from_i64(20).unwrap(),
+                at: Timestamp::UNIX_EPOCH,
+            },
+        ];
+        let window = Some(HistoryMemoryWindow {
+            has_summary: true,
+            cutoff_seq: Seq::from_i64(5).unwrap(),
+            summary_up_to_seq: Some(Seq::from_i64(5).unwrap()),
+        });
+        let ctx = InterruptedRunContext {
+            stopped_message_seqs: vec![Seq::from_i64(10).unwrap()],
+            failed_handoff: None,
+        };
+
+        apply_interrupted_context(&mut history, &cursors, window, &ctx);
+        // Applying twice (pre- and post-compaction) stays idempotent.
+        apply_interrupted_context(&mut history, &cursors, window, &ctx);
+
+        assert_eq!(history.len(), 3, "history length and cursors stay aligned");
+        assert_eq!(
+            history[0].content.as_deref(),
+            Some("Summary of earlier messages...")
+        );
+        let stopped_msg = history[1].content.as_deref().unwrap();
+        assert_eq!(stopped_msg.matches(STOPPED_RUN_MESSAGE_NOTE).count(), 1);
+        assert_eq!(
+            history[2].content.as_deref(),
+            Some("名词性物主代词和形容词性物主代词的用法"),
+            "new User turn receives no stopped-run handoff or stale task noise"
+        );
+        assert!(
+            INTERRUPTED_HANDOFF_PREFIX.contains("not from the User")
+                && INTERRUPTED_HANDOFF_PREFIX.contains("otherwise ignore it completely"),
+            "failed-run handoff is explicitly framed as conditional automated data"
+        );
+    }
+
+    #[test]
+    fn failed_handoff_checks_summary_up_to_seq_not_compaction_event_seq() {
+        let handoff = format!("{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed]");
+        let ctx = InterruptedRunContext {
+            stopped_message_seqs: Vec::new(),
+            failed_handoff: Some((Seq::from_i64(15).unwrap(), handoff.clone())),
+        };
+        let cursors = vec![HistoryCursor {
+            seq: Seq::from_i64(25).unwrap(),
+            at: Timestamp::UNIX_EPOCH,
+        }];
+
+        // Compaction event seq (20) is newer than failed_seq (15), but its
+        // summary only absorbed messages up to seq 10: the failed handoff must
+        // still attach.
+        let mut kept = vec![
+            LoopMessage::user("Summary up to 10".to_owned()),
+            LoopMessage::user("continue".to_owned()),
+        ];
+        apply_interrupted_context(
+            &mut kept,
+            &cursors,
+            Some(HistoryMemoryWindow {
+                cutoff_seq: Seq::from_i64(20).unwrap(),
+                summary_up_to_seq: Some(Seq::from_i64(10).unwrap()),
+                has_summary: true,
+            }),
+            &ctx,
+        );
+        assert!(
+            kept[1]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains(INTERRUPTED_HANDOFF_PREFIX),
+            "failed run newer than summary_up_to_seq must not be dropped"
+        );
+
+        // Once summary_up_to_seq reaches or passes failed_seq (15), the
+        // compaction summary already absorbed the failed run.
+        let mut absorbed = vec![
+            LoopMessage::user("Summary up to 15".to_owned()),
+            LoopMessage::user("continue".to_owned()),
+        ];
+        apply_interrupted_context(
+            &mut absorbed,
+            &cursors,
+            Some(HistoryMemoryWindow {
+                cutoff_seq: Seq::from_i64(20).unwrap(),
+                summary_up_to_seq: Some(Seq::from_i64(15).unwrap()),
+                has_summary: true,
+            }),
+            &ctx,
+        );
+        assert_eq!(absorbed[1].content.as_deref(), Some("continue"));
+    }
+
+    #[test]
+    fn select_interrupted_runs_does_not_resurrect_failed_run_past_ignored_run() {
+        let base = fixture(false, false);
+        let template = base.state.runs.get(&base.run).unwrap().clone();
+        let make_run = |id: Id, message: Id, seq: i64, status: RunStatus| {
+            let mut run = template.clone();
+            run.id = id;
+            run.message = message;
+            run.seq = Seq::from_i64(seq).unwrap();
+            run.started = Some(Seq::from_i64(seq).unwrap());
+            run.status = status;
+            neha_record::store::read::RunSnapshot {
+                run,
+                metadata: None,
+                has_reasoning: false,
+                action_tools: Vec::new(),
+            }
+        };
+
+        let (m1, m2, m3) = (Id::new(), Id::new(), Id::new());
+        let (r1, r2) = (Id::new(), Id::new());
+        let (stopped, failed) = select_interrupted_runs(
+            vec![
+                make_run(r1, m1, 10, RunStatus::Failed),
+                make_run(r2, m2, 20, RunStatus::Cancelled),
+            ],
+            m3,
+            Some(r2),
+        );
+        assert!(
+            stopped.is_empty(),
+            "ignored run must not be marked as a stopped message"
+        );
+        assert!(
+            failed.is_none(),
+            "older failed run must not resurface past a newer ignored run"
+        );
     }
 
     #[test]
