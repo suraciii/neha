@@ -201,17 +201,20 @@ function markdownText(source: string): string {
 }
 
 describe("compactTokens", () => {
-  it("keeps small counts whole and switches to compact units", () => {
+  it("uses three significant digits per unit", () => {
     expect(compactTokens(0)).toBe("0");
     expect(compactTokens(940)).toBe("940");
     expect(compactTokens(1_000)).toBe("1K");
-    expect(compactTokens(278_000)).toBe("278K");
-    expect(compactTokens(12_480)).toBe("12.48K");
-    expect(compactTokens(5_270_000)).toBe("5.27M");
+    expect(compactTokens(1_250)).toBe("1.25K");
+    expect(compactTokens(12_480)).toBe("12.5K");
+    expect(compactTokens(75_940)).toBe("75.9K");
+    expect(compactTokens(278_450)).toBe("278K");
+    expect(compactTokens(5_271_189)).toBe("5.27M");
     expect(compactTokens(1_200_000_000)).toBe("1.2B");
   });
 
   it("carries rounding into the next unit instead of printing four digits", () => {
+    expect(compactTokens(999_950)).toBe("1M");
     expect(compactTokens(999_999)).toBe("1M");
     expect(compactTokens(1_999_999)).toBe("2M");
   });
@@ -246,6 +249,8 @@ describe("byteSize", () => {
     expect(byteSize(940)).toBe("940 B");
     expect(byteSize(4_915)).toBe("4.8 KB");
     expect(byteSize(43_315)).toBe("42.3 KB");
+    expect(byteSize(1_048_550)).toBe("1 MB");
+    expect(byteSize(1_048_575)).toBe("1 MB");
     expect(byteSize(2_097_152)).toBe("2 MB");
   });
 });

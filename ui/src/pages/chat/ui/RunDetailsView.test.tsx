@@ -353,7 +353,7 @@ describe("RunDetailsView", () => {
     expect(h.view.baseElement.textContent).not.toContain("Reasoning text not provided");
     expect(h.view.baseElement.textContent).toContain("Shell command");
     expect(h.view.baseElement.textContent).toContain("printf tail");
-    expect(element(h.view.baseElement, "[data-usage-entry]").textContent).toContain("12.48K");
+    expect(element(h.view.baseElement, "[data-usage-entry]").textContent).toContain("12.5K");
     const row = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
     const toggle = element<HTMLButtonElement>(row, "button");
     expect(toggle.querySelector(".run-details__go")).toBeTruthy();

@@ -227,6 +227,14 @@ const COMPACT_UNITS = [
   { unit: "K", value: 1_000 },
 ] as const;
 
+function compactDigits(scaled: number): number {
+  return scaled < 10 ? 2 : scaled < 100 ? 1 : 0;
+}
+
+function compactScaled(scaled: number): string {
+  return scaled.toFixed(compactDigits(scaled)).replace(/\.?0+$/, "");
+}
+
 function compactNumber(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "0";
   const whole = Math.round(value);
@@ -234,17 +242,17 @@ function compactNumber(value: number): string {
   let index = COMPACT_UNITS.findIndex((entry) => whole >= entry.value);
   if (index < 0) index = COMPACT_UNITS.length - 1;
   let scaled = whole / (COMPACT_UNITS[index]?.value ?? 1);
-  let rounded = Math.round(scaled * 100) / 100;
-  // Rounding to the next unit (999.999K) must not print four digits.
+  const rounded = Number(scaled.toFixed(compactDigits(scaled)));
+  // Three significant digits at the top of a unit (999.95K) carry into the
+  // next unit instead of printing a four-digit mantissa.
   if (rounded >= 1_000 && index > 0) {
     index -= 1;
     scaled = whole / (COMPACT_UNITS[index]?.value ?? 1);
-    rounded = Math.round(scaled * 100) / 100;
   }
-  return `${rounded.toFixed(2).replace(/\.?0+$/, "")}${COMPACT_UNITS[index]?.unit ?? ""}`;
+  return `${compactScaled(scaled)}${COMPACT_UNITS[index]?.unit ?? ""}`;
 }
 
-/** Compact token counts: `940`, `278K`, `5.27M`, `1.2B`. */
+/** Compact token counts with three significant digits: `940`, `1.25K`, `12.5K`, `278K`, `1M`, `5.27M`. */
 export function compactTokens(value: number): string {
   return compactNumber(value);
 }
@@ -268,18 +276,26 @@ export function cacheHitPercent(usage: {
   return rounded >= 100 ? 99.9 : rounded;
 }
 
-/** Binary byte sizes with compact units: `940 B`, `4.8 KB`, `42.3 KB`, `2 MiB`. */
+/**
+ * Compact byte sizes using 1024-byte binary steps, labelled with the
+ * conventional KB / MB / GB units: `940 B`, `4.8 KB`, `42.3 KB`, `1 MB`.
+ */
 export function byteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes < 1_024) return `${Math.round(bytes)} B`;
-  if (bytes < 1_048_576) {
-    const value = (bytes / 1_024).toFixed(1).replace(/\.0$/, "");
-    return `${value} KB`;
+  const units = ["B", "KB", "MB", "GB"] as const;
+  let value = bytes;
+  let index = 0;
+  while (value >= 1_024 && index < units.length - 1) {
+    value /= 1_024;
+    index += 1;
   }
-  if (bytes < 1_073_741_824) {
-    const value = (bytes / 1_048_576).toFixed(1).replace(/\.0$/, "");
-    return `${value} MB`;
+  if (index === 0) return `${Math.round(value)} B`;
+  let rounded = Number(value.toFixed(1));
+  // Rounding 1023.97 KB with one decimal reaches 1024 KB; carry to 1 MB.
+  if (rounded >= 1_024 && index < units.length - 1) {
+    value /= 1_024;
+    index += 1;
+    rounded = Number(value.toFixed(1));
   }
-  const value = (bytes / 1_073_741_824).toFixed(1).replace(/\.0$/, "");
-  return `${value} GB`;
+  return `${rounded.toFixed(1).replace(/\.0$/, "")} ${units[index]}`;
 }
