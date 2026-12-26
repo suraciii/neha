@@ -1062,6 +1062,7 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
         &neha_bot::run::McpCatalog::default(),
         &std::collections::HashMap::new(),
         None,
+        None,
     )
     .await
     .expect("recovery snapshot succeeds for Draft alignment Run");

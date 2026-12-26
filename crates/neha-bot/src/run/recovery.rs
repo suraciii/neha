@@ -1971,7 +1971,7 @@ pub async fn prepare_recovery_snapshot(
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
-    prepare_recovery_snapshot_with_memory_cutoff(store, state, run, mcp, pictures, None).await
+    prepare_recovery_snapshot_with_memory_cutoff(store, state, run, mcp, pictures, None, None).await
 }
 
 /// Builds a recovery plan while optionally re-attaching window-delta memories
@@ -1984,6 +1984,7 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
     memory_cutoff_seq: Option<neha::seq::Seq>,
+    yielded_run: Option<Id>,
 ) -> Result<RecoveryPlan, String> {
     let prerequisite_evidence =
         super::prompt::load_prerequisite_evidence(store, state, run.id).await;
@@ -2001,7 +2002,7 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
     } else {
         Vec::new()
     };
-    let (snapshot, run, mut history, history_cursors, has_summary, has_recorded_steps) = {
+    let (snapshot, run, mut history, history_cursors, memory_window, has_recorded_steps) = {
         let (snapshot, state_guard) = super::prompt::load_history_snapshot(store, state, run.id)
             .await
             .map_err(|error| error.to_string())?;
@@ -2012,15 +2013,14 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
             .ok_or_else(|| "the Run is gone".to_owned())?;
         let has_recorded_steps =
             !run.steps.is_empty() || !state_guard.run_replies(run.id).is_empty();
-        let (history, history_cursors, has_summary) = if run.subagent.is_some() {
+        let (history, history_cursors, memory_window) = if run.subagent.is_some() {
             (
                 super::prompt::subagent_history_from_snapshot(&snapshot, &run),
                 Vec::new(),
-                false,
+                None,
             )
         } else {
-            let has_summary = super::prompt::history_memory_window(&snapshot, Some(run.message))
-                .is_some_and(|window| window.has_summary);
+            let memory_window = super::prompt::history_memory_window(&snapshot, Some(run.message));
             (
                 super::prompt::history_messages_from_snapshot(
                     &snapshot,
@@ -2029,7 +2029,7 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
                     &prerequisite_evidence,
                 ),
                 super::prompt::history_cursors_from_snapshot(&snapshot, Some(run.message)),
-                has_summary,
+                memory_window,
             )
         };
         (
@@ -2037,7 +2037,7 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
             run,
             history,
             history_cursors,
-            has_summary,
+            memory_window,
             has_recorded_steps,
         )
     };
@@ -2052,7 +2052,7 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
             &bot_memories,
             &history_cursors,
             &mut history,
-            has_summary,
+            memory_window.is_some_and(|window| window.has_summary),
             cutoff,
         );
     }
@@ -2071,6 +2071,18 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
                 background_processes.as_deref(),
             );
         }
+        let interrupted_context = Box::pin(super::prompt::load_interrupted_context(
+            store,
+            &snapshot,
+            yielded_run,
+        ))
+        .await;
+        super::prompt::apply_interrupted_context(
+            &mut history,
+            &history_cursors,
+            memory_window,
+            &interrupted_context,
+        );
         let task_context = Box::pin(super::prompt::load_task_context(store, &snapshot)).await;
         super::prompt::append_task_context(&mut history, task_context.as_deref());
     }

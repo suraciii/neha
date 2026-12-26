@@ -39,14 +39,14 @@ pub use history::{
 };
 pub use queries::{
     ActionImageSnapshot, ActiveMainRun, ActiveSubagentRun, BotTemplateLinkRow,
-    DEFAULT_HISTORY_LIST_ROWS, DeliveryContext, DeliveryContextQuery, DigestWatermark, FileSearch,
-    FileSearchMatch, LaneRunQuery, LaneRuns, MAX_HISTORY_LIST_ROWS, MAX_PREVIEW_TEXT_BYTES,
-    MessagePageQuery, MessagePageRows, MessageSearch, PageCursor, PageLibraryRows,
-    PagePublicLinkRow, PageWindow, PendingDeliveryQuery, ProjectionMetrics, ProjectionRecentRun,
-    PushMessage, PushNotificationRequest, PushNotifications, PushRun, QueuePlaceQuery,
-    READ_BATCH_ROWS, RunActionTool, RunChildrenQuery, RunIdentity, RunListQuery, RunSnapshot,
-    RunSnapshotBatch, RunStatusCounts, SubagentBatch, SubagentQuery, SubagentRun, TaskAssignment,
-    ThreadActivity, ThreadActivityRequest, ThreadSnapshot, history_list_limit,
+    ConversationUserRunsQuery, DEFAULT_HISTORY_LIST_ROWS, DeliveryContext, DeliveryContextQuery,
+    DigestWatermark, FileSearch, FileSearchMatch, LaneRunQuery, LaneRuns, MAX_HISTORY_LIST_ROWS,
+    MAX_PREVIEW_TEXT_BYTES, MessagePageQuery, MessagePageRows, MessageSearch, PageCursor,
+    PageLibraryRows, PagePublicLinkRow, PageWindow, PendingDeliveryQuery, ProjectionMetrics,
+    ProjectionRecentRun, PushMessage, PushNotificationRequest, PushNotifications, PushRun,
+    QueuePlaceQuery, READ_BATCH_ROWS, RunActionTool, RunChildrenQuery, RunIdentity, RunListQuery,
+    RunSnapshot, RunSnapshotBatch, RunStatusCounts, SubagentBatch, SubagentQuery, SubagentRun,
+    TaskAssignment, ThreadActivity, ThreadActivityRequest, ThreadSnapshot, history_list_limit,
     truncate_preview_text,
 };
 
@@ -103,6 +103,13 @@ pub enum ReadRequest {
         run: Id,
     },
     Runs(RunReadRequest),
+    /// Follow-up input Message IDs (Question answers and steer Messages) that
+    /// belonged to the named Runs within `(min_seq, max_seq]`.
+    RunInputMessages {
+        runs: Vec<Id>,
+        min_seq: Seq,
+        max_seq: Seq,
+    },
     Subagents(SubagentQuery),
     BotUsages {
         bot: Option<Id>,
@@ -377,6 +384,9 @@ pub enum RunReadRequest {
         acting: Id,
         message: Id,
     },
+    /// Prior terminal User Runs in one Conversation/Thread for stopped-Run
+    /// isolation and conditional failed-Run handoff.
+    ConversationUserHistory(ConversationUserRunsQuery),
 }
 
 #[derive(Debug)]
@@ -393,6 +403,7 @@ pub enum ReadResponse {
     Run(Box<Option<RunView>>),
     RunIdentity(Box<Option<RunIdentity>>),
     Runs(RunSnapshotBatch),
+    RunInputMessages(HashMap<Id, Vec<Id>>),
     Subagents(SubagentBatch),
     BotUsages(HashMap<Id, BotUsage>),
     BotWorkspaceDirReservations(HashMap<String, Option<Id>>),
@@ -505,6 +516,7 @@ impl ReadResponse {
             (tasks, Tasks, Vec<TaskView>, "tasks"),
             (task_assignments, TaskAssignments, Vec<TaskAssignment>, "task assignments"),
             (runs, Runs, RunSnapshotBatch, "Run history"),
+            (run_input_messages, RunInputMessages, HashMap<Id, Vec<Id>>, "Run input Messages"),
             (subagents, Subagents, SubagentBatch, "Subagent history"),
             (bot_usages, BotUsages, HashMap<Id, BotUsage>, "bot usages"),
             (bot_workspace_dir_reservations, BotWorkspaceDirReservations, HashMap<String, Option<Id>>, "Bot workspace folder reservations"),

@@ -80,6 +80,7 @@ pub struct RunExecution<'a, R> {
     pub runtime: R,
     pub provider_protocol: fn(&ProviderView) -> Result<ProviderProtocol, BotError>,
     pub meter: Option<Arc<neha_record::billing::RunUsageMeter>>,
+    pub yielded_run: Option<Id>,
 }
 
 /// What a finished entry point left for the pump.
@@ -167,6 +168,7 @@ pub async fn compact_history(
     history_cursors: Vec<crate::run::HistoryCursor>,
     initial_memory_window: Option<crate::run::HistoryMemoryWindow>,
     snapshot: &neha_record::store::read::HistorySnapshot,
+    stopped_message_seqs: &[neha::seq::Seq],
 ) -> (
     Vec<LoopMessage>,
     Vec<crate::run::HistoryCursor>,
@@ -251,9 +253,15 @@ pub async fn compact_history(
         };
         compaction_span_from_snapshot(snapshot, &state, Some(pending.message), bot_replied, retain)
     };
-    let Some(plan) = plan else {
+    let Some(mut plan) = plan else {
         return (history, history_cursors, initial_memory_window);
     };
+    super::prompt::annotate_stopped_messages(
+        &mut plan.span,
+        &history_cursors,
+        initial_memory_window.is_some_and(|window| window.has_summary),
+        stopped_message_seqs,
+    );
     // A stop that landed while the plan was read starts no Model work. This
     // run attempts one compaction: a summary that fails after a flush that
     // wrote notes leaves the notes in the record and the run with its
@@ -1082,6 +1090,7 @@ struct SteeredContinuation {
 /// The record's final answer is already a completed step, so the plan names
 /// the step after it and replays the history before that boundary. A Run that
 /// stopped after the answer was recorded returns `Ok(None)`.
+#[allow(clippy::too_many_arguments)]
 async fn steered_continuation(
     store: &ProjectedStore,
     state: neha_record::state::StateRef<'_>,
@@ -1090,6 +1099,7 @@ async fn steered_continuation(
     pending: &PendingRun,
     mcp: &McpCatalog,
     memory_cutoff_seq: Option<neha::seq::Seq>,
+    yielded_run: Option<Id>,
 ) -> Result<Option<SteeredContinuation>, BotError> {
     let current = state
         .read()
@@ -1111,6 +1121,7 @@ async fn steered_continuation(
         mcp,
         &pictures,
         memory_cutoff_seq,
+        yielded_run,
     )
     .await
     .map_err(BotError::internal)?;
@@ -1598,6 +1609,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         runtime,
         provider_protocol,
         meter,
+        yielded_run,
     } = execution;
     // The stop command records the Run's end and then signals this channel:
     // the Model guard and the loop select below observe it, so an in-flight
@@ -1661,6 +1673,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                             &offered.mcp,
                             &pictures,
                             log.parts.capabilities.memory_cutoff_seq,
+                            yielded_run,
                         )
                         .await
                         {
@@ -1717,6 +1730,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                                             &pending,
                                             &offered.mcp,
                                             log.parts.capabilities.memory_cutoff_seq,
+                                            yielded_run,
                                         )
                                         .await?
                                         else {
@@ -2111,6 +2125,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                     &pending,
                     &recorder.mcp,
                     recorder.log.parts.capabilities.memory_cutoff_seq,
+                    yielded_run,
                 )
                 .await?
                 else {

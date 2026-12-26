@@ -128,7 +128,8 @@ use self::runs::{
     read_active_main_runs, read_active_subagent_runs, read_active_task_for_run,
     read_bot_replied_since, read_delivery_context, read_handoff_count, read_lane_runs,
     read_metrics, read_pending_deliveries, read_push_notifications, read_queue_place,
-    read_run_status_counts, read_runs, read_steer_messages, read_subagents,
+    read_run_input_messages, read_run_status_counts, read_runs, read_steer_messages,
+    read_subagents,
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \

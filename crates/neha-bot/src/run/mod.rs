@@ -101,11 +101,12 @@ pub use prompt::run_tools_and_skills_with_budget;
 pub use prompt::screen_tools_visible;
 pub use prompt::snapshot_message_text;
 pub use prompt::{
-    HistoryCursor, HistoryMemoryWindow, InterruptedRunContext, append_background_processes,
-    append_interrupted_handoff, append_task_context, apply_interrupted_context,
-    attach_window_memories, build_history_from_snapshot, format_task_context,
-    history_cursors_from_snapshot, history_memory_window, history_messages_from_snapshot,
-    load_background_processes, load_history_snapshot, load_interrupted_context, load_task_context,
+    HistoryCursor, HistoryMemoryWindow, INTERRUPTED_HANDOFF_PREFIX, InterruptedRunContext,
+    STOPPED_RUN_MESSAGE_NOTE, append_background_processes, append_interrupted_handoff,
+    append_task_context, apply_interrupted_context, attach_window_memories,
+    build_history_from_snapshot, format_task_context, history_cursors_from_snapshot,
+    history_memory_window, history_messages_from_snapshot, load_background_processes,
+    load_history_snapshot, load_interrupted_context, load_task_context,
     subagent_history_from_snapshot,
 };
 pub use prompt::{
