@@ -35,6 +35,7 @@ import { BackgroundProcessPill, CodingSummaryBar } from "@/widgets/background-pr
 import { appContextKey } from "../model/appContext";
 import { canManageGroup, canPostGroup } from "../model/groupAuthority";
 import { mergeRefreshedMessages, prependEarlierMessages } from "../model/messages";
+import { maxSeq } from "../model/readState";
 import { SubagentPanel } from "./chat/ChatHeader";
 import CodingOverlays from "./chat/CodingOverlays";
 import Composer from "./chat/Composer";
@@ -105,6 +106,11 @@ export default function ThreadView(props: ThreadViewProps) {
   const [taskBusy, setTaskBusy] = createSignal(false);
   const [taskActionError, setTaskActionError] = createSignal<string | null>(null);
   const [armedCancelTask, setArmedCancelTask] = createSignal(false);
+  // Snapshot of this Thread's prior read cursor when opened so the timeline can
+  // draw the "New since last visit" divider even after `onMarkThreadRead` clears
+  // the live unread state.
+  const [initialReadSeq, setInitialReadSeq] = createSignal<string | null>(null);
+  let lastMarkedKey = "";
   let threadRoot: HTMLElement | undefined;
   let generation = 0;
   let visitGeneration = 0;
@@ -354,6 +360,16 @@ export default function ThreadView(props: ThreadViewProps) {
       const group = key.slice(0, split);
       const thread = key.slice(split + 1);
       visitGeneration += 1;
+      lastMarkedKey = "";
+      setInitialReadSeq(
+        untrack(() => {
+          const threadKey = `${group}/${thread}`;
+          const wasUnread = Boolean(props.unreadThreads?.[thread]);
+          if (!wasUnread) return null;
+          const seq = maxSeq(props.readSeqs?.[threadKey], props.readBaselineSeq ?? undefined);
+          return seq !== "0" ? seq : null;
+        }),
+      );
       setMessages([]);
       setHasEarlier(false);
       setOlderCursor(null);
@@ -369,6 +385,43 @@ export default function ThreadView(props: ThreadViewProps) {
       );
     },
   );
+  // Once the Thread's messages have landed (and as live messages arrive while
+  // visible), advance this Thread's persisted read watermark.
+  function markCurrentThreadRead(groupId: string, threadId: string, list: readonly Message[]) {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    let newestSeq: string | null = null;
+    for (const message of list) {
+      if (message.seq === "optimistic") continue;
+      if (newestSeq === null || compareSeq(message.seq, newestSeq) > 0) {
+        newestSeq = message.seq;
+      }
+    }
+    const key = `${groupId}\0${threadId}\0${newestSeq ?? ""}`;
+    if (key === lastMarkedKey) return;
+    lastMarkedKey = key;
+    props.onMarkThreadRead?.(groupId, threadId, newestSeq);
+  }
+  createEffect(
+    () => ({
+      group: props.group.id,
+      thread: props.thread,
+      ready: loaded() && error() === null && props.retiring !== true,
+      list: messages(),
+    }),
+    ({ group, thread, ready, list }) => {
+      if (!ready) return;
+      untrack(() => markCurrentThreadRead(group, thread, list));
+    },
+  );
+  if (typeof document !== "undefined") {
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (!untrack(loaded) || untrack(error) !== null || props.retiring === true) return;
+      markCurrentThreadRead(props.group.id, props.thread, untrack(messages));
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    onCleanup(() => document.removeEventListener("visibilitychange", onVisible));
+  }
   // The Group record remains authoritative while this Thread is open. A new
   // Message anywhere in the Group is a cheap cue to read this Thread again.
   createEffect(
@@ -1171,6 +1224,7 @@ export default function ThreadView(props: ThreadViewProps) {
       <MessageTimeline
         {...messageProps()}
         thread={props.thread}
+        unreadAfterSeq={initialReadSeq()}
         identity={identity}
         status={status}
         timeline={timeline}

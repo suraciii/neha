@@ -74,12 +74,13 @@ pub use runtime::{
 };
 pub use space::{
     ApprovalExceptionsResult, AutomationCreateResult, AutomationRemoveResult, AutomationRunResult,
-    AutomationUpdateResult, EffectiveReviewModel, FeatureFlagDetailView, FeatureFlagsResult,
-    LabFlagView, LabsSetResult, NotificationListResult, NotificationMuteEntry,
+    AutomationUpdateResult, ConversationReadState, EffectiveReviewModel, FeatureFlagDetailView,
+    FeatureFlagsResult, LabFlagView, LabsSetResult, NotificationListResult, NotificationMuteEntry,
     NotificationMuteResult, PreferenceApprovalModeSetResult, PreferenceListResult,
-    PreferenceSetResult, PresenceReportResult, ReviewModelSource, SpaceInfoComputers,
-    SpaceInfoResult, SpaceInfoSsh, SpaceQuotasUpdateResult, SpaceReviewModelSetResult,
-    SpaceSettings, SpaceUpdateResult, UserRoleResult,
+    PreferenceSetResult, PresenceReportResult, ReadMarkAllThreadsResult, ReadMarkResult,
+    ReadStateListResult, RelevantPreview, ReviewModelSource, SpaceInfoComputers, SpaceInfoResult,
+    SpaceInfoSsh, SpaceQuotasUpdateResult, SpaceReviewModelSetResult, SpaceSettings,
+    SpaceUpdateResult, ThreadReadWatermark, UnreadThreadSummary, UserRoleResult,
 };
 
 /// Writes the command-to-result list through `$callback`.
@@ -106,6 +107,10 @@ macro_rules! with_command_results {
             "space_web_search_set" => ::neha::surface::WebSearchSettingsView,
             "personal_web_search_set" => ::neha::surface::WebSearchSettingsView,
             "presence_report" => $crate::responses::PresenceReportResult,
+            "read_state_list" => $crate::responses::ReadStateListResult,
+            "read_mark" => $crate::responses::ReadMarkResult,
+            "read_mark_unread" => $crate::responses::ReadMarkResult,
+            "read_mark_all_threads" => $crate::responses::ReadMarkAllThreadsResult,
             "automation_list" => ::std::vec::Vec<$crate::state::AutomationView>,
             "automation_create" => $crate::responses::AutomationCreateResult,
             "automation_update" => $crate::responses::AutomationUpdateResult,

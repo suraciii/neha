@@ -23,8 +23,8 @@ pub use neha::schema::{
     BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION, CODING_CONVERSATION_SCHEMA_VERSION,
     COMPUTE_POOLS_SPACE_SCHEMA_VERSION, COMPUTER_UPDATE_POLICY_SCHEMA_VERSION,
     DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION,
-    SCHEMA_VERSION, SchemaError, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    READ_WATERMARKS_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError, build_schema_version,
+    parse_schema_build_label, schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error, preserving
@@ -283,6 +283,14 @@ pub const V69_TABLES: [&str; 2] = ["bot_usage_totals", "bot_usage_cost_totals"];
 /// projection rebuild recreate it identically. PostgreSQL prefixes the table
 /// with `space_id`; SQLite keys the rows without it.
 pub const V70_TABLES: [&str; 1] = ["bot_workspace_dir_reservations"];
+/// The auxiliary table added by the additive schema 74 expansion.
+///
+/// `read_watermarks` holds each User's persisted read position (`read_seq`)
+/// and optional manual-unread marker for a Conversation or Thread (plus the
+/// User's cold-start baseline row). Like `digest_watermarks`, it is written
+/// and read directly beside the record, never projected from events: replay
+/// and projection resets leave it untouched.
+pub const V74_TABLES: [&str; 1] = ["read_watermarks"];
 /// Tables the current schema's additive expansions create and the former
 /// current-schema repair path used to recreate.
 ///
@@ -297,7 +305,7 @@ pub const V70_TABLES: [&str; 1] = ["bot_workspace_dir_reservations"];
 /// with the same clear error. Core schema-1 record and credential tables are
 /// intentionally not listed, because restoring a backup tolerates their
 /// absence while invalidating credentials.
-pub const REQUIRED_AUXILIARY_TABLES: [&str; 20] = [
+pub const REQUIRED_AUXILIARY_TABLES: [&str; 21] = [
     "approval_exceptions",
     "background_processes",
     "channel_approval_tags",
@@ -312,6 +320,7 @@ pub const REQUIRED_AUXILIARY_TABLES: [&str; 20] = [
     "labs_overrides",
     "library_pins",
     "p2p_peers",
+    "read_watermarks",
     "run_metadata",
     "run_reasoning",
     "space_member_quotas",
@@ -411,6 +420,17 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
     ),
     ("tasks", &["title"]),
     ("groups", &["archived"]),
+    (
+        "read_watermarks",
+        &[
+            "user_id",
+            "conversation_id",
+            "thread_id",
+            "read_seq",
+            "manual_unread",
+            "updated_at",
+        ],
+    ),
 ];
 
 /// Every static index in the folded schema 65 baseline plus the additive
@@ -1006,6 +1026,21 @@ pub const VERSION_SEVENTY_THREE_STATEMENTS: &[&str] = &[
     "ALTER TABLE groups ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
 ];
 
+/// Version 74 adds the `read_watermarks` auxiliary table for persisted
+/// per-User Conversation and Thread read positions and manual-unread markers.
+///
+/// The table is additive and written beside the record, so a schema 73 reader
+/// ignores it during rolling rollout.
+pub const VERSION_SEVENTY_FOUR_STATEMENTS: &[&str] =
+    &["CREATE TABLE IF NOT EXISTS read_watermarks (\
+        user_id TEXT NOT NULL, \
+        conversation_id TEXT NOT NULL, \
+        thread_id TEXT NOT NULL, \
+        read_seq BIGINT NOT NULL, \
+        manual_unread INTEGER NOT NULL DEFAULT 0, \
+        updated_at BIGINT NOT NULL, \
+        PRIMARY KEY (user_id, conversation_id, thread_id))"];
+
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SchemaError::Database(format!(
@@ -1435,6 +1470,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_SEVENTY_ONE_STATEMENTS,
     VERSION_SEVENTY_TWO_STATEMENTS,
     VERSION_SEVENTY_THREE_STATEMENTS,
+    VERSION_SEVENTY_FOUR_STATEMENTS,
 ];
 
 async fn read_version_and_gate(

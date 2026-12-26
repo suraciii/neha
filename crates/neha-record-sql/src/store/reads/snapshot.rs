@@ -643,6 +643,82 @@ pub async fn read_projection_snapshot_with_batch(
             let watermark = crate::store::auxiliary::digest_watermark(exec, user).await?;
             Ok(ReadResponse::DigestWatermark(watermark))
         }
+        ReadRequest::ReadWatermarks { user } => {
+            let watermarks = crate::store::auxiliary::read_watermarks(exec, user).await?;
+            Ok(ReadResponse::ReadWatermarks(watermarks))
+        }
+        ReadRequest::LatestNonSelfMessages {
+            user,
+            chats,
+            roots_only,
+        } => {
+            let self_author = serde_json::to_string(&neha::record::Author::User(user))
+                .map_err(|_| corrupt("self author JSON could not be encoded"))?;
+            let chats = sorted_unique_ids(chats);
+            let mut latest = BTreeMap::new();
+            for chat_id in chats {
+                if let Some(msg) =
+                    latest_visible_non_self_message(exec, chat_id, &self_author, roots_only).await?
+                {
+                    latest.insert(chat_id, msg);
+                }
+            }
+            Ok(ReadResponse::LatestNonSelfMessages(latest))
+        }
+        ReadRequest::UnreadRootSignals { user, groups } => {
+            let self_author = serde_json::to_string(&neha::record::Author::User(user))
+                .map_err(|_| corrupt("self author JSON could not be encoded"))?;
+            let mut signals = BTreeMap::new();
+            for (group, after_seq) in groups {
+                let signal = unread_root_signal(exec, group, user, &self_author, after_seq).await?;
+                signals.insert(group, signal);
+            }
+            Ok(ReadResponse::UnreadRootSignals(signals))
+        }
+        ReadRequest::RecentActiveThreads {
+            groups,
+            after_seq,
+            limit_per_group,
+        } => {
+            let limit = read_limit(Some(limit_per_group))?
+                .ok_or_else(|| corrupt("recent active threads limit missing"))?;
+            let groups = sorted_unique_ids(groups);
+            let mut by_group = BTreeMap::new();
+            for group in groups {
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(THREAD_COLUMNS)
+                    .push(" FROM threads WHERE ")
+                    .where_space()
+                    .push("group_id = ")
+                    .bind(group)
+                    .push(" AND last_activity_seq > ")
+                    .bind(after_seq.as_i64())
+                    .push(" ORDER BY last_activity_seq DESC, thread_id DESC LIMIT ")
+                    .bind(limit);
+                let rows = exec.fetch_all(q).await?;
+                if !rows.is_empty() {
+                    let mut list = Vec::with_capacity(rows.len());
+                    for row in &rows {
+                        list.push(ThreadRow::from_db_row(row)?.into_snapshot()?);
+                    }
+                    by_group.insert(group, list);
+                }
+            }
+            Ok(ReadResponse::RecentActiveThreads(by_group))
+        }
+        ReadRequest::UnreadThreadSignals { user, targets } => {
+            let self_author = serde_json::to_string(&neha::record::Author::User(user))
+                .map_err(|_| corrupt("self author JSON could not be encoded"))?;
+            let mut signals = BTreeMap::new();
+            for (group, thread, after_seq) in targets {
+                let signal =
+                    unread_thread_signal(exec, group, thread, user, &self_author, after_seq)
+                        .await?;
+                signals.insert((group, thread), signal);
+            }
+            Ok(ReadResponse::UnreadThreadSignals(signals))
+        }
         ReadRequest::LibraryPins { user, scope } => {
             let mut q = exec.sql();
             q.push("SELECT item_kind, item_id FROM library_pins WHERE ")
@@ -1650,5 +1726,203 @@ fn preview_from_row(row: &DbRow) -> Result<LastMessagePreview, StoreError> {
         file,
         card,
         at,
+    })
+}
+
+const UNREAD_SIGNAL_SCAN_LIMIT: i64 = 200;
+
+fn has_files_json(row: &DbRow) -> Result<bool, StoreError> {
+    let Some(raw) = row.get_opt_str("files_json")? else {
+        return Ok(false);
+    };
+    Ok(serde_json::from_str::<Vec<Id>>(&raw).is_ok_and(|files| !files.is_empty()))
+}
+
+fn non_self_message_from_row(
+    row: &DbRow,
+) -> Result<Option<neha_record::store::LatestNonSelfMessage>, StoreError> {
+    if is_skill_save_card(row)? {
+        return Ok(None);
+    }
+    let raw_text = row.get_str("text")?;
+    let file = row.get_opt_str("file_id")?.is_some() || has_files_json(row)?;
+    let card_json = row.get_opt_str("card_json")?;
+    let card = card_json.is_some();
+    if raw_text.trim().is_empty() && !file && !card {
+        return Ok(None);
+    }
+    let mut text = truncate_preview_text(&raw_text);
+    if text.trim().is_empty()
+        && let Some(raw_card) = card_json.as_deref()
+        && let Ok(parsed_card) = serde_json::from_str::<neha::record::CardData>(raw_card)
+        && let Some(summary) = neha_record::state::chats::view_card_summary(Some(&parsed_card))
+    {
+        text = truncate_preview_text(&summary);
+    }
+    let seq = Seq::from_i64(row.get_i64("seq")?)
+        .ok_or_else(|| corrupt("invalid seq in unread message scan"))?;
+    let at = Timestamp::from_microseconds(row.get_i64("at")?)
+        .ok_or_else(|| corrupt("invalid timestamp in unread message scan"))?;
+    let author: neha::record::Author = serde_json::from_str(&row.get_str("author")?)
+        .map_err(|_| corrupt("invalid author JSON in unread message scan"))?;
+    Ok(Some(neha_record::store::LatestNonSelfMessage {
+        seq,
+        author,
+        at,
+        text,
+        file,
+        card,
+    }))
+}
+
+fn row_mentions_user(row: &DbRow, user: Id) -> Result<bool, StoreError> {
+    let raw = row.get_str("mentions_json")?;
+    if raw == "[]" || raw.is_empty() {
+        return Ok(false);
+    }
+    Ok(serde_json::from_str::<Vec<Id>>(&raw).is_ok_and(|ids| ids.contains(&user)))
+}
+
+async fn latest_visible_non_self_message(
+    exec: &mut DbExec<'_>,
+    chat: Id,
+    self_author: &str,
+    roots_only: bool,
+) -> Result<Option<neha_record::store::LatestNonSelfMessage>, StoreError> {
+    let limit = read_limit(Some(PREVIEW_SKIP_SCAN_ROWS))?
+        .ok_or_else(|| corrupt("unread preview scan limit missing"))?;
+    let mut before: Option<i64> = None;
+    loop {
+        let mut q = exec.sql();
+        q.push("SELECT seq, author, text, file_id, files_json, card_json, at FROM messages WHERE ")
+            .where_space()
+            .push("chat_id = ")
+            .bind(chat)
+            .push(" AND author != ")
+            .bind(self_author);
+        if roots_only {
+            q.push(" AND (thread_id IS NULL OR thread_id = message_id)");
+        }
+        if let Some(cursor) = before {
+            q.push(" AND seq < ").bind(cursor);
+        }
+        q.push(" ORDER BY seq DESC LIMIT ").bind(limit);
+        let rows = exec.fetch_all(q).await?;
+        let count = rows.len();
+        for row in &rows {
+            if let Some(message) = non_self_message_from_row(row)? {
+                return Ok(Some(message));
+            }
+        }
+        if count < PREVIEW_SKIP_SCAN_ROWS {
+            return Ok(None);
+        }
+        before = rows.last().map(|row| row.get_i64("seq")).transpose()?;
+    }
+}
+
+async fn unread_root_signal(
+    exec: &mut DbExec<'_>,
+    group: Id,
+    user: Id,
+    self_author: &str,
+    after_seq: Seq,
+) -> Result<neha_record::store::UnreadRootSignal, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT seq, author, acting_id, text, file_id, files_json, card_json, mentions_json, at \
+         FROM messages WHERE ",
+    )
+    .where_space()
+    .push("chat_id = ")
+    .bind(group)
+    .push(" AND (thread_id IS NULL OR thread_id = message_id)")
+    .push(" AND seq > ")
+    .bind(after_seq.as_i64())
+    .push(" AND author != ")
+    .bind(self_author)
+    .push(" ORDER BY seq DESC LIMIT ")
+    .bind(UNREAD_SIGNAL_SCAN_LIMIT);
+    let rows = exec.fetch_all(q).await?;
+    let mut has_mention = false;
+    let mut has_acting = false;
+    let mut latest_relevant = None;
+    for row in &rows {
+        let Some(message) = non_self_message_from_row(row)? else {
+            continue;
+        };
+        let mentioned = row_mentions_user(row, user)?;
+        let acting = row
+            .get_opt_str("acting_id")?
+            .and_then(|raw| raw.parse::<Id>().ok())
+            == Some(user);
+        if mentioned {
+            has_mention = true;
+        }
+        if acting {
+            has_acting = true;
+        }
+        if (mentioned || acting) && latest_relevant.is_none() {
+            latest_relevant = Some(message);
+        }
+    }
+    Ok(neha_record::store::UnreadRootSignal {
+        has_mention,
+        has_acting,
+        latest_relevant,
+    })
+}
+
+async fn unread_thread_signal(
+    exec: &mut DbExec<'_>,
+    group: Id,
+    thread: Id,
+    user: Id,
+    self_author: &str,
+    after_seq: Seq,
+) -> Result<neha_record::store::UnreadThreadSignal, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT seq, author, acting_id, text, file_id, files_json, card_json, mentions_json, at \
+         FROM messages WHERE ",
+    )
+    .where_space()
+    .push("chat_id = ")
+    .bind(group)
+    .push(" AND thread_id = ")
+    .bind(thread)
+    .push(" AND message_id != thread_id")
+    .push(" AND seq > ")
+    .bind(after_seq.as_i64())
+    .push(" AND author != ")
+    .bind(self_author)
+    .push(" ORDER BY seq DESC LIMIT ")
+    .bind(UNREAD_SIGNAL_SCAN_LIMIT);
+    let rows = exec.fetch_all(q).await?;
+    let mut latest_non_self = None;
+    let mut has_mention = false;
+    let mut has_acting = false;
+    for row in &rows {
+        let Some(message) = non_self_message_from_row(row)? else {
+            continue;
+        };
+        if latest_non_self.is_none() {
+            latest_non_self = Some(message);
+        }
+        if row_mentions_user(row, user)? {
+            has_mention = true;
+        }
+        if row
+            .get_opt_str("acting_id")?
+            .and_then(|raw| raw.parse::<Id>().ok())
+            == Some(user)
+        {
+            has_acting = true;
+        }
+    }
+    Ok(neha_record::store::UnreadThreadSignal {
+        latest_non_self,
+        has_mention,
+        has_acting,
     })
 }

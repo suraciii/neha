@@ -273,12 +273,15 @@ export interface DesktopNotification {
   body: string;
   // The Conversation the notice opens.
   chat: string;
+  // The Thread inside `chat` to open, when the notice targets a Thread.
+  thread?: string | null;
   // The Message or Card to focus, when the shell knows one.
   message?: string | null;
 }
 
 export interface NotificationTarget {
   chat: string;
+  thread?: string | null;
   message?: string | null;
 }
 

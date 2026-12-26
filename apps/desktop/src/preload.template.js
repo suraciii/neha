@@ -34,7 +34,7 @@ const CHANNELS = __CHANNELS__;
  * }} RemoteAccessInput
  *
  * @typedef {{ initial?: unknown }} LocaleOptions
- * @typedef {{ title?: unknown, body?: unknown, chat?: unknown, message?: unknown }} NotifyPayload
+ * @typedef {{ title?: unknown, body?: unknown, chat?: unknown, message?: unknown, thread?: unknown }} NotifyPayload
  *
  * The launcher's bridge. Every call is authorized again in the main process.
  * @typedef {{
@@ -462,6 +462,7 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
           title: String(payload.title ?? ""),
           body: String(payload.body ?? ""),
           chat: String(payload.chat ?? ""),
+          thread: payload.thread == null ? null : String(payload.thread),
           message: payload.message == null ? null : String(payload.message),
         })
         // A page that is closing cannot act on a refused invoke, and an

@@ -49,7 +49,13 @@ pub(crate) trait PushHost: Send + Sync {
     /// Returns whether one Account session is still live.
     fn session_exists(&self, account: Id, session: Id) -> BoxFuture<'_, bool>;
     /// Returns whether an active desktop session already suppresses a notice.
-    fn suppresses(&self, account: Id, kind: NoticeKind, conversation: Id) -> bool;
+    fn suppresses(
+        &self,
+        account: Id,
+        kind: NoticeKind,
+        conversation: Id,
+        thread: Option<Id>,
+    ) -> bool;
 }
 
 /// Narrow handles the Web Push follower task owns.
@@ -104,6 +110,7 @@ struct Notice {
     actor: Option<String>,
     bot: Option<Id>,
     conversation: Id,
+    thread: Option<Id>,
     scope: NotificationScope,
     attention: crate::presence::NoticeKind,
     title: String,
@@ -1543,6 +1550,7 @@ async fn process_notice(context: &PushContext, notice: &Notice) {
                         notice.account,
                         notice.attention,
                         notice.conversation,
+                        notice.thread,
                     );
                 (allowed, suppressed)
             }
@@ -1894,6 +1902,7 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
         actor: None,
         bot: Some(run.bot),
         conversation: run.chat,
+        thread: run.thread.or(source.thread),
         scope: notice_scope(container, run.chat, run.bot),
         attention: crate::presence::NoticeKind::Result,
         title,
@@ -1931,6 +1940,7 @@ fn task_notice(event: &Event, state: &State, projections: &PushNotifications) ->
         actor: None,
         bot: Some(bot),
         conversation: task.group,
+        thread: Some(task.thread),
         scope: notice_scope(container, task.group, bot),
         attention: crate::presence::NoticeKind::Result,
         title,
@@ -2003,13 +2013,16 @@ fn waiting_notice(
     if container == ContainerKind::Chat {
         state.can_use_bot(bot, acting)?;
     }
-    let thread = run.thread.or(source.thread);
+    let thread = run.thread.or(source.thread).filter(|t| {
+        container == ContainerKind::Board || source.reply_to.is_some() || *t != source.id
+    });
 
     Some(Notice {
         account: acting,
         actor: None,
         bot: Some(bot),
         conversation: chat,
+        thread,
         scope: notice_scope(container, chat, bot),
         attention: crate::presence::NoticeKind::Waiting,
         title: title.to_owned(),
@@ -2085,6 +2098,7 @@ fn stopped(event: &Event, state: &State) -> Option<Notice> {
         actor: None,
         bot: Some(data.bot),
         conversation: data.conversation,
+        thread: None,
         scope,
         attention: crate::presence::NoticeKind::Address,
         title: "Automation stopped".to_owned(),
@@ -2165,6 +2179,9 @@ fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Ve
         Author::User(_) => None,
         Author::Bot(bot) => Some(bot),
     };
+    let thread = message.thread.filter(|t| {
+        container == ContainerKind::Board || message.reply_to.is_some() || *t != message.id
+    });
     users
         .into_iter()
         .map(|account| Notice {
@@ -2172,13 +2189,14 @@ fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Ve
             actor: actor.clone(),
             bot,
             conversation: data.chat,
+            thread,
             scope,
             // An address is new activity in this Conversation, not a Bot
             // result: only a lease for this Conversation covers it.
             attention: crate::presence::NoticeKind::Address,
             title: title.clone(),
             kind: "message",
-            url: match message.thread {
+            url: match thread {
                 Some(thread) => {
                     format!(
                         "/?chat={}&thread={thread}&message={}",

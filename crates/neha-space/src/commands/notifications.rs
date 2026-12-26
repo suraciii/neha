@@ -108,6 +108,7 @@ pub(super) fn presence_report(
     account: &Account,
     active: bool,
     conversation: Option<Id>,
+    thread: Option<Id>,
 ) -> Result<Outcome, ApiError> {
     if active
         && conversation.is_some_and(|conversation| {
@@ -122,7 +123,7 @@ pub(super) fn presence_report(
     }
     context
         .presence
-        .report(account.id, context.connection, active, conversation);
+        .report_thread(account.id, context.connection, active, conversation, thread);
     Ok(Outcome {
         committed: None,
         result: Value::Object(serde_json::Map::new()),

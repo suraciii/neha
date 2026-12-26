@@ -616,7 +616,7 @@
   }
 
   .roster__state--waiting {
-    color: var(--attention);
+    color: var(--warning);
   }
 
   .roster__state--working {
@@ -629,6 +629,64 @@
 
   .roster__preview {
     color: var(--ink-3);
+  }
+
+  .roster__row.is-unread .roster__name {
+    font-weight: 600;
+  }
+
+  .roster__row.is-unread .roster__preview {
+    color: var(--ink-2);
+  }
+
+  .roster__dot {
+    position: absolute;
+    top: -3px;
+    right: -2px;
+    box-sizing: content-box;
+    width: 8px;
+    height: 8px;
+    border: 2px solid var(--dot-cutout, var(--sidebar));
+    border-radius: 50%;
+    background: var(--ink);
+  }
+
+  .roster__dot--waiting {
+    background: var(--warning-bar);
+  }
+
+  .roster__dot--unread {
+    background: var(--ink);
+  }
+
+  .roster__row.is-muted .roster__dot--unread,
+  .roster__row.is-muted .bav--unread .bav__dot {
+    background: var(--ink-4);
+  }
+
+  @media (forced-colors: active) {
+    .roster__dot {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+
+    .roster__dot--waiting {
+      background: Highlight;
+    }
+  }
+
+  .roster__muted-icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    color: var(--ink-4);
+  }
+
+  .roster__mention {
+    display: inline-block;
+    margin-inline-end: 4px;
+    color: var(--ink);
+    font-weight: 600;
   }
 
   /* Passive update notice for long-lived tabs: monochrome and quiet above the

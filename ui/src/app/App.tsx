@@ -859,6 +859,7 @@ export default function App() {
         if (group) {
           selectView("chats");
           void selectGroup(group, null, target.message ?? null);
+          if (target.thread) route.openGroupThread(group.id, target.thread);
           return;
         }
         if (chat) {
@@ -866,22 +867,24 @@ export default function App() {
           void selectChat(chat, null, target.message ?? null);
           return;
         }
+        const boardFocus =
+          target.thread || target.message
+            ? {
+                ...(target.thread ? { thread: target.thread } : {}),
+                ...(target.message ? { message: target.message } : {}),
+                tab: "tasks" as const,
+              }
+            : { tab: "tasks" as const };
         const knownBoard = allBoards().find((known) => known.board === target.chat);
         if (knownBoard) {
-          openBoard(knownBoard.board, {
-            focus: target.message ? { message: target.message, tab: "tasks" } : { tab: "tasks" },
-          });
+          openBoard(knownBoard.board, { focus: boardFocus });
           return;
         }
         void commands
           .command("board_show", { board: target.chat })
           .then((shown) => {
             if (shown && shown.standalone !== false) {
-              openBoard(shown.board, {
-                focus: target.message
-                  ? { message: target.message, tab: "tasks" }
-                  : { tab: "tasks" },
-              });
+              openBoard(shown.board, { focus: boardFocus });
             }
           })
           .catch(() => {});
@@ -1826,6 +1829,12 @@ export default function App() {
                           groupProgress={groupProgress()}
                           groupWaitingOn={groupWaitingOn}
                           unread={chatState.unread}
+                          mentionUnread={chatState.mentionUnread}
+                          relevantPreviews={chatState.relevantPreviews}
+                          onMarkUnread={(conversationId, unread) => {
+                            if (unread) chatRuntime.setManualUnread(conversationId, true);
+                            else chatRuntime.markConversationAllRead(conversationId);
+                          }}
                           attention={attentionEntries()}
                           computerUpdates={computerUpdates()}
                           attentionGroups={attentionGroups()}
@@ -2119,6 +2128,7 @@ export default function App() {
                                   users={() => chatState.users}
                                   computers={() => chatState.computers}
                                   attention={() => attentionEntries()}
+                                  unreadThreads={() => chatState.unreadThreads}
                                   events={() => boardEvents() + boardContentEvents() + taskEvents()}
                                   openings={boardOpenings}
                                   pageEvents={pageEvents}
@@ -2626,6 +2636,15 @@ export default function App() {
                                 outsideFilter={card.options.outsideFilter}
                                 onRegisterBack={(handler) => taskCard.registerBack(handler)}
                                 nextRequest={null}
+                                readSeqs={chatState.readSeqs}
+                                readBaselineSeq={chatState.readBaselineSeq}
+                                unreadThreads={chatState.unreadThreads}
+                                onMarkThreadRead={(conversationId, threadId, upToSeq) =>
+                                  chatRuntime.markThreadRead(conversationId, threadId, upToSeq)
+                                }
+                                onActiveThreadChange={(threadId) =>
+                                  chatRuntime.setActiveThreadId(threadId)
+                                }
                               />
                             </Loading>
                           </FaultBoundary>

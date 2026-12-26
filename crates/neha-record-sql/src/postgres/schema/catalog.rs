@@ -4,7 +4,7 @@ use sqlx::PgConnection;
 
 use crate::schema::{
     SchemaError, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
-    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES,
+    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES,
 };
 
 use super::ddl::SPACE_TABLES;
@@ -280,6 +280,7 @@ pub async fn space_tables_present(connection: &mut PgConnection) -> Result<bool,
                 && !V65_TABLES.contains(table)
                 && !V69_TABLES.contains(table)
                 && !V70_TABLES.contains(table)
+                && !V74_TABLES.contains(table)
         })
         .collect();
     required.push("cluster_nodes");

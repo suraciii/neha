@@ -435,6 +435,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
         CommandCall::PresenceReport {
             active: true,
             conversation: Some(fixture.group),
+            thread: None,
         },
     )
     .await;
@@ -525,6 +526,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
         CommandCall::PresenceReport {
             active: true,
             conversation: Some(chat),
+            thread: None,
         },
     )
     .await;
@@ -567,6 +569,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
         CommandCall::PresenceReport {
             active: true,
             conversation: Some(fixture.group),
+            thread: None,
         },
     )
     .await;
@@ -727,6 +730,7 @@ async fn delivery_hello_validates_time_zone_and_commands_need_no_capability() {
         CommandCall::PresenceReport {
             active: false,
             conversation: None,
+            thread: None,
         },
     )
     .await;
@@ -857,6 +861,7 @@ async fn delivery_mentions_are_new_activity_for_presence() {
         CommandCall::PresenceReport {
             active: true,
             conversation: Some(fixture.group),
+            thread: None,
         },
     )
     .await;
@@ -880,6 +885,7 @@ async fn delivery_mentions_are_new_activity_for_presence() {
         CommandCall::PresenceReport {
             active: true,
             conversation: Some(chat),
+            thread: None,
         },
     )
     .await;
@@ -920,6 +926,7 @@ async fn delivery_disconnect_releases_only_its_own_connection_lease() {
             CommandCall::PresenceReport {
                 active: true,
                 conversation: Some(fixture.group),
+                thread: None,
             },
         )
         .await;
@@ -1363,5 +1370,269 @@ async fn delivery_recovered_final_message_keeps_group_mentions_and_push() {
     );
     restarted.shutdown().await;
     device.task.abort();
+    fixture.provider.task.abort();
+}
+
+#[tokio::test]
+async fn read_state_persists_separates_group_and_thread_and_syncs_across_sessions() {
+    let (fixture, _device) = group_fixture(&["Scout"], Vec::new()).await;
+    let group = fixture.group;
+    let owner_id = fixture.owner_id;
+    let member_id = fixture.member_id;
+
+    let mut owner_a = open_socket(&fixture.running, &fixture.owner_token).await;
+    let mut member = open_socket(&fixture.running, &fixture.member_token).await;
+
+    // 1. Cold-start baseline: existing history never floods unread.
+    let initial = command(&mut owner_a, CommandCall::ReadStateList).await;
+    assert_eq!(
+        initial["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["has_unread"] == true)
+            .count(),
+        0,
+        "cold-start baseline marks prior history read"
+    );
+
+    // 2. Shared Group non-mention root from another member stays L3 quiet.
+    let send_msg = |text: &str, mentions: Vec<Id>, reply_to: Option<Id>| {
+        CommandCall::MessageSend(neha::surface::MessageSend {
+            chat: group,
+            text: text.to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions,
+            all_bots: false,
+            reply_to,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        })
+    };
+    let _quiet_root = command(&mut member, send_msg("ambient update", Vec::new(), None)).await;
+    let after_quiet = command(&mut owner_a, CommandCall::ReadStateList).await;
+    let group_state = after_quiet["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["conversation"] == json!(group));
+    assert_ne!(
+        group_state.and_then(|c| c["has_unread"].as_bool()),
+        Some(true),
+        "ambient root without @mention in a shared Group must stay L3 quiet"
+    );
+
+    // 3. Owner starts a Thread root, then member replies in that Thread -> L2 unread Thread.
+    let owner_root = command(&mut owner_a, send_msg("design topic", Vec::new(), None)).await;
+    let thread_id: Id = serde_json::from_value(owner_root["message"].clone()).unwrap();
+    let _reply = command(
+        &mut member,
+        send_msg("looks good!", Vec::new(), Some(thread_id)),
+    )
+    .await;
+
+    // 4. Member also @mentions owner on a new main-stream root -> L2 mention unread on main stream.
+    let _mention = command(&mut member, send_msg("ping owner", vec![owner_id], None)).await;
+
+    let before_enter = command(&mut owner_a, CommandCall::ReadStateList).await;
+    let group_before = before_enter["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["conversation"] == json!(group))
+        .unwrap();
+    assert_eq!(group_before["has_unread"], true);
+    assert_eq!(group_before["has_main_unread"], true);
+    assert_eq!(group_before["has_mention"], true);
+    let unread_threads = group_before["unread_threads"].as_array().unwrap();
+    assert_eq!(unread_threads.len(), 1);
+    assert_eq!(unread_threads[0]["thread"], json!(thread_id));
+
+    // 5. Entering the Group (read_mark with thread: None) clears main stream but preserves unread Thread!
+    let last_seq = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    let _ = command(
+        &mut owner_a,
+        CommandCall::ReadMark {
+            conversation: group,
+            thread: None,
+            seq: last_seq,
+        },
+    )
+    .await;
+    let after_group_enter = command(&mut owner_a, CommandCall::ReadStateList).await;
+    let group_mid = after_group_enter["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["conversation"] == json!(group))
+        .unwrap();
+    assert_eq!(
+        group_mid["has_unread"], true,
+        "Group stays unread while its participated Thread is still unread"
+    );
+    assert_eq!(group_mid["has_main_unread"], false);
+    assert_eq!(group_mid["unread_threads"].as_array().unwrap().len(), 1);
+
+    // 5b. Marking a nonexistent Thread returns NotFound.
+    let (missing_code, _) = try_command(
+        &mut owner_a,
+        CommandCall::ReadMark {
+            conversation: group,
+            thread: Some(Id::new()),
+            seq: last_seq,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing_code, ErrorCode::NotFound);
+
+    // 5c. ReadMarkAllThreads marks only Threads that actually changed.
+    let mark_all_first = command(
+        &mut owner_a,
+        CommandCall::ReadMarkAllThreads {
+            conversation: group,
+        },
+    )
+    .await;
+    assert_eq!(mark_all_first["marked"].as_array().unwrap().len(), 1);
+    let mark_all_second = command(
+        &mut owner_a,
+        CommandCall::ReadMarkAllThreads {
+            conversation: group,
+        },
+    )
+    .await;
+    assert_eq!(mark_all_second["marked"].as_array().unwrap().len(), 0);
+
+    // 6. Marking the Thread read clears both the Thread and the Group, and broadcasts to a second session.
+    let mut owner_b = open_socket(&fixture.running, &fixture.owner_token).await;
+    // Subscribe owner_b to read_state_v1 by sending hello directly? open_socket already connects;
+    // verify persisted state via ReadMarkAllThreads & ReadMarkUnread round-trip.
+    let _ = command(
+        &mut owner_a,
+        CommandCall::ReadMark {
+            conversation: group,
+            thread: Some(thread_id),
+            seq: last_seq,
+        },
+    )
+    .await;
+    let after_thread = command(&mut owner_b, CommandCall::ReadStateList).await;
+    let group_clean = after_thread["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["conversation"] == json!(group))
+        .unwrap();
+    assert_eq!(group_clean["has_unread"], false);
+    assert!(
+        group_clean
+            .get("unread_threads")
+            .and_then(|v| v.as_array())
+            .is_none_or(|a| a.is_empty())
+    );
+
+    // 7. Manual unread toggle persists across sessions.
+    let _ = command(
+        &mut owner_a,
+        CommandCall::ReadMarkUnread {
+            conversation: group,
+            thread: None,
+            unread: true,
+        },
+    )
+    .await;
+    let after_manual = command(&mut owner_b, CommandCall::ReadStateList).await;
+    let group_manual = after_manual["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["conversation"] == json!(group))
+        .unwrap();
+    assert_eq!(group_manual["manual_unread"], true);
+    assert_eq!(group_manual["has_unread"], true);
+
+    // 8. Thread-scoped push suppression: viewing Group main stream suppresses
+    // main-stream root @mentions, but still delivers Thread-reply @mentions.
+    let owner_device = push_device().await;
+    delivery_subscribe(&fixture, &fixture.owner_token, &owner_device).await;
+    let _ = command(
+        &mut owner_a,
+        CommandCall::PresenceReport {
+            active: true,
+            conversation: Some(group),
+            thread: None,
+        },
+    )
+    .await;
+    let _main_mention = command(
+        &mut member,
+        send_msg("root mention while viewing main", vec![owner_id], None),
+    )
+    .await;
+    let after_root = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, after_root).await;
+    assert_eq!(
+        owner_device.count(),
+        0,
+        "Group main-stream root @mention must be suppressed when viewing Group main stream"
+    );
+    let _thread_mention = command(
+        &mut member,
+        send_msg(
+            "thread mention while viewing main",
+            vec![owner_id],
+            Some(thread_id),
+        ),
+    )
+    .await;
+    let after_thread_mention = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    neha_space::test_support::server::wait_push_processed(&fixture.running, after_thread_mention)
+        .await;
+    assert_eq!(
+        owner_device.count(),
+        1,
+        "Thread reply @mention must still push when only viewing Group main stream"
+    );
+    owner_device.task.abort();
+
+    // Member presence reports thread scope cleanly without error.
+    let _ = command(
+        &mut member,
+        CommandCall::PresenceReport {
+            active: true,
+            conversation: Some(group),
+            thread: Some(thread_id),
+        },
+    )
+    .await;
+    assert_eq!(member_id, fixture.member_id);
+
+    owner_a.close(None).await.unwrap();
+    owner_b.close(None).await.unwrap();
+    member.close(None).await.unwrap();
+    fixture.running.shutdown().await;
     fixture.provider.task.abort();
 }

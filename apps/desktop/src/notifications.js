@@ -43,7 +43,9 @@ function notificationFrom(payload) {
   if (title === "" || chat === "") return null;
   const message =
     typeof record.message === "string" ? payloadText(record.message, MAX_ID) || null : null;
-  return { title, body, chat, message };
+  const thread =
+    typeof record.thread === "string" ? payloadText(record.thread, MAX_ID) || null : null;
+  return thread !== null ? { title, body, chat, thread, message } : { title, body, chat, message };
 }
 
 /** Whether one Space may show this Chat's notification now, and records it. */

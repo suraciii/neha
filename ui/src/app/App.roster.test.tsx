@@ -539,8 +539,8 @@ describe("App roster", () => {
     expect(rosterRow(view, "Quill").querySelector(".bav")?.className).toContain("bav--md");
 
     // A Bot Message lands there while the reader is in another Chat: the
-    // activity is unread *and* the Run still works. Working comes first, so the
-    // row keeps saying Working; a row that overstated unread would drop it.
+    // activity is unread *and* the Run still works. Working keeps its status
+    // line while the avatar carries the unread dot.
     record("neha.message.added", {
       chat: "h2",
       message: "m9",
@@ -552,8 +552,7 @@ describe("App roster", () => {
       expect(rosterRow(view, "Quill").querySelector(".roster__time")?.textContent).toBeTruthy(),
     );
     expect(rowState(view, "Quill")).toBe("Working");
-    expect(rosterRow(view, "Quill").querySelector(".bav")?.className).toContain("bav--working");
-    expect(rosterRow(view, "Quill").querySelector(".bav")?.className).not.toContain("bav--unread");
+    expect(rosterRow(view, "Quill").querySelector(".bav")?.className).toContain("bav--unread");
 
     // The record then asks for an approval there: Waiting outranks both, and
     // the row names what waits.
@@ -564,9 +563,13 @@ describe("App roster", () => {
     expect(rosterRow(view, "Quill").querySelector(".bav")?.className).toContain("bav--waiting");
 
     // The Run ends, the wait is gone, and only the unread activity is left: the
-    // row names it and the picture carries the unread mark, not the idle one.
+    // row keeps the real message preview while marking the row and avatar unread.
     record("neha.run.finished", { run: "r2", status: "succeeded", reply: null, usage: null });
-    await waitFor(() => expect(rowState(view, "Quill")).toBe("Unread activity"));
+    await waitFor(() => expect(rowState(view, "Quill")).toBe(""));
+    expect(rosterRow(view, "Quill").getAttribute("data-unread")).toBe("true");
+    expect(rosterRow(view, "Quill").querySelector(".roster__preview")?.textContent).toBe(
+      "an answer",
+    );
     const picture = rosterRow(view, "Quill").querySelector(".bav");
     expect(picture?.className).toContain("bav--unread");
     expect(picture?.querySelector(".bav__dot")).toBeTruthy();

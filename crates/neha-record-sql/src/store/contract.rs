@@ -6144,6 +6144,159 @@ async fn digest_watermarks_round_trip_forward_only_and_user_removal<F: ContractF
     );
 }
 
+async fn read_watermarks_round_trip_baseline_forward_only_manual_unread_and_user_removal<
+    F: ContractFixture,
+>() {
+    let (first, second) = F::open_pair().await;
+    let user = Id::new();
+    let other = Id::new();
+    let conv = Id::new();
+    let thread_a = Id::new();
+    let thread_b = Id::new();
+    let seq = |value: i64| Seq::from_i64(value).unwrap();
+    let at = |micros: i64| Timestamp::from_microseconds(micros).unwrap();
+    let reader = first.store.reader();
+
+    // Baseline initializes once and never moves on subsequent calls.
+    let b1 = first
+        .store
+        .ensure_read_baseline(user, seq(5), at(100))
+        .await
+        .unwrap();
+    assert_eq!(b1, seq(5));
+    let b2 = first
+        .store
+        .ensure_read_baseline(user, seq(20), at(200))
+        .await
+        .unwrap();
+    assert_eq!(b2, seq(5));
+
+    // Conversation & Thread watermarks move forward-only and clear manual_unread.
+    first
+        .store
+        .set_manual_unread(user, conv, None, true, at(150))
+        .await
+        .unwrap();
+    let marked = first
+        .store
+        .set_read_watermark(user, conv, None, seq(12), at(160))
+        .await
+        .unwrap();
+    assert_eq!(marked.read_seq, seq(12));
+    assert!(!marked.manual_unread);
+    let stale = first
+        .store
+        .set_read_watermark(user, conv, None, seq(8), at(170))
+        .await
+        .unwrap();
+    assert_eq!(stale.read_seq, seq(12));
+
+    // Manual unread toggle preserves the newer read_seq.
+    let toggled = first
+        .store
+        .set_manual_unread(user, conv, None, true, at(180))
+        .await
+        .unwrap();
+    assert_eq!(toggled.read_seq, seq(12));
+    assert!(toggled.manual_unread);
+
+    // Batch thread marks update multiple threads atomically.
+    first
+        .store
+        .set_read_watermarks_batch(
+            user,
+            conv,
+            vec![(thread_a, seq(15)), (thread_b, seq(18))],
+            at(190),
+        )
+        .await
+        .unwrap();
+    let rows = reader.read_watermarks(user).await.unwrap();
+    assert!(
+        rows.iter().any(|row| row.conversation.is_none()
+            && row.thread.is_none()
+            && row.read_seq == seq(5))
+    );
+    assert!(rows.iter().any(|row| {
+        row.conversation == Some(conv)
+            && row.thread == Some(thread_a)
+            && row.read_seq == seq(15)
+            && !row.manual_unread
+    }));
+    assert!(rows.iter().any(|row| {
+        row.conversation == Some(conv)
+            && row.thread == Some(thread_b)
+            && row.read_seq == seq(18)
+            && !row.manual_unread
+    }));
+    assert!(
+        reader.read_watermarks(other).await.unwrap().is_empty(),
+        "another User's read watermarks stay isolated"
+    );
+
+    // Space isolation + projection rebuild keeps read_watermarks intact.
+    second
+        .store
+        .set_read_watermark(user, conv, None, seq(7), at(50))
+        .await
+        .unwrap();
+    first.rebuild_projections().await;
+    assert_eq!(reader.read_watermarks(user).await.unwrap().len(), 4);
+
+    // User removal cascades read_watermarks in `first` only.
+    first
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "read-wm:seed",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(other),
+                    json!({"display_name": "Grace", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(user),
+                    json!({"display_name": "Ada", "is_admin": false}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    first.rebuild_projections().await;
+    let projected = neha_record::store::ProjectedStore::open(first.store.backend())
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "read-wm:remove-member",
+            vec![EventDraft::new(
+                EventKind::UserRemoved,
+                Author::User(user),
+                json!({"user": user, "owner": other}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert!(
+        reader.read_watermarks(user).await.unwrap().is_empty(),
+        "removing the User clears their read_watermarks"
+    );
+    assert_eq!(
+        second
+            .store
+            .reader()
+            .read_watermarks(user)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "removing a User in one Space never touches another Space's read watermarks"
+    );
+}
+
 /// `p2p_peers` round-trips identically on SQLite and PostgreSQL: rows keep
 /// creation order, an upsert replaces one endpoint, session/computer/owner
 /// revocations are scoped and idempotent, a projection rebuild leaves peers
@@ -14190,6 +14343,9 @@ macro_rules! contract_tests {
 
             contract_case!(library_pins_round_trip_cap_and_scope_isolation);
             contract_case!(digest_watermarks_round_trip_forward_only_and_user_removal);
+            contract_case!(
+                read_watermarks_round_trip_baseline_forward_only_manual_unread_and_user_removal
+            );
             contract_case!(p2p_peers_round_trip_revocation_scope_and_restore);
             contract_case!(approval_exceptions_follow_events_and_user_removal);
             contract_case!(labs_overrides_follow_events_and_user_removal);

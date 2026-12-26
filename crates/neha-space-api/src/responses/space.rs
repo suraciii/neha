@@ -2,7 +2,8 @@ use crate::state::{ApprovalExceptionView, AutomationView, UserView};
 use neha::deployment::DeploymentMode;
 use neha::flags::{FlagReason, FlagStage, LabsScope};
 use neha::id::Id;
-use neha::record::{AutomationOutcome, InFlightMode, NotificationScope};
+use neha::record::{Author, AutomationOutcome, InFlightMode, NotificationScope};
+use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
 use neha::time::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,131 @@ pub struct NotificationMuteResult {
     pub scope: NotificationScope,
     /// Whether notifications for the scope are now muted.
     pub muted: bool,
+}
+
+/// Preview of the latest direct-relevance unread Message for a Group row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct RelevantPreview {
+    /// Who wrote the Message.
+    pub author: Author,
+    /// Bounded preview text (empty when only a File or Card).
+    pub text: String,
+    /// Whether the Message carries a File.
+    pub file: bool,
+    /// Whether the Message carries a Card.
+    pub card: bool,
+    /// When the Message was recorded.
+    pub at: Timestamp,
+    /// The Message's record cursor.
+    pub seq: Seq,
+}
+
+/// One relevant Thread inside a Group or Board that has unread replies for the caller.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct UnreadThreadSummary {
+    /// The Thread identifier (its Root Message).
+    pub thread: Id,
+    /// Bounded preview of the Root Message.
+    pub root_preview: String,
+    /// How many replies the Thread holds.
+    pub reply_count: u32,
+    /// The caller's effective read cursor for this Thread.
+    pub read_seq: Seq,
+    /// The cursor of the latest non-self visible Message in this Thread.
+    pub latest_seq: Seq,
+    /// When that latest Message was recorded.
+    pub latest_at: Timestamp,
+    /// Who wrote that latest Message.
+    pub latest_author: Author,
+    /// Bounded preview of that latest Message.
+    pub latest_preview: String,
+    /// Whether that latest Message carries a File.
+    pub latest_file: bool,
+    /// Whether that latest Message carries a Card.
+    pub latest_card: bool,
+    /// Whether any unread Message in this Thread mentioned the caller.
+    pub has_mention: bool,
+}
+
+/// Persisted read state and authoritative direct-unread projection for one Conversation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ConversationReadState {
+    /// The Chat, Group, or Board identifier.
+    pub conversation: Id,
+    /// The caller's effective read cursor for the main stream.
+    pub read_seq: Seq,
+    /// Whether the caller explicitly marked this Conversation unread.
+    pub manual_unread: bool,
+    /// Whether this Conversation has direct (L2) unread activity or is manually marked unread.
+    pub has_unread: bool,
+    /// Whether this Conversation's main stream has direct (L2) unread activity
+    /// (distinct from unread Threads and manual-unread toggles).
+    #[serde(default)]
+    pub has_main_unread: bool,
+    /// Whether any unread Message in this Conversation or its relevant Threads mentioned the caller.
+    pub has_mention: bool,
+    /// Preview of the latest relevant unread Message (such as a Thread reply or `@mention`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_relevant_preview: Option<RelevantPreview>,
+    /// Relevant Threads inside this Group or Board that currently have unread replies, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread_threads: Vec<UnreadThreadSummary>,
+}
+
+/// One persisted Thread-level read watermark row for the caller.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ThreadReadWatermark {
+    /// The Group or Board identifier.
+    pub conversation: Id,
+    /// The Thread identifier.
+    pub thread: Id,
+    /// The caller's stored read cursor for this Thread.
+    pub read_seq: Seq,
+    /// Whether the caller explicitly marked this Thread unread.
+    pub manual_unread: bool,
+}
+
+/// The caller's persisted read state across readable Conversations and Threads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ReadStateListResult {
+    /// The caller's cold-start baseline cursor; Messages at or below it predate read tracking.
+    pub baseline_seq: Seq,
+    /// Per-Conversation read state and direct-unread projections.
+    pub conversations: Vec<ConversationReadState>,
+    /// Every explicit Thread-level watermark row stored for the caller.
+    pub threads: Vec<ThreadReadWatermark>,
+}
+
+/// The result of `read_mark` or `read_mark_unread`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ReadMarkResult {
+    /// The Conversation updated.
+    pub conversation: Id,
+    /// The Thread updated, when Thread-scoped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
+    /// The stored read cursor.
+    pub read_seq: Seq,
+    /// Whether the scope is now manually marked unread.
+    pub manual_unread: bool,
+}
+
+/// The result of `read_mark_all_threads`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ReadMarkAllThreadsResult {
+    /// The Group or Board whose Threads were marked read.
+    pub conversation: Id,
+    /// Each Thread watermark advanced.
+    pub marked: Vec<ReadMarkResult>,
 }
 
 /// The caller's recorded sending preferences.

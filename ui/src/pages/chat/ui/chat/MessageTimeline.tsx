@@ -28,6 +28,7 @@ import type {
   RunActivity,
   TaskView,
   ThreadSummary,
+  UnreadThreadSummary,
   VaultRequest,
 } from "@/shared/api";
 import { localSpacePage } from "@/shared/desktop";
@@ -262,6 +263,14 @@ type MessageTimelineProps = Pick<
   onTaskChanged?: () => void;
   threadDrafts?: Record<string, string>;
   activeThread?: string | null;
+  // Unread relevant Threads inside this Group, keyed by Thread root id.
+  unreadThreads?: Record<string, UnreadThreadSummary>;
+  // Threads in this Group currently waiting on the signed-in User.
+  waitingThreadIds?: ReadonlySet<string>;
+  // Snapshot of the read cursor when this Conversation or Thread opened.
+  // Renders one "New since last visit" divider directly above the first
+  // non-self Message newer than this cursor.
+  unreadAfterSeq?: string | null;
   peopleEvents?: number;
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
   onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
@@ -373,6 +382,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       positions.set(row.message.id, index);
     });
     return positions;
+  });
+  // First non-self Message newer than the visit's initial read cursor, used to
+  // place one calm "New since last visit" continuity divider in the stream.
+  const firstUnreadMessageId = createMemo<string | null>(() => {
+    const after = props.unreadAfterSeq;
+    if (!after) return null;
+    for (const row of visibleRows()) {
+      const msg = row.message;
+      if (msg.seq === "optimistic") continue;
+      if (msg.author.kind === "user" && msg.author.id === props.account.id) continue;
+      if (compareSeq(msg.seq, after) > 0) return msg.id;
+    }
+    return null;
   });
   // A draft Card's public-link state reads the one shared status map the shell
   // owns. Only the Bot's owner on a deployment that serves public links sees a
@@ -2123,6 +2145,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             return (
               <>
                 <For each={cardsBefore(position())}>{renderTimelineCard}</For>
+                <Show when={firstUnreadMessageId() === message.id}>
+                  <div class="chat__unread-divider" role="note" data-unread-divider="true">
+                    <span>{t("chat.unread.divider")}</span>
+                  </div>
+                </Show>
                 <Show when={anchorsHeld() ? anchoredHeld() : null}>
                   {(held) => activityRow(held)}
                 </Show>
@@ -2663,9 +2690,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     <Show when={props.group && props.thread === undefined}>
                       {(() => {
                         const summary = () => summaries().get(message.id);
+                        const unread = () => props.unreadThreads?.[message.id];
+                        const waiting = () =>
+                          props.waitingThreadIds?.has(message.id) === true ||
+                          summary()?.status === "waiting";
                         const showReplies = () =>
                           summary() !== undefined &&
                           ((summary()?.thread.reply_count ?? 0) > 0 ||
+                            unread() !== undefined ||
                             (props.threadDrafts?.[message.id] ?? "").trim() !== "");
                         const coding = () => codingEntry();
                         return (
@@ -2675,8 +2707,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 <Show when={summary()}>
                                   {(current) => (
                                     <button
-                                      class="group-thread-root"
+                                      class={`group-thread-root${unread() ? " is-unread" : ""}${waiting() ? " is-waiting" : ""}`}
                                       type="button"
+                                      data-thread-unread={unread() ? "true" : undefined}
                                       aria-label={`${replyLabel(current().thread.reply_count)} · ${t(
                                         "group.threads.openRow",
                                         {
@@ -2686,6 +2719,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                       onClick={() => props.onOpenThread?.(message.id)}
                                     >
                                       <span class="group-thread-root__reply">
+                                        <Show when={waiting() || unread()}>
+                                          <span
+                                            class={`group-thread-root__dot${waiting() ? " group-thread-root__dot--waiting" : ""}`}
+                                            aria-hidden="true"
+                                          />
+                                        </Show>
                                         <Show when={groupAvatar(current().thread.latest?.author)}>
                                           {(avatar) => (
                                             <span
@@ -2696,11 +2735,29 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                             </span>
                                           )}
                                         </Show>
+                                        <Show when={unread()}>
+                                          <span class="group-thread-root__new">
+                                            {t("group.threads.newReplies")}
+                                          </span>
+                                        </Show>
                                         <span class="group-thread-root__count">
                                           {replyLabel(current().thread.reply_count)}
                                         </span>
                                       </span>
-                                      <Show when={current().thread.latest}>
+                                      <Show
+                                        when={current().thread.latest}
+                                        fallback={
+                                          <Show when={unread()?.latest_preview}>
+                                            {(preview) => (
+                                              <span class="group-thread-root__preview">
+                                                <span class="group-thread-root__text">
+                                                  {plainPreview(preview())}
+                                                </span>
+                                              </span>
+                                            )}
+                                          </Show>
+                                        }
+                                      >
                                         {(latest) => (
                                           <span class="group-thread-root__preview">
                                             <b class="group-thread-root__author">

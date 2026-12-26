@@ -90,6 +90,43 @@ pub enum CommandCall {
         active: bool,
         /// The Conversation currently in view, when active.
         conversation: Option<Id>,
+        /// The Thread currently in view inside `conversation`, when active.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread: Option<Id>,
+    },
+    /// Lists the caller's persisted Conversation and Thread read watermarks
+    /// along with authoritative direct-unread projections.
+    ReadStateList,
+    /// Advances the caller's persisted read watermark for one Conversation or
+    /// Thread and clears any manual-unread marker on it.
+    ReadMark {
+        /// The Conversation being marked read.
+        conversation: Id,
+        /// The Thread inside `conversation`, when marking a Thread read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread: Option<Id>,
+        /// The record cursor the User has read through.
+        seq: Seq,
+    },
+    /// Sets or clears a manual-unread marker on one Conversation or Thread.
+    ReadMarkUnread {
+        /// The Conversation being marked unread or read.
+        conversation: Id,
+        /// The Thread inside `conversation`, when targeting a Thread.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread: Option<Id>,
+        /// Whether the manual-unread marker is set; defaults to `true`.
+        #[serde(default = "default_read_mark_unread")]
+        unread: bool,
+    },
+    /// Marks every active Thread in one Group or Board read up to its latest
+    /// activity cursor.
+    ReadMarkAllThreads {
+        /// The Group or Board whose Threads are marked read.
+        conversation: Id,
     },
     /// Lists the Automation the caller may manage.
     AutomationList {
@@ -1486,4 +1523,8 @@ pub enum CommandCall {
         /// The User who becomes the Owner.
         user: Id,
     },
+}
+
+const fn default_read_mark_unread() -> bool {
+    true
 }

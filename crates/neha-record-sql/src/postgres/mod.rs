@@ -30,7 +30,7 @@ pub use schema::{
     baseline_space_catalog_present, clean_space_indexes_valid, space_tables_present,
     v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
     v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
-    v71_schema_present, v72_schema_present, v73_schema_present,
+    v71_schema_present, v72_schema_present, v73_schema_present, v74_schema_present,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -246,6 +246,7 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             || !schema::v71_schema_present(&mut connection).await?
             || !schema::v72_schema_present(&mut connection).await?
             || !schema::v73_schema_present(&mut connection).await?
+            || !schema::v74_schema_present(&mut connection).await?
             || !schema::clean_space_indexes_valid(&mut connection).await?
         {
             return Err(PostgresError::Config(

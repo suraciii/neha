@@ -130,6 +130,15 @@ export default function ChatPage(props: ChatPageProps) {
     muted: notificationMuted,
     setMuted: onNotificationMute,
   } = page.notifications;
+  const {
+    unreadThreads: allUnreadThreads,
+    readSeqs,
+    readBaselineSeq,
+    openReadSeq,
+    setActiveThreadId,
+    markThreadRead,
+    markAllThreadsRead,
+  } = page.readState;
   const { preview: previewAutomation, load: onAutomationLoad } = page.standing;
   const {
     busy: providerBusy,
@@ -1013,6 +1022,17 @@ export default function ChatPage(props: ChatPageProps) {
                 notificationBusy={notificationBusy}
                 notificationMuted={notificationMuted}
                 onNotificationMute={onNotificationMute}
+                unreadThreads={allUnreadThreads()[pane.id]}
+                readSeqs={readSeqs()}
+                readBaselineSeq={readBaselineSeq()}
+                openReadSeq={
+                  !retiring() && openReadSeq()?.conversation === pane.id
+                    ? (openReadSeq()?.readSeq ?? null)
+                    : null
+                }
+                onActiveThreadChange={retiring() ? undefined : setActiveThreadId}
+                onMarkThreadRead={retiring() ? undefined : markThreadRead}
+                onMarkAllThreadsRead={retiring() ? undefined : markAllThreadsRead}
                 onDecide={(approval, allow, lasting, outgoingDraft) => {
                   if (!retiring()) decideApproval(approval, allow, lasting, outgoingDraft);
                 }}

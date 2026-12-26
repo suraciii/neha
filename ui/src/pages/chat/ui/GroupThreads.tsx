@@ -1,9 +1,18 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { Author, Bot, Group, TaskView, ThreadSummary, User } from "@/shared/api";
+import type {
+  Author,
+  Bot,
+  Group,
+  TaskView,
+  ThreadSummary,
+  UnreadThreadSummary,
+  User,
+} from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { plainPreview } from "@/shared/lib/format";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import FilterChip from "@/shared/ui/FilterChip";
 import IconButton from "@/shared/ui/IconButton";
 
@@ -26,6 +35,10 @@ interface GroupThreadsProps {
   accountId?: string;
   // Draft text by Thread id, from the page's per-Thread composer drafts.
   drafts?: Record<string, string>;
+  // Relevant unread Threads inside this Group, keyed by Thread root id.
+  unreadThreads?: Record<string, UnreadThreadSummary>;
+  // Marks every unread Thread in this Group read.
+  onMarkAllRead?: () => void;
 }
 
 // The Group's first-class Threads view. The Space owns the order and the latest
@@ -58,18 +71,31 @@ export default function GroupThreads(props: GroupThreadsProps) {
     }
     return map;
   });
+
+  const isUnread = (threadId: string) => Boolean(props.unreadThreads?.[threadId]);
+  const unreadCount = createMemo(() => Object.keys(props.unreadThreads ?? {}).length);
   const matching = createMemo(() => {
     const active = filter();
-    if (active === "all") return props.threads;
-    if (active === "mine")
-      return props.threads.filter((summary) =>
-        summary.thread.participants.some((participant) => participant.id === props.accountId),
-      );
-    if (active === "waiting")
-      return props.threads.filter((summary) => summary.status === "waiting");
-    return props.threads.filter(
-      (summary) => (props.drafts?.[summary.thread.id] ?? "").trim() !== "",
-    );
+    const filtered =
+      active === "all"
+        ? props.threads
+        : active === "mine"
+          ? props.threads.filter((summary) =>
+              summary.thread.participants.some((participant) => participant.id === props.accountId),
+            )
+          : active === "waiting"
+            ? props.threads.filter((summary) => summary.status === "waiting")
+            : props.threads.filter(
+                (summary) => (props.drafts?.[summary.thread.id] ?? "").trim() !== "",
+              );
+    if (unreadCount() === 0) return filtered;
+    const unreadRows: ThreadSummary[] = [];
+    const readRows: ThreadSummary[] = [];
+    for (const summary of filtered) {
+      if (isUnread(summary.thread.id)) unreadRows.push(summary);
+      else readRows.push(summary);
+    }
+    return [...unreadRows, ...readRows];
   });
   const filters: DirectoryFilter[] = ["all", "mine", "waiting", "draft"];
   const filterLabel = (kind: DirectoryFilter) => t(`group.directory.${kind}`);
@@ -102,6 +128,16 @@ export default function GroupThreads(props: GroupThreadsProps) {
         </Show>
         <h2>{t("group.directory.title")}</h2>
         <span class="group-threads__count">{props.group.name}</span>
+        <Show when={unreadCount() > 0 && props.onMarkAllRead}>
+          <Button
+            variant="quiet"
+            size="sm"
+            class="group-threads__mark-all"
+            onClick={() => props.onMarkAllRead?.()}
+          >
+            {t("group.threads.markAllRead")}
+          </Button>
+        </Show>
       </header>
       <Show when={!props.error && props.loaded}>
         <div class="group-threads__filters">
@@ -148,17 +184,26 @@ export default function GroupThreads(props: GroupThreadsProps) {
                 const bound = () => boundTaskByThread().get(summary.thread.id) ?? null;
                 const rowLabel = () =>
                   bound()?.title?.trim() || plainPreview(summary.thread.preview);
+                const unread = () => isUnread(summary.thread.id);
+                const waiting = () => summary.status === "waiting";
                 return (
                   <li>
                     <button
-                      class="group-threads__row"
+                      class={`group-threads__row${unread() ? " is-unread" : ""}`}
                       type="button"
+                      data-thread-unread={unread() ? "true" : undefined}
                       aria-label={t("group.threads.openRow", {
                         preview: rowLabel(),
                       })}
                       onClick={() => props.onOpen(summary.thread.id)}
                     >
                       <span class="group-threads__title-row">
+                        <Show when={waiting() || unread()}>
+                          <span
+                            class={`group-threads__dot${waiting() ? " group-threads__dot--waiting" : ""}`}
+                            aria-hidden="true"
+                          />
+                        </Show>
                         <span class="group-threads__preview">{rowLabel()}</span>
                         <Show when={bound()}>
                           {(task) => (
@@ -188,6 +233,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
                         )}
                       </Show>
                       <span class="group-threads__meta">
+                        <Show when={unread()}>
+                          <span class="group-threads__new">{t("group.threads.newReplies")}</span>
+                        </Show>
                         <span>{replyLabel(summary.thread.reply_count)}</span>
                         <span>{statusLabel(summary.status)}</span>
                         <span>{participantsLabel(summary.thread.participants.length)}</span>

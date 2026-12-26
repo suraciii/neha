@@ -1610,6 +1610,13 @@ async fn delete_one(
                 .push("user_id = ")
                 .bind(*user_id);
             exec.execute(watermarks).await?;
+            let mut read_watermarks = exec.sql();
+            read_watermarks
+                .push("DELETE FROM read_watermarks WHERE ")
+                .where_space()
+                .push("user_id = ")
+                .bind(*user_id);
+            exec.execute(read_watermarks).await?;
             delete_by_primary_key(exec, mutation).await?;
         }
         _ => {

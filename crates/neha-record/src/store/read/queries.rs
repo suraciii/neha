@@ -123,6 +123,48 @@ pub struct DigestWatermark {
     pub at: Timestamp,
 }
 
+/// One persisted read watermark row in `read_watermarks`.
+///
+/// `conversation: None, thread: None` holds the User's cold-start baseline.
+/// `conversation: Some(c), thread: None` holds the Conversation-level (1:1 Chat
+/// or Group main stream) watermark. `conversation: Some(c), thread: Some(t)`
+/// holds an independent Thread-level watermark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadWatermark {
+    pub conversation: Option<Id>,
+    pub thread: Option<Id>,
+    pub read_seq: Seq,
+    pub manual_unread: bool,
+    pub updated_at: Timestamp,
+}
+
+/// The latest visible Message authored by someone other than the caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LatestNonSelfMessage {
+    pub seq: Seq,
+    pub author: Author,
+    pub at: Timestamp,
+    pub text: String,
+    pub file: bool,
+    pub card: bool,
+}
+
+/// Direct-relevance signals on unread Group root Messages above a cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnreadRootSignal {
+    pub has_mention: bool,
+    pub has_acting: bool,
+    pub latest_relevant: Option<LatestNonSelfMessage>,
+}
+
+/// Direct-relevance signals on unread Thread Messages above a cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnreadThreadSignal {
+    pub latest_non_self: Option<LatestNonSelfMessage>,
+    pub has_mention: bool,
+    pub has_acting: bool,
+}
+
 /// One Thread row and the Run status projected beside it.
 #[derive(Clone, Debug)]
 pub struct ThreadSnapshot {

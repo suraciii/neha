@@ -34,9 +34,32 @@ impl NoticeKind {
     /// Returns whether a fresh lease covers this notification.
     #[must_use]
     pub fn suppresses_on(self, lease: Option<Id>, conversation: Id) -> bool {
+        self.suppresses_on_target(lease, None, conversation, None)
+    }
+
+    /// Returns whether a fresh `(conversation, thread)` lease covers a
+    /// notification targeting `(conversation, thread)`.
+    ///
+    /// A `Result` stays suppressed by any active desktop lease (avoiding phone
+    /// buzz while the User is actively using Neha on desktop). A `Waiting` or
+    /// `Address` notification inside a specific Thread is suppressed only when
+    /// the desktop is actively viewing that exact Thread — viewing the Group
+    /// main stream alone does not silence an unopened Thread's approval or
+    /// mention.
+    #[must_use]
+    pub fn suppresses_on_target(
+        self,
+        lease_conversation: Option<Id>,
+        lease_thread: Option<Id>,
+        conversation: Id,
+        thread: Option<Id>,
+    ) -> bool {
         match self {
             Self::Result => true,
-            Self::Waiting | Self::Address => lease == Some(conversation),
+            Self::Waiting | Self::Address => {
+                lease_conversation == Some(conversation)
+                    && (thread.is_none() || lease_thread == thread)
+            }
         }
     }
 }
@@ -89,6 +112,19 @@ impl Clock for ManualClock {
 struct Lease {
     seen: Instant,
     conversation: Option<Id>,
+    thread: Option<Id>,
+}
+
+/// Cross-device sync payload emitted whenever a User advances or toggles read
+/// state on one of their Conversations or Threads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadStateChange {
+    pub user: Id,
+    pub source_connection: Id,
+    pub conversation: Id,
+    pub thread: Option<Id>,
+    pub read_seq: Seq,
+    pub manual_unread: bool,
 }
 
 /// Connection membership and session time zones share one critical section.
@@ -114,7 +150,6 @@ struct TakenOverRuns {
 }
 
 /// The live session state used to decide whether a desktop already sees a notice.
-#[derive(Default)]
 pub struct Presence {
     clock: Option<Box<dyn Clock>>,
     /// One lease per WebSocket connection, never per authenticated session.
@@ -128,9 +163,26 @@ pub struct Presence {
     /// Runs a User took over in a Neha client, so the phone is not buzzed
     /// with a result the User just handled. Process-local by design.
     taken_over: Mutex<TakenOverRuns>,
+    /// Live cross-device read-state sync broadcast.
+    read_state_changes: tokio::sync::broadcast::Sender<ReadStateChange>,
     /// Pauses a disconnect after membership removal for an interleaving test.
     #[cfg(any(test, feature = "test-support"))]
     disconnect_pause: Mutex<Option<Arc<std::sync::Barrier>>>,
+}
+
+impl Default for Presence {
+    fn default() -> Self {
+        Self {
+            clock: None,
+            leases: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(Sessions::default()),
+            digest_baseline: Mutex::new(None),
+            taken_over: Mutex::new(TakenOverRuns::default()),
+            read_state_changes: tokio::sync::broadcast::Sender::new(512),
+            #[cfg(any(test, feature = "test-support"))]
+            disconnect_pause: Mutex::new(None),
+        }
+    }
 }
 
 impl Presence {
@@ -169,6 +221,19 @@ impl Presence {
 
     /// Records or releases one connection's desktop lease.
     pub fn report(&self, user: Id, connection: Id, active: bool, conversation: Option<Id>) {
+        self.report_thread(user, connection, active, conversation, None);
+    }
+
+    /// Records or releases one connection's desktop lease, optionally scoped
+    /// to an open Thread inside `conversation`.
+    pub fn report_thread(
+        &self,
+        user: Id,
+        connection: Id,
+        active: bool,
+        conversation: Option<Id>,
+        thread: Option<Id>,
+    ) {
         let now = self.now();
         let mut leases = self.leases.lock().expect("presence leases");
         leases.retain(|_, lease| now.duration_since(lease.seen) <= LEASE_TTL);
@@ -178,11 +243,22 @@ impl Presence {
                 Lease {
                     seen: now,
                     conversation,
+                    thread: conversation.and(thread),
                 },
             );
         } else {
             leases.remove(&(user, connection));
         }
+    }
+
+    /// Subscribes to cross-device read-state changes.
+    pub fn read_state_changes(&self) -> tokio::sync::broadcast::Receiver<ReadStateChange> {
+        self.read_state_changes.subscribe()
+    }
+
+    /// Notifies other active connections of the same User that read state changed.
+    pub fn notify_read_state_changed(&self, change: ReadStateChange) {
+        let _ = self.read_state_changes.send(change);
     }
 
     /// Releases only the disconnecting connection's lease.
@@ -214,12 +290,25 @@ impl Presence {
     /// Returns whether an active desktop already covers this notification.
     #[must_use]
     pub fn suppresses(&self, user: Id, kind: NoticeKind, conversation: Id) -> bool {
+        self.suppresses_thread(user, kind, conversation, None)
+    }
+
+    /// Returns whether an active desktop already covers a notification for
+    /// `(conversation, thread)`.
+    #[must_use]
+    pub fn suppresses_thread(
+        &self,
+        user: Id,
+        kind: NoticeKind,
+        conversation: Id,
+        thread: Option<Id>,
+    ) -> bool {
         let now = self.now();
         let leases = self.leases.lock().expect("presence leases");
         leases.iter().any(|((account, _), lease)| {
             *account == user
                 && now.duration_since(lease.seen) <= LEASE_TTL
-                && kind.suppresses_on(lease.conversation, conversation)
+                && kind.suppresses_on_target(lease.conversation, lease.thread, conversation, thread)
         })
     }
 
@@ -613,5 +702,25 @@ mod tests {
         presence.clear();
         assert_eq!(presence.digest_baseline(), Some(seq(20)));
         assert_eq!(presence.digest_floor(None), Some(seq(20)));
+    }
+
+    #[test]
+    fn thread_scoped_lease_suppresses_only_matching_thread() {
+        let presence = Presence::default();
+        let user = Id::new();
+        let conn = Id::new();
+        let group = Id::new();
+        let thread_a = Id::new();
+        let thread_b = Id::new();
+
+        // Viewing the Group main stream suppresses main-stream mentions, not Thread mentions.
+        presence.report_thread(user, conn, true, Some(group), None);
+        assert!(presence.suppresses_thread(user, NoticeKind::Address, group, None));
+        assert!(!presence.suppresses_thread(user, NoticeKind::Address, group, Some(thread_a)));
+
+        // Viewing Thread A suppresses Thread A, not Thread B.
+        presence.report_thread(user, conn, true, Some(group), Some(thread_a));
+        assert!(presence.suppresses_thread(user, NoticeKind::Address, group, Some(thread_a)));
+        assert!(!presence.suppresses_thread(user, NoticeKind::Address, group, Some(thread_b)));
     }
 }

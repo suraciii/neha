@@ -920,7 +920,39 @@ active: boolean,
 /**
  * The Conversation currently in view, when active.
  */
-conversation: string | null, } } | { "name": "automation_list", "args": {
+conversation: string | null,
+/**
+ * The Thread currently in view inside `conversation`, when active.
+ */
+thread?: string, } } | { "name": "read_state_list" } | { "name": "read_mark", "args": {
+/**
+ * The Conversation being marked read.
+ */
+conversation: string,
+/**
+ * The Thread inside `conversation`, when marking a Thread read.
+ */
+thread?: string,
+/**
+ * The record cursor the User has read through.
+ */
+seq: string, } } | { "name": "read_mark_unread", "args": {
+/**
+ * The Conversation being marked unread or read.
+ */
+conversation: string,
+/**
+ * The Thread inside `conversation`, when targeting a Thread.
+ */
+thread?: string,
+/**
+ * Whether the manual-unread marker is set; defaults to `true`.
+ */
+unread: boolean, } } | { "name": "read_mark_all_threads", "args": {
+/**
+ * The Group or Board whose Threads are marked read.
+ */
+conversation: string, } } | { "name": "automation_list", "args": {
 /**
  * The Bot whose Automation to list; absent lists every Automation
  * of the Bots the caller may use.
@@ -4134,7 +4166,23 @@ computer: string, } | { "type": "background_processes_changed",
 /**
  * The Computer whose processes changed.
  */
-computer: string, } | { "type": "hello",
+computer: string, } | { "type": "read_state_changed",
+/**
+ * The Conversation whose read state changed.
+ */
+conversation: string,
+/**
+ * The Thread inside `conversation`, when this change is Thread-scoped.
+ */
+thread?: string,
+/**
+ * The stored read cursor for this scope.
+ */
+read_seq: string,
+/**
+ * Whether the User explicitly marked this scope unread.
+ */
+manual_unread: boolean, } | { "type": "hello",
 /**
  * The protocol version the Space speaks.
  */

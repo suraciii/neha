@@ -808,8 +808,15 @@ impl crate::push::PushHost for SpaceServer {
         })
     }
 
-    fn suppresses(&self, account: Id, kind: crate::presence::NoticeKind, conversation: Id) -> bool {
-        self.presence.suppresses(account, kind, conversation)
+    fn suppresses(
+        &self,
+        account: Id,
+        kind: crate::presence::NoticeKind,
+        conversation: Id,
+        thread: Option<Id>,
+    ) -> bool {
+        self.presence
+            .suppresses_thread(account, kind, conversation, thread)
     }
 }
 

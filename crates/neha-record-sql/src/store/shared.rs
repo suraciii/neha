@@ -890,6 +890,89 @@ macro_rules! common_record_backend_methods {
         })
     }
 
+    fn ensure_read_baseline(
+        &self,
+        user: Id,
+        baseline_seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Seq, StoreError>> {
+        Box::pin(async move {
+            self.serialized_fenced_write_op(move |mut exec| {
+                Box::pin(async move {
+                    auxiliary::ensure_read_baseline(&mut exec, user, baseline_seq, at).await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn set_read_watermark(
+        &self,
+        user: Id,
+        conversation: Id,
+        thread: Option<Id>,
+        seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<neha_record::store::ReadWatermark, StoreError>> {
+        Box::pin(async move {
+            self.serialized_fenced_write_op(move |mut exec| {
+                Box::pin(async move {
+                    auxiliary::set_read_watermark(&mut exec, user, conversation, thread, seq, at)
+                        .await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn set_manual_unread(
+        &self,
+        user: Id,
+        conversation: Id,
+        thread: Option<Id>,
+        manual_unread: bool,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<neha_record::store::ReadWatermark, StoreError>> {
+        Box::pin(async move {
+            self.serialized_fenced_write_op(move |mut exec| {
+                Box::pin(async move {
+                    auxiliary::set_manual_unread(
+                        &mut exec,
+                        user,
+                        conversation,
+                        thread,
+                        manual_unread,
+                        at,
+                    )
+                    .await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn set_read_watermarks_batch(
+        &self,
+        user: Id,
+        conversation: Id,
+        threads: Vec<(Id, Seq)>,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<neha_record::store::ReadWatermark>, StoreError>> {
+        Box::pin(async move {
+            self.serialized_fenced_write_op(move |mut exec| {
+                Box::pin(async move {
+                    auxiliary::set_read_watermarks_batch(&mut exec, user, conversation, &threads, at)
+                        .await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
     fn upsert_p2p_peer( &self, peer: crate::store::P2pPeer, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             self.fenced_aux_write_op(move |mut exec| Box::pin(async move { auxiliary::upsert_p2p_peer(

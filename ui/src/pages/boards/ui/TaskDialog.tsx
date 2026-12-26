@@ -139,6 +139,15 @@ export default function TaskDialog(props: TaskDialogProps) {
   const containerId = () => currentTarget().container;
   const currentContainer = createMemo(() => currentTarget().container);
 
+  createEffect(
+    () => [task()?.thread ?? null, props.onActiveThreadChange] as const,
+    ([thread, report]) => {
+      if (!report) return;
+      report(thread);
+      return () => report(null);
+    },
+  );
+
   const listedBoard = () => props.boards.find((known) => known.board === containerId()) ?? null;
   const listedGroup = () => props.groups.find((known) => known.id === containerId()) ?? null;
   const fetchedBoard = () => {
@@ -1535,6 +1544,10 @@ export default function TaskDialog(props: TaskDialogProps) {
                     onChanged={handleThreadChanged}
                     onReady={handleThreadReady}
                     nextRequest={props.nextRequest}
+                    readSeqs={props.readSeqs}
+                    readBaselineSeq={props.readBaselineSeq}
+                    unreadThreads={props.unreadThreads?.[target.container]}
+                    onMarkThreadRead={props.onMarkThreadRead}
                   />
                 )}
               </Show>

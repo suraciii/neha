@@ -133,3 +133,27 @@ test("a notice without a title or Chat is never shown", (t) => {
 
   assert.equal(main.notifications.length, 0);
 });
+
+test("choosing a Thread notice forwards its thread target to the Space page", async (t) => {
+  const main = createTestShell(t);
+  const calls = [];
+  const sender = {
+    send: (...args) => calls.push(args),
+    isDestroyed: () => false,
+  };
+  space(main, sender);
+  notify(main, sender, {
+    title: "Launch",
+    body: "Dev mentioned you in Launch.",
+    chat: "g1",
+    thread: "t1",
+    message: "m2",
+  });
+
+  main.notifications[0].emit("click");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(calls, [
+    [CHANNELS.notificationOpen, { chat: "g1", thread: "t1", message: "m2" }],
+  ]);
+});

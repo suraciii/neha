@@ -33,6 +33,7 @@ import type {
   PlanProgress,
   Preview,
   Provider,
+  RelevantPreview,
   User,
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
@@ -140,8 +141,16 @@ interface RosterProps {
   groupStatuses?: Record<string, ChatStatus>;
   groupProgress?: Record<string, PlanProgress>;
   groupWaitingOn?: (group: Group) => string | null | undefined;
-  // The Chats that received a Bot Message while another Chat was on screen.
+  // The Chats, Groups, and Boards with direct (L2) unread activity or a
+  // manual-unread mark.
   unread: Record<string, boolean>;
+  // Conversations with an unread `@mention` of the signed-in User.
+  mentionUnread?: Record<string, boolean>;
+  // Latest relevant unread Message preview per Conversation (e.g. a Group
+  // Thread reply or `@mention`).
+  relevantPreviews?: Record<string, RelevantPreview>;
+  // Explicitly marks a Conversation unread or read from its row menu.
+  onMarkUnread?: (conversationId: string, unread: boolean) => void;
   // Every approval and credential request that waits for the User. A row whose
   // Chat holds one says what waits.
   attention: AttentionEntry[];
@@ -412,6 +421,14 @@ export default function Roster(props: RosterProps) {
       if (!map.has(board.board)) map.set(board.board, board);
     }
     return map;
+  });
+  const boardWaiting = createMemo(() => {
+    const waiting: Record<string, boolean> = {};
+    for (const entry of props.attention) {
+      const id = entry.conversationId ?? entry.conversation?.id;
+      if (id && boardsById().has(id)) waiting[id] = true;
+    }
+    return waiting;
   });
   // A Chat whose Bot is no longer usable keeps its place after the Bot rows.
   // The identifier order is the same ordinal order the Bot rows use.
@@ -1468,7 +1485,7 @@ export default function Roster(props: RosterProps) {
                       }}
                     >
                       <button
-                        class={`roster__row${isPrimary() ? " roster__row--primary" : ""}${active() ? " is-active" : ""}`}
+                        class={`roster__row${isPrimary() ? " roster__row--primary" : ""}${active() ? " is-active" : ""}${chat() !== null && props.unread[chat()!.id] === true && state().mark !== "waiting" ? " is-unread" : ""}${props.notificationMuted({ kind: "bot", bot: bot.id }) ? " is-muted" : ""}`}
                         type="button"
                         ref={(element) => {
                           primaryRow = element;
@@ -1477,6 +1494,9 @@ export default function Roster(props: RosterProps) {
                         aria-current={active() ? "page" : undefined}
                         aria-keyshortcuts="ContextMenu Shift+F10"
                         data-bot-row={bot.id}
+                        data-unread={
+                          chat() !== null && props.unread[chat()!.id] === true ? "true" : undefined
+                        }
                         onMouseEnter={rowTip.onMouseEnter}
                         onMouseLeave={rowTip.onMouseLeave}
                         onFocus={rowTip.onFocusIn}
@@ -1529,6 +1549,15 @@ export default function Roster(props: RosterProps) {
                         <span class="roster__text">
                           <span class="roster__top">
                             <span class="roster__name">{bot.name}</span>
+                            <Show when={props.notificationMuted({ kind: "bot", bot: bot.id })}>
+                              <span
+                                class="roster__muted-icon"
+                                role="img"
+                                aria-label={t("roster.mutedLabel")}
+                              >
+                                <Icon name="bell-off" size="xs" />
+                              </span>
+                            </Show>
                             {/* A Bot the reader does not own names its owner, so a
                                 shared Bot is not mistaken for one of theirs. The
                                 badge stands beside the ellipsised name rather
@@ -1705,6 +1734,23 @@ export default function Roster(props: RosterProps) {
                             props.onDetails(bot);
                           }}
                         />
+                        <Show when={chat() !== null && props.onMarkUnread !== undefined}>
+                          <MenuItem
+                            icon="message"
+                            label={
+                              props.unread[chat()!.id] === true
+                                ? t("roster.menu.markRead")
+                                : t("roster.menu.markUnread")
+                            }
+                            data-unread-action={bot.id}
+                            onSelect={() => {
+                              const target = chat();
+                              if (!target) return;
+                              props.onMarkUnread?.(target.id, props.unread[target.id] !== true);
+                              closeRowMenu();
+                            }}
+                          />
+                        </Show>
                         <MenuItem
                           icon="bell"
                           label={
@@ -1829,6 +1875,9 @@ export default function Roster(props: RosterProps) {
                           status={props.groupStatuses?.[group.id] ?? "idle"}
                           progress={props.groupProgress?.[group.id]}
                           preview={props.previews[group.id]}
+                          relevantPreview={props.relevantPreviews?.[group.id]}
+                          hasMention={props.mentionUnread?.[group.id] === true}
+                          muted={props.notificationMuted(scope())}
                           unread={props.unread[group.id] === true}
                           waitingOn={props.groupWaitingOn?.(group)}
                           onOpen={() => props.onGroup?.(group, entry())}
@@ -1894,6 +1943,21 @@ export default function Roster(props: RosterProps) {
                               }}
                             />
                           </Show>
+                          <Show when={props.onMarkUnread !== undefined}>
+                            <MenuItem
+                              icon="message"
+                              label={
+                                props.unread[group.id] === true
+                                  ? t("roster.menu.markRead")
+                                  : t("roster.menu.markUnread")
+                              }
+                              data-group-unread={group.id}
+                              onSelect={() => {
+                                props.onMarkUnread?.(group.id, props.unread[group.id] !== true);
+                                closeRowMenu();
+                              }}
+                            />
+                          </Show>
                           <MenuItem
                             icon="bell"
                             label={
@@ -1948,6 +2012,9 @@ export default function Roster(props: RosterProps) {
             </Show>
             <RosterBoardsSection
               boards={props.boards}
+              unread={props.unread}
+              waiting={boardWaiting()}
+              muted={(board) => props.notificationMuted({ kind: "board", board: board.board })}
               archivedBoards={props.archivedBoards}
               boardSummaries={props.boardSummaries}
               activeBoardId={props.activeBoardId}

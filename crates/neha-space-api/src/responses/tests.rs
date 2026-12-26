@@ -80,6 +80,23 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("presence_report").expect("the map answers presence_report");
                 "presence_report"
             }
+            CommandCall::ReadStateList => {
+                result_type("read_state_list").expect("the map answers read_state_list");
+                "read_state_list"
+            }
+            CommandCall::ReadMark { .. } => {
+                result_type("read_mark").expect("the map answers read_mark");
+                "read_mark"
+            }
+            CommandCall::ReadMarkUnread { .. } => {
+                result_type("read_mark_unread").expect("the map answers read_mark_unread");
+                "read_mark_unread"
+            }
+            CommandCall::ReadMarkAllThreads { .. } => {
+                result_type("read_mark_all_threads")
+                    .expect("the map answers read_mark_all_threads");
+                "read_mark_all_threads"
+            }
             CommandCall::AutomationList { .. } => {
                 result_type("automation_list").expect("the map answers automation_list");
                 "automation_list"

@@ -92,6 +92,7 @@ describe("the Bot row menu", () => {
     const owned = menuItems(view);
     expect(owned.map((item) => item.textContent?.trim())).toEqual([
       "Bot settings",
+      "Mark as unread",
       "Mute notifications",
       "Delete Quill",
     ]);
@@ -177,10 +178,10 @@ describe("the Bot row menu", () => {
       flush(() => fireEvent.click(mute));
       await waitFor(() => expect(mute.getAttribute("aria-disabled")).toBe("true"));
       expect(mute.disabled).toBe(false);
-      const details = menuItems(view)[0];
-      if (!details) throw new Error("no Bot settings item");
-      details.focus();
-      flush(() => fireEvent.keyDown(details, { key: "ArrowDown" }));
+      const markUnread = menuItems(view)[1];
+      if (!markUnread) throw new Error("no Mark as unread item");
+      markUnread.focus();
+      flush(() => fireEvent.keyDown(markUnread, { key: "ArrowDown" }));
       expect(document.activeElement?.textContent).toContain("Delete Quill");
     } finally {
       release();
@@ -459,6 +460,8 @@ describe("the Bot row menu", () => {
       if (!(node instanceof HTMLElement)) throw new Error("no focused menu item");
       return node;
     };
+    flush(() => fireEvent.keyDown(active(), { key: "ArrowDown" }));
+    expect(document.activeElement?.textContent).toContain("Mark as unread");
     flush(() => fireEvent.keyDown(active(), { key: "ArrowDown" }));
     expect(document.activeElement?.textContent).toContain("Mute notifications");
     flush(() => fireEvent.keyDown(active(), { key: "End" }));

@@ -19,8 +19,8 @@ pub mod rows;
 pub use p2p::{P2pPeer, P2pPeerKind};
 pub use projected::{CommitReactor, EventPublisher, ProjectedStore};
 pub use read::{
-    BotTemplateLinkRow, DigestWatermark, FileSearchMatch, PageLibraryRows, PagePublicLinkRow,
-    ThreadSnapshot,
+    BotTemplateLinkRow, DigestWatermark, FileSearchMatch, LatestNonSelfMessage, PageLibraryRows,
+    PagePublicLinkRow, ReadWatermark, ThreadSnapshot, UnreadRootSignal, UnreadThreadSignal,
 };
 
 pub use crate::state::Projection;
@@ -804,6 +804,44 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         seq: Seq,
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<DigestWatermark, StoreError>>;
+    /// Initializes a User's cold-start read baseline if none is stored yet,
+    /// returning the stored baseline cursor.
+    fn ensure_read_baseline(
+        &self,
+        user: Id,
+        baseline_seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Seq, StoreError>>;
+    /// Advances a User's read watermark for one Conversation or Thread without
+    /// appending events, clearing `manual_unread` and never moving `read_seq`
+    /// backwards.
+    fn set_read_watermark(
+        &self,
+        user: Id,
+        conversation: Id,
+        thread: Option<Id>,
+        seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<ReadWatermark, StoreError>>;
+    /// Sets or clears a User's manual-unread marker on one Conversation or
+    /// Thread without moving `read_seq`.
+    fn set_manual_unread(
+        &self,
+        user: Id,
+        conversation: Id,
+        thread: Option<Id>,
+        manual_unread: bool,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<ReadWatermark, StoreError>>;
+    /// Atomically advances a batch of Thread read watermarks inside one
+    /// Conversation.
+    fn set_read_watermarks_batch(
+        &self,
+        user: Id,
+        conversation: Id,
+        threads: Vec<(Id, Seq)>,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<ReadWatermark>, StoreError>>;
     /// Inserts or replaces one paired P2P peer endpoint without appending
     /// events.
     ///

@@ -6,7 +6,7 @@ use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
     V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES,
     V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES,
-    V69_TABLES, V70_TABLES,
+    V69_TABLES, V70_TABLES, V74_TABLES,
 };
 
 use super::indexes::BASELINE_SPACE_INDEXES;
@@ -106,6 +106,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V65_TABLES.len()
     + V69_TABLES.len()
     + V70_TABLES.len()
+    + V74_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -229,6 +230,12 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
     let mut index = v70_base;
     while index < v70_base + V70_TABLES.len() {
         tables[index] = V70_TABLES[index - v70_base];
+        index += 1;
+    }
+    let v74_base = v70_base + V70_TABLES.len();
+    let mut index = v74_base;
+    while index < v74_base + V74_TABLES.len() {
+        tables[index] = V74_TABLES[index - v74_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -729,6 +736,17 @@ pub(crate) const V73_SCHEMA: &[&str] = &[
     "ALTER TABLE groups ADD COLUMN IF NOT EXISTS archived INTEGER NOT NULL DEFAULT 0",
 ];
 
+/// The additive schema 74 `read_watermarks` preference table, also used by
+/// `--expand` and convergence.
+///
+/// One row per `(User, Conversation, Thread)` holding the persisted read
+/// cursor and optional manual-unread marker (with `conversation_id = ''` and
+/// `thread_id = ''` holding the User's cold-start baseline). Forced RLS, the
+/// runtime grants, and the cold-Space purge follow from [`SPACE_TABLES`].
+pub(crate) const V74_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS read_watermarks (space_id UUID NOT NULL, user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, thread_id TEXT NOT NULL, read_seq BIGINT NOT NULL, manual_unread INTEGER NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL, PRIMARY KEY(space_id, user_id, conversation_id, thread_id))",
+];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -907,6 +925,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V73_SCHEMA {
+        push(statement);
+    }
+    for statement in V74_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

@@ -135,6 +135,8 @@ type ChatHeaderProps = Pick<
   groupView: GroupView;
   onGroupView: (view: GroupView) => void;
   taskCount?: number;
+  unreadThreadCount?: number;
+  hasWaitingThread?: boolean;
   canvasOpen: boolean;
   onCanvasToggle: () => void;
   // The mounted single Chat's audio registry. Only players registered here
@@ -727,6 +729,14 @@ export default function ChatHeader(props: ChatHeaderProps) {
         variant={props.group ? "quiet" : "ghost"}
         ariaHasPopup="menu"
         ariaExpanded={moreMenu()}
+        badge={
+          props.group && (props.unreadThreadCount ?? 0) > 0 ? (
+            <span
+              class={`chat__group-view-dot${props.hasWaitingThread ? " chat__group-view-dot--waiting" : ""}`}
+              aria-hidden="true"
+            />
+          ) : undefined
+        }
         onClick={() => setMoreMenu((open) => !open)}
       />
       <MenuPanel
@@ -745,7 +755,11 @@ export default function ChatHeader(props: ChatHeaderProps) {
               <MenuItem
                 icon="message"
                 label={t("group.menu.threads")}
+                hint={
+                  (props.unreadThreadCount ?? 0) > 0 ? t("group.threads.newReplies") : undefined
+                }
                 data-group-action="threads"
+                data-unread={(props.unreadThreadCount ?? 0) > 0 ? "true" : undefined}
                 onSelect={() => props.onGroupView("threads")}
               />
               <Show when={props.groupView !== "board"}>

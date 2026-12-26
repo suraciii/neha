@@ -2,12 +2,14 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import { BotAvatar, MemberPictures } from "@/entities/bot";
 import type {
   Account,
+  Author,
   Bot,
   ChatStatus,
   Computer,
   Group,
   PlanProgress,
   Preview,
+  RelevantPreview,
   User,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
@@ -20,6 +22,7 @@ import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input } from "@/shared/ui/Field";
+import Icon from "@/shared/ui/Icon";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 
 interface GroupRowProps {
@@ -34,6 +37,9 @@ interface GroupRowProps {
   status: ChatStatus;
   progress?: PlanProgress;
   preview?: Preview;
+  relevantPreview?: RelevantPreview;
+  hasMention?: boolean;
+  muted?: boolean;
   unread: boolean;
   waitingOn: string | null | undefined;
   collapsed?: boolean;
@@ -56,7 +62,7 @@ export interface GroupRowTriggers {
 }
 
 export function GroupRow(props: GroupRowProps) {
-  const state = (): "waiting" | "working" | "unread" | null =>
+  const statusState = (): "waiting" | "working" | null =>
     props.status === "waiting" ||
     (props.group.background ?? []).some((item) => item.status === "waiting") ||
     // The authoritative attention entry names this Group even when its status
@@ -65,19 +71,22 @@ export function GroupRow(props: GroupRowProps) {
       ? "waiting"
       : props.status === "working"
         ? "working"
-        : props.unread
-          ? "unread"
-          : null;
+        : null;
+  const dotKind = (): "waiting" | "unread" | null =>
+    statusState() === "waiting" ? "waiting" : props.unread ? "unread" : null;
   const userName = (id: string) =>
     props.users.find((known) => known.id === id)?.display_name ?? t("group.member");
+  const authorName = (author: Author) =>
+    author.kind === "bot"
+      ? (props.bots.find((bot) => bot.id === author.id)?.name ?? t("group.member"))
+      : userName(author.id);
   const stateLabel = () => {
-    const current = state();
+    const current = statusState();
     if (current === "waiting") {
       if (props.waitingOn === props.account.id) return t("group.waiting.you");
       if (props.waitingOn) return t("group.waiting.other", { name: userName(props.waitingOn) });
       return t("group.waiting.another");
     }
-    if (current === "unread") return t("roster.unread");
     if (current === "working") {
       const progress = props.progress;
       return progress && progress.done > 0
@@ -94,6 +103,19 @@ export function GroupRow(props: GroupRowProps) {
     });
   };
   const preview = () => {
+    const relevant = props.unread ? props.relevantPreview : undefined;
+    if (relevant) {
+      const prefix = `${authorName(relevant.author)}: `;
+      if (relevant.text) {
+        if (locale() === "zh-CN") {
+          const code = failureCodeOf(undefined, relevant.text);
+          if (code !== null) return `${prefix}${plainPreview(t(failureKey(code)))}`;
+        }
+        return `${prefix}${plainPreview(relevant.text)}`;
+      }
+      if (relevant.card) return `${prefix}${t("roster.app")}`;
+      if (relevant.file) return `${prefix}${t("roster.file")}`;
+    }
     const recorded = props.preview;
     if (recorded && "text" in recorded) {
       if (recorded.text) {
@@ -111,6 +133,8 @@ export function GroupRow(props: GroupRowProps) {
     return t("group.empty.preview");
   };
   const time = () => {
+    const relevant = props.unread ? props.relevantPreview : undefined;
+    if (relevant?.at) return timeOfDay(relevant.at);
     const recorded = props.preview;
     return recorded && "text" in recorded && recorded.at ? timeOfDay(recorded.at) : null;
   };
@@ -128,10 +152,11 @@ export function GroupRow(props: GroupRowProps) {
     <>
       <button
         ref={setRowEl}
-        class={`roster__row roster__row--group${props.active ? " is-active" : ""}`}
+        class={`roster__row roster__row--group${props.active ? " is-active" : ""}${props.unread && statusState() !== "waiting" ? " is-unread" : ""}${props.muted ? " is-muted" : ""}`}
         type="button"
         aria-current={props.active ? "page" : undefined}
         aria-keyshortcuts="ContextMenu Shift+F10"
+        data-unread={props.unread ? "true" : undefined}
         onMouseEnter={tip.onMouseEnter}
         onMouseLeave={tip.onMouseLeave}
         onFocus={tip.onFocusIn}
@@ -155,10 +180,18 @@ export function GroupRow(props: GroupRowProps) {
       >
         <span class="roster__avatar">
           <MemberPictures group={props.group} bots={props.bots} users={props.users} />
+          <Show when={dotKind()}>
+            {(kind) => <span class={`roster__dot roster__dot--${kind()}`} aria-hidden="true" />}
+          </Show>
         </span>
         <span class="roster__text">
           <span class="roster__top">
             <span class="roster__name">{props.group.name}</span>
+            <Show when={props.muted}>
+              <span class="roster__muted-icon" role="img" aria-label={t("roster.mutedLabel")}>
+                <Icon name="bell-off" size="xs" />
+              </span>
+            </Show>
             <Show when={props.group.archived === true}>
               <Badge class="roster__badge">{t("group.archived.label")}</Badge>
             </Show>
@@ -168,16 +201,21 @@ export function GroupRow(props: GroupRowProps) {
             <Show when={time()}>{(at) => <span class="roster__time">{at()}</span>}</Show>
           </span>
           <Show
-            when={state() !== null}
+            when={statusState() !== null}
             fallback={
               backgroundLabel() ? (
                 <span class="roster__preview">{backgroundLabel()}</span>
               ) : (
-                <span class="roster__preview">{preview()}</span>
+                <span class="roster__preview">
+                  <Show when={props.unread && props.hasMention}>
+                    <span class="roster__mention">@</span>
+                  </Show>
+                  {preview()}
+                </span>
               )
             }
           >
-            <span class={`roster__state roster__state--${state()}`}>{stateLabel()}</span>
+            <span class={`roster__state roster__state--${statusState()}`}>{stateLabel()}</span>
           </Show>
         </span>
       </button>

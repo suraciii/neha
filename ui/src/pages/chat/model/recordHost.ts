@@ -43,6 +43,7 @@ export interface RecordHost {
   updateSpacePolicy(patch: Partial<SpacePolicyState>): void;
   accountId(): string | null;
   activeId(): string | null;
+  activeThreadId?(): string | null;
   pageBotId(): string | null;
   view(): ChatView;
   settingsOpen(): boolean;
@@ -77,6 +78,8 @@ export interface RecordHost {
   rememberAnswerable(kind: keyof AttentionIdentities, id: string, conversation: string): void;
   forgetAnswerable(kind: keyof AttentionIdentities, id: string | null): void;
   rememberPendingUnknownUnread(chat: string): void;
+  onLiveMessageRead?(conversation: string, seq: string): void;
+  scheduleReadStateRefresh?(): void;
   resumeScreenWait(run: string): void;
   setPageEvents: Setter<number>;
   setBoardEvents: Setter<number>;

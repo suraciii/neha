@@ -1,5 +1,5 @@
 import type { Accessor, Setter, StoreSetter } from "solid-js";
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type {
   Account,
   Approval,
@@ -56,6 +56,16 @@ import { createNotificationMutes } from "./notifications";
 import { createPaneHandoff } from "./paneHandoff";
 import type { FrozenChat } from "./panes";
 import { createPresenceReporter } from "./presence";
+import {
+  applyLocalAllThreadsRead,
+  applyLocalConversationRead,
+  applyLocalManualUnread,
+  applyLocalThreadRead,
+  applyReadStateSnapshot,
+  applyRemoteReadStateChange,
+  effectiveReadSeq,
+  maxSeq,
+} from "./readState";
 import { handleRecordEvent as foldRecordEvent } from "./recordFold";
 import type { RecordHost } from "./recordHost";
 import { createRefreshScheduler } from "./refreshScheduler";
@@ -345,16 +355,170 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return id !== null && readsConversation(id) ? id : null;
   };
 
+  const [activeThreadId, setActiveThreadIdSignal] = createSignal<string | null>(null);
+  const [openReadSeq, setOpenReadSeq] = createSignal<{
+    conversation: string;
+    readSeq: string;
+  } | null>(null);
+  const hasDirectUnread = createMemo(() => Object.values(chatState.unread).some(Boolean));
+
   const notifications = createNotificationMutes({
     commands,
     account,
     listMutes: () => commands.command("notification_list"),
   });
-  const presence = createPresenceReporter({ commands, activeId: visibleConversation });
+  const presence = createPresenceReporter({
+    commands,
+    activeId: visibleConversation,
+    activeThread: activeThreadId,
+  });
   let mutesLoaded = false;
+  let readStateVersion = 0;
+  let readStateRefreshTimer: number | null = null;
+
+  async function loadReadState(): Promise<void> {
+    if (commands.supportsReadState?.() !== true) return;
+    const version = ++readStateVersion;
+    try {
+      const snapshot = await commands.command("read_state_list");
+      if (version !== readStateVersion) return;
+      applyReadStateSnapshot(setChatState, snapshot);
+    } catch {
+      // Read state is additive; an older Space or transient error leaves
+      // live-event unread tracking working cleanly.
+    }
+  }
+
+  function clearReadStateRefresh(): void {
+    if (readStateRefreshTimer !== null) {
+      window.clearTimeout(readStateRefreshTimer);
+      readStateRefreshTimer = null;
+    }
+  }
+
+  function scheduleReadStateRefresh(): void {
+    if (commands.supportsReadState?.() !== true) return;
+    if (readStateRefreshTimer !== null) return;
+    readStateRefreshTimer = window.setTimeout(() => {
+      readStateRefreshTimer = null;
+      void loadReadState();
+    }, 250);
+  }
+
+  function setActiveThreadId(thread: string | null): void {
+    if (untrack(activeThreadId) === thread) return;
+    setActiveThreadIdSignal(thread);
+    void presence.report(untrack(visibleConversation), thread);
+  }
+
+  function captureOpenReadSeq(conversationId: string): void {
+    const isGroup = isGroupConversation(conversationId);
+    const hasUnreadBeforeOpen =
+      chatState.mainUnread[conversationId] === true ||
+      (chatState.chats.some((known) => known.id === conversationId) &&
+        chatState.unread[conversationId] === true);
+    const seq = effectiveReadSeq(chatState, conversationId);
+    setOpenReadSeq(
+      (hasUnreadBeforeOpen || isGroup) && seq !== "0"
+        ? { conversation: conversationId, readSeq: seq }
+        : null,
+    );
+  }
+
+  function newestKnownSeq(conversationId: string): string | null {
+    let best: string | undefined = chatState.latestSeqs[conversationId];
+    const previewSeq = chatState.relevantPreviews[conversationId]?.seq;
+    if (previewSeq) best = maxSeq(best, previewSeq);
+    const threads = chatState.unreadThreads[conversationId];
+    if (threads) {
+      for (const item of Object.values(threads)) {
+        best = maxSeq(best, item.latest_seq);
+      }
+    }
+    if (
+      chatState.activeChat?.id === conversationId ||
+      chatState.activeGroup?.id === conversationId
+    ) {
+      for (const message of chatState.messages) {
+        if (message.seq !== "optimistic") best = maxSeq(best, message.seq);
+      }
+    }
+    return best && best !== "0" ? best : null;
+  }
+
+  function markConversationRead(conversationId: string, seq?: string | null): void {
+    applyLocalConversationRead(setChatState, conversationId, seq);
+    if (seq && seq !== "optimistic" && commands.supportsReadState?.() === true) {
+      void commands.command("read_mark", { conversation: conversationId, seq }).catch(() => {});
+    }
+  }
+
+  function markConversationAllRead(conversationId: string): void {
+    const hasThreads = Object.keys(chatState.unreadThreads[conversationId] ?? {}).length > 0;
+    const seq = newestKnownSeq(conversationId);
+    const hadManual = chatState.manualUnread[conversationId] === true;
+    if (hasThreads) markAllThreadsRead(conversationId);
+    if (seq !== null) {
+      markConversationRead(conversationId, seq);
+    } else {
+      applyLocalConversationRead(setChatState, conversationId);
+      if (hadManual && commands.supportsReadState?.() === true) {
+        void commands
+          .command("read_mark_unread", { conversation: conversationId, unread: false })
+          .catch(() => {});
+      }
+    }
+  }
+
+  function markThreadRead(conversationId: string, threadId: string, seq?: string | null): void {
+    applyLocalThreadRead(setChatState, conversationId, threadId, seq);
+    if (seq && seq !== "optimistic" && commands.supportsReadState?.() === true) {
+      void commands
+        .command("read_mark", { conversation: conversationId, thread: threadId, seq })
+        .catch(() => {});
+    }
+  }
+
+  function onVisibilityChange(): void {
+    if (document.visibilityState !== "visible") return;
+    if (untrack(view) !== "chats") return;
+    const conv = untrack(visibleConversation);
+    if (!conv) return;
+    if (!chatState.mainUnread[conv] && !chatState.unread[conv]) return;
+    const seq = newestKnownSeq(conv);
+    if (seq !== null) markConversationRead(conv, seq);
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+
+  function setManualUnread(conversationId: string, unread: boolean): void {
+    applyLocalManualUnread(setChatState, conversationId, unread);
+    if (commands.supportsReadState?.() === true) {
+      void commands
+        .command("read_mark_unread", { conversation: conversationId, unread })
+        .catch(() => {});
+    }
+  }
+
+  function markAllThreadsRead(conversationId: string): void {
+    applyLocalAllThreadsRead(setChatState, conversationId);
+    if (commands.supportsReadState?.() === true) {
+      void commands
+        .command("read_mark_all_threads", { conversation: conversationId })
+        .catch(() => {});
+    }
+  }
+
+  commands.onReadStateChanged = (change) => {
+    applyRemoteReadStateChange(setChatState, change);
+  };
   commands.onConnectionChange = (connected) => {
     presence.connectionChanged(connected);
-    if (connected && mutesLoaded) void notifications.loadMutes();
+    if (connected && mutesLoaded) {
+      void notifications.loadMutes();
+      void loadReadState();
+    }
     digestRuntime?.connectionChanged(connected);
   };
   commands.onComputerChanged = (computer) => {
@@ -364,8 +528,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Opening a Conversation is a lease change of its own: report it now rather
   // than waiting for the next renewal tick.
   createEffect(
-    () => visibleConversation(),
-    (conversation) => void presence.report(conversation),
+    () => [visibleConversation(), activeThreadId()] as const,
+    ([conversation, thread]) => void presence.report(conversation, thread),
   );
 
   // The catalog belongs to first run, not to the shell's record: a slow or
@@ -482,8 +646,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const desktop = createDesktopNotifications({
     accountId: () => account()?.id ?? null,
     bots: () => chatState.bots,
+    groups: () => chatState.groups,
+    users: () => chatState.users,
     chatOf: registry.chatOf,
     botOf: registry.botOf,
+    threadOf: registry.threadOf,
+    isRootRun: registry.isRootRun,
+    threadOfMessage: registry.threadOfMessage,
+    activeConversation: visibleConversation,
+    activeThread: activeThreadId,
     isSubagent: isSubagentRun,
     muted: (scope) => notifications.muted(scope),
   });
@@ -822,6 +993,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     clearActivities: reset,
     forgetChat: (chat) => retention.forgetChat(chat),
     noteConversationRead: (chat) => pendingUnknownUnread.delete(chat),
+    captureOpenReadSeq,
+    markConversationRead,
+    setManualUnread,
     finishInitialOpen,
     setFocus,
     setFocusMessage,
@@ -1743,10 +1917,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computers.reset();
     setProviderWriting(false);
     notifications.reset();
+    clearReadStateRefresh();
+    readStateVersion += 1;
+    setActiveThreadIdSignal(null);
+    setOpenReadSeq(null);
     presence.stop();
     digestRuntime?.stop();
     digestSignature = "";
-    updateChat({ digest: null, recentOutcomes: [], computerUpdates: [] });
+    updateChat({ digest: null, recentOutcomes: [], computerUpdates: [], latestSeqs: {} });
     mutesLoaded = false;
     invalidateBotReads();
     epochs.bumpSession();
@@ -1780,6 +1958,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   function dispose(): void {
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+    clearReadStateRefresh();
     presence.stop();
     digestRuntime?.dispose();
     groups.reset();
@@ -1804,6 +1986,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateSpacePolicy,
     accountId: () => account()?.id ?? null,
     activeId,
+    activeThreadId,
     pageBotId,
     view,
     settingsOpen,
@@ -1836,6 +2019,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     rememberAnswerable,
     forgetAnswerable,
     rememberPendingUnknownUnread,
+    onLiveMessageRead: (conversation, seq) => markConversationRead(conversation, seq),
+    scheduleReadStateRefresh,
     resumeScreenWait,
     setPageEvents,
     setBoardEvents,
@@ -1867,7 +2052,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     calibrate,
     seedRunsFromLists,
     refreshAfterResume,
-    loadMutes: notifications.loadMutes,
+    loadMutes: async () => {
+      await notifications.loadMutes();
+      await loadReadState();
+    },
     startPresence: () => {
       presence.start();
       digestRuntime?.start();
@@ -1961,6 +2149,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     loadAutomations: automation.load,
     previewAutomation: automation.preview,
     loadMutes: notifications.loadMutes,
+    loadReadState,
+    activeThreadId,
+    setActiveThreadId,
+    openReadSeq,
+    hasDirectUnread,
+    markConversationRead,
+    markConversationAllRead,
+    markThreadRead,
+    setManualUnread,
+    markAllThreadsRead,
     moveBotTo: botPage.moveBotTo,
     setBotTools: botPage.setBotTools,
     notificationBusy: notifications.busy,

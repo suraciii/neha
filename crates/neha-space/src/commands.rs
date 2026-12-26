@@ -110,6 +110,7 @@ mod oauth_sign_in;
 pub mod plane;
 pub(crate) mod process_sessions_loop;
 pub(crate) mod processes;
+mod read_state;
 pub mod responses;
 pub(crate) mod retention_loop;
 pub(crate) mod runs;
@@ -666,7 +667,8 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::SpaceSettings
         | CommandCall::SpaceInfo
         | CommandCall::FeatureFlags
-        | CommandCall::WebSearchGet => DispatchClass::FastRead,
+        | CommandCall::WebSearchGet
+        | CommandCall::ReadStateList => DispatchClass::FastRead,
 
         CommandCall::NotificationMute { .. }
         | CommandCall::PreferenceSet { .. }
@@ -676,6 +678,9 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::ApprovalExceptionToggle { .. }
         | CommandCall::SpaceReviewModelSet { .. }
         | CommandCall::PresenceReport { .. }
+        | CommandCall::ReadMark { .. }
+        | CommandCall::ReadMarkUnread { .. }
+        | CommandCall::ReadMarkAllThreads { .. }
         | CommandCall::AutomationCreate(_)
         | CommandCall::AutomationUpdate(_)
         | CommandCall::AutomationRemove { .. }
@@ -949,7 +954,22 @@ async fn execute_inner(
         CommandCall::PresenceReport {
             active,
             conversation,
-        } => presence_report(context, account, active, conversation),
+            thread,
+        } => presence_report(context, account, active, conversation, thread),
+        CommandCall::ReadStateList => read_state::read_state_list(context, account).await,
+        CommandCall::ReadMark {
+            conversation,
+            thread,
+            seq,
+        } => read_state::read_mark(context, account, conversation, thread, seq).await,
+        CommandCall::ReadMarkUnread {
+            conversation,
+            thread,
+            unread,
+        } => read_state::read_mark_unread(context, account, conversation, thread, unread).await,
+        CommandCall::ReadMarkAllThreads { conversation } => {
+            read_state::read_mark_all_threads(context, account, conversation).await
+        }
         CommandCall::AutomationList { bot } => automation_list(context, account.id, bot),
         CommandCall::SubagentList { chat, limit } => {
             crate::commands::subagents::list(context, account, chat, limit).await

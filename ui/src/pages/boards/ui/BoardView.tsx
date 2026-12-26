@@ -11,6 +11,7 @@ import type {
   NotificationScope,
   TaskView,
   ThreadSummary,
+  UnreadThreadSummary,
   User,
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
@@ -91,6 +92,8 @@ interface BoardViewProps {
   computers: Computer[];
   // The caller's answerable requests across readable Boards.
   attention?: AttentionEntry[];
+  // Unread Task Threads inside this Board, keyed by Thread root id.
+  unreadThreads?: Record<string, UnreadThreadSummary>;
   commands: Commands;
   // Moves when a Board, Task, Canvas, or Message event arrives.
   events: () => number;
@@ -1159,6 +1162,12 @@ export default function BoardView(props: BoardViewProps) {
                       dependentsByTask={dependentsByTask()}
                       threadReplyCountOf={(task) =>
                         replyCounts()[task.thread] ?? replyCounts()[task.root_message] ?? 0
+                      }
+                      threadUnreadOf={(task) =>
+                        Boolean(
+                          props.unreadThreads?.[task.thread] ??
+                            props.unreadThreads?.[task.root_message],
+                        )
                       }
                       attachmentOf={(task) => attachmentByTask()[task.task] ?? null}
                       account={props.account}

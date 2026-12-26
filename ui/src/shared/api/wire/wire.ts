@@ -23,10 +23,17 @@ import type {
   BotTemplateRevokeResult,
   BotTemplateStatusResult,
   ComputerUpdateNotice,
+  ConversationReadState,
   FeatureFlagDetailView,
   FeatureFlagsResult,
   LabFlagView,
   LabsSetResult,
+  ReadMarkAllThreadsResult,
+  ReadMarkResult,
+  ReadStateListResult,
+  RelevantPreview,
+  ThreadReadWatermark,
+  UnreadThreadSummary,
 } from "@/generated/commands";
 import type { ErrorCode } from "@/generated/error";
 import type { FlagReason, FlagStage, LabsScope } from "@/generated/flags";
@@ -106,7 +113,19 @@ import type {
 } from "@/generated/record";
 
 // The `skill_save` Card's payload and vocabulary, as the record generates them.
-export type { SkillLibrary, SkillSaveCardReference, SkillSaveCardState, SkillSaveReason };
+export type {
+  ConversationReadState,
+  ReadMarkAllThreadsResult,
+  ReadMarkResult,
+  ReadStateListResult,
+  RelevantPreview,
+  SkillLibrary,
+  SkillSaveCardReference,
+  SkillSaveCardState,
+  SkillSaveReason,
+  ThreadReadWatermark,
+  UnreadThreadSummary,
+};
 
 import type {
   ApprovalAudienceView,

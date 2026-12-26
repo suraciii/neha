@@ -27,6 +27,7 @@ import type {
   RunWait,
   SpaceSettings,
   ThinkingLevel,
+  UnreadThreadSummary,
   User,
   VaultEntry,
 } from "@/shared/api";
@@ -286,6 +287,16 @@ export interface ChatPageSurface {
     setMuted: ChatRuntime["setNotificationMuted"];
   };
 
+  readState: {
+    unreadThreads: Accessor<Record<string, Record<string, UnreadThreadSummary>>>;
+    readSeqs: Accessor<Record<string, string>>;
+    readBaselineSeq: Accessor<string | null>;
+    openReadSeq: ChatRuntime["openReadSeq"];
+    setActiveThreadId: ChatRuntime["setActiveThreadId"];
+    markThreadRead: ChatRuntime["markThreadRead"];
+    markAllThreadsRead: ChatRuntime["markAllThreadsRead"];
+  };
+
   standing: {
     preview: ChatRuntime["previewAutomation"];
     // The page asks for the live schedule, so the read always forces a refresh.
@@ -450,6 +461,15 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       busy: runtime.notificationBusy,
       muted: runtime.notificationMuted,
       setMuted: runtime.setNotificationMuted,
+    },
+    readState: {
+      unreadThreads: () => deps.chat.unreadThreads,
+      readSeqs: () => deps.chat.readSeqs,
+      readBaselineSeq: () => deps.chat.readBaselineSeq,
+      openReadSeq: runtime.openReadSeq,
+      setActiveThreadId: runtime.setActiveThreadId,
+      markThreadRead: runtime.markThreadRead,
+      markAllThreadsRead: runtime.markAllThreadsRead,
     },
     standing: {
       preview: runtime.previewAutomation,
