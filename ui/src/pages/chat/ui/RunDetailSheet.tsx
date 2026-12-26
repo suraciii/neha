@@ -239,6 +239,14 @@ function parseSkillArguments(
   return { name, extras };
 }
 
+function usageLegendTone(key: string): string {
+  if (key === "uncached_input") return "uncached";
+  if (key === "cache_read") return "cache-read";
+  if (key === "cache_write") return "cache-write";
+  if (key === "output") return "output";
+  return "";
+}
+
 export default function RunDetailSheet(props: RunDetailSheetProps) {
   const titleId = createUniqueId();
   const narrow = createNarrowViewport();
@@ -1352,7 +1360,16 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
               <For each={usageCounters()}>
                 {(row) => (
                   <div class="run-detail-sheet__usage-item">
-                    <span class="run-detail-sheet__usage-label">{row.label}</span>
+                    <span class="run-detail-sheet__usage-label">
+                      <Show when={usageLegendTone(row.key) !== ""}>
+                        <span
+                          class={`run-detail-sheet__legend-dot run-detail-sheet__legend-dot--${usageLegendTone(row.key)}`}
+                          data-usage-legend={row.key}
+                          aria-hidden="true"
+                        />
+                      </Show>
+                      {row.label}
+                    </span>
                     <span class="run-detail-sheet__usage-value">
                       {compactTokens(row.value)}
                       <Show when={row.share !== ""}>

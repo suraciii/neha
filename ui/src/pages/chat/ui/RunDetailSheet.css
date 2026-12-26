@@ -333,8 +333,34 @@
   }
 
   .run-detail-sheet__usage-label {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-detail);
     color: var(--ink-3);
     font-size: var(--text-sm);
+  }
+
+  .run-detail-sheet__legend-dot {
+    flex: none;
+    width: var(--sp-2);
+    height: var(--sp-2);
+    border-radius: 50%;
+  }
+
+  .run-detail-sheet__legend-dot--uncached {
+    background: var(--chart-1);
+  }
+
+  .run-detail-sheet__legend-dot--cache-read {
+    background: var(--chart-3);
+  }
+
+  .run-detail-sheet__legend-dot--cache-write {
+    background: var(--chart-2);
+  }
+
+  .run-detail-sheet__legend-dot--output {
+    background: var(--chart-4);
   }
 
   .run-detail-sheet__usage-value {

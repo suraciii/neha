@@ -778,6 +778,7 @@ describe("RunDetailSheet", () => {
     expect(within(dialog).getByText("/work/project")).toBeTruthy();
     expect(within(dialog).getByText("Cost")).toBeTruthy();
     expect(within(dialog).getByText("$2.50+")).toBeTruthy();
+    expect(dialog.querySelectorAll("[data-usage-legend]")).toHaveLength(3);
     const bar = within(dialog).getByText("Uncached input").closest("div")?.parentElement;
     expect(bar).toBeTruthy();
 
