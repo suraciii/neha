@@ -2529,6 +2529,7 @@ const app = {
   "runDetails.retry": "Try again",
   "runDetails.skill": "Skill",
   "runDetails.skillMetaOnly": "Body not loaded automatically",
+  "runDetails.skillSize": "Size",
   "runDetails.started": "Started {time}",
   "runDetails.status.cancelled": "Canceled",
   "runDetails.status.failed": "Failed",

@@ -2407,6 +2407,7 @@ const app: Record<AppKey, string> = {
   "runDetails.retry": "重试",
   "runDetails.skill": "技能",
   "runDetails.skillMetaOnly": "未自动加载正文",
+  "runDetails.skillSize": "大小",
   "runDetails.started": "{time} 开始",
   "runDetails.status.cancelled": "已取消",
   "runDetails.status.failed": "失败",

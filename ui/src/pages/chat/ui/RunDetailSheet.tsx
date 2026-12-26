@@ -31,7 +31,7 @@ import {
   sessionsOf,
 } from "@/shared/lib/computers";
 import { byteSize, cacheHitPercent, compactTokens, durationLabel } from "@/shared/lib/format";
-import { createCopyFeedback } from "@/shared/lib/interaction";
+import { createCopyFeedback, createNarrowViewport } from "@/shared/lib/interaction";
 import {
   toolDisplayName,
   webActionSources,
@@ -201,8 +201,47 @@ function ProseBlock(props: { text: string; full: boolean }) {
   );
 }
 
+function parseSkillArguments(
+  action: TraceAction,
+  detail: ActionDetail | undefined,
+): { name: string; extras: [string, string][] } {
+  const raw = detail ? detail.arguments : action.arguments.text;
+  let parsed: Record<string, unknown> | null = null;
+  if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+    parsed = raw as Record<string, unknown>;
+  } else if (typeof raw === "string" && raw.trim() !== "") {
+    try {
+      const value: unknown = JSON.parse(raw);
+      if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+        parsed = value as Record<string, unknown>;
+      }
+    } catch {
+      // Plain non-JSON skill arguments carry no structured metadata.
+    }
+  }
+  if (parsed === null) return { name: "", extras: [] };
+  const name = typeof parsed.name === "string" ? parsed.name.trim() : "";
+  const extras: [string, string][] = [];
+  for (const [key, value] of Object.entries(parsed)) {
+    if (key === "name" || value === undefined || value === null) continue;
+    let text = "";
+    if (typeof value === "string") text = value;
+    else if (typeof value === "number" || typeof value === "boolean") text = String(value);
+    else {
+      try {
+        text = JSON.stringify(value) ?? "";
+      } catch {
+        text = "";
+      }
+    }
+    if (text !== "") extras.push([key, text]);
+  }
+  return { name, extras };
+}
+
 export default function RunDetailSheet(props: RunDetailSheetProps) {
   const titleId = createUniqueId();
+  const narrow = createNarrowViewport();
   const target = props.target;
   const actionTarget = target.kind === "action" ? target : null;
   const reasoningTarget = target.kind === "reasoning" ? target : null;
@@ -275,6 +314,33 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   const argumentSlice = createMemo(() => sliceHeadTail(argument()));
   const exitCode = (): number | undefined =>
     actionDetail()?.exit_code ?? actionTarget?.action.exit_code;
+  const skillFacts = (): { name: string; extras: [string, string][] } => {
+    if (!actionTarget || !isSkill()) return { name: "", extras: [] };
+    const facts = parseSkillArguments(actionTarget.action, actionDetail());
+    if (facts.name !== "") return facts;
+    const parts = headline();
+    return { name: parts.body ?? parts.lead ?? "", extras: facts.extras };
+  };
+  const skillName = (): string => skillFacts().name;
+  const skillExtras = (): [string, string][] => skillFacts().extras;
+  const displayErrorLine = (): string => {
+    const line = errorLine();
+    if (line === "") return "";
+    const exit = exitCode();
+    if (exit !== undefined && exit !== 0) {
+      const label = t("runDetails.exit", { code: exit });
+      let rest = line;
+      if (rest.startsWith(label))
+        rest = rest
+          .slice(label.length)
+          .replace(/^\s*·\s*/, "")
+          .trim();
+      if (rest === "") return "";
+      // The shell's generic exit message repeats the exit chip with no detail.
+      if (new RegExp(`^the command exited with code ${exit}\\.?$`, "i").test(rest)) return "";
+    }
+    return line;
+  };
   const truncated = (): boolean =>
     actionDetail()?.truncated ?? actionTarget?.action.truncated ?? false;
   const omitted = (): number =>
@@ -749,19 +815,27 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                   variant="quiet"
                   size="sm"
                   icon={copyIcon(copyCommand)}
+                  ariaLabel={
+                    narrow() ? copyLabel(copyCommand, t("runDetails.copyCommand")) : undefined
+                  }
                   disabled={argument() === ""}
                   onClick={() => void runCopy(copyCommand, argument())}
                 >
-                  {copyLabel(copyCommand, t("runDetails.copyCommand"))}
+                  <Show when={!narrow()}>
+                    {copyLabel(copyCommand, t("runDetails.copyCommand"))}
+                  </Show>
                 </Button>
                 <Button
                   variant="quiet"
                   size="sm"
                   icon={copyIcon(copyOutput)}
+                  ariaLabel={
+                    narrow() ? copyLabel(copyOutput, t("runDetails.copyOutput")) : undefined
+                  }
                   disabled={outputText() === ""}
                   onClick={() => void runCopy(copyOutput, outputText())}
                 >
-                  {copyLabel(copyOutput, t("runDetails.copyOutput"))}
+                  <Show when={!narrow()}>{copyLabel(copyOutput, t("runDetails.copyOutput"))}</Show>
                 </Button>
               </Show>
               <Show when={!isShell()}>
@@ -1054,7 +1128,11 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
       )}
       customFooter={
         <Show when={footerVisible()}>
-          <footer class="run-detail-sheet__foot">
+          <footer
+            class={`run-detail-sheet__foot${
+              actionTarget && isShell() ? " run-detail-sheet__foot--shell" : ""
+            }`}
+          >
             {footer()}
             <span class="sr-only" aria-live="polite">
               {announcement()}
@@ -1078,10 +1156,34 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
           </Show>
           <Show when={!waiting() && !failed()}>
             <Show when={isSkill() && !full()}>
-              <Show when={argument().trim() !== ""}>
+              <dl class="run-detail-sheet__facts">
+                <Show when={skillName() !== ""}>
+                  <div class="run-detail-sheet__fact">
+                    <dt>{t("skills.name")}</dt>
+                    <dd>{skillName()}</dd>
+                  </div>
+                </Show>
+                <Show when={outputBytes() > 0}>
+                  <div class="run-detail-sheet__fact">
+                    <dt>{t("runDetails.skillSize")}</dt>
+                    <dd>{byteSize(outputBytes())}</dd>
+                  </div>
+                </Show>
+              </dl>
+              <p class="run-detail-sheet__note">{t("runDetails.skillMetaOnly")}</p>
+              <Show when={skillExtras().length > 0}>
                 <section class="run-detail-sheet__section">
                   <h3 class="run-detail-sheet__label">{t("runDetails.parameters")}</h3>
-                  <pre class="run-detail-sheet__pre">{argument()}</pre>
+                  <dl class="run-detail-sheet__facts">
+                    <For each={skillExtras()}>
+                      {(entry) => (
+                        <div class="run-detail-sheet__fact">
+                          <dt>{entry[0]}</dt>
+                          <dd>{entry[1]}</dd>
+                        </div>
+                      )}
+                    </For>
+                  </dl>
                 </section>
               </Show>
             </Show>
@@ -1110,9 +1212,9 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                   );
                 }}
               </Show>
-              <Show when={errorLine() !== ""}>
+              <Show when={displayErrorLine() !== ""}>
                 <p class="run-detail-sheet__error-line" role="note">
-                  {errorLine()}
+                  {displayErrorLine()}
                 </p>
               </Show>
               <Show when={isShell() && argument().trim() !== ""}>

@@ -468,6 +468,16 @@
     .run-detail-sheet__foot .btn {
       min-height: var(--h-ctl-lg);
     }
+
+    .run-detail-sheet__foot--shell {
+      flex-wrap: nowrap;
+    }
+
+    .run-detail-sheet__foot--shell .btn {
+      flex: 0 0 auto;
+      justify-content: center;
+      min-width: var(--h-ctl-lg);
+    }
   }
 
   @keyframes run-detail-sheet-pulse {

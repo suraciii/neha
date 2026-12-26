@@ -177,6 +177,23 @@ function pressEscape() {
   target.dispatchEvent(event);
 }
 
+function stubNarrowViewport(): () => void {
+  const original = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: query === "(max-width: 900px)",
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+  return () => {
+    window.matchMedia = original;
+  };
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
@@ -508,8 +525,11 @@ describe("RunDetailSheet", () => {
       },
     );
     const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Skill/ }));
-    expect(within(dialog).getByText("4.8 KB")).toBeTruthy();
-    expect(within(dialog).getByText("Body not loaded automatically")).toBeTruthy();
+    expect(within(dialog).getByText("Name")).toBeTruthy();
+    expect(within(dialog).getByText("Size")).toBeTruthy();
+    expect(within(dialog).getAllByText("4.8 KB").length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText("Body not loaded automatically").length).toBeGreaterThan(0);
+    expect(dialog.textContent).not.toContain('{"name"');
     expect(within(dialog).queryByText(skillBody)).toBeNull();
     expect(h.detailCalls()).toHaveLength(0);
     const load = within(dialog).getByRole("button", { name: "Load and view full text" });
@@ -524,12 +544,38 @@ describe("RunDetailSheet", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     h.open();
     const reopened = await waitFor(() => screen.getByRole("dialog", { name: /Skill/ }));
-    expect(within(reopened).getByText("Body not loaded automatically")).toBeTruthy();
+    expect(within(reopened).getAllByText("Body not loaded automatically").length).toBeGreaterThan(
+      0,
+    );
+    expect(reopened.textContent).not.toContain('{"name"');
     expect(within(reopened).queryByText(skillBody)).toBeNull();
     expect(h.detailCalls()).toHaveLength(1);
     fireEvent.click(within(reopened).getByRole("button", { name: "Load and view full text" }));
     await waitFor(() => expect(within(reopened).getByText(skillBody)).toBeTruthy());
     expect(h.detailCalls()).toHaveLength(1);
+  });
+
+  it("shows extra Skill arguments as readable metadata rows instead of raw JSON", async () => {
+    const h = setup({
+      kind: "action",
+      step: 1,
+      action: action({
+        tool: "skill",
+        summary: "coding",
+        arguments: text('{"name":"coding","script":"check.sh","verbose":true}'),
+        output: text(undefined, false, 4_915),
+      }),
+    });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Skill/ }));
+    const bodyText = dialog.textContent ?? "";
+    expect(bodyText).not.toContain('{"name"');
+    expect(bodyText).not.toContain('"script":');
+    expect(within(dialog).getAllByText("coding").length).toBeGreaterThanOrEqual(2);
+    expect(within(dialog).getByText("script")).toBeTruthy();
+    expect(within(dialog).getByText("check.sh")).toBeTruthy();
+    expect(within(dialog).getByText("verbose")).toBeTruthy();
+    expect(within(dialog).getByText("true")).toBeTruthy();
+    expect(h.detailCalls()).toHaveLength(0);
   });
 
   it("recovers from a failed Skill load with Try again", async () => {
@@ -634,6 +680,53 @@ describe("RunDetailSheet", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Copy output" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("line one\nline two"));
     expect(h.detailCalls()).toHaveLength(0);
+  });
+
+  it("does not repeat a generic shell exit message that only restates the exit chip", async () => {
+    setup({
+      kind: "action",
+      step: 1,
+      action: action({
+        status: "failed",
+        exit_code: 101,
+        error: "the command exited with code 101",
+        arguments: text('{"command":"false"}'),
+        output: text("output"),
+      }),
+    });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(within(dialog).getByText("exit 101")).toBeTruthy();
+    expect(within(dialog).queryByRole("note")).toBeNull();
+    expect(dialog.textContent).not.toContain("the command exited with code 101");
+    expect(dialog.textContent).toContain("output");
+  });
+
+  it("keeps shell copy actions icon-only with accessible names on narrow viewports", async () => {
+    const restore = stubNarrowViewport();
+    try {
+      const h = setup({
+        kind: "action",
+        step: 1,
+        action: action({
+          status: "failed",
+          exit_code: 101,
+          error: "mismatched types",
+          arguments: text('{"command":"cargo test"}'),
+          output: text(Array.from({ length: 300 }, (_, index) => `line ${index + 1}`).join("\n")),
+        }),
+      });
+      const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+      const copyCommand = within(dialog).getByRole("button", { name: "Copy command" });
+      const copyOutput = within(dialog).getByRole("button", { name: "Copy output" });
+      expect(copyCommand.textContent?.trim()).toBe("");
+      expect(copyOutput.textContent?.trim()).toBe("");
+      expect(within(dialog).getByRole("button", { name: "View full text" }).textContent).toContain(
+        "View full text",
+      );
+      expect(h.detailCalls()).toHaveLength(0);
+    } finally {
+      restore();
+    }
   });
 
   it("shows a plain truncation notice without a zero-byte size", async () => {
