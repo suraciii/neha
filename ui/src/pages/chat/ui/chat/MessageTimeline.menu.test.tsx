@@ -9,15 +9,17 @@ import type {
   FileSummary,
   Group,
   Message,
+  QuestionView,
   RunSummary,
   TaskView,
+  ThreadSummary,
   User,
   VaultRequest,
 } from "@/shared/api";
 import { speakText, stopSpeak, stopVoiceSession } from "@/shared/audio";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
-import { stubClipboard } from "@/test/browserEnv";
+import { stubClipboard, stubMatchMedia } from "@/test/browserEnv";
 import { accountOf, botOf, chatOf, commandsOf, fileOf, messageOf, pageOf } from "@/test/builders";
 import { createChatIdentity } from "./identity";
 import MessageTimeline from "./MessageTimeline";
@@ -72,6 +74,7 @@ interface TimelineOptions {
   messages: Message[];
   group?: Group | null;
   thread?: string;
+  mobile?: boolean;
   hideReply?: boolean;
   account?: Account;
   commands?: Commands;
@@ -95,6 +98,10 @@ interface TimelineOptions {
   credentials?: VaultRequest[];
   approvalSeqs?: Record<string, string>;
   credentialSeqs?: Record<string, string>;
+  threadSummaries?: ThreadSummary[];
+  codingThread?: Parameters<typeof MessageTimeline>[0]["codingThread"];
+  questions?: Record<string, QuestionView>;
+  groupApprovals?: Parameters<typeof MessageTimeline>[0]["groupApprovals"];
 }
 
 function renderTimeline(options: TimelineOptions) {
@@ -119,6 +126,8 @@ function renderTimeline(options: TimelineOptions) {
     const credentials = options.credentials ?? [];
     const approvalSeqs = options.approvalSeqs ?? {};
     const credentialSeqs = options.credentialSeqs ?? {};
+    const questions = options.questions ?? {};
+    const groupApprovals = options.groupApprovals ?? [];
     const conversationId = grouped ? "g1" : "h1";
     const conversationLoaded = options.conversationLoaded ?? true;
     const statusSource = {
@@ -126,10 +135,10 @@ function renderTimeline(options: TimelineOptions) {
       group: grouped,
       bot: botValue,
       chat: chatValue,
-      groupApprovals: [],
+      groupApprovals,
       approvals,
       credentials,
-      questions: {},
+      questions,
       status: "idle" as const,
       queue: null,
       waiting: null,
@@ -160,7 +169,7 @@ function renderTimeline(options: TimelineOptions) {
         focusMessage: null,
         onFocused: () => {},
         credentials,
-        questions: {},
+        questions,
         stopped: null,
         bot: botValue,
         thread: options.thread,
@@ -184,7 +193,8 @@ function renderTimeline(options: TimelineOptions) {
       approvalSeqs,
       credentials,
       credentialSeqs,
-      questions: {},
+      questions,
+      groupApprovals,
       submitting: false,
       inFlightMode: "steer" as const,
       queue: null,
@@ -226,7 +236,10 @@ function renderTimeline(options: TimelineOptions) {
       onReply: options.onReply ?? (() => {}),
       onPromoteTask: options.onPromoteTask,
       onOpenRun: options.onOpenRun,
+      mobile: options.mobile,
       onOpenThread: options.onOpenThread,
+      threadSummaries: options.threadSummaries,
+      codingThread: options.codingThread,
       onOpenChannels: options.onOpenChannels,
       onSuggest: options.onSuggest,
       featureFlags: options.featureFlags,
@@ -241,6 +254,12 @@ function renderTimeline(options: TimelineOptions) {
     };
     return <MessageTimeline {...(props as unknown as Parameters<typeof MessageTimeline>[0])} />;
   });
+}
+
+function element<T extends Element>(container: HTMLElement, selector: string): T {
+  const found = container.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in the view`);
+  return found;
 }
 
 function bubble(container: HTMLElement, id: string): HTMLElement {
@@ -703,6 +722,42 @@ describe("Message bubble context menu", () => {
   });
 });
 
+describe("text and Files share one bubble", () => {
+  const files = {
+    f1: fileOf({
+      id: "f1",
+      chat: "h1",
+      name: "shot.png",
+      media_type: "image/png",
+    }),
+  };
+
+  it("keeps Files inside the bubble when a Message has text and Files", async () => {
+    const view = renderTimeline({
+      messages: [userMessage("m1", "look here", { chat: "h1", file: "f1", files: ["f1"] })],
+      files,
+    });
+    await waitFor(() => expect(view.getByText("look here")).toBeTruthy());
+    const article = view.container.querySelector<HTMLElement>('article[data-message="m1"]');
+    if (!article) throw new Error("no message article");
+    expect(article.textContent).toContain("look here");
+    expect(article.querySelector("img")).toBeTruthy();
+    // The image is a child of the bubble itself, never a sibling row.
+    const text = view.getByText("look here");
+    expect(text.closest("[tabindex]")?.querySelector("img")).toBeTruthy();
+  });
+
+  it("keeps attachment-only Messages out of any bubble", async () => {
+    const view = renderTimeline({
+      messages: [userMessage("m1", "", { chat: "h1", file: "f1", files: ["f1"] })],
+      files,
+    });
+    await waitFor(() => expect(view.container.querySelector("img")).toBeTruthy());
+    expect(view.container.textContent).not.toContain("look here");
+    expect(view.container.querySelector('button[aria-label*="shot.png"]')).toBeTruthy();
+  });
+});
+
 describe("Skill save Cards", () => {
   const draft = "a".repeat(64);
   const snapshot = "b".repeat(64);
@@ -1101,5 +1156,176 @@ describe("transient failure recovery action", () => {
       ],
     });
     expect(unusableView.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+});
+
+describe("phone Group thread rows", () => {
+  function threadSummary(
+    id: string,
+    options: { replies?: number; status?: ThreadSummary["status"]; latest?: boolean } = {},
+  ): ThreadSummary {
+    const replies = options.replies ?? 2;
+    const latest =
+      options.latest === false
+        ? undefined
+        : {
+            author: { kind: "bot" as const, id: "b1" },
+            preview: "Latest reply",
+            at: "2026-01-01T09:05:00.000Z",
+            seq: "r-latest",
+          };
+    return {
+      thread: {
+        id,
+        chat: "g1",
+        author: { kind: "user", id: "u1" },
+        preview: "Root",
+        created: "2026-01-01T09:00:00.000Z",
+        created_seq: id,
+        reply_count: replies,
+        latest,
+        participants: [
+          { kind: "user", id: "u1" },
+          { kind: "bot", id: "b1" },
+        ],
+        last_activity: "2026-01-01T09:05:00.000Z",
+        last_activity_seq: "r-latest",
+      },
+      status: options.status ?? "idle",
+    };
+  }
+
+  function threadRow(container: HTMLElement): HTMLButtonElement {
+    const found = container.querySelector<HTMLButtonElement>("button[data-thread-state]");
+    if (!found) throw new Error("no Group thread row");
+    return found;
+  }
+
+  it("draws no row for a fresh topic, only its time", async () => {
+    stubMatchMedia({ width: 390 });
+    const fresh = userMessage("t-fresh", "Fresh topic", { chat: "g1", seq: "t-fresh" });
+    const view = renderTimeline({ group, messages: [fresh] });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-message="t-fresh"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector("button[data-thread-state]")).toBeNull();
+    expect(view.container.textContent).toMatch(/\d{1,2}:\d{2}/);
+  });
+
+  it("draws one settled row with count, time, chevron and opens the Thread", async () => {
+    stubMatchMedia({ width: 390 });
+    const root = userMessage("t1", "Root one", { chat: "g1", seq: "t1" });
+    const onOpenThread = vi.fn();
+    const view = renderTimeline({
+      group,
+      onOpenThread,
+      threadSummaries: [threadSummary("t1", { replies: 2 })],
+      messages: [root],
+    });
+    const row = await waitFor(() => threadRow(view.container));
+    expect(row.dataset.threadState).toBe("settled");
+    expect(row.textContent).toContain("2 replies");
+    expect(row.textContent).toMatch(/· \d{1,2}:\d{2}/);
+    expect(row.textContent).not.toContain("Latest reply");
+    expect(row.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-chevron-right");
+    flush(() => fireEvent.click(row));
+    expect(onOpenThread).toHaveBeenCalledWith("t1");
+  });
+
+  it("marks a working topic running with its live coding count and no reply preview", async () => {
+    stubMatchMedia({ width: 390 });
+    const root = userMessage("t1", "Running root", { chat: "g1", seq: "t1" });
+    const view = renderTimeline({
+      group,
+      threadSummaries: [threadSummary("t1", { replies: 3, status: "working" })],
+      codingThread: (thread) => (thread === "t1" ? { running: 2, bot: "b1" } : null),
+      messages: [root],
+    });
+    const row = await waitFor(() => threadRow(view.container));
+    expect(row.dataset.threadState).toBe("running");
+    expect(row.textContent).toContain("3 replies");
+    expect(row.textContent).toContain("×2");
+    expect(row.textContent).not.toContain("Latest reply");
+    expect([...row.querySelectorAll("use")].map((use) => use.getAttribute("href"))).toContain(
+      "/sprite.svg#i-coding",
+    );
+    expect(row.querySelector("use[href='/sprite.svg#i-chevron-right']")).toBeTruthy();
+  });
+
+  it("swaps a waiting topic's metadata for the Bot prompt and an arrow, without a card", async () => {
+    stubMatchMedia({ width: 390 });
+    const root = userMessage("t-wait", "Waiting root", { chat: "g1", seq: "t-wait" });
+    const questionMessage = botMessage("q-msg", "Ship it?", {
+      chat: "g1",
+      thread_id: "t-wait",
+      seq: "q-seq",
+      card: { kind: "question", question: "q1" },
+    });
+    const question: QuestionView = {
+      question: "q1",
+      answer: null,
+      message: "q-msg",
+      run: "r-wait",
+      chat: "g1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "ask",
+      input: { text: "Ship the phone layout?", options: ["Yes", "No"] },
+      decision: null,
+      expired: false,
+      expires_at: null,
+      closed: false,
+      seq: "2",
+    };
+    const view = renderTimeline({
+      group,
+      questions: { q1: question },
+      messages: [root, questionMessage],
+    });
+    const row = await waitFor(() =>
+      element<HTMLButtonElement>(view.container, 'button[data-thread-state="waiting"]'),
+    );
+    expect(row.dataset.threadState).toBe("waiting");
+    expect(row.textContent).toContain("Ship the phone layout?");
+    expect(row.textContent).not.toContain("replies");
+    expect(row.textContent).not.toContain("·");
+    expect(row.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-arrow-right");
+    expect(view.container.querySelector("form, [role='dialog']")).toBeNull();
+    expect(view.container.textContent).not.toContain("This is the start of");
+  });
+
+  it("falls back to settled when a pending Question cannot be placed on a topic", async () => {
+    stubMatchMedia({ width: 390 });
+    const root = userMessage("t1", "Placed root", { chat: "g1", seq: "t1" });
+    const question: QuestionView = {
+      question: "q-orphan",
+      answer: null,
+      message: "unknown-message",
+      run: "run-unknown",
+      chat: "g1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "ask",
+      input: { text: "Unplaced question", options: ["Yes", "No"] },
+      decision: null,
+      expired: false,
+      expires_at: null,
+      closed: false,
+      seq: "2",
+    };
+    const view = renderTimeline({
+      group,
+      questions: { "q-orphan": question },
+      threadSummaries: [threadSummary("t1", { replies: 1 })],
+      messages: [root],
+    });
+    const row = await waitFor(() => threadRow(view.container));
+    expect(row.dataset.threadState).toBe("settled");
+    expect(row.textContent).toContain("1 reply");
+    expect(row.textContent).not.toContain("Unplaced question");
   });
 });

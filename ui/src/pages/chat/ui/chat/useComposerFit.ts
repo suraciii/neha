@@ -14,7 +14,8 @@ const PHONE_QUERY = "(max-width: 560px)";
 // than one line. The check reads the real field in the compact row: the
 // temporary class is removed before the next frame, so the stacked width never
 // feeds back into the decision. A draft that fits at the compact width
-// collapses again when it is deleted, and a width change re-measures.
+// collapses again when it is deleted, and a width change re-measures. Both a
+// one-to-one Chat and a Group keep this pill while the draft fits.
 export function useComposerFit(options: ComposerFitOptions): Accessor<boolean> {
   const [multiline, setMultiline] = createSignal(false);
   const phone = createMediaQuery(PHONE_QUERY);
@@ -26,7 +27,8 @@ export function useComposerFit(options: ComposerFitOptions): Accessor<boolean> {
   });
 
   function active(form: HTMLFormElement | undefined): form is HTMLFormElement {
-    return phone() && !!form?.closest(".chat--single");
+    if (!phone() || !form) return false;
+    return form.classList.contains("composer--group") || !!form.closest(".chat--single");
   }
 
   function measure() {

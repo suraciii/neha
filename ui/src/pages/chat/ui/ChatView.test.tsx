@@ -30,6 +30,7 @@ import { t } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
 import { timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
+import { stubMatchMedia } from "@/test/browserEnv";
 import { botUsageOf, fileOf, pageOf } from "@/test/fakeSpace";
 import { installStreamLayout, mockScrollIntoView, type StreamLayout } from "@/test/readingLayout";
 import { requestGroupView } from "../model/groupView";
@@ -1705,7 +1706,8 @@ describe("ChatView", () => {
     });
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
 
-    flush(() => fireEvent.click(element(screen.container, ".composer__mention")));
+    expect(screen.container.querySelector(".composer__mention")).toBeNull();
+    flush(() => fireEvent.input(input, { target: { value: "@" } }));
     const mention = [...screen.container.querySelectorAll<HTMLButtonElement>(".mention__row")].find(
       (candidate) => candidate.textContent?.includes("Scout"),
     );
@@ -7857,5 +7859,81 @@ describe("ChatView coding conversations", () => {
     expect(screen.container.textContent).toContain("Step 11");
     expect(screen.container.textContent).not.toContain("Step 22");
     expect(screen.container.textContent).not.toContain("Step 33");
+  });
+});
+
+describe("ChatView phone Group composer", () => {
+  const group: Group = {
+    id: "g1",
+    owner: "u1",
+    name: "Launch",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [{ member: { kind: "user", id: "u1" } }, { member: { kind: "bot", id: "b1" } }],
+    status: "idle",
+    active_runs: [],
+  };
+  const voiceCommands = {
+    command: vi.fn(async () => ({})),
+    supportsVoiceInput: () => true,
+    supportsVoiceSession: () => false,
+  } as unknown as Commands;
+
+  it("ends an empty phone Group composer at the microphone and swaps it for send when a draft exists", async () => {
+    stubMatchMedia({ width: 390 });
+    const screen = view({
+      conversationId: "g1",
+      group,
+      bots: [bot],
+      commands: voiceCommands,
+      messages: [message("root", "user", "2026-01-01T09:00:00.000Z", "root")],
+    });
+    const form = () => {
+      const found = screen.container.querySelector<HTMLFormElement>("form");
+      if (!found) throw new Error("no composer form");
+      return found;
+    };
+    expect(form().classList.contains("composer--group")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Send Message" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Dictate · Voice input" })).toBeTruthy();
+
+    const input = screen.getByRole("combobox");
+    flush(() => fireEvent.input(input, { target: { value: "Short draft" } }));
+    expect(screen.queryByRole("button", { name: "Dictate · Voice input" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Send Message" })).toBeTruthy();
+    expect(form().classList.contains("composer--composed")).toBe(false);
+
+    // Typing @ alone opens the mention list; there is no separate @ button.
+    expect(screen.queryByRole("button", { name: "Mention a User or Bot" })).toBeNull();
+    flush(() => fireEvent.input(input, { target: { value: "@" } }));
+    const mention = screen
+      .getAllByRole("option")
+      .find((candidate) => candidate.textContent?.includes("Scout"));
+    if (!mention) throw new Error("no Scout mention in the phone Group composer");
+    flush(() => fireEvent.click(mention));
+    expect(input).toHaveProperty("value", "@Scout ");
+  });
+
+  it("keeps the Group draft on the compact pill until a newline or a wrap needs its own row", async () => {
+    stubMatchMedia({ width: 390, queries: { "(max-width: 560px)": true } });
+    const screen = view({
+      conversationId: "g1",
+      group,
+      bots: [bot],
+      commands: voiceCommands,
+      messages: [message("root", "user", "2026-01-01T09:00:00.000Z", "root")],
+    });
+    const form = () => {
+      const found = screen.container.querySelector<HTMLFormElement>("form");
+      if (!found) throw new Error("no composer form");
+      return found;
+    };
+    const input = screen.getByRole("combobox");
+    flush(() => fireEvent.input(input, { target: { value: "One short line" } }));
+    await waitFor(() => expect(form().classList.contains("composer--composed")).toBe(false));
+    expect(form().classList.contains("composer--multiline")).toBe(false);
+
+    flush(() => fireEvent.input(input, { target: { value: "First line\nSecond line" } }));
+    await waitFor(() => expect(form().classList.contains("composer--multiline")).toBe(true));
+    expect(form().classList.contains("composer--composed")).toBe(true);
   });
 });

@@ -150,6 +150,8 @@ type ChatHeaderProps = Pick<
   processList?: ProcessList;
   /** Whether the scope has any readable coding conversation, running or ended. */
   codingAvailable?: boolean;
+  /** Running coding conversations in the scope, for the Group header count. */
+  codingRunning?: number;
   onOpenCoding?: () => void;
   /** Optional one-shot vermilion cue for an eligible active Primary Bot header. */
   headerAvatarCue?: BotAvatarChatCue | null;
@@ -489,6 +491,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const runningProcessesHere = processList.running;
 
   const phoneViewport = createMediaQuery("(max-width: 560px)");
+  const groupPhone = createMediaQuery("(max-width: 900px)");
   // A split desktop Chat can be narrower than a tablet. Give background
   // work the same menu as on phones, without hiding a lone Screen button.
   const compactActions = () =>
@@ -1114,6 +1117,20 @@ export default function ChatHeader(props: ChatHeaderProps) {
               </span>
             </Button>
           </Show>
+        </Show>
+        <Show
+          when={props.group && groupPhone() && (props.codingRunning ?? 0) > 0 && props.onOpenCoding}
+        >
+          <button
+            type="button"
+            class="chat__head-coding"
+            aria-label={t("chat.coding.count", { count: props.codingRunning ?? 0 })}
+            onClick={() => props.onOpenCoding?.()}
+          >
+            <span class="thread-pulse" aria-hidden="true" />
+            <Icon name="coding" size="sm" />
+            <span class="chat__head-coding-count">{props.codingRunning ?? 0}</span>
+          </button>
         </Show>
         <div class="chat__tools">
           <Show when={!props.group && props.retiring !== true && pauseTargets().length > 0}>

@@ -686,9 +686,9 @@ describe("App Groups", () => {
     expect(view.baseElement.querySelector(".composer__attach")?.getAttribute("aria-label")).toBe(
       "Attach a file",
     );
-    expect(view.baseElement.querySelector(".composer__mention")?.getAttribute("aria-label")).toBe(
-      "Mention a User or Bot",
-    );
+    // The separate @ button is gone; typing @ alone still opens the mention
+    // list and the send arrow stays next to the field.
+    expect(view.baseElement.querySelector(".composer__mention")).toBeNull();
   });
 
   it("keeps following a Group Run when a new Message has one target", async () => {
@@ -1388,15 +1388,15 @@ describe("App Groups", () => {
     await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("First reply"));
     const thread = element(view, ".thread-view");
     expect(thread.querySelector("input[type=file]")).toBeTruthy();
-    expect(thread.querySelector(".composer__mention")).toBeTruthy();
-    flush(() => fireEvent.click(thread.querySelector<HTMLButtonElement>(".composer__mention")!));
+    expect(thread.querySelector(".composer__mention")).toBeNull();
+    const input = thread.querySelector<HTMLTextAreaElement>(".composer__input");
+    if (!input) throw new Error("no ThreadView composer field");
+    flush(() => fireEvent.input(input, { target: { value: "@" } }));
     const scout = [...thread.querySelectorAll<HTMLButtonElement>(".mention__row")].find((row) =>
       row.textContent?.includes("Scout"),
     );
     if (!scout) throw new Error("no Scout mention in ThreadView");
     flush(() => fireEvent.click(scout));
-    const input = thread.querySelector<HTMLTextAreaElement>(".composer__input");
-    if (!input) throw new Error("no ThreadView composer field");
     expect(input.value).toBe("@Scout ");
     flush(() =>
       fireEvent.input(input, {
@@ -1502,8 +1502,7 @@ describe("App Groups", () => {
     ).toBeTruthy();
     flush(() => fireEvent.click(element(view, '.thread-view [data-message="a2"] .chat__reply')));
     const alphaInput = element<HTMLTextAreaElement>(view, ".thread-view .composer__input");
-    flush(() => fireEvent.input(alphaInput, { target: { value: "Alpha draft" } }));
-    flush(() => fireEvent.click(element(view, ".thread-view .composer__mention")));
+    flush(() => fireEvent.input(alphaInput, { target: { value: "Alpha draft @" } }));
     const mentionRow = await waitFor(() => {
       const row = view.baseElement.querySelector<HTMLButtonElement>(
         ".thread-view .mention__row:not(.mention__row--all)",
@@ -2803,7 +2802,7 @@ describe("App Groups", () => {
     await waitFor(() => expect(readView.baseElement.querySelector(".group-threads")).toBeNull());
     expect(element<HTMLTextAreaElement>(readView, ".composer__input").disabled).toBe(true);
     expect(element<HTMLButtonElement>(readView, ".composer__attach").disabled).toBe(true);
-    expect(element<HTMLButtonElement>(readView, ".composer__mention").disabled).toBe(true);
+    expect(readView.baseElement.querySelector(".composer__mention")).toBeNull();
 
     readView.unmount();
     const writeView = await openGroup([], groupFixture());

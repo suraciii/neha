@@ -39,6 +39,7 @@ import { COMPANION_START_DICTATION_EVENT, COMPANION_START_VOICE_EVENT } from "@/
 import { type MessageKey, t } from "@/shared/i18n";
 import { modelFieldSource } from "@/shared/lib/domain";
 import { isFeatureEnabled } from "@/shared/lib/flags";
+import { createMediaQuery } from "@/shared/lib/interaction";
 import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
@@ -1022,7 +1023,14 @@ export default function Composer(props: ComposerProps) {
   // A Group draft moves its text above the controls; an idle or attachment-only
   // composer stays one pill. Dictation replaces the field, so its strip keeps
   // the base row.
-  const composedGroup = () => mainGroup() && props.draft.trim() !== "" && !dictating();
+  // The phone Group composer swaps the microphone for the send arrow in
+  // place, hides the idle disabled arrow, and keeps the draft on the same
+  // pill until it wraps (useComposerFit). Desktop and one-to-one Chats keep
+  // the controls they always had.
+  const groupPhone = createMediaQuery("(max-width: 900px)");
+  const phoneGroup = () => props.group != null && groupPhone();
+  const composedGroup = () =>
+    mainGroup() && props.draft.trim() !== "" && !dictating() && (!groupPhone() || draftMultiline());
 
   return (
     <form
@@ -1486,24 +1494,6 @@ export default function Composer(props: ComposerProps) {
                 disabled={(!props.bot && !props.group) || props.submitting || !canPost()}
                 onClick={composer.attach}
               />
-              <Show when={props.group}>
-                <ComposerTooltipButton
-                  class="composer__mention"
-                  icon="at"
-                  label={t("group.mention.open")}
-                  tooltip={t("group.mention.open")}
-                  ariaHasPopup="listbox"
-                  ariaExpanded={composer.mentionOpen()}
-                  ariaControls={composer.mentionOpen() ? composer.mentionId : undefined}
-                  disabled={props.submitting || !canPost()}
-                  onClick={() => {
-                    composer.setMentionQuery("");
-                    composer.setMentionActive(0);
-                    composer.setMentionOpen(!composer.mentionOpen());
-                    queueMicrotask(() => composer.focus());
-                  }}
-                />
-              </Show>
               {/* On a phone the field and the `+` share one pill, as the reference
               draws them; the wide composer keeps the same one pill, so the
               wrapper generates no box there. */}
@@ -1599,7 +1589,7 @@ export default function Composer(props: ComposerProps) {
                     />
                   )}
                 </Show>
-                <Show when={voiceSupported()}>
+                <Show when={voiceSupported() && (!phoneGroup() || !composer.hasDraft())}>
                   <ComposerTooltipButton
                     class="composer__mic"
                     icon="mic"
@@ -1616,19 +1606,21 @@ export default function Composer(props: ComposerProps) {
                     <Show
                       when={mergedStop()}
                       fallback={
-                        <Button
-                          variant="primary"
-                          type="submit"
-                          class={`composer__send${sendWord() ? " composer__send--word" : ""}`}
-                          ariaLabel={sendWord() ?? t("chat.send")}
-                          disabled={!composer.canSubmit() || !canPost()}
-                          icon={sendWord() ? undefined : "arrow-up"}
-                          iconEnd={sendWord() ? "arrow-up" : undefined}
-                        >
-                          <Show when={sendWord()}>
-                            {(word) => <span class="composer__send-word">{word()}</span>}
-                          </Show>
-                        </Button>
+                        <Show when={!phoneGroup() || composer.hasDraft() || sendWord() !== null}>
+                          <Button
+                            variant="primary"
+                            type="submit"
+                            class={`composer__send${sendWord() ? " composer__send--word" : ""}`}
+                            ariaLabel={sendWord() ?? t("chat.send")}
+                            disabled={!composer.canSubmit() || !canPost()}
+                            icon={sendWord() ? undefined : "arrow-up"}
+                            iconEnd={sendWord() ? "arrow-up" : undefined}
+                          >
+                            <Show when={sendWord()}>
+                              {(word) => <span class="composer__send-word">{word()}</span>}
+                            </Show>
+                          </Button>
+                        </Show>
                       }
                     >
                       <Button

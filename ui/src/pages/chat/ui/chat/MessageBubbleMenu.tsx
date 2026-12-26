@@ -13,6 +13,7 @@ export interface MessageBubbleMenuProps {
   anchor?: HTMLElement;
   point: { x: number; y: number } | null;
   items: MessageActionItem[];
+  sheet?: boolean;
   onClose: (reason: MenuCloseReason) => void;
 }
 
@@ -30,6 +31,7 @@ export default function MessageBubbleMenu(props: MessageBubbleMenuProps) {
       align="start"
       minWidth={180}
       maxWidth={280}
+      class={props.sheet ? "message-sheet" : undefined}
       panelRef={(element) => {
         element.dataset.messageMenu = props.messageId;
       }}

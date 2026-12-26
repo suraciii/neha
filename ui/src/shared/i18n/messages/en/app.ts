@@ -1957,6 +1957,7 @@ const app = {
   "group.threads.participant.one": "{count} member",
   "group.threads.participant.other": "{count} members",
   "group.threads.reply": "Reply in this Thread",
+  "group.threads.replyPlaceholder": "Reply…",
   "group.threads.reply.one": "{count} reply",
   "group.threads.reply.other": "{count} replies",
   "group.threads.sendFailed": "The Message did not reach the Space.",
