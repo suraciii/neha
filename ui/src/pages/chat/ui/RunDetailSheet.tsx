@@ -1,0 +1,1303 @@
+// The one detail card a Run row opens: a DialogShell that slides in from the
+// right on desktop and rises as a bottom sheet on a phone. It owns the single
+// scrolling body, the lazy run_item_detail read, and the summary/full modes;
+// the Run list behind it never changes height.
+import type { JSX } from "@solidjs/web";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
+import type {
+  ActionDetail,
+  ApprovalCard,
+  Commands,
+  RunItemDetailResult,
+  RunTraceResult,
+  StepReasoningDetail,
+  TraceAction,
+  TraceReasoning,
+  WebActivityRecord,
+} from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { formatApprovalCwd, visibleApprovalCautions } from "@/shared/lib/chat";
+import {
+  type BackgroundProcessItem,
+  hasReadableConversation,
+  sessionsOf,
+} from "@/shared/lib/computers";
+import { byteSize, cacheHitPercent, compactTokens, durationLabel } from "@/shared/lib/format";
+import { createCopyFeedback } from "@/shared/lib/interaction";
+import {
+  toolDisplayName,
+  webActionSources,
+  webActivityTarget,
+  webSourcesOf,
+} from "@/shared/lib/tools";
+import { formatRunCost } from "@/shared/lib/usage";
+import Badge from "@/shared/ui/Badge";
+import Button from "@/shared/ui/Button";
+import DialogShell from "@/shared/ui/DialogShell";
+import Icon, { type IconName } from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
+import RunStatusMark from "@/shared/ui/RunStatusMark";
+import WebSources from "@/shared/ui/WebSources";
+import { ViewConversationButton } from "@/widgets/background-processes";
+import {
+  actionErrorLine,
+  actionHeadline,
+  actionStatusLabel,
+  approvalTargetText,
+  argumentText,
+  processStartSession,
+} from "./runDetailText";
+import { actionRowStatus, sliceHeadTail, utf8Bytes } from "./runTraceSlice";
+import "./RunDetailSheet.css";
+
+export type DetailTarget =
+  | { kind: "reasoning"; step: number; reasoning?: TraceReasoning }
+  | { kind: "web"; step: number; activity: WebActivityRecord }
+  | { kind: "action"; step: number; action: TraceAction }
+  | { kind: "usage" }
+  | { kind: "approval"; approval: string };
+
+export interface ProcessConversationTarget {
+  computer: string;
+  sessionId: string;
+  item: BackgroundProcessItem;
+}
+
+export interface RunDetailSheetProps {
+  run: string;
+  commands: Commands;
+  target: DetailTarget;
+  trace: RunTraceResult;
+  approvalCard?: ApprovalCard | null;
+  // Session memory of run_item_detail answers, keyed by run + item.
+  cache: Map<string, RunItemDetailResult>;
+  opener?: () => HTMLElement | undefined;
+  onClose: () => void;
+  onOpenConversation: (target: ProcessConversationTarget) => void;
+  onOpenApproval: (approval: string) => void;
+  onImage: (src: string, name: string) => void;
+}
+
+interface Chip {
+  key: string;
+  text: string;
+  tone?: "danger";
+}
+
+const ERROR_LINE = /^\s*(?:error(?:\[|:|\b)|fatal(?:\[|:|\b)|panicked\b|test result: FAILED)/i;
+
+function keyFor(run: string, target: DetailTarget): string | null {
+  if (target.kind === "action") return `${run}:action:${target.action.action}`;
+  if (target.kind === "reasoning") return `${run}:step:${target.step}`;
+  return null;
+}
+
+function matchesTarget(target: DetailTarget, value: RunItemDetailResult | undefined): boolean {
+  if (!value) return false;
+  if (target.kind === "action") return value.action?.action === target.action.action;
+  if (target.kind === "reasoning") return value.reasoning?.step === target.step;
+  return false;
+}
+
+function normalizedLines(text: string): string[] {
+  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+}
+
+function shareLabel(value: number, total: number): string {
+  if (total <= 0) return "";
+  const percent = Math.round((value / total) * 1000) / 10;
+  return Number.isInteger(percent) ? `${percent}%` : `${percent.toFixed(1)}%`;
+}
+
+function percentLabel(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+function DetailSkeleton() {
+  return (
+    <div class="run-detail-sheet__skeleton" role="status" aria-label={t("common.loading")}>
+      <span class="run-detail-sheet__skeleton-bar" aria-hidden="true" />
+      <span class="run-detail-sheet__skeleton-bar" aria-hidden="true" />
+      <span class="run-detail-sheet__skeleton-bar" aria-hidden="true" />
+      <span class="run-detail-sheet__skeleton-bar" aria-hidden="true" />
+    </div>
+  );
+}
+
+function CodeLines(props: { lines: string[] }) {
+  return (
+    <For each={props.lines}>
+      {(line, index) => (
+        <>
+          <Show when={index() > 0}>{"\n"}</Show>
+          {ERROR_LINE.test(line) ? <span class="run-detail-sheet__line--error">{line}</span> : line}
+        </>
+      )}
+    </For>
+  );
+}
+
+function OutputBlock(props: { text: string; full: boolean }) {
+  const slice = createMemo(() => sliceHeadTail(props.text));
+  const fullLines = createMemo(() => normalizedLines(props.text));
+  return (
+    <div class="run-detail-sheet__output">
+      <Show
+        when={!props.full && slice().windowed}
+        fallback={
+          <pre class="run-detail-sheet__pre">
+            <CodeLines lines={props.full ? fullLines() : slice().head} />
+          </pre>
+        }
+      >
+        <pre class="run-detail-sheet__pre">
+          <CodeLines lines={slice().head} />
+        </pre>
+        <p class="run-detail-sheet__omitted">
+          {t("runDetails.omittedLines", {
+            count: slice().omittedLines,
+            bytes: byteSize(slice().omittedBytes),
+          })}
+        </p>
+        <pre class="run-detail-sheet__pre">
+          <CodeLines lines={slice().tail} />
+        </pre>
+      </Show>
+    </div>
+  );
+}
+
+function ProseBlock(props: { text: string; full: boolean }) {
+  const slice = createMemo(() => sliceHeadTail(props.text));
+  return (
+    <Show
+      when={!props.full && slice().windowed}
+      fallback={
+        <pre class="run-detail-sheet__text run-detail-sheet__text--prose">
+          {props.full ? props.text : slice().head.join("\n")}
+        </pre>
+      }
+    >
+      <pre class="run-detail-sheet__text run-detail-sheet__text--prose">
+        {slice().head.join("\n")}
+      </pre>
+      <p class="run-detail-sheet__omitted">
+        {t("runDetails.omittedLines", {
+          count: slice().omittedLines,
+          bytes: byteSize(slice().omittedBytes),
+        })}
+      </p>
+      <pre class="run-detail-sheet__text run-detail-sheet__text--prose">
+        {slice().tail.join("\n")}
+      </pre>
+    </Show>
+  );
+}
+
+export default function RunDetailSheet(props: RunDetailSheetProps) {
+  const titleId = createUniqueId();
+  const target = props.target;
+  const actionTarget = target.kind === "action" ? target : null;
+  const reasoningTarget = target.kind === "reasoning" ? target : null;
+  const webTarget = target.kind === "web" ? target : null;
+  const usageTarget = target.kind === "usage";
+  const approvalTarget = target.kind === "approval" ? target : null;
+  const key = keyFor(props.run, target);
+
+  const [full, setFull] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
+  const [loading, setLoading] = createSignal(false);
+  const [result, setResult] = createSignal<RunItemDetailResult | undefined>(
+    matchesTarget(target, key === null ? undefined : props.cache.get(key))
+      ? props.cache.get(key as string)
+      : undefined,
+  );
+  const [announcement, setAnnouncement] = createSignal("");
+
+  let generation = 0;
+  let inflight: Promise<boolean> | null = null;
+  let panel: HTMLDivElement | undefined;
+  let backButton: HTMLButtonElement | undefined;
+  let closeButton: HTMLButtonElement | undefined;
+  let dragStart: number | null = null;
+
+  const copyCommand = createCopyFeedback();
+  const copyOutput = createCopyFeedback();
+  const copyStats = createCopyFeedback();
+
+  const actionDetail = (): ActionDetail | undefined => {
+    if (!actionTarget) return undefined;
+    const loaded = result();
+    return loaded?.action?.action === actionTarget.action.action ? loaded.action : undefined;
+  };
+  const reasoningDetail = (): StepReasoningDetail | undefined => {
+    if (!reasoningTarget) return undefined;
+    const loaded = result();
+    return loaded?.reasoning?.step === reasoningTarget.step ? loaded.reasoning : undefined;
+  };
+  const headline = () =>
+    actionTarget ? actionHeadline(actionTarget.action) : { lead: null, body: null, hint: null };
+  // Only the tool that loads a Skill body is meta-only; a Skill script call is
+  // an ordinary action whose output is the script's result.
+  const isSkill = () => actionTarget?.action.tool === "skill";
+  const isShell = () => actionTarget?.action.tool === "shell";
+  const outputText = (): string => {
+    if (!actionTarget) return "";
+    const loaded = actionDetail();
+    if (loaded) return loaded.output ?? "";
+    return actionTarget.action.output.inlined ? (actionTarget.action.output.text ?? "") : "";
+  };
+  const argument = (): string =>
+    actionTarget ? argumentText(actionTarget.action, actionDetail()) : "";
+  const errorLine = (): string => {
+    if (!actionTarget) return "";
+    const current = actionTarget.action;
+    const loaded = actionDetail();
+    const status = actionRowStatus(current);
+    const exit = loaded?.exit_code ?? current.exit_code;
+    const error = loaded?.error ?? current.error;
+    const failed =
+      status === "failed" ||
+      status === "timed_out" ||
+      (error !== undefined && error.trim() !== "") ||
+      (exit !== undefined && exit !== 0);
+    return failed ? actionErrorLine(current, loaded) : "";
+  };
+  const outputSlice = () => sliceHeadTail(outputText());
+  const exitCode = (): number | undefined =>
+    actionDetail()?.exit_code ?? actionTarget?.action.exit_code;
+  const truncated = (): boolean =>
+    actionDetail()?.truncated ?? actionTarget?.action.truncated ?? false;
+  const omitted = (): number =>
+    actionDetail()?.omitted_bytes ?? actionTarget?.action.omitted_bytes ?? 0;
+  const outputBytes = (): number => {
+    const stored = actionTarget?.action.output.bytes ?? 0;
+    if (stored > 0) return stored;
+    const text = outputText();
+    return text === "" ? 0 : utf8Bytes(text);
+  };
+  const webSources = () =>
+    actionTarget
+      ? webActionSources(actionTarget.action.tool, actionTarget.action.server, outputText())
+      : [];
+  const conversationComputer = () => actionTarget?.action.computer?.trim() ?? "";
+  const processSession = (): string | null => {
+    if (actionTarget?.action.tool !== "process_start") return null;
+    if (conversationComputer() === "") return null;
+    const loaded = actionDetail();
+    if (loaded) {
+      if (loaded.tool !== "process_start" || loaded.truncated || loaded.omitted_bytes > 0) {
+        return null;
+      }
+      return processStartSession(loaded.output);
+    }
+    const current = actionTarget.action;
+    if (!current.output.inlined || current.truncated || current.omitted_bytes > 0) return null;
+    return processStartSession(current.output.text ?? "");
+  };
+
+  const reasoningProvided = (): boolean => {
+    const loaded = reasoningDetail();
+    if (loaded) return loaded.provided;
+    return reasoningTarget?.reasoning?.provided === true;
+  };
+  const reasoningText = (): string | undefined => {
+    const loaded = reasoningDetail();
+    if (loaded) return loaded.text ?? "";
+    const current = reasoningTarget?.reasoning;
+    if (current?.provided === true && current.inlined) return current.text ?? "";
+    return undefined;
+  };
+  const reasoningOmitted = (): number =>
+    reasoningDetail()?.omitted_bytes ?? reasoningTarget?.reasoning?.omitted_bytes ?? 0;
+
+  const usageRecord = () => props.trace.usage ?? null;
+  const runInfo = () => props.trace.run;
+  const totalTokens = (): number => {
+    const usage = usageRecord();
+    if (usage) {
+      return usage.uncached_input + usage.cache_read + usage.cache_write + usage.output;
+    }
+    return runInfo().total_tokens;
+  };
+  const cacheHit = (): number | null => {
+    const usage = usageRecord();
+    return usage ? cacheHitPercent(usage) : null;
+  };
+  const usageSegments = () => {
+    const usage = usageRecord();
+    const total = totalTokens();
+    if (!usage || total <= 0) return [];
+    return [
+      { key: "uncached", value: usage.uncached_input },
+      { key: "cache-read", value: usage.cache_read },
+      { key: "cache-write", value: usage.cache_write },
+      { key: "output", value: usage.output },
+    ].filter((segment) => segment.value > 0);
+  };
+  const usageCounters = () => {
+    const usage = usageRecord();
+    if (!usage) return [];
+    const total = totalTokens();
+    const rows = [
+      {
+        key: "uncached_input",
+        label: t("usage.counter.uncachedInput"),
+        value: usage.uncached_input,
+        share: true,
+      },
+      {
+        key: "cache_read",
+        label: t("usage.counter.cacheRead"),
+        value: usage.cache_read,
+        share: true,
+      },
+      {
+        key: "cache_write",
+        label: t("usage.counter.cacheWrite"),
+        value: usage.cache_write,
+        share: true,
+      },
+      { key: "output", label: t("usage.counter.output"), value: usage.output, share: true },
+      {
+        key: "reasoning",
+        label: t("usage.counter.reasoning"),
+        value: usage.reasoning,
+        share: false,
+      },
+      {
+        key: "web_search_requests",
+        label: t("usage.counter.webSearchRequests"),
+        value: usage.web_search_requests,
+        share: false,
+      },
+    ];
+    return rows
+      .filter((row) => row.value > 0)
+      .map((row) => ({
+        ...row,
+        share: row.share && total > 0 ? shareLabel(row.value, total) : "",
+      }));
+  };
+  const costInfo = (): { kind: "priced"; label: string } | { kind: "unpriced" } | null => {
+    const run = runInfo();
+    const cost = run.cost_micro_usd;
+    if (cost === undefined) return null;
+    const unpriced = run.unpriced_calls ?? 0;
+    if (unpriced > 0 && cost === 0) return { kind: "unpriced" };
+    if (cost > 0 || unpriced > 0 || run.provider_scope !== undefined) {
+      return { kind: "priced", label: formatRunCost(cost, unpriced, run.provider_scope) };
+    }
+    return null;
+  };
+  const cwdText = () => props.trace.cwd?.trim() ?? "";
+
+  const statsText = (): string => {
+    const lines: string[] = [];
+    const run = runInfo();
+    const model = run.model?.trim();
+    if (model) lines.push(`${t("bot.section.model")}: ${model}`);
+    if (run.thinking) {
+      lines.push(`${t("bot.model.thinking")}: ${t(`level.${run.thinking}`)}`);
+    }
+    const total = totalTokens();
+    if (total > 0) lines.push(`${t("runDetails.usage")}: ${compactTokens(total)}`);
+    for (const row of usageCounters()) {
+      lines.push(
+        `${row.label}: ${compactTokens(row.value)}${row.share === "" ? "" : ` (${row.share})`}`,
+      );
+    }
+    const hit = cacheHit();
+    if (hit !== null) lines.push(`${t("runDetails.cacheHit")}: ${percentLabel(hit)}%`);
+    const cwd = cwdText();
+    if (cwd) lines.push(`${t("runDetails.workingDir")}: ${cwd}`);
+    const cost = costInfo();
+    if (cost?.kind === "priced") lines.push(`${t("runDetails.cost")}: ${cost.label}`);
+    else if (cost?.kind === "unpriced") {
+      lines.push(`${t("runDetails.cost")}: ${t("runDetails.costUnpricedNote")}`);
+    }
+    return lines.join("\n");
+  };
+
+  const approvalText = (): string => approvalTargetText(props.approvalCard ?? null);
+  const approvalCautions = () => {
+    const card = props.approvalCard;
+    if (!card) return [];
+    return visibleApprovalCautions({
+      tool: card.tool,
+      server: card.server ?? null,
+      summary: card.summary ?? null,
+      arguments: card.arguments ?? null,
+      cautions: card.cautions ?? null,
+      cwd: card.cwd ?? null,
+    });
+  };
+
+  const titleParts = (): { lead: string | null; body: string | null } => {
+    if (actionTarget) {
+      const current = actionTarget.action;
+      const parts = headline();
+      if (isSkill()) {
+        return { lead: t("runDetails.skill"), body: parts.body };
+      }
+      return {
+        lead: parts.lead ?? toolDisplayName(current.tool, current.server != null),
+        body: parts.body,
+      };
+    }
+    if (reasoningTarget) return { lead: t("runDetails.reasoning"), body: null };
+    if (webTarget) {
+      return {
+        lead: webTarget.activity.kind === "search" ? t("tool.webSearch") : t("tool.webFetch"),
+        body: webActivityTarget(webTarget.activity),
+      };
+    }
+    if (approvalTarget) {
+      const text = approvalText();
+      return { lead: t("runDetails.approval"), body: text === "" ? null : text };
+    }
+    return { lead: t("runDetails.modelUsage"), body: null };
+  };
+
+  const chips = (): Chip[] => {
+    const list: Chip[] = [];
+    if (actionTarget) {
+      const current = actionTarget.action;
+      const exit = exitCode();
+      const status = actionRowStatus(current);
+      if (exit !== undefined && exit !== 0) {
+        list.push({ key: "exit", text: t("runDetails.exit", { code: exit }), tone: "danger" });
+      } else if (status === "failed" || status === "timed_out") {
+        list.push({ key: "status", text: actionStatusLabel(current), tone: "danger" });
+      } else if (status === "running") {
+        list.push({ key: "status", text: actionStatusLabel(current) });
+      }
+      const exitText =
+        exit !== undefined && exit !== 0 ? t("runDetails.exit", { code: exit }) : null;
+      const hint = headline().hint;
+      if (hint !== null && hint !== exitText) list.push({ key: "hint", text: hint });
+      const duration = (current as TraceAction & { duration_ms?: number }).duration_ms;
+      if (typeof duration === "number") {
+        list.push({ key: "duration", text: durationLabel(duration) });
+      }
+      const bytes = outputBytes();
+      if (bytes > 0) {
+        const text = sizeChipText(bytes);
+        list.push({ key: "size", text });
+      }
+      if (isSkill() && !full()) {
+        list.push({ key: "skill", text: t("runDetails.skillMetaOnly") });
+      }
+      list.push({ key: "step", text: t("runDetails.step", { count: actionTarget.step }) });
+    } else if (reasoningTarget) {
+      list.push({ key: "step", text: t("runDetails.step", { count: reasoningTarget.step }) });
+      const bytes = reasoningTarget.reasoning?.bytes ?? 0;
+      if (bytes > 0) list.push({ key: "bytes", text: byteSize(bytes) });
+    } else if (webTarget) {
+      const count = webSourcesOf(webTarget.activity.sources).length;
+      if (count > 0) {
+        list.push({
+          key: "sources",
+          text: t(count === 1 ? "chat.activity.hint.sources.one" : "chat.activity.hint.sources", {
+            count,
+          }),
+        });
+      }
+      list.push({ key: "step", text: t("runDetails.step", { count: webTarget.step }) });
+    } else if (usageTarget) {
+      const run = runInfo();
+      const model = run.model?.trim();
+      if (model) list.push({ key: "model", text: model });
+      if (run.thinking) {
+        list.push({
+          key: "thinking",
+          text: t("runDetails.thinkingLevel", { level: t(`level.${run.thinking}`) }),
+        });
+      }
+      const total = totalTokens();
+      if (total > 0) {
+        list.push({
+          key: "total",
+          text: t("runDetails.usageTotal", { tokens: compactTokens(total) }),
+        });
+      }
+    } else if (approvalTarget) {
+      list.push({ key: "pending", text: t("runDetails.approvalPending"), tone: "danger" });
+      list.push({
+        key: "id",
+        text: t("runDetails.approvalId", { id: approvalTarget.approval }),
+      });
+    }
+    return list;
+  };
+
+  function sizeChipText(bytes: number): string {
+    if (isSkill() && !full()) return byteSize(bytes);
+    const text = outputText();
+    if (text !== "") {
+      const slice = sliceHeadTail(text);
+      if (slice.totalLines > 1) {
+        return t("runDetails.lineCount", {
+          lines: slice.totalLines.toLocaleString(),
+          bytes: byteSize(bytes),
+        });
+      }
+    }
+    return byteSize(bytes);
+  }
+
+  const autoNeeds = (): boolean => {
+    if (actionTarget) {
+      if (isSkill()) return false;
+      return !actionTarget.action.arguments.inlined || !actionTarget.action.output.inlined;
+    }
+    if (reasoningTarget) {
+      return reasoningTarget.reasoning?.provided === true && !reasoningTarget.reasoning.inlined;
+    }
+    return false;
+  };
+  const waiting = () => autoNeeds() && result() === undefined && !failed();
+
+  const hasFullText = (): boolean => {
+    if (actionTarget) {
+      if (actionDetail() !== undefined) return true;
+      return actionTarget.action.arguments.inlined && actionTarget.action.output.inlined;
+    }
+    if (reasoningTarget) {
+      if (reasoningDetail() !== undefined) return true;
+      return reasoningTarget.reasoning?.provided === true && reasoningTarget.reasoning.inlined;
+    }
+    return false;
+  };
+
+  async function fetchDetail(): Promise<boolean> {
+    if (key === null) return false;
+    const cached = props.cache.get(key);
+    if (matchesTarget(target, cached)) {
+      setResult(cached);
+      return true;
+    }
+    if (inflight) return inflight;
+    const gen = generation;
+    setLoading(true);
+    setFailed(false);
+    const request =
+      target.kind === "action"
+        ? { kind: "action" as const, action: target.action.action }
+        : { kind: "step" as const, step: reasoningTarget?.step ?? 0 };
+    const pending = (async () => {
+      try {
+        const answer = await props.commands.command("run_item_detail", {
+          run: props.run,
+          target: request,
+        });
+        if (gen !== generation) return false;
+        if (!matchesTarget(target, answer)) throw new Error("mismatched detail");
+        props.cache.set(key, answer);
+        setResult(answer);
+        return true;
+      } catch {
+        if (gen === generation) setFailed(true);
+        return false;
+      } finally {
+        if (gen === generation) {
+          setLoading(false);
+          inflight = null;
+        }
+      }
+    })();
+    inflight = pending;
+    return pending;
+  }
+
+  async function loadFull() {
+    if (hasFullText()) {
+      setFull(true);
+      return;
+    }
+    const ok = await fetchDetail();
+    if (ok) setFull(true);
+  }
+
+  function retry() {
+    if (isSkill()) void loadFull();
+    else void fetchDetail();
+  }
+
+  function stepBack(): boolean {
+    if (full()) {
+      setFull(false);
+      queueMicrotask(() => closeButton?.focus());
+      return false;
+    }
+    return true;
+  }
+
+  function showFull() {
+    setFull(true);
+    queueMicrotask(() => backButton?.focus());
+  }
+
+  function copyLabel(feedback: ReturnType<typeof createCopyFeedback>, idle: string): string {
+    const state = feedback.state();
+    if (state === "copied") return t("common.copied");
+    if (state === "failed") return t("common.copyFailed");
+    return idle;
+  }
+
+  function copyIcon(feedback: ReturnType<typeof createCopyFeedback>): IconName {
+    const state = feedback.state();
+    if (state === "copied") return "check";
+    if (state === "failed") return "alert";
+    return "copy";
+  }
+
+  async function runCopy(feedback: ReturnType<typeof createCopyFeedback>, value: string) {
+    const outcome = await feedback.copy(value);
+    if (outcome === "copied") setAnnouncement(t("common.copied"));
+    else if (outcome === "failed") setAnnouncement(t("common.copyFailed"));
+  }
+
+  const canExpandReasoning = () => {
+    if (full()) return false;
+    const text = reasoningText();
+    if (text === undefined) return false;
+    const slice = sliceHeadTail(text);
+    return slice.windowed || slice.clipped;
+  };
+  const canExpandAction = () => {
+    if (!actionTarget || isSkill() || full()) return false;
+    const slice = outputSlice();
+    return slice.windowed || slice.clipped;
+  };
+  const footerVisible = () => !webTarget;
+
+  const footer = (): JSX.Element => {
+    if (approvalTarget) {
+      return (
+        <>
+          <Button
+            variant="quiet"
+            size="sm"
+            icon={copyIcon(copyCommand)}
+            disabled={approvalText() === ""}
+            onClick={() => void runCopy(copyCommand, approvalText())}
+          >
+            {copyLabel(copyCommand, t("runDetails.copyCommand"))}
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            iconEnd="arrow-up-right"
+            onClick={() => props.onOpenApproval(approvalTarget.approval)}
+          >
+            {t("runDetails.approvalGo")}
+          </Button>
+        </>
+      );
+    }
+    if (usageTarget) {
+      return (
+        <Button
+          variant="quiet"
+          size="sm"
+          icon={copyIcon(copyStats)}
+          disabled={statsText() === ""}
+          onClick={() => void runCopy(copyStats, statsText())}
+        >
+          {copyLabel(copyStats, t("runDetails.copyStats"))}
+        </Button>
+      );
+    }
+    if (reasoningTarget) {
+      return (
+        <>
+          <Button
+            variant="quiet"
+            size="sm"
+            icon={copyIcon(copyOutput)}
+            disabled={reasoningText() === undefined || reasoningText() === ""}
+            onClick={() => void runCopy(copyOutput, reasoningText() ?? "")}
+          >
+            {copyLabel(copyOutput, t("common.copy"))}
+          </Button>
+          <Show when={canExpandReasoning()}>
+            <Button variant="primary" size="sm" iconEnd="arrow-up-right" onClick={showFull}>
+              {t("runDetails.viewFull")}
+            </Button>
+          </Show>
+        </>
+      );
+    }
+    if (actionTarget) {
+      return (
+        <Show
+          when={isSkill()}
+          fallback={
+            <>
+              <Show when={isShell()}>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  icon={copyIcon(copyCommand)}
+                  disabled={argument() === ""}
+                  onClick={() => void runCopy(copyCommand, argument())}
+                >
+                  {copyLabel(copyCommand, t("runDetails.copyCommand"))}
+                </Button>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  icon={copyIcon(copyOutput)}
+                  disabled={outputText() === ""}
+                  onClick={() => void runCopy(copyOutput, outputText())}
+                >
+                  {copyLabel(copyOutput, t("runDetails.copyOutput"))}
+                </Button>
+              </Show>
+              <Show when={!isShell()}>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  icon={copyIcon(copyOutput)}
+                  disabled={outputText() === "" && argument() === ""}
+                  onClick={() =>
+                    void runCopy(copyOutput, outputText() !== "" ? outputText() : argument())
+                  }
+                >
+                  {copyLabel(copyOutput, t("common.copy"))}
+                </Button>
+              </Show>
+              <Show when={canExpandAction()}>
+                <Button variant="primary" size="sm" iconEnd="arrow-up-right" onClick={showFull}>
+                  {t("runDetails.viewFull")}
+                </Button>
+              </Show>
+            </>
+          }
+        >
+          <Show
+            when={full()}
+            fallback={
+              <Button
+                variant="primary"
+                size="sm"
+                loading={loading()}
+                disabled={loading()}
+                onClick={() => void loadFull()}
+              >
+                {t("runDetails.loadAndViewFull")}
+              </Button>
+            }
+          >
+            <Button
+              variant="quiet"
+              size="sm"
+              icon={copyIcon(copyOutput)}
+              disabled={outputText() === ""}
+              onClick={() => void runCopy(copyOutput, outputText())}
+            >
+              {copyLabel(copyOutput, t("runDetails.copyOutput"))}
+            </Button>
+          </Show>
+        </Show>
+      );
+    }
+    return null;
+  };
+
+  // Lazy detail read: only non-inlined actions (except Skill) and non-inlined
+  // reasoning text ask the Space; cached answers arrive with no request.
+  createEffect(
+    () => ({ needs: autoNeeds(), loaded: result() !== undefined, failed: failed() }),
+    ({ needs, loaded, failed: isFailed }) => {
+      if (needs && !loaded && !isFailed) void fetchDetail();
+    },
+  );
+
+  // A process_start that names a Computer session offers its coding chat once
+  // the session list answers; a missing or offline list stays quiet.
+  const [conversationItem, setConversationItem] = createSignal<BackgroundProcessItem | null>(null);
+  let conversationGeneration = 0;
+  createEffect(
+    () => ({
+      computer: conversationComputer(),
+      sessionId: processSession(),
+    }),
+    ({ computer, sessionId }) => {
+      const gen = ++conversationGeneration;
+      if (computer === "" || sessionId === null) {
+        setConversationItem(null);
+        return;
+      }
+      void props.commands
+        .command("background_process_list", { computer })
+        .then((answer) => {
+          if (gen !== conversationGeneration) return;
+          const match =
+            sessionsOf(answer).find(
+              (item) => item.session_id === sessionId && hasReadableConversation(item),
+            ) ?? null;
+          setConversationItem(match);
+        })
+        .catch(() => {
+          if (gen === conversationGeneration) setConversationItem(null);
+        });
+    },
+  );
+
+  let bodyRef: HTMLDivElement | undefined;
+  createEffect(
+    () => full(),
+    () => {
+      if (bodyRef) bodyRef.scrollTop = 0;
+    },
+  );
+
+  function dragMove(event: PointerEvent) {
+    if (dragStart === null || !panel) return;
+    const delta = event.clientY - dragStart;
+    panel.style.transform = delta > 0 ? `translateY(${delta}px)` : "";
+  }
+
+  function dragEnd(event: PointerEvent) {
+    if (dragStart === null) return;
+    const delta = event.clientY - dragStart;
+    dragStart = null;
+    window.removeEventListener("pointermove", dragMove);
+    window.removeEventListener("pointerup", dragEnd);
+    window.removeEventListener("pointercancel", dragEnd);
+    if (panel) panel.style.transform = "";
+    if (delta > 80) props.onClose();
+  }
+
+  function dragStartHandler(event: PointerEvent) {
+    if (full() || dragStart !== null) return;
+    const eventTarget = event.target;
+    if (!(eventTarget instanceof Element)) return;
+    if (!eventTarget.closest(".dialog__head") || eventTarget.closest("button")) return;
+    if (event.pointerType === "mouse") return;
+    dragStart = event.clientY;
+    window.addEventListener("pointermove", dragMove);
+    window.addEventListener("pointerup", dragEnd);
+    window.addEventListener("pointercancel", dragEnd);
+  }
+
+  function setPanel(element: HTMLDivElement) {
+    if (panel && panel !== element) panel.removeEventListener("pointerdown", dragStartHandler);
+    panel = element;
+    element.addEventListener("pointerdown", dragStartHandler);
+  }
+
+  onCleanup(() => {
+    generation += 1;
+    conversationGeneration += 1;
+    panel?.removeEventListener("pointerdown", dragStartHandler);
+    window.removeEventListener("pointermove", dragMove);
+    window.removeEventListener("pointerup", dragEnd);
+    window.removeEventListener("pointercancel", dragEnd);
+    if (panel) panel.style.transform = "";
+  });
+
+  const title = () => titleParts();
+  const sheetClass = () =>
+    full() ? "run-detail-sheet run-detail-sheet--full" : "run-detail-sheet";
+
+  return (
+    <DialogShell
+      class={sheetClass()}
+      layerClass="run-detail-sheet-layer"
+      rawBody
+      hideClose={false}
+      closeLabel={t("common.close")}
+      labelledBy={titleId}
+      data-run-detail-sheet={target.kind}
+      panelRef={setPanel}
+      closeRef={(element) => {
+        closeButton = element;
+      }}
+      restoreFocus={() => props.opener?.()}
+      onClose={props.onClose}
+      onEscape={stepBack}
+      onBackdrop={stepBack}
+      headerStart={
+        <Show when={full()}>
+          <IconButton
+            class="run-detail-sheet__back"
+            data-run-detail-sheet-back
+            icon="chevron-left"
+            label={t("common.back")}
+            ref={(element) => {
+              backButton = element;
+            }}
+            onClick={() => {
+              setFull(false);
+              queueMicrotask(() => closeButton?.focus());
+            }}
+          />
+        </Show>
+      }
+      headerContent={() => (
+        <div class="run-detail-sheet__head">
+          <span class="run-detail-sheet__grabber" aria-hidden="true" />
+          <div class="run-detail-sheet__title-row">
+            <Show
+              when={actionTarget}
+              fallback={
+                <Show
+                  when={approvalTarget}
+                  fallback={
+                    <Show
+                      when={reasoningTarget}
+                      fallback={
+                        <Icon
+                          name={
+                            webTarget?.activity.kind === "search"
+                              ? "search"
+                              : webTarget
+                                ? "globe"
+                                : "gear"
+                          }
+                          size="sm"
+                          class="run-detail-sheet__mark"
+                        />
+                      }
+                    >
+                      <Icon name="sparkles" size="sm" class="run-detail-sheet__mark" />
+                    </Show>
+                  }
+                >
+                  <Icon
+                    name="alert"
+                    size="sm"
+                    class="run-detail-sheet__mark run-detail-sheet__mark--danger"
+                  />
+                </Show>
+              }
+            >
+              {(current) => (
+                <RunStatusMark
+                  status={actionRowStatus(current().action)}
+                  class="run-detail-sheet__mark"
+                />
+              )}
+            </Show>
+            <h2 class="run-detail-sheet__title" id={titleId}>
+              <Show when={title().lead}>
+                {(lead) => <span class="run-detail-sheet__lead">{lead()}</span>}
+              </Show>
+              <Show when={title().body}>
+                {(body) => (
+                  <>
+                    <Show when={title().lead}>
+                      <span class="run-detail-sheet__title-sep" aria-hidden="true">
+                        ·
+                      </span>
+                    </Show>
+                    <span class="run-detail-sheet__target">{body()}</span>
+                  </>
+                )}
+              </Show>
+            </h2>
+          </div>
+          <Show when={chips().length > 0}>
+            <div class="run-detail-sheet__chips">
+              <For each={chips()}>
+                {(chip) => <Badge tone={chip.tone ?? "neutral"}>{chip.text}</Badge>}
+              </For>
+            </div>
+          </Show>
+        </div>
+      )}
+      customFooter={
+        <Show when={footerVisible()}>
+          <footer class="run-detail-sheet__foot">
+            {footer()}
+            <span class="sr-only" aria-live="polite">
+              {announcement()}
+            </span>
+          </footer>
+        </Show>
+      }
+    >
+      <div class="run-detail-sheet__body" ref={bodyRef}>
+        <Show when={actionTarget}>
+          <Show when={waiting()}>
+            <DetailSkeleton />
+          </Show>
+          <Show when={failed()}>
+            <div class="run-detail-sheet__error" role="alert">
+              <span>{t("runDetails.actionError")}</span>
+              <Button variant="ghost" size="sm" disabled={loading()} onClick={retry}>
+                {t("runDetails.retry")}
+              </Button>
+            </div>
+          </Show>
+          <Show when={!waiting() && !failed()}>
+            <Show when={isSkill() && !full()}>
+              <Show when={argument().trim() !== ""}>
+                <section class="run-detail-sheet__section">
+                  <h3 class="run-detail-sheet__label">{t("runDetails.parameters")}</h3>
+                  <pre class="run-detail-sheet__pre">{argument()}</pre>
+                </section>
+              </Show>
+            </Show>
+            <Show when={isSkill() && full()}>
+              <Show when={outputText() !== ""}>
+                <section class="run-detail-sheet__section">
+                  <h3 class="run-detail-sheet__label">{t("runDetails.output")}</h3>
+                  <OutputBlock text={outputText()} full />
+                </section>
+              </Show>
+            </Show>
+            <Show when={!isSkill()}>
+              <Show when={conversationItem()}>
+                {(item) => {
+                  const sessionId = () => item().session_id;
+                  return (
+                    <ViewConversationButton
+                      onClick={() =>
+                        props.onOpenConversation({
+                          computer: conversationComputer(),
+                          sessionId: sessionId(),
+                          item: item(),
+                        })
+                      }
+                    />
+                  );
+                }}
+              </Show>
+              <Show when={errorLine() !== ""}>
+                <p class="run-detail-sheet__error-line" role="note">
+                  {errorLine()}
+                </p>
+              </Show>
+              <Show when={isShell() && argument().trim() !== ""}>
+                <div class="run-detail-sheet__command">
+                  <span class="run-detail-sheet__prompt" aria-hidden="true">
+                    $
+                  </span>
+                  <span class="run-detail-sheet__command-text">{argument()}</span>
+                </div>
+              </Show>
+              <Show when={!isShell() && argument().trim() !== ""}>
+                <section class="run-detail-sheet__section">
+                  <h3 class="run-detail-sheet__label">{t("runDetails.parameters")}</h3>
+                  <pre class="run-detail-sheet__pre">{argument()}</pre>
+                </section>
+              </Show>
+              <Show when={outputText() !== ""}>
+                <section class="run-detail-sheet__section">
+                  <h3 class="run-detail-sheet__label">{t("runDetails.output")}</h3>
+                  <OutputBlock text={outputText()} full={full()} />
+                </section>
+              </Show>
+              <Show when={truncated() || omitted() > 0}>
+                <p class="run-detail-sheet__note">
+                  {omitted() > 0
+                    ? t("runDetails.truncated", { bytes: byteSize(omitted()) })
+                    : t("runDetails.truncatedNoBytes")}
+                </p>
+              </Show>
+              <Show when={webSources().length > 0}>
+                <section class="run-detail-sheet__section">
+                  <h3 class="run-detail-sheet__label">{t("chat.activity.sources")}</h3>
+                  <WebSources sources={webSources()} detail />
+                </section>
+              </Show>
+              <Show
+                when={
+                  actionTarget &&
+                  (actionTarget.action.image !== undefined || actionDetail()?.image !== undefined)
+                }
+              >
+                <button
+                  type="button"
+                  class="run-detail-sheet__image"
+                  aria-label={t("runDetails.image")}
+                  onClick={() => {
+                    const current = actionTarget?.action;
+                    if (!current) return;
+                    const src = `/api/runs/${encodeURIComponent(props.run)}/actions/${encodeURIComponent(current.action)}/image`;
+                    props.onImage(src, t("runDetails.image"));
+                  }}
+                >
+                  <img
+                    src={`/api/runs/${encodeURIComponent(props.run)}/actions/${encodeURIComponent(actionTarget?.action.action ?? "")}/image`}
+                    alt={t("runDetails.image")}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </button>
+              </Show>
+            </Show>
+          </Show>
+        </Show>
+
+        <Show when={reasoningTarget}>
+          <Show when={!reasoningProvided()}>
+            <p class="run-detail-sheet__note" role="note">
+              {t("runDetails.reasoningMissing")}
+            </p>
+          </Show>
+          <Show when={reasoningProvided()}>
+            <Show when={waiting()}>
+              <DetailSkeleton />
+            </Show>
+            <Show when={failed()}>
+              <div class="run-detail-sheet__error" role="alert">
+                <span>{t("runDetails.loadFailed")}</span>
+                <Button variant="ghost" size="sm" disabled={loading()} onClick={retry}>
+                  {t("runDetails.retry")}
+                </Button>
+              </div>
+            </Show>
+            <Show when={!waiting() && !failed()}>
+              <Show
+                when={reasoningText() !== undefined}
+                fallback={
+                  <p class="run-detail-sheet__note" role="note">
+                    {t("runDetails.reasoningMissing")}
+                  </p>
+                }
+              >
+                <ProseBlock text={reasoningText() ?? ""} full={full()} />
+              </Show>
+              <Show when={reasoningOmitted() > 0}>
+                <p class="run-detail-sheet__note">
+                  {t("runDetails.reasoningOmitted", { bytes: byteSize(reasoningOmitted()) })}
+                </p>
+              </Show>
+            </Show>
+          </Show>
+        </Show>
+
+        <Show when={webTarget}>
+          {(current) => {
+            const sources = () => webSourcesOf(current().activity.sources);
+            return (
+              <Show when={sources().length > 0}>
+                <section class="run-detail-sheet__section">
+                  <h3 class="run-detail-sheet__label">{t("chat.activity.sources")}</h3>
+                  <WebSources sources={sources()} detail />
+                </section>
+              </Show>
+            );
+          }}
+        </Show>
+
+        <Show when={usageTarget}>
+          <Show when={usageSegments().length > 0}>
+            <div class="run-detail-sheet__bar" aria-hidden="true">
+              <For each={usageSegments()}>
+                {(segment) => (
+                  <span
+                    class={`run-detail-sheet__bar-seg run-detail-sheet__bar-seg--${segment.key}`}
+                    style={{ width: `${(segment.value / totalTokens()) * 100}%` }}
+                  />
+                )}
+              </For>
+            </div>
+          </Show>
+          <Show when={usageRecord() === null}>
+            <p class="run-detail-sheet__note">{t("runDetails.usageUnavailable")}</p>
+          </Show>
+          <Show when={usageCounters().length > 0 || (cacheHit() ?? 0) > 0}>
+            <div class="run-detail-sheet__usage-grid">
+              <For each={usageCounters()}>
+                {(row) => (
+                  <div class="run-detail-sheet__usage-item">
+                    <span class="run-detail-sheet__usage-label">{row.label}</span>
+                    <span class="run-detail-sheet__usage-value">
+                      {compactTokens(row.value)}
+                      <Show when={row.share !== ""}>
+                        <span class="run-detail-sheet__usage-share"> {row.share}</span>
+                      </Show>
+                    </span>
+                  </div>
+                )}
+              </For>
+              <Show when={(cacheHit() ?? 0) > 0}>
+                <div class="run-detail-sheet__usage-item">
+                  <span class="run-detail-sheet__usage-label">{t("runDetails.cacheHit")}</span>
+                  <span class="run-detail-sheet__usage-value">
+                    {percentLabel(cacheHit() ?? 0)}%
+                  </span>
+                </div>
+              </Show>
+            </div>
+          </Show>
+          <Show when={cwdText() !== "" || costInfo() !== null}>
+            <dl class="run-detail-sheet__facts">
+              <Show when={cwdText() !== ""}>
+                <div class="run-detail-sheet__fact">
+                  <dt>{t("runDetails.workingDir")}</dt>
+                  <dd>{cwdText()}</dd>
+                </div>
+              </Show>
+              <Show when={costInfo()?.kind === "priced"}>
+                <div class="run-detail-sheet__fact">
+                  <dt>{t("runDetails.cost")}</dt>
+                  <dd>
+                    {costInfo()?.kind === "priced" ? (costInfo() as { label: string }).label : ""}
+                  </dd>
+                </div>
+              </Show>
+            </dl>
+          </Show>
+          <Show when={costInfo()?.kind === "unpriced"}>
+            <p class="run-detail-sheet__note">{t("runDetails.costUnpricedNote")}</p>
+          </Show>
+        </Show>
+
+        <Show when={approvalTarget}>
+          <Show when={approvalText() !== ""}>
+            <pre class="run-detail-sheet__command">{approvalText()}</pre>
+          </Show>
+          <Show when={approvalCautions().length > 0}>
+            <ul class="run-detail-sheet__cautions">
+              <For each={approvalCautions()}>
+                {(caution) => (
+                  <li class="run-detail-sheet__caution">
+                    <Icon name="alert" size="sm" />
+                    <span>{cautionLabel(caution)}</span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+          <Show when={approvalCwd() !== ""}>
+            <dl class="run-detail-sheet__facts">
+              <div class="run-detail-sheet__fact">
+                <dt>{t("runDetails.workingDir")}</dt>
+                <dd>{approvalCwd()}</dd>
+              </div>
+            </dl>
+          </Show>
+        </Show>
+      </div>
+    </DialogShell>
+  );
+
+  function approvalCwd(): string {
+    const card = props.approvalCard;
+    if (!card) return "";
+    return formatApprovalCwd(card.cwd) ?? "";
+  }
+}
+
+function cautionLabel(caution: string): string {
+  if (caution === "deletes_files") return t("approval.caution.deletesFiles");
+  if (caution === "not_undoable") return t("approval.caution.irreversible");
+  if (caution === "changes_security") return t("approval.caution.changesSecurity");
+  if (caution === "shares_data") return t("approval.caution.sharesData");
+  return "";
+}

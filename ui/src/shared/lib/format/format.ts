@@ -220,3 +220,66 @@ const CONTROLS =
 export function escapeControls(text: string): string {
   return text.replace(CONTROLS, (char) => `\\u{${char.codePointAt(0)?.toString(16)}}`);
 }
+
+const COMPACT_UNITS = [
+  { unit: "B", value: 1_000_000_000 },
+  { unit: "M", value: 1_000_000 },
+  { unit: "K", value: 1_000 },
+] as const;
+
+function compactNumber(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0";
+  const whole = Math.round(value);
+  if (whole < 1_000) return String(whole);
+  let index = COMPACT_UNITS.findIndex((entry) => whole >= entry.value);
+  if (index < 0) index = COMPACT_UNITS.length - 1;
+  let scaled = whole / (COMPACT_UNITS[index]?.value ?? 1);
+  let rounded = Math.round(scaled * 100) / 100;
+  // Rounding to the next unit (999.999K) must not print four digits.
+  if (rounded >= 1_000 && index > 0) {
+    index -= 1;
+    scaled = whole / (COMPACT_UNITS[index]?.value ?? 1);
+    rounded = Math.round(scaled * 100) / 100;
+  }
+  return `${rounded.toFixed(2).replace(/\.?0+$/, "")}${COMPACT_UNITS[index]?.unit ?? ""}`;
+}
+
+/** Compact token counts: `940`, `278K`, `5.27M`, `1.2B`. */
+export function compactTokens(value: number): string {
+  return compactNumber(value);
+}
+
+/**
+ * The share of input tokens served from the Provider's cache, as a percentage
+ * with one decimal. A ratio below 100% never rounds up to a false 100%.
+ */
+export function cacheHitPercent(usage: {
+  uncached_input: number;
+  cache_read: number;
+  cache_write?: number;
+}): number | null {
+  const uncached = Number.isFinite(usage.uncached_input) ? Math.max(0, usage.uncached_input) : 0;
+  const cached = Number.isFinite(usage.cache_read) ? Math.max(0, usage.cache_read) : 0;
+  const written = Number.isFinite(usage.cache_write) ? Math.max(0, usage.cache_write ?? 0) : 0;
+  const total = uncached + cached + written;
+  if (total <= 0) return null;
+  if (cached >= total) return 100;
+  const rounded = Math.round((cached / total) * 1000) / 10;
+  return rounded >= 100 ? 99.9 : rounded;
+}
+
+/** Binary byte sizes with compact units: `940 B`, `4.8 KB`, `42.3 KB`, `2 MiB`. */
+export function byteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1_024) return `${Math.round(bytes)} B`;
+  if (bytes < 1_048_576) {
+    const value = (bytes / 1_024).toFixed(1).replace(/\.0$/, "");
+    return `${value} KB`;
+  }
+  if (bytes < 1_073_741_824) {
+    const value = (bytes / 1_048_576).toFixed(1).replace(/\.0$/, "");
+    return `${value} MB`;
+  }
+  const value = (bytes / 1_073_741_824).toFixed(1).replace(/\.0$/, "");
+  return `${value} GB`;
+}

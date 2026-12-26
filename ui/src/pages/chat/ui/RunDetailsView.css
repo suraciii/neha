@@ -1,13 +1,13 @@
 @layer pages {
   /* Run details is one floating reading card over the conversation: a quiet
-     scrim, a fixed head, and one scrolling reading column with hairlines
-     between Steps, reasoning, and action rows. It is not a card stack. */
+     scrim, a fixed head, and one scrolling pure list of Steps and rows. It is
+     not a card stack, and no row ever expands in place. */
 
   /* The modal layer leaves 48px of scrim around the desktop card so the card
      can cap at 860px high inside the viewport. A phone turns the same card
      into a bottom sheet with its own height cap. */
   .run-details-layer {
-    padding: 48px 32px;
+    padding: calc(var(--sp-7) + var(--sp-4)) var(--sp-7);
   }
 
   .dialog.run-details {
@@ -56,8 +56,8 @@
   .run-details__meta {
     display: flex;
     align-items: center;
-    gap: 6px;
-    margin: 4px 0 0;
+    gap: var(--gap-cluster);
+    margin: var(--sp-1) 0 0;
     min-width: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
@@ -69,21 +69,20 @@
   .run-details__meta-group {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--gap-cluster);
     min-width: 0;
   }
 
   .run-details__meta-group--lead {
     flex: 1 1 auto;
     flex-wrap: wrap;
-    row-gap: 2px;
     min-width: 0;
   }
 
   .run-details__meta-part {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--gap-cluster);
     min-width: 0;
     max-width: 100%;
   }
@@ -116,11 +115,6 @@
     color: var(--ink-2);
   }
 
-  .run-details__stop:hover:not(:disabled) {
-    background: var(--accent-soft);
-    color: var(--ink);
-  }
-
   .run-details__stop .icon {
     width: 18px;
     height: 18px;
@@ -144,7 +138,7 @@
   }
 
   .run-details__head-tray-inner {
-    width: min(100% - 48px, var(--measure-read));
+    width: min(calc(100% - var(--sp-6) * 2), var(--measure-read));
     margin: 0 auto;
   }
 
@@ -168,11 +162,11 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 12px 24px 20px;
+    padding: var(--sp-3) var(--sp-6) var(--sp-5);
     /* Reserve the scrollbar on both edges so the 720px column stays centred
        against the head when content crosses the card's height cap. */
     scrollbar-gutter: stable both-edges;
-    scroll-padding: 12px 0;
+    scroll-padding: var(--sp-3) 0;
     /* The inner local gradients hide the scroll shadows at the two ends; the
        radial layers appear only while another row or field is off-screen. */
     background:
@@ -207,10 +201,6 @@
     display: grid;
     min-height: 240px;
     place-items: center;
-  }
-
-  .run-details__page-shell > .run-details__load-error {
-    width: 100%;
   }
 
   .run-details__subagents {
@@ -248,10 +238,6 @@
 
   .run-details__subagents-title + .run-details__subagent {
     border-top: 0;
-  }
-
-  .run-details__subagent:hover {
-    background: var(--ink-hover-soft);
   }
 
   .run-details__subagent:disabled {
@@ -299,156 +285,196 @@
     list-style: none;
   }
 
-  /* A Step's native web activity: the same reading line as a tool call, with
-     its sources folded underneath. It sits above the Step's actions because
-     the Model ran it while deciding on them. */
-  .run-details__web-list {
-    display: grid;
-    margin: 0 0 var(--sp-1);
-    padding: 0;
-    list-style: none;
-  }
-
-  .run-details__web {
-    min-width: 0;
-  }
-
-  .run-details__web + .run-details__web {
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .run-details__web-fold .disclosure__trigger {
-    gap: var(--gap-cluster);
-  }
-
-  .run-details__web-static {
+  /* The Step rail: a quiet 24px divider naming the Step and its token totals.
+     It is not a control and carries no chevron. */
+  .run-details__step-sep {
     display: flex;
     align-items: center;
-    min-height: var(--h-ctl-md);
-    padding: var(--sp-2) var(--sp-1);
+    gap: var(--gap-cluster);
+    margin: var(--sp-3) 0 var(--sp-1);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.3;
   }
 
-  .run-details__web-head {
-    display: flex;
+  .run-details__step:first-child .run-details__step-sep {
+    margin-top: 0;
+  }
+
+  .run-details__step-name {
+    flex: none;
+    color: var(--ink-3);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .run-details__step-line {
     flex: 1;
-    align-items: center;
-    gap: var(--gap-cluster);
-    min-width: 0;
+    min-width: 12px;
+    height: 1px;
+    background: var(--line-soft);
   }
 
-  .run-details__web-icon {
+  .run-details__step-meta {
+    flex: none;
+    color: var(--ink-4);
+    white-space: nowrap;
+  }
+
+  /* One pure-list row: a fixed 18px mark, the 1fr reading line, an optional
+     short suffix, and the low-contrast chevron. Every interactive row keeps a
+     control height; only a failed row grows to its two-line 56px cap. */
+  .run-details__row {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) auto 12px;
+    align-items: center;
+    column-gap: var(--gap-cluster);
+    width: 100%;
+    height: var(--h-ctl-md);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+  }
+
+  .run-details__row--static {
+    color: inherit;
+  }
+
+  .run-details__row--error {
+    align-items: start;
+    height: auto;
+    min-height: var(--h-ctl-md);
+    max-height: calc(var(--h-ctl-lg) + var(--sp-3));
+    padding: var(--sp-2) 0;
+  }
+
+  .run-details__mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex: none;
     color: var(--ink-3);
   }
 
+  .run-details__mark--danger {
+    color: var(--danger);
+  }
+
+  .run-details__action-mark {
+    justify-self: center;
+  }
+
+  .run-details__action-text,
   .run-details__web-text {
     display: flex;
-    flex: 1;
     align-items: baseline;
-    gap: 6px;
+    gap: var(--gap-cluster);
     min-width: 0;
     overflow: hidden;
+    line-height: 1.35;
     white-space: nowrap;
   }
 
-  .run-details__web-tool {
+  .run-details__action-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .run-details__action-main--stack {
+    gap: 0;
+  }
+
+  .run-details__tool {
     flex: none;
+    min-width: 0;
     color: var(--ink);
     font-size: var(--text-md);
     font-weight: 500;
+    white-space: nowrap;
   }
 
+  .run-details__summary,
   .run-details__web-target {
     min-width: 0;
     overflow: hidden;
     color: var(--ink-2);
-    font-size: var(--text-md);
+    font-size: var(--text-sm);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .run-details__web-count {
+  .run-details__web-target {
+    font-family: var(--font-mono);
+  }
+
+  .run-details__hint {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .run-details__think {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .run-details__usage-summary {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .run-details__error-line {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--danger);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .run-details__suffix {
     flex: none;
     color: var(--ink-4);
     font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
     white-space: nowrap;
   }
 
-  .run-details__web-body {
-    padding: 0 0 var(--sp-3) var(--sp-6);
+  .run-details__go {
+    flex: none;
+    color: var(--line-strong);
   }
 
-  .run-details__step {
-    padding: 12px 0 14px;
+  .run-details__row--error .run-details__go {
+    margin-top: var(--sp-1);
   }
 
-  .run-details__step:first-child {
-    padding-top: 4px;
+  .run-details__reasoning,
+  .run-details__web,
+  .run-details__action {
+    border-bottom: 1px solid var(--line-soft);
   }
 
-  .run-details__step + .run-details__step {
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .run-details__step-sep {
-    display: block;
-    height: 0;
-  }
-
-  .run-details__step-note {
-    margin: 0 0 var(--sp-2);
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .run-details__toggle {
-    width: 100%;
-    min-height: var(--h-ctl-md);
-    margin: 0;
-    padding: var(--sp-2) 0;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    text-align: left;
-    white-space: normal;
-  }
-
-  .run-details__toggle:hover {
-    background: var(--ink-hover-soft);
-  }
-
-  .run-details__toggle--reasoning {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--sp-3);
-  }
-
-  .run-details__toggle--action {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
-    align-items: center;
-    gap: var(--sp-3);
-  }
-
-  .run-details__toggle-label {
-    font-size: var(--text-md);
-    font-weight: 500;
-  }
-
-  .run-details__preview {
-    overflow: hidden;
-    color: var(--ink-3);
-    font-size: var(--text-md);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* One heading opens each contiguous group of calls on the same Computer.
-     The heading is printed once; each call keeps the machine in its accessible
-     name through a visually hidden label inside the toggle. */
   .run-details__computer-group {
     display: flex;
     align-items: center;
@@ -468,142 +494,20 @@
     overflow-wrap: anywhere;
   }
 
-  .run-details__action + .run-details__computer-group {
-    margin-top: var(--gap-cluster);
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .run-details__computer-group + .run-details__action {
-    border-top: 0;
-  }
-
-  /* A call's readable line: its tool name, summary, and result cue. The
-     status shape and word follow on the right. */
-  .run-details__action-main {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  .run-details__action-text {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-  }
-
-  .run-details__tool {
-    flex: none;
-    min-width: 0;
-    font-size: var(--text-md);
-    font-weight: 500;
-  }
-
-  .run-details__summary {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--ink-2);
-    font-size: var(--text-md);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .run-details__hint {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .run-details__status {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    white-space: nowrap;
-  }
-
-  .run-details__status--danger {
-    color: var(--danger);
-  }
-
-  .run-details__chev {
-    flex: none;
-    color: var(--ink-4);
-    transition: transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .run-details__toggle[aria-expanded="true"] .run-details__chev {
-    transform: rotate(180deg);
-  }
-
-  .run-details__missing,
-  .run-details__omitted,
-  .run-details__state {
-    margin: 0;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.6;
-  }
-
-  .run-details__missing {
-    padding: var(--sp-2) 0;
-  }
-
-  .run-details__reasoning-body,
-  .run-details__action-body {
-    padding: 6px 0 12px 16px;
-  }
-
-  .run-details__action-head {
-    display: flex;
-    justify-content: flex-end;
+  .run-details__approval-row {
     margin-bottom: var(--sp-2);
+    border-bottom: 1px solid var(--line);
   }
 
-  .run-details__prose {
-    margin: 0;
-    color: var(--ink-2);
-    font-size: var(--text-md);
-    line-height: 1.7;
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
-  }
-
-  .run-details__omitted {
+  .run-details__usage-entry {
     margin-top: var(--sp-2);
+    border-top: 1px solid var(--line);
   }
 
-  .run-details__action + .run-details__action {
-    border-top: 1px solid var(--line-soft);
+  .run-details__usage-entry .run-details__tool {
+    font-size: var(--text-md);
   }
 
-  .run-details__field + .run-details__field {
-    margin-top: 12px;
-    padding-top: 12px;
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .run-details__field-label {
-    display: block;
-    margin-bottom: var(--sp-2);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-
-  /* Long outputs scroll inside their own block first; at the block edge the
-     wheel or swipe continues into the card body instead of locking. */
-  .run-details__field .code-block__pre {
-    max-height: min(320px, 40vh);
-    overscroll-behavior: auto;
-  }
-
-  .run-details__exit,
-  .run-details__action-error,
   .run-details__page-error,
   .run-details__run-error {
     color: var(--danger);
@@ -611,12 +515,6 @@
     line-height: 1.6;
   }
 
-  .run-details__exit {
-    margin: var(--sp-2) 0 0;
-    font-family: var(--font-mono);
-  }
-
-  .run-details__action-error,
   .run-details__page-error {
     margin: var(--sp-3) 0 0;
   }
@@ -635,13 +533,16 @@
     padding: var(--sp-4) 0;
   }
 
+  .run-details__page-shell > .run-details__load-error {
+    width: 100%;
+  }
+
   .run-details__load-error p {
     margin: 0;
   }
 
   .run-details__retry,
-  .run-details__page,
-  .run-details__image {
+  .run-details__page {
     min-height: var(--h-ctl-md);
     border: 0;
     background: transparent;
@@ -672,35 +573,10 @@
     text-align: center;
   }
 
-  .run-details__retry:hover,
-  .run-details__page:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
   .run-details__page:disabled,
   .run-details__retry:disabled {
     cursor: default;
     opacity: 0.6;
-  }
-
-  .run-details__image {
-    display: block;
-    min-height: 0;
-    margin-top: var(--sp-4);
-    padding: 0;
-    overflow: hidden;
-    border: 1px solid var(--line);
-    border-radius: var(--r-sm);
-    background: transparent;
-    line-height: 0;
-  }
-
-  .run-details__image img {
-    display: block;
-    width: 48px;
-    height: 30px;
-    object-fit: cover;
   }
 
   .run-details__run-error {
@@ -714,99 +590,14 @@
     font-weight: 600;
   }
 
-  /* The Model and its recorded usage share one quiet fold below the timeline,
-     away from the status line. The total stays visible in the fold's summary. */
-  .run-details__tech {
-    margin-top: var(--sp-4);
-    border-top: 1px solid var(--line);
+  :where(html:not([data-touch])) .run-details__row:not(.run-details__row--static):hover {
+    background: var(--ink-hover-soft);
   }
 
-  .run-details__tech-fold > .disclosure__trigger {
-    min-height: var(--h-ctl-lg);
-    padding-block: var(--sp-3);
-    padding-inline: 0;
-    color: var(--ink);
-    font-size: var(--text-md);
-  }
-
-  .run-details__tech-fold > .disclosure__content {
-    padding: 0;
-  }
-
-  .run-details__tech-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--gap-item);
-    width: 100%;
-    min-width: 0;
-  }
-
-  .run-details__tech-title {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--gap-cluster);
-    min-width: 0;
-    font-weight: 500;
-  }
-
-  .run-details__tech-title .icon {
-    color: var(--ink-3);
-  }
-
-  .run-details__tech-total {
-    flex: none;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 400;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-
-  .run-details__tech-body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--gap-cluster);
-    padding-bottom: var(--sp-2);
-  }
-
-  .run-details__tech-list {
-    display: flex;
-    flex-direction: column;
-    margin: 0;
-  }
-
-  .run-details__tech-row {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--gap-item);
-    padding: 6px 0;
-    font-size: var(--text-sm);
-  }
-
-  .run-details__tech-row + .run-details__tech-row {
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .run-details__tech-row dt {
-    flex: none;
-    color: var(--ink-3);
-  }
-
-  .run-details__tech-row dd {
-    min-width: 0;
-    margin: 0;
-    color: var(--ink-2);
-    overflow-wrap: anywhere;
-    text-align: end;
-  }
-
-  .run-details__usage-title {
-    margin: 0 0 var(--gap-cluster);
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
+  :where(html:not([data-touch])) .run-details__subagent:hover:not(:disabled),
+  :where(html:not([data-touch])) .run-details__page:hover:not(:disabled),
+  :where(html:not([data-touch])) .run-details__retry:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
   }
 
   @media (forced-colors: none) {
@@ -843,10 +634,6 @@
       line-height: 1.35;
     }
 
-    .run-details__head-actions {
-      gap: var(--gap-cluster);
-    }
-
     .run-details__back,
     .run-details__stop {
       width: var(--h-ctl-lg);
@@ -876,20 +663,19 @@
     .run-details__meta-group--lead {
       flex: 1 1 100%;
       flex-wrap: wrap;
-      row-gap: 2px;
     }
 
     .run-details__head-tray-inner {
       width: 100%;
-      padding-inline: 16px;
+      padding-inline: var(--sp-4);
     }
 
     .run-details__head-tray[data-error="true"] .run-details__head-tray-inner {
-      padding: var(--sp-2) 16px var(--sp-3);
+      padding: var(--sp-2) var(--sp-4) var(--sp-3);
     }
 
     .run-details__body {
-      padding: 8px 16px calc(24px + var(--safe-bottom));
+      padding: var(--sp-2) var(--sp-4) calc(var(--sp-6) + var(--safe-bottom));
       scrollbar-gutter: auto;
     }
 
@@ -897,12 +683,13 @@
       width: 100%;
     }
 
-    .run-details__toggle,
-    .run-details__retry,
-    .run-details__page,
-    .run-details__image,
-    .run-details__subagent {
-      min-height: var(--h-ctl-md);
+    .run-details__row {
+      height: var(--h-ctl-lg);
+    }
+
+    .run-details__row--error {
+      height: auto;
+      min-height: var(--h-ctl-lg);
     }
 
     .run-details__subagent {
@@ -915,20 +702,6 @@
 
     .run-details__subagent-id {
       display: none;
-    }
-
-    .run-details__action-body,
-    .run-details__reasoning-body,
-    .run-details__web-body {
-      padding-left: 0;
-    }
-
-    .run-details__action-body .run-details__step-note {
-      padding-left: 16px;
-    }
-
-    .run-details__field .code-block__pre {
-      max-height: min(260px, 36vh);
     }
   }
 
@@ -954,12 +727,6 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .run-details__toggle,
-    .run-details__subagent,
-    .run-details__chev {
-      transition: none;
-    }
-
     .run-details-layer,
     .dialog.run-details {
       animation: none;

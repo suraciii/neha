@@ -3,7 +3,17 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dateTimeLabel, dayLabel, isToday, plainPreview, timeOfDay, tokenCount } from "./format";
+import {
+  byteSize,
+  cacheHitPercent,
+  compactTokens,
+  dateTimeLabel,
+  dayLabel,
+  isToday,
+  plainPreview,
+  timeOfDay,
+  tokenCount,
+} from "./format";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -189,3 +199,53 @@ function markdownText(source: string): string {
   };
   return walk(tree).replace(/\s+/g, " ").trim();
 }
+
+describe("compactTokens", () => {
+  it("keeps small counts whole and switches to compact units", () => {
+    expect(compactTokens(0)).toBe("0");
+    expect(compactTokens(940)).toBe("940");
+    expect(compactTokens(1_000)).toBe("1K");
+    expect(compactTokens(278_000)).toBe("278K");
+    expect(compactTokens(12_480)).toBe("12.48K");
+    expect(compactTokens(5_270_000)).toBe("5.27M");
+    expect(compactTokens(1_200_000_000)).toBe("1.2B");
+  });
+
+  it("carries rounding into the next unit instead of printing four digits", () => {
+    expect(compactTokens(999_999)).toBe("1M");
+    expect(compactTokens(1_999_999)).toBe("2M");
+  });
+
+  it("treats non-finite and negative counts as zero", () => {
+    expect(compactTokens(Number.NaN)).toBe("0");
+    expect(compactTokens(-5)).toBe("0");
+  });
+});
+
+describe("cacheHitPercent", () => {
+  it("measures the cached share of input tokens", () => {
+    expect(
+      cacheHitPercent({ uncached_input: 2_710_000, cache_read: 2_490_000, cache_write: 0 }),
+    ).toBe(47.9);
+    expect(cacheHitPercent({ uncached_input: 50, cache_read: 50 })).toBe(50);
+  });
+
+  it("never rounds a nearly-all-cached ratio up to a false 100%", () => {
+    expect(cacheHitPercent({ uncached_input: 4, cache_read: 9_996 })).toBe(99.9);
+    expect(cacheHitPercent({ uncached_input: 0, cache_read: 9_996 })).toBe(100);
+  });
+
+  it("returns null when the Run reported no input tokens", () => {
+    expect(cacheHitPercent({ uncached_input: 0, cache_read: 0, cache_write: 0 })).toBeNull();
+  });
+});
+
+describe("byteSize", () => {
+  it("formats bytes with compact binary units", () => {
+    expect(byteSize(0)).toBe("0 B");
+    expect(byteSize(940)).toBe("940 B");
+    expect(byteSize(4_915)).toBe("4.8 KB");
+    expect(byteSize(43_315)).toBe("42.3 KB");
+    expect(byteSize(2_097_152)).toBe("2 MB");
+  });
+});
