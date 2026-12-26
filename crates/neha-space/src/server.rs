@@ -2052,10 +2052,10 @@ pub mod test_support {
             self.server.plane.events.clone()
         }
 
-        /// Returns a clone of this Space's Computer link-change broadcast sender.
+        /// Returns a clone of this Space's Computer view-change broadcast sender.
         #[must_use]
         pub fn links_sender_for_test(&self) -> tokio::sync::broadcast::Sender<neha::id::Id> {
-            self.server.plane.links.channel_changes_sender_for_test()
+            self.server.plane.links.changes_sender_for_test()
         }
 
         /// Configures fast retry/backoff/frame/greeting timeouts on this running

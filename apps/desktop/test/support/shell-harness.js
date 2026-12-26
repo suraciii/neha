@@ -36,6 +36,7 @@ function fakeComputerChild({ pid, exitCode = null, spawn = true } = {}) {
   child.exitCode = exitCode;
   child.signalCode = null;
   child.killed = false;
+  child.spawned = false;
   child.stdin = new PassThrough();
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
@@ -44,7 +45,12 @@ function fakeComputerChild({ pid, exitCode = null, spawn = true } = {}) {
   };
   // A real child emits `spawn` after a successful launch; the shell waits for
   // that event before it calls a pairing transaction connected.
-  if (spawn) setImmediate(() => child.emit("spawn"));
+  if (spawn) {
+    setImmediate(() => {
+      child.emit("spawn");
+      child.spawned = true;
+    });
+  }
   return child;
 }
 
