@@ -242,7 +242,7 @@ fn open_containers(state: &State, keep: impl Fn(Id) -> bool) -> Vec<Id> {
 
 /// The Board whose claimants a container's unassigned Tasks wait for: a
 /// standalone Board itself, or a Group's legacy attached Board.
-fn container_board(state: &State, container: Id) -> Option<&BoardView> {
+pub(super) fn container_board(state: &State, container: Id) -> Option<&BoardView> {
     match state.container_kind(container)? {
         neha_record::state::ContainerKind::Board => state.boards.get(&container),
         neha_record::state::ContainerKind::Group => state

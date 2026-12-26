@@ -33,9 +33,11 @@ import {
   hostedWorkerState,
 } from "@/shared/lib/computers";
 import {
+  assignableBots,
   canManageGroup,
   canPostBoard,
   canPostGroup,
+  inferThreadTaskTitle,
   noTaskFilter,
   type TaskFilter,
   taskBotOwner,
@@ -133,8 +135,7 @@ type ChatOverlay =
 type TaskForm =
   | { mode: "create" }
   | { mode: "create-from-chat"; root: Message }
-  | { mode: "promote"; root: Message }
-  | { mode: "edit"; task: TaskView };
+  | { mode: "edit"; task: TaskView; thenSetReady?: boolean };
 
 function isReader(overlay: ChatOverlay | null): overlay is ChatReader {
   return overlay?.kind === "page";
@@ -642,11 +643,12 @@ export default function ChatView(props: ChatViewProps) {
       if (current !== taskGeneration) return;
       const loaded = Array.isArray(answer) ? answer : [];
       setTasks(loaded);
-      if (loaded.length === 0 && untrack(groupView) === "board") {
+      const hasActiveTasks = loaded.some((task) => task.state !== "canceled");
+      if (!hasActiveTasks && untrack(groupView) === "board") {
         setGroupView("stream");
       }
       if (
-        loaded.length > 0 &&
+        hasActiveTasks &&
         appliedSavedGroupViewFor !== group &&
         untrack(groupView) === "stream" &&
         readGroupViewPreference(props.account.id, group) === "board"
@@ -2097,11 +2099,18 @@ export default function ChatView(props: ChatViewProps) {
         }}
         onOpenThread={openThread}
         liveTaskOf={props.group ? undefined : (taskId) => chatRefTasks()[taskId] ?? null}
-        onPromoteTask={(root) =>
-          setTaskForm(props.group ? { mode: "promote", root } : { mode: "create-from-chat", root })
-        }
+        onPromoteTask={(root) => {
+          if (props.group) void quickPromoteGroupRoot(root);
+          else setTaskForm({ mode: "create-from-chat", root });
+        }}
         canTrackFromChat={hasTrackTargetsFromChat()}
-        onEditTask={(task) => setTaskForm({ mode: "edit", task })}
+        onEditTask={(task, options) =>
+          setTaskForm({
+            mode: "edit",
+            task,
+            ...(options?.thenSetReady ? { thenSetReady: true } : {}),
+          })
+        }
         hideReply={props.group?.archived === true}
         onTaskChanged={() => {
           if (props.group) {
@@ -2160,6 +2169,83 @@ export default function ChatView(props: ChatViewProps) {
       await Promise.resolve();
     });
     transition.finished.finally(() => chat.classList.remove("chat--layout-transition"));
+  }
+
+  const activeTaskCount = createMemo(
+    () => tasks().filter((task) => task.state !== "canceled").length,
+  );
+
+  let chatDisposed = false;
+  onCleanup(() => {
+    chatDisposed = true;
+  });
+
+  let quickPromotingRoot: string | null = null;
+  async function quickPromoteGroupRoot(root: Message, threadMessages?: readonly Message[]) {
+    const group = props.group;
+    if (!group || group.archived === true || !canPostGroup(group, props.account)) return;
+    if (quickPromotingRoot === root.id) return;
+    quickPromotingRoot = root.id;
+    const groupId = group.id;
+    setTasksError(null);
+    try {
+      const inferred = inferThreadTaskTitle(root, threadMessages, t("task.fromAttachment"));
+      const groupBots = assignableBots(group, props.bots ?? []);
+      const soleAssignee = groupBots.length === 1 ? (groupBots[0]?.id ?? null) : null;
+      await props.commands.command("task_promote", {
+        message: root.id,
+        state: "draft",
+        ...(inferred !== "" ? { title: inferred } : {}),
+        assignee: soleAssignee,
+        tags: [],
+        needs: [],
+      });
+      if (chatDisposed || props.group?.id !== groupId) return;
+      void loadTasks(groupId);
+      void loadThreads(groupId);
+      if (threadId() !== root.id) openThread(root.id);
+    } catch (reason) {
+      if (!chatDisposed && props.group?.id === groupId) setTasksError(messageFor(reason));
+    } finally {
+      if (quickPromotingRoot === root.id) quickPromotingRoot = null;
+    }
+  }
+
+  async function setGroupTaskReady(task: TaskView) {
+    const group = props.group;
+    if (!group || group.archived === true) return;
+    const needsPlainGroupAssignee = !group.board_id && !task.assignee;
+    const groupBots = needsPlainGroupAssignee ? assignableBots(group, props.bots ?? []) : [];
+    if (needsPlainGroupAssignee && groupBots.length === 0) {
+      setTasksError(t("task.create.noAssignee"));
+      return;
+    }
+    if (needsPlainGroupAssignee && groupBots.length > 1) {
+      setTasksError(null);
+      setTaskForm({ mode: "edit", task, thenSetReady: true });
+      return;
+    }
+    const groupId = group.id;
+    let updatedAssignee = false;
+    setTasksError(null);
+    try {
+      if (needsPlainGroupAssignee && groupBots.length === 1 && groupBots[0]) {
+        await props.commands.command("task_update", {
+          task: task.task,
+          assignee: groupBots[0].id,
+        });
+        updatedAssignee = true;
+      }
+      await props.commands.command("task_set_state", { task: task.task, state: "ready" });
+      if (chatDisposed || props.group?.id !== groupId) return;
+      void loadTasks(groupId);
+      void loadThreads(groupId);
+    } catch (reason) {
+      if (!chatDisposed && props.group?.id === groupId) {
+        if (updatedAssignee) void loadTasks(groupId);
+        setTasksError(messageFor(reason));
+      }
+    }
   }
 
   function saveTask(result: TaskFormResult) {
@@ -2499,7 +2585,7 @@ export default function ChatView(props: ChatViewProps) {
           groupNotifications={groupNotifications}
           groupView={groupView()}
           onGroupView={chooseGroupView}
-          taskCount={tasks().length}
+          taskCount={activeTaskCount()}
           canvasOpen={canvasOpen()}
           onCanvasToggle={openCanvas}
           onRestoreGroup={props.onRestoreGroup ? restoreArchivedGroup : undefined}
@@ -2762,6 +2848,7 @@ export default function ChatView(props: ChatViewProps) {
                         })
                       }
                       onEdit={(task) => setTaskForm({ mode: "edit", task })}
+                      onSetReady={(task) => void setGroupTaskReady(task)}
                       onTaskChanged={() => {
                         void loadTasks(group().id);
                         void loadThreads(group().id);
@@ -2785,6 +2872,7 @@ export default function ChatView(props: ChatViewProps) {
                   users={props.users}
                   bots={props.bots ?? []}
                   threads={threadView().threads}
+                  tasks={tasks()}
                   loaded={threadView().loaded}
                   loading={threadView().loading}
                   error={threadView().error}
@@ -2909,8 +2997,16 @@ export default function ChatView(props: ChatViewProps) {
                   summaries={summaries()}
                   tasks={tasks()}
                   titles={taskTitles()}
-                  onPromoteTask={(root) => setTaskForm({ mode: "promote", root })}
-                  onEditTask={(task) => setTaskForm({ mode: "edit", task })}
+                  onPromoteTask={(root, threadMessages) =>
+                    void quickPromoteGroupRoot(root, threadMessages)
+                  }
+                  onEditTask={(task, options) =>
+                    setTaskForm({
+                      mode: "edit",
+                      task,
+                      ...(options?.thenSetReady ? { thenSetReady: true } : {}),
+                    })
+                  }
                   onTaskChanged={() => {
                     if (props.group) {
                       void loadTasks(props.group.id);
@@ -2985,11 +3081,13 @@ export default function ChatView(props: ChatViewProps) {
             const value = current();
             return value.mode === "edit" ? value.task : undefined;
           };
+          const thenSetReady = () => {
+            const value = current();
+            return value.mode === "edit" ? value.thenSetReady : undefined;
+          };
           const rootMessage = () => {
             const value = current();
-            return value.mode === "promote" || value.mode === "create-from-chat"
-              ? value.root
-              : undefined;
+            return value.mode === "create-from-chat" ? value.root : undefined;
           };
           const fromChat = () => current().mode === "create-from-chat";
           return (
@@ -2998,13 +3096,16 @@ export default function ChatView(props: ChatViewProps) {
                 mode={sheetMode()}
                 group={fromChat() ? undefined : (props.group ?? undefined)}
                 overview={fromChat()}
-                inPlace={current().mode === "promote" && props.group != null}
                 defaultState={current().mode === "edit" ? undefined : "draft"}
                 account={props.account}
                 groups={fromChat() ? props.groups : undefined}
                 boards={props.boards}
                 onCreateBoard={props.onCreateBoard}
                 sourceChat={fromChat() && !unavailable() ? props.conversationId : undefined}
+                thenSetReady={thenSetReady()}
+                onPartialUpdate={() => {
+                  if (props.group) void loadTasks(props.group.id);
+                }}
                 task={task()}
                 rootMessage={rootMessage()}
                 tasks={tasks()}

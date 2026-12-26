@@ -99,9 +99,9 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TASK_ATTACH.to_owned(),
-            description: "Track the current Group Thread in place as a Task without creating a \
-                          new Thread. Preserves all replies and files. Defaults to state=\"draft\" \
-                          so ongoing discussion stays un-claimed until moved to \"ready\"."
+            description: "Track the current Group Thread in place as a Task (keeps replies and \
+                          files). Defaults to state=\"draft\"; when state=\"ready\" hands work to \
+                          yourself here, confirm briefly and end your turn."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -117,9 +117,10 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TASK_SET_STATE.to_owned(),
-            description: "Move a Task between \"draft\" (Backlog shaping/alignment, never \
-                          auto-claimed or auto-completed) and \"ready\" (released for autonomous \
-                          execution). Optionally refine its readable title at the same time."
+            description: "Move a Task between \"draft\" (Backlog alignment) and \"ready\" \
+                          (autonomous execution), optionally refining its title. When setting this \
+                          Thread's Task to \"ready\" for yourself, confirm briefly and end your \
+                          turn."
                 .to_owned(),
             parameters: json!({
                 "type": "object",

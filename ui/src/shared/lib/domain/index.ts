@@ -82,6 +82,8 @@ export {
   type BoardTaskLane,
   boardTaskLane,
   boardTaskPriority,
+  cleanTaskTitleText,
+  inferThreadTaskTitle,
   noTaskFilter,
   openNeeds,
   sortBoardTasks,

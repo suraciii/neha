@@ -353,13 +353,26 @@
     background: var(--ink-hover-soft);
   }
 
+  .group-threads__title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
   .group-threads__preview {
+    min-width: 0;
+    flex: 0 1 auto;
     overflow: hidden;
     color: var(--ink);
     font-size: var(--text-md);
     font-weight: 500;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .group-threads__task-badge {
+    flex: 0 0 auto;
   }
 
   .group-threads__meta {

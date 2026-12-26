@@ -21,6 +21,9 @@ export interface TaskCardMenuProps {
   onClose: (reason: MenuCloseReason) => void;
   onOpen?: (task: TaskView) => void;
   onEdit?: (task: TaskView) => void;
+  // Optional override for Draft -> Ready transitions (e.g. guiding assignee
+  // selection on plain Groups before releasing a Draft Task).
+  onSetReady?: (task: TaskView) => void;
   // Called after a Task command succeeds so the list can reread its Tasks.
   onChanged?: (task: TaskView) => void;
   // The host owns the visible error surface; no failure is swallowed here.
@@ -81,6 +84,10 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
 
   function setState(state: "draft" | "ready"): void {
     const task = props.task;
+    if (state === "ready" && props.onSetReady) {
+      props.onSetReady(task);
+      return;
+    }
     void run(() => props.commands.command("task_set_state", { task: task.task, state }));
   }
 

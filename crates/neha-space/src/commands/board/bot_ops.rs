@@ -547,6 +547,70 @@ pub(crate) async fn create_from_bot(
     .await
 }
 
+/// Whether `bot` is eligible to claim a `Ready` Task in `group` on a fresh
+/// autonomous Run once its current Run in the same Thread finishes (holding the
+/// Thread lane prevents immediate in-call claiming).
+fn will_bot_claim_after_turn(
+    state: &neha_record::state::State,
+    group: Id,
+    bot: Id,
+    task_owner: Id,
+    assignee: Option<Id>,
+    tags: &[String],
+) -> bool {
+    if !state.bots.contains_key(&bot)
+        || !state
+            .bot_container_role(group, bot)
+            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        || !state.can_act_in_conversation(group, bot, task_owner)
+    {
+        return false;
+    }
+    let board = super::schedule::container_board(state, group);
+    if board.is_some_and(|board| board.archived) {
+        return false;
+    }
+    if let Some(target) = assignee {
+        return target == bot;
+    }
+    board.is_some_and(|board| {
+        board.claimants.contains(&bot)
+            && (board.tags.is_empty() || tags.iter().any(|tag| board.tags.contains(tag)))
+    })
+}
+
+const SELF_CLAIM_HANDOFF_NOTE: &str = "This Task is ready and will be claimed automatically by a \
+    fresh autonomous Run as soon as this turn ends. Post a brief confirmation and end your turn \
+    now instead of executing the full deliverable in this turn.";
+
+const OTHER_BOT_CLAIMED_HANDOFF_NOTE: &str = "Another Bot has already claimed this Task. Post a \
+    brief confirmation and end your turn.";
+
+/// Populates the post-schedule handoff hint when the calling Bot moved the
+/// current Thread's Task to `ready`.
+async fn annotate_ready_handoff(
+    store: &neha_record_sql::store::ProjectedStore,
+    result: &mut serde_json::Value,
+    task_id: Id,
+    bot: Id,
+    assignee: Option<Id>,
+    claim_after_turn: bool,
+) {
+    if !claim_after_turn {
+        return;
+    }
+    if assignee.is_none()
+        && let Ok(Some(current)) = store.reader().task_by_id(task_id).await
+        && current.state == TaskState::Claimed
+        && current.claimed_by != Some(bot)
+    {
+        result["handoff_note"] = json!(OTHER_BOT_CLAIMED_HANDOFF_NOTE);
+        return;
+    }
+    result["will_claim_after_turn"] = json!(true);
+    result["handoff_note"] = json!(SELF_CLAIM_HANDOFF_NOTE);
+}
+
 /// Attaches a Task in place to the current Group Thread from inside a Bot Run.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn attach_from_bot(
@@ -642,7 +706,7 @@ pub(crate) async fn attach_from_bot(
             .filter(|message| message.chat == run_chat && message.author == Author::User(acting))
             .map(|_| run_message)
     };
-    let (effective_assignee, effective_state) = {
+    let (effective_assignee, effective_state, claim_after_turn) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         if !state.is_threaded_container(group) || state.container_archived(group) {
             return Err(ApiError::not_found("no such Group"));
@@ -695,7 +759,9 @@ pub(crate) async fn attach_from_bot(
                 ));
             }
         }
-        (default_assignee, effective_state)
+        let claim_after_turn = effective_state == TaskState::Ready
+            && will_bot_claim_after_turn(&state, group, bot, acting, default_assignee, &tags);
+        (default_assignee, effective_state, claim_after_turn)
     };
     let task_id = Id::new();
     let command = Id::new();
@@ -750,6 +816,15 @@ pub(crate) async fn attach_from_bot(
     } else {
         Vec::new()
     };
+    annotate_ready_handoff(
+        store,
+        &mut result,
+        task_id,
+        bot,
+        effective_assignee,
+        claim_after_turn,
+    )
+    .await;
     Ok((result, queued))
 }
 
@@ -778,15 +853,13 @@ pub(crate) async fn set_state_from_bot(
     }
     let _group_lock = groups.lock_many(&[group]).await;
     let gate = runs.gate(bot).await;
-    {
+    let (run_chat, run_thread) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        let live = state
+        let run_view = state
             .runs
             .get(&run)
-            .is_some_and(|run| run.status.is_active());
-        if !live {
-            return Err(ApiError::conflict("the Run already ended"));
-        }
+            .filter(|run| run.status.is_active())
+            .ok_or_else(|| ApiError::conflict("the Run already ended"))?;
         if !state.is_threaded_container(group) || state.container_archived(group) {
             return Err(ApiError::not_found("no such Group"));
         }
@@ -796,7 +869,8 @@ pub(crate) async fn set_state_from_bot(
         {
             return Err(ApiError::forbidden("the User cannot post in the Group"));
         }
-    }
+        (run_view.chat, run_view.thread_id)
+    };
     let view = load_task(store, task_id).await?;
     if view.group != group {
         return Err(ApiError::not_found("no such Task in this Group or Board"));
@@ -910,6 +984,22 @@ pub(crate) async fn set_state_from_bot(
             &pending_approvals,
         ));
     }
+    let claim_after_turn = if effective == TaskState::Ready
+        && run_chat == view.group
+        && run_thread == Some(view.thread)
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        will_bot_claim_after_turn(
+            &state,
+            view.group,
+            bot,
+            view.owner,
+            view.assignee,
+            &view.tags,
+        )
+    } else {
+        false
+    };
     let mut result = json!({"task": task_id, "state": effective});
     if let Some(title) = title {
         result["title"] = json!(title);
@@ -946,6 +1036,15 @@ pub(crate) async fn set_state_from_bot(
     } else {
         Vec::new()
     };
+    annotate_ready_handoff(
+        store,
+        &mut result,
+        task_id,
+        bot,
+        view.assignee,
+        claim_after_turn,
+    )
+    .await;
     Ok((result, queued))
 }
 

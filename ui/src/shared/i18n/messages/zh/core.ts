@@ -1141,6 +1141,7 @@ const core: Record<CoreKey, string> = {
   "task.open": "打开任务：{title}",
   "task.owner": "负责人",
   "task.promote": "追踪为任务",
+  "task.trackOnBoard": "加入看板",
   "task.promote.board": "看板",
   "task.ref.open": "进入话题",
   "task.setState.toDraft": "退回草稿",

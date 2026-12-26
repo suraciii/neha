@@ -147,41 +147,23 @@ describe("App Tasks and Boards", () => {
       ),
     ).toBe(false);
 
+    // 1-Click in-place tracking attaches the Group root directly as a Draft Task
+    // without opening a modal, auto-assigning the sole Bot (if 1) or leaving it
+    // unassigned when multiple Bots can post, opens its Thread with the pinned
+    // Task bar, and reveals the Group Board switch.
     flush(() => fireEvent.click(button(view, "Track as Task")));
-    const promoted = await waitFor(() => taskForm());
-    expect(promoted.querySelector("textarea")).toBeNull();
-    expect(promoted.textContent).toContain("Original root text");
-    flush(() =>
-      fireEvent.input(promoted.querySelector<HTMLInputElement>('input[name="task_title"]')!, {
-        target: { value: "Ship launch checklist" },
-      }),
-    );
-    flush(() =>
-      fireEvent.input(promoted.querySelector<HTMLInputElement>('input[name="task_tags"]')!, {
-        target: { value: "tracked" },
-      }),
-    );
-    flush(() =>
-      fireEvent.change(promoted.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!, {
-        target: { value: "b1" },
-      }),
-    );
-    fireEvent.submit(promoted.querySelector("form")!);
     await waitFor(() =>
       expect(space.taskPromotes).toEqual([
         {
           message: "m1",
-          title: "Ship launch checklist",
+          title: "Original root text",
           state: "draft",
-          assignee: "b1",
-          tags: ["tracked"],
+          assignee: null,
+          tags: [],
           needs: [],
         },
       ]),
     );
-    // In-place tracking keeps the original message in the Group, opens its
-    // Thread with the Task status bar (without duplicating TaskCard inside
-    // ThreadView), and reveals the Group Board switch.
     await waitFor(() => expect(view.container.querySelector("[data-thread-task]")).toBeTruthy());
     expect(view.container.querySelector(".thread-view .task-card")).toBeNull();
     await waitFor(() =>
@@ -189,6 +171,41 @@ describe("App Tasks and Boards", () => {
     );
     expect(space.groupMessages.find((message) => message.id === "m1")?.text).toBe(
       "Original root text",
+    );
+
+    // Optional progressive disclosure: Edit Task refines title, tags, and assignee.
+    flush(() => fireEvent.click(button(view, "Edit Task")));
+    const edited = await waitFor(() => taskForm());
+    expect(edited.querySelector("textarea")).toBeNull();
+    flush(() =>
+      fireEvent.input(edited.querySelector<HTMLInputElement>('input[name="task_title"]')!, {
+        target: { value: "Ship launch checklist" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(edited.querySelector<HTMLInputElement>('input[name="task_tags"]')!, {
+        target: { value: "tracked" },
+      }),
+    );
+    flush(() =>
+      fireEvent.change(edited.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!, {
+        target: { value: "b1" },
+      }),
+    );
+    fireEvent.submit(edited.querySelector("form")!);
+    await waitFor(() =>
+      expect(space.taskUpdates).toContainEqual({
+        task: "t1",
+        title: "Ship launch checklist",
+        assignee: "b1",
+        tags: ["tracked"],
+      }),
+    );
+    await waitFor(() => expect(document.querySelector("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(view.container.querySelector("#thread-pane")?.textContent).toContain(
+        "Ship launch checklist",
+      ),
     );
 
     // Moving Draft -> Ready directly from ThreadView's Task status bar calls task_set_state.
@@ -592,6 +609,85 @@ describe("App Tasks and Boards", () => {
     await waitFor(() => expect(space.taskUpdates).toContainEqual({ task: "t1", needs: [] }));
     await waitFor(() =>
       expect(element(view, '[data-task="t1"]').textContent).toContain("No needs"),
+    );
+  });
+
+  it("tracks a Thread in one click from ThreadView header, guides assignee selection on Ready, and hides Board switch when canceled", async () => {
+    const bareRoot = messageFixture("m1", "@Scout");
+    const firstReply: Message = {
+      ...messageFixture("m2", "Redesign the onboarding checklist"),
+      reply_to: "m1",
+      thread_id: "m1",
+      seq: "2",
+    };
+    const view = await openGroup({ messages: [bareRoot, firstReply] });
+
+    // Open the untracked Thread and click header "Track on Board" (zero modal).
+    flush(() => fireEvent.click(button(view, "Reply to Ada")));
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.container.querySelector("#thread-pane")?.textContent).toContain(
+        "Redesign the onboarding checklist",
+      ),
+    );
+    flush(() => fireEvent.click(button(view, "Track on Board")));
+    await waitFor(() =>
+      expect(space.taskPromotes).toEqual([
+        {
+          message: "m1",
+          title: "Redesign the onboarding checklist",
+          state: "draft",
+          assignee: null,
+          tags: [],
+          needs: [],
+        },
+      ]),
+    );
+    await waitFor(() => expect(view.container.querySelector("[data-thread-task]")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.container.querySelector('[aria-label="Group view"]')).toBeTruthy(),
+    );
+
+    // With 2 assignable Bots and no assignee yet, clicking "Ready · Start"
+    // inside ThreadView opens the guided editor and one submit assigns + starts.
+    const threadButton = (label: string) => {
+      const pane = view.container.querySelector<HTMLElement>("#thread-pane");
+      expect(pane).toBeTruthy();
+      const found = [...pane!.querySelectorAll<HTMLButtonElement>("button")].find(
+        (known) =>
+          known.textContent?.trim() === label || known.getAttribute("aria-label") === label,
+      );
+      expect(found, `no ${label} button inside #thread-pane`).toBeTruthy();
+      return found!;
+    };
+    flush(() => fireEvent.click(threadButton("Ready · Start")));
+    const dialog = await waitFor(() => taskForm());
+    expect(dialog.textContent).toContain("Ready · Start");
+    flush(() =>
+      fireEvent.change(dialog.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!, {
+        target: { value: "b1" },
+      }),
+    );
+    fireEvent.submit(dialog.querySelector("form")!);
+    await waitFor(() => expect(space.taskUpdates).toContainEqual({ task: "t1", assignee: "b1" }));
+    await waitFor(() => expect(space.taskSetStates).toEqual([{ task: "t1", state: "ready" }]));
+
+    // Canceling the sole Task in place (via inline confirmation) hides the
+    // auto-surfaced Group Board switch.
+    await waitFor(() => expect(document.querySelector("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(view.container.querySelector("#thread-pane")?.textContent).toContain("Ready"),
+    );
+    flush(() => fireEvent.click(threadButton("Cancel Task")));
+    await waitFor(() =>
+      expect(view.container.querySelector("#thread-pane")?.textContent).toContain(
+        "This can't be undone",
+      ),
+    );
+    flush(() => fireEvent.click(threadButton("Cancel Task")));
+    await waitFor(() => expect(space.taskCancels).toEqual(["t1"]));
+    await waitFor(() =>
+      expect(view.container.querySelector('[aria-label="Group view"]')).toBeNull(),
     );
   });
 });

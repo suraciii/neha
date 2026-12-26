@@ -1265,6 +1265,7 @@ const core = {
   "task.open": "Open Task: {title}",
   "task.owner": "Owner",
   "task.promote": "Track as Task",
+  "task.trackOnBoard": "Track on Board",
   "task.promote.board": "Board",
   "task.ref.open": "Open Thread",
   "task.setState.toDraft": "Move to Draft",

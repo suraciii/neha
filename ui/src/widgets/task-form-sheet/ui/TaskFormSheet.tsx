@@ -17,6 +17,7 @@ import {
   assignableBots,
   canPostBoard,
   canPostGroup,
+  cleanTaskTitleText,
   taskDisplayTitle,
   taskResultId,
   taskTags,
@@ -65,6 +66,12 @@ interface TaskFormSheetProps {
   // Optional originating 1:1 Chat so `task_create` also posts a clickable
   // `task_ref` Card back into the Chat atomically.
   sourceChat?: string;
+  // When true in edit mode, submitting requires an assignee for plain Groups
+  // and immediately moves the Task to `ready` after saving changes.
+  thenSetReady?: boolean;
+  // Notified if `task_update` succeeded before a follow-up `task_set_state`
+  // failed, so the host refreshes persisted edits even if the reader cancels.
+  onPartialUpdate?: () => void;
   task?: TaskView;
   rootMessage?: Message;
   tasks: TaskView[];
@@ -77,14 +84,7 @@ interface TaskFormSheetProps {
 
 function cleanSuggestedTitle(message: Message | undefined): string {
   if (!message) return "";
-  for (const rawLine of message.text.split("\n")) {
-    const stripped = rawLine
-      .replace(/(?:^|\s)@[^\s@]+/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (stripped !== "") return [...stripped].slice(0, 80).join("");
-  }
-  return "";
+  return cleanTaskTitleText(message.text);
 }
 
 function initialTaskText(message: Message | undefined): string {
@@ -157,6 +157,12 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   const [titleError, setTitleError] = createSignal<string | null>(null);
   const [creatingBoard, setCreatingBoard] = createSignal(false);
   const [assigneeError, setAssigneeError] = createSignal<string | null>(null);
+  let savedEditBaseline: {
+    title: string;
+    assignee: string | null;
+    tags: string[];
+    needs: string[];
+  } | null = null;
   let textInput: HTMLTextAreaElement | undefined;
   let boardSelect: HTMLSelectElement | undefined;
   let tagsInput: HTMLInputElement | undefined;
@@ -164,6 +170,10 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   // A create starts on the name; promotion starts on the target Board; an edit
   // has no name field, so the first editable value takes the keyboard.
   onSettled(() => {
+    if (untrack(() => props.mode === "edit" && props.thenSetReady === true)) {
+      assigneeSelect?.focus();
+      return;
+    }
     const first = untrack(overviewCreate)
       ? (boardSelect ?? textInput ?? tagsInput)
       : (textInput ?? boardSelect ?? tagsInput);
@@ -206,7 +216,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   const needsAssignee = () => {
     if (
       (props.mode !== "edit" && initialState() === "draft") ||
-      (props.mode === "edit" && props.task?.state === "draft")
+      (props.mode === "edit" && props.task?.state === "draft" && props.thenSetReady !== true)
     ) {
       return false;
     }
@@ -374,7 +384,11 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       textInput?.focus();
       return;
     }
-    if (props.mode !== "edit" && needsAssignee() && chosenAssignee === null) {
+    if (
+      (props.mode !== "edit" || props.thenSetReady === true) &&
+      needsAssignee() &&
+      chosenAssignee === null
+    ) {
       setAssigneeError(t("task.create.assigneeRequired"));
       assigneeSelect?.focus();
       return;
@@ -432,25 +446,42 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       }
       if (taskId === null) throw new Error("the Space did not name the Task");
       if (props.mode === "edit" && props.task) {
+        const baseline = savedEditBaseline ?? {
+          title: props.task.title?.trim() ?? "",
+          assignee: props.task.assignee ?? null,
+          tags: [...props.task.tags],
+          needs: [...props.task.needs],
+        };
         const patch: CommandArgs<"task_update"> = { task: taskId };
-        const previousTitle = props.task.title?.trim() ?? "";
-        if (chosenTitle !== previousTitle) {
+        if (chosenTitle !== baseline.title) {
           if (chosenTitle === "") patch.clear_title = true;
           else patch.title = chosenTitle;
         }
-        if (props.task.tags.join("\u0000") !== chosenTags.join("\u0000")) {
+        if (baseline.tags.join("\u0000") !== chosenTags.join("\u0000")) {
           patch.tags = chosenTags;
         }
-        if (props.task.needs.join("\u0000") !== chosenNeeds.join("\u0000")) {
+        if (baseline.needs.join("\u0000") !== chosenNeeds.join("\u0000")) {
           patch.needs = chosenNeeds;
         }
-        if (chosenAssignee && chosenAssignee !== props.task.assignee) {
+        if (chosenAssignee && chosenAssignee !== baseline.assignee) {
           patch.assignee = chosenAssignee;
-        } else if (!chosenAssignee && props.task.assignee && !needsAssignee()) {
+        } else if (!chosenAssignee && baseline.assignee && !needsAssignee()) {
           patch.clear_assignee = true;
         }
         if (Object.keys(patch).length > 1) {
           await props.commands.command("task_update", patch);
+          savedEditBaseline = {
+            title: chosenTitle,
+            assignee: chosenAssignee ?? (!needsAssignee() ? null : baseline.assignee),
+            tags: [...chosenTags],
+            needs: [...chosenNeeds],
+          };
+          if (props.thenSetReady === true) {
+            props.onPartialUpdate?.();
+          }
+        }
+        if (props.thenSetReady === true) {
+          await props.commands.command("task_set_state", { task: taskId, state: "ready" });
         }
       }
       props.onSaved({
@@ -468,11 +499,13 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   const confirmLabel = () =>
     busy()
       ? t("task.create.saving")
-      : props.mode === "create"
-        ? t("task.create")
-        : props.mode === "promote"
-          ? t("task.promote")
-          : t("task.save");
+      : props.mode === "edit" && props.thenSetReady === true
+        ? t("task.setState.toReady")
+        : props.mode === "create"
+          ? t("task.create")
+          : props.mode === "promote"
+            ? t("task.promote")
+            : t("task.save");
 
   return (
     <Show when={!creatingBoard()}>
@@ -491,7 +524,9 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
             disabled:
               busy() ||
               (chooseBoard() && !hasChosenTarget()) ||
-              (props.mode !== "edit" && needsAssignee() && bots().length === 0),
+              ((props.mode !== "edit" || props.thenSetReady === true) &&
+                needsAssignee() &&
+                bots().length === 0),
           },
         }}
       >

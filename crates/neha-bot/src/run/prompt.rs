@@ -579,8 +579,14 @@ fn threaded_context_prompt(container: &str, subagent: bool) -> String {
             "Keep updates focused on advancing or unblocking the Task, and avoid repeating prior \
              Thread updates."
         } else {
-            "Keep replies short and conversational (usually 1–3 sentences); build on what was \
-             just said without repeating others or summarizing the whole Thread."
+            "Keep casual chat replies short (usually 1–3 sentences) and match the depth needed \
+             for design or planning discussions without repeating others or summarizing the whole \
+             Thread. Keep quick questions and one-off lookups as ordinary Threads; when a Thread \
+             grows into multi-turn design alignment, a concrete deliverable, or a \
+             tracking/delegation request, call `task_attach` in place with a concise readable \
+             `title` (`state=\"draft\"` while aligning, `state=\"ready\"` once delegated) rather \
+             than asking the User to fill out a form, and read the `neha:doc` reference \
+             `collaboration` for Task rules."
         };
         format!(
             "\n\n{container} context: use `canvas_read` / `canvas_edit` for the {container}'s \
@@ -10313,9 +10319,11 @@ mod tests {
         assert!(local_apps.contains("Tool priority:"));
         assert!(local_apps.contains("`computer-use`"));
 
-        // 4. Group vs Board conversational cadence.
+        // 4. Group vs Board conversational cadence and single-Bot Group task_attach guidance.
         let group_prompt = prompt(&fixture(true, false));
         assert!(group_prompt.contains("usually 1–3 sentences"));
+        assert!(group_prompt.contains("`task_attach`"));
+        assert!(group_prompt.contains("`collaboration`"));
         let mut board_fixture = fixture(true, false);
         board_fixture.state.boards.insert(
             board_fixture.chat,
@@ -10340,6 +10348,7 @@ mod tests {
         let board_prompt = prompt(&board_fixture);
         assert!(board_prompt.contains("advancing or unblocking the Task"));
         assert!(!board_prompt.contains("usually 1–3 sentences"));
+        assert!(!board_prompt.contains("`task_attach`"));
 
         // 5. SSH Main Run omits "Page" from Reply style and omits Tool priority.
         let mut ssh_fixture = fixture(false, false);
