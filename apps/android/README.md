@@ -68,8 +68,13 @@ Space's session and a provider sign-in still work.
   battery-optimization state and links to system battery settings. Installed
   UnifiedPush distributors are listed alongside built-in notifications in the
   method picker. Per-Space push toggles work with whichever method is selected;
-  Local loopback and Direct Spaces keep the UnifiedPush and browser Home Screen
-  guidance. The protocol parser, backoff, and ACK batching are pure Java 8
+  Local loopback and Direct Spaces use a **Custom Push Relay** (relay address +
+  invite token in the Notifications panel, for a self-hosted `neha-relay` with
+  `[push]` enabled) or keep the UnifiedPush and browser Home Screen guidance.
+  Enabling built-in or UnifiedPush for a Direct Space performs only the short
+  foreground bridge subscription; the ongoing SSE/poll then goes straight to
+  the relay or distributor, so the 20-second P2P disconnect is unchanged. The
+  protocol parser, backoff, and ACK batching are pure Java 8
   (`PushRelayProtocol`, `PushBackoff`); notification decryption/display is shared
   with UnifiedPush in `PushNotifications`. The shell generates per-Space P-256
   keys, decrypts RFC 8291 `aes128gcm` messages, shows body-free local
@@ -198,14 +203,17 @@ origin change and saves the canonical address.
 
 ## Limits
 
-- Built-in native push notifications require a Hosted HTTPS Space whose
-  deployment advertises a Push Relay (`relay_url` in `GET /api/push`). Local
-  loopback Spaces, Direct Spaces, and deployments without an advertised relay
-  still need an installed UnifiedPush distributor (such as ntfy or NextPush) or
-  the browser Home Screen path for Web Push. In real-time mode Android shows one
-  low-importance ongoing notification; some OEM battery managers may still delay
-  background delivery, and battery-saving mode trades immediacy for a ~15-minute
-  WorkManager cadence without an ongoing notification.
+- Built-in native push notifications for Hosted Spaces require a deployment
+  that advertises a Push Relay (`relay_url` in `GET /api/push`). Local loopback
+  Spaces, Direct Spaces, and deployments without an advertised relay need a
+  Custom Push Relay (for example a self-hosted `neha-relay` with `[push]`
+  enabled) or an installed UnifiedPush distributor (such as ntfy or NextPush),
+  or the browser Home Screen path for Web Push. A self-hosted relay's mailbox
+  is in memory and loses pending ciphertexts on restart. In real-time mode
+  Android shows one low-importance ongoing notification; some OEM battery
+  managers may still delay background delivery, and battery-saving mode trades
+  immediacy for a ~15-minute WorkManager cadence without an ongoing
+  notification.
 - A shell update requires Android's package installer and the same signing key
   as the installed release. A signature mismatch cannot update in place; use
   the official Releases page.

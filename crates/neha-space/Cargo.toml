@@ -50,6 +50,7 @@ neha-loop = { path = "../neha-loop" }
 neha-mcp = { path = "../neha-mcp" }
 neha-model-client = { path = "../neha-model-client" }
 neha-net = { path = "../neha-net", features = ["cluster"] }
+neha-push-relay = { path = "../neha-push-relay" }
 neha-record = { path = "../neha-record" }
 neha-record-sql = { path = "../neha-record-sql" }
 neha-space-api = { path = "../neha-space-api" }

@@ -147,6 +147,9 @@ token = "replace-with-a-long-random-token"
 max_tunnels = 1024
 max_streams_per_tunnel = 64
 max_mb_per_address_per_hour = 512
+
+[push]
+enabled = false
 ```
 
 | Key | Default | Environment override | What it controls |
@@ -161,12 +164,21 @@ max_mb_per_address_per_hour = 512
 | `limits.max_tunnels` | `1024` | `NEHA_RELAY_MAX_TUNNELS` | The most simultaneous tunnels the process holds |
 | `limits.max_streams_per_tunnel` | `64` | `NEHA_RELAY_MAX_STREAMS_PER_TUNNEL` | The most simultaneous streams one tunnel may open |
 | `limits.max_mb_per_address_per_hour` | `512` | `NEHA_RELAY_MAX_MB_PER_ADDRESS_PER_HOUR` | Hourly bytes one visitor address may move, in MiB; `0` disables the cap |
+| `push.enabled` | `false` | `NEHA_RELAY_PUSH_ENABLED` | Serves the optional built-in Push Relay endpoints at `/api/push-relay/...` |
 
 The domain must be a DNS host, optionally with an explicit port for a local test. Token mode refuses to start when neither `auth.token` nor `auth.tokens_file` is set. An unknown key or an invalid value refuses startup and names the setting.
 
 `auth.mode = "off"` disables invite-token checks. Use it only on a loopback or trusted test network; never expose a relay with auth off to the internet.
 
 The relay also limits each connection with a 20–30-second heartbeat, a 30-second timeout for response headers once the request body makes no further progress (with a 15-minute maximum total upload wait so a slow upload that keeps sending is not cut off while trickle connections stay bounded), a 10-second timeout for a blocked stream write, and a 300-second idle timeout. On shutdown it waits up to 5 seconds for active streams before closing them. A closed tunnel makes the computer reconnect automatically.
+
+## Built-in Push Relay on the standalone relay
+
+Setting `[push] enabled = true` (or `NEHA_RELAY_PUSH_ENABLED=true`) makes this relay also serve Neha's built-in Push Relay at `https://<relay-domain>/api/push-relay/...` with the same endpoints, request shapes, limits, status codes, and SSE keep-alive/shutdown behavior as a Hosted Deployment. While `push.enabled` is `false` (the default), those paths answer `404`.
+
+The Push Relay stores only `aes128gcm` ciphertext: up to 16 KiB per push, at most 50 unacknowledged messages per channel, and at most 5 active channels per invite token. A channel idle for 30 days stops accepting pushes (`410 Gone`) and is ignored by stream/poll (`401`). Channel creation authenticates with an invite token from `relay.toml`/`tokens.toml` (`Authorization: Bearer <invite token>`), while stream, poll, ack, and body-token deletion use the per-channel credentials returned once at creation. The mailbox is **pure in memory**: channels, pending ciphertexts, and activity stamps are lost when the relay process restarts. Any Space still subscribed to a lost endpoint receives `404`/`410` from the relay and drops that subscription on its next delivery. Use a Hosted Deployment when pending ciphertexts must survive a restart.
+
+Local Spaces connected with `neha serve --relay https://relay.example.com` advertise `https://relay.example.com/api/push-relay` as their `relay_url`; an explicit `NEHA_PUSH_RELAY_URL=https://relay.example.com` (or `https://relay.example.com/api/push-relay`) does the same for a Local Space without a tunnel. On Android, open **App settings → Notifications → Custom Push Relay**, enter the relay address and an invite token from this relay, then enable **Built-in notifications** per Local or Direct Space. The phone creates a channel with that invite token and subscribes the Space to its `push_url`; notification delivery then uses the relay directly, so a Direct Space can receive background notifications without keeping its P2P connection open. The invite token is stored only in the app's private preferences; clearing **Custom Push Relay** stops using it for new Spaces.
 
 ## Invite tokens and several people
 
@@ -311,7 +323,7 @@ With Caddy's On-Demand TLS, Caddy requests a certificate for each connected `<sl
 
 `HttpOnly` keeps cookies away from page JavaScript. It does not hide them from the relay or proxy that terminates TLS. A compromised or untrusted relay could read or replay a session cookie, so run your own relay or use one whose operator you trust. If a relay or proxy is compromised, sign out all sessions or change the password from a trusted client. The Space still verifies the `Host` against its relay origin and, with `NEHA_TRUSTED_PROXIES` empty in relay mode, ignores internet `X-Forwarded-For` headers when it counts sign-in attempts.
 
-The relay keeps no database and does not store Space records, Files, messages, or credentials at rest. Its memory holds the live slug-to-tunnel map and hourly byte counters; the default limits bound that memory and the server's bandwidth. The counters track at most 4096 visitor addresses per hour; at that cap, the oldest address's counter is evicted to make room, so a flood of addresses can reset one old counter but never refuses new visitors or grows memory. The relay holds the single `NEHA_RELAY_TOKEN` in its environment or `relay.toml`, and `tokens.toml` stores only SHA-256 hashes. Protect `.env` or `relay.toml` with mode `0600` where possible, keep `tokens.toml` readable only by the relay user, and never commit the plaintext token.
+The relay keeps no database and does not store Space records, Files, messages, or credentials at rest. Its memory holds the live slug-to-tunnel map, hourly byte counters, and — only when `[push]` is enabled — hashed channel capabilities and unacknowledged ciphertexts; the default limits bound that memory and the server's bandwidth. The counters track at most 4096 visitor addresses per hour; at that cap, the oldest address's counter is evicted to make room, so a flood of addresses can reset one old counter but never refuses new visitors or grows memory. The relay holds the single `NEHA_RELAY_TOKEN` in its environment or `relay.toml`, and `tokens.toml` stores only SHA-256 hashes. Protect `.env` or `relay.toml` with mode `0600` where possible, keep `tokens.toml` readable only by the relay user, and never commit the plaintext token.
 
 An invite token lets its holder open and keep tunnels through your relay. The single `NEHA_RELAY_TOKEN` is fixed at two active tunnels; each `tokens.toml` entry allows its `max_active_tunnels`, which defaults to `2`. Anyone with the token can consume its active tunnel slots until you remove the entry from `tokens.toml` or change `NEHA_RELAY_TOKEN`. Prefer one `tokens.toml` entry per person, so removing one token does not disconnect every other computer.
 

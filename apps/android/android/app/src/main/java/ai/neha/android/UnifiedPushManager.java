@@ -710,7 +710,7 @@ final class UnifiedPushManager {
         return space != null ? space : host;
     }
 
-    private static final class HttpResult {
+    static final class HttpResult {
         final int status;
         final String body;
 

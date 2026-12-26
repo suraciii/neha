@@ -128,6 +128,48 @@ final class PushRelayProtocol {
         return value;
     }
 
+    /**
+     * Normalizes an operator-supplied custom Push Relay base URL.
+     *
+     * <p>Accepts an HTTPS origin or an HTTPS URL whose path is
+     * {@code /api/push-relay} (with optional trailing slash) and returns the
+     * base ending in {@code /api/push-relay}; returns {@code null} otherwise.
+     */
+    static String normalizeCustomRelayUrl(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 512) return null;
+        URI uri;
+        try {
+            uri = new URI(trimmed);
+        } catch (URISyntaxException invalid) {
+            return null;
+        }
+        if (!"https".equalsIgnoreCase(uri.getScheme())) return null;
+        if (uri.getHost() == null || uri.getHost().isEmpty()) return null;
+        if (
+            uri.getRawUserInfo() != null
+                || uri.getRawQuery() != null
+                || uri.getRawFragment() != null
+        ) {
+            return null;
+        }
+        if (uri.getPort() < -1 || uri.getPort() > 65535) return null;
+        String path = uri.getRawPath();
+        if (path == null) path = "";
+        while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+        if (!path.isEmpty() && !"/api/push-relay".equals(path)) return null;
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        int port = uri.getPort();
+        if (port == 443) port = -1;
+        return (
+            "https://"
+                + host
+                + (port == -1 ? "" : ":" + port)
+                + "/api/push-relay"
+        );
+    }
+
     /** The {@code Origin} header value for a validated relay URL. */
     static String relayOrigin(String relayUrl) {
         String normalized = normalizeRelayUrl(relayUrl);

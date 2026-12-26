@@ -1592,14 +1592,12 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             lastRequested = peerPage;
             lastSpaceUrl = peerPage;
             directSession.notePage(url);
-            UnifiedPushManager.syncSessionIfNeeded(
-                this,
-                origin,
-                UnifiedPushManager.bridgeTransport(
-                    directSession.bridgeForOrigin(origin),
-                    directSession.cookieHeaderForOrigin(origin)
-                )
+            UnifiedPushManager.Transport pushTransport = UnifiedPushManager.bridgeTransport(
+                directSession.bridgeForOrigin(origin),
+                directSession.cookieHeaderForOrigin(origin)
             );
+            UnifiedPushManager.syncSessionIfNeeded(this, origin, pushTransport);
+            BuiltInPushManager.syncSessionIfNeeded(this, origin, pushTransport);
             return;
         }
         if (SpaceAddress.sameOrigin(url, origin)) {

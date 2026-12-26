@@ -94,6 +94,13 @@
     const pushGuideBrowser = doc.getElementById("push-guide-browser");
     const pushGuideAction = doc.getElementById("push-guide-action");
     const pushGuideDistributor = doc.getElementById("push-guide-distributor");
+    const pushCustom = doc.getElementById("push-custom");
+    const pushCustomHint = doc.getElementById("push-custom-hint");
+    const pushCustomUrlInput = doc.getElementById("push-custom-url");
+    const pushCustomTokenInput = doc.getElementById("push-custom-token");
+    const pushCustomStatus = doc.getElementById("push-custom-status");
+    const pushCustomSave = doc.getElementById("push-custom-save");
+    const pushCustomClear = doc.getElementById("push-custom-clear");
 
     const manageRemove = doc.getElementById("manage-remove");
     const removeText = doc.getElementById("remove-text");
@@ -199,6 +206,16 @@
             "开启时显示一条低干扰的常驻通知，消息即时送达；关闭后改为每 15 分钟检查一次，不显示常驻通知。",
           pushBatteryHint: "系统正在限制 Neha 的后台电池使用，可能延迟通知。",
           pushBatteryAction: "电池优化设置",
+          pushCustomTitle: "自定义 Push Relay",
+          pushCustomHint:
+            "本机或直连 Space 可填写自建的 Neha Push Relay 地址与邀请令牌，保存后即可选择「内置通知」并按 Space 开启。",
+          pushCustomUrl: "Relay 地址",
+          pushCustomToken: "邀请令牌",
+          pushCustomSave: "保存",
+          pushCustomClear: "清除",
+          pushCustomConfigured: (url) => `当前使用：${url}`,
+          pushCustomNotConfigured: "尚未配置自定义 Push Relay。",
+          pushCustomInvalid: "请输入 https 的 Push Relay 地址与邀请令牌。",
           pushError: "无法更改通知设置。",
           pushGuideBrowser:
             "在系统浏览器中打开这个 Space，可添加到主屏幕并使用 Web Push。部分网络环境下浏览器推送可能不可用。",
@@ -295,6 +312,16 @@
           pushBatteryHint:
             "Android is limiting Neha's background battery use and may delay notifications.",
           pushBatteryAction: "Battery settings",
+          pushCustomTitle: "Custom Push Relay",
+          pushCustomHint:
+            "For Local or Direct Spaces, enter a self-hosted Neha Push Relay address and invite token, then choose Built-in notifications per Space.",
+          pushCustomUrl: "Relay URL",
+          pushCustomToken: "Invite token",
+          pushCustomSave: "Save",
+          pushCustomClear: "Clear",
+          pushCustomConfigured: (url) => `Configured: ${url}`,
+          pushCustomNotConfigured: "No custom relay configured.",
+          pushCustomInvalid: "Enter an https Push Relay address and invite token.",
           pushError: "The notification setting could not be changed.",
           pushGuideBrowser:
             "Open this Space in your browser to install it to the Home Screen and use Web Push. Browser push may be unavailable on some networks.",
@@ -378,6 +405,12 @@
     writeText("push-realtime-label", copy.pushRealtime);
     writeText("push-realtime-hint", copy.pushRealtimeHint);
     writeText("push-battery-settings", copy.pushBatteryAction);
+    writeText("push-custom-summary", copy.pushCustomTitle);
+    writeText("push-custom-hint", copy.pushCustomHint);
+    writeText("push-custom-url-label", copy.pushCustomUrl);
+    writeText("push-custom-token-label", copy.pushCustomToken);
+    writeText("push-custom-save", copy.pushCustomSave);
+    writeText("push-custom-clear", copy.pushCustomClear);
     writeText("push-guide-browser", copy.pushGuideBrowser);
     writeText("push-guide-distributor", copy.pushGuideDistributor);
     writeText("manage-remove-label", copy.removeThisSpace);
@@ -971,6 +1004,7 @@
       const available = notificationsAvailable();
       settingsNotifications.hidden = !available;
       pushSpacesList.replaceChildren();
+      renderCustomRelay();
       if (!hasPush()) {
         pushDistributorRow.hidden = true;
         pushRealtimeRow.hidden = true;
@@ -1049,6 +1083,28 @@
       }
     }
 
+    function renderCustomRelay() {
+      const custom = pushInfo?.customRelay || {};
+      const configured = custom.configured === true;
+      pushCustom.hidden = false;
+      pushCustomHint.textContent = copy.pushCustomHint;
+      pushCustomStatus.textContent = configured
+        ? copy.pushCustomConfigured(custom.url || "")
+        : copy.pushCustomNotConfigured;
+      if (
+        configured &&
+        typeof custom.url === "string" &&
+        custom.url &&
+        doc.activeElement !== pushCustomUrlInput
+      ) {
+        pushCustomUrlInput.value = custom.url;
+      }
+      pushCustomUrlInput.disabled = pushBusy;
+      pushCustomTokenInput.disabled = pushBusy;
+      pushCustomSave.disabled = pushBusy;
+      pushCustomClear.disabled = pushBusy || !configured;
+    }
+
     function renderPushGuide() {
       const space = browserPushSpace(savedSpaces);
       pushGuideAction.replaceChildren();
@@ -1118,6 +1174,45 @@
         renderPush();
       }
     }
+
+    pushCustomSave.addEventListener("click", async () => {
+      if (pushBusy) return;
+      const bridge = plugin();
+      if (!bridge || typeof bridge.setPushCustomRelay !== "function") return;
+      const url = pushCustomUrlInput.value.trim();
+      const token = pushCustomTokenInput.value.trim();
+      hidePushMessage();
+      if (!url || !token) {
+        showPushMessage(copy.pushCustomInvalid);
+        return;
+      }
+      pushBusy = true;
+      try {
+        pushInfo = await bridge.setPushCustomRelay({ url, token });
+        pushCustomTokenInput.value = "";
+      } catch (reason) {
+        showPushMessage(errorMessage(reason, copy.pushError));
+      } finally {
+        pushBusy = false;
+        renderPush();
+      }
+    });
+
+    pushCustomClear.addEventListener("click", async () => {
+      if (pushBusy) return;
+      const bridge = plugin();
+      if (!bridge || typeof bridge.clearPushCustomRelay !== "function") return;
+      hidePushMessage();
+      pushBusy = true;
+      try {
+        pushInfo = await bridge.clearPushCustomRelay();
+      } catch (reason) {
+        showPushMessage(errorMessage(reason, copy.pushError));
+      } finally {
+        pushBusy = false;
+        renderPush();
+      }
+    });
 
     pushDistributorSelect.addEventListener("change", async () => {
       if (pushBusy) return;

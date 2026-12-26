@@ -2554,6 +2554,31 @@ fn deployment_plan_enforces_local_standalone_and_cluster_rules() {
     assert!(!local.policy.security.require_email);
     assert_eq!(local.passivation_idle, DEFAULT_PASSIVATION_IDLE);
     assert_eq!(local.gateway_url.as_deref(), Some("https://gw.example"));
+    assert!(local.local_push_relay_url.is_none());
+
+    let local_custom = DeploymentPlan::from_env_lookup(
+        Storage::Local,
+        false,
+        None,
+        true,
+        os_env_lookup(&[("NEHA_PUSH_RELAY_URL", "https://relay.example.com")]),
+    )
+    .unwrap();
+    assert_eq!(
+        local_custom.local_push_relay_url.as_deref(),
+        Some("https://relay.example.com/api/push-relay")
+    );
+    assert!(
+        DeploymentPlan::from_env_lookup(
+            Storage::Local,
+            false,
+            None,
+            true,
+            os_env_lookup(&[("NEHA_PUSH_RELAY_URL", "http://relay.example.com")]),
+        )
+        .is_err(),
+        "a Local push relay URL must use https"
+    );
 
     // Standalone requires PostgreSQL, allows local File storage and optional KEK,
     // and enforces WorkerPlan mutual exclusion and policy overrides.

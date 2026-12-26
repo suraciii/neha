@@ -61,6 +61,8 @@
     <string name="push_service_channel_description">Keeps notifications arriving in the background.</string>
     <string name="push_service_notification_title">Neha notifications are on</string>
     <string name="push_service_notification_text">Receiving notifications for your Spaces.</string>
+    <string name="error_push_relay_token_rejected">The custom Push Relay rejected the invite token.</string>
+    <string name="error_push_custom_relay_invalid">Enter an https Push Relay address and invite token.</string>
 
     <!-- Deep links and shared addresses -->
     <string name="deeplink_open_title">Connect to this Space?</string>

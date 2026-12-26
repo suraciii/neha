@@ -19,6 +19,7 @@ server = [
   "dep:clap",
   "dep:http-body",
   "dep:hyper",
+  "dep:neha-push-relay",
   "dep:hyper-util",
   "dep:toml",
   "dep:tower",
@@ -49,6 +50,7 @@ futures-util.workspace = true
 http-body = { workspace = true, optional = true }
 hyper = { workspace = true, features = ["client", "http1"], optional = true }
 hyper-util = { workspace = true, features = ["tokio"], optional = true }
+neha-push-relay = { path = "../neha-push-relay", optional = true }
 rand.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

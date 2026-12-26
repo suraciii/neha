@@ -66,6 +66,7 @@ async fn start_fixture_in_dir(
         passivation_idle: Duration::from_secs(300),
         gateway_url: None,
         default_local_space_name: None,
+        local_push_relay_url: None,
     };
     let running = Hosting::start_with_plan(config, plan, listener, neha_host::Role::All).await?;
     Ok((base, running))

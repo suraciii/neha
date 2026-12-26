@@ -110,7 +110,10 @@ enabled and **Real-time notifications** is on, the app runs one foreground
 service with a quiet ongoing notification so a Hosted Space can deliver messages
 while Neha is in the background. Turning real-time notifications off removes the
 ongoing notification and checks for messages about every 15 minutes through
-WorkManager instead. Android may also delay background work when battery
+WorkManager instead. With a custom Push Relay configured, a Direct Space can
+receive background notifications over the relay without keeping the P2P
+connection open; tapping a notification opens the Space and reconnects in the
+foreground as usual. Android may also delay background work when battery
 optimization is on for Neha; the Notifications panel shows that state and offers
 a shortcut to the system battery settings.
 
@@ -121,14 +124,19 @@ deployment's built-in Push Relay (the relay a Hosted deployment advertises as
 over one encrypted SSE stream. This needs no third-party app. If a UnifiedPush
 distributor such as ntfy or NextPush is installed, it is listed alongside
 **Built-in notifications (recommended)** and you can switch methods for a Space
-by turning its notifications off and on. Local loopback and Direct Spaces keep
-using UnifiedPush or browser Web Push; enabling UnifiedPush for a direct Space
-may open a short foreground connection to read the Space's push settings and
-register the installed distributor, and the app stops that connection when the
-operation ends. If the distributor answers after the connection has stopped,
-Neha keeps the endpoint and finishes the subscription the next time you open
-that direct Space. Tapping a notification from either transport starts or wakes
-Neha and opens that Space, reconnecting a direct Space in the foreground.
+by turning its notifications off and on. Local loopback and Direct Spaces need
+either a **Custom Push Relay** (enter the relay address and invite token under
+**App settings → Notifications → Custom Push Relay**; a Local Space started with
+`neha serve --relay https://relay.example.com` or `NEHA_PUSH_RELAY_URL` also
+advertises `https://relay.example.com/api/push-relay`) or UnifiedPush/browser
+Web Push. Enabling a transport for a direct Space may open a short foreground
+connection to read the Space's push settings and register it; the app stops that
+connection when the operation ends, and background notifications then use the
+relay or distributor instead of the P2P connection. If a UnifiedPush distributor
+answers after the connection has stopped, Neha keeps the endpoint and finishes
+the subscription the next time you open that direct Space. Tapping a
+notification from either transport starts or wakes Neha and opens that Space,
+reconnecting a direct Space in the foreground.
 
 ## What the app does
 
@@ -212,12 +220,13 @@ subscription/channel and any UnifiedPush registration.
 ongoing notification while the app maintains the encrypted relay stream and
 reconnects automatically when the phone changes networks. Turning it off uses
 battery-saving mode: no ongoing notification, and the app polls and acknowledges
-messages about every 15 minutes through WorkManager. Built-in notifications
-require a Hosted Space whose deployment advertises a relay; Local loopback and
-Direct Spaces, or a device with no built-in relay, still explain the UnifiedPush
-and browser Home Screen paths when no other transport is available. A first-run
-screen with no saved Space keeps opening **Version and updates** directly from
-the gear.
+messages about every 15 minutes through WorkManager. Built-in notifications for
+a Hosted Space use the relay its deployment advertises; Local and Direct Spaces
+use the **Custom Push Relay** you configure in the same panel (for example a
+self-hosted `neha-relay` with `[push]` enabled). Without any configured relay,
+the panel still explains the UnifiedPush and browser Home Screen paths. A
+first-run screen with no saved Space keeps opening **Version and updates**
+directly from the gear.
 
 Each Space gets its own P-256 encryption keypair and authenticates incoming
 messages with RFC 8291 `aes128gcm` decryption before showing a body-free local

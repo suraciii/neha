@@ -3970,6 +3970,7 @@ dependencies = [
  "neha-host-api",
  "neha-model-client",
  "neha-net",
+ "neha-push-relay",
  "neha-record",
  "neha-sql",
  "neha-supervisor-client",
@@ -4132,6 +4133,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "neha-push-relay"
+version = "2026.12.1"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "futures-util",
+ "neha",
+ "neha-telemetry",
+ "rand 0.10.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "neha-record"
 version = "2026.12.1"
 dependencies = [
@@ -4182,6 +4201,7 @@ dependencies = [
  "http-body",
  "hyper",
  "hyper-util",
+ "neha-push-relay",
  "rand 0.10.5",
  "serde",
  "serde_json",
@@ -4236,6 +4256,7 @@ dependencies = [
  "neha-mcp",
  "neha-model-client",
  "neha-net",
+ "neha-push-relay",
  "neha-record",
  "neha-record-sql",
  "neha-space-api",

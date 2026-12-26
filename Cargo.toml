@@ -11,6 +11,7 @@ members = [
     "crates/neha-deployment",
     "crates/neha-gateway",
     "crates/neha-host",
+    "crates/neha-push-relay",
     "crates/neha-host-api",
     "crates/neha-loop",
     "crates/neha-mcp",
