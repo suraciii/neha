@@ -1,7 +1,9 @@
-import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { createSignal, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ActionDetail,
+  ApprovalCard,
   Commands,
   Computer,
   RunItemDetail,
@@ -186,6 +188,12 @@ function button(container: HTMLElement, label: string): HTMLButtonElement {
   return found;
 }
 
+async function openUsage(view: { baseElement: HTMLElement }): Promise<HTMLElement> {
+  await waitFor(() => expect(view.baseElement.querySelector("[data-usage-entry]")).toBeTruthy());
+  fireEvent.click(element(view.baseElement, "[data-usage-entry]"));
+  return await waitFor(() => screen.getByRole("dialog", { name: /Model and usage|模型与用量/ }));
+}
+
 function traceCalls(calls: Array<{ name: string; args: unknown }>): RunTrace[] {
   return calls.filter((call) => call.name === "run_trace").map((call) => call.args as RunTrace);
 }
@@ -212,10 +220,12 @@ describe("RunDetailsView", () => {
     const initial = trace({
       run: runItem({ cost_micro_usd: 0, unpriced_calls: 1, provider_scope: "space" }),
     });
-    const { view } = setup(initial);
-    await waitFor(() => expect(view.baseElement.textContent).toContain("Unpriced"));
-    expect(view.baseElement.textContent).not.toContain("Unknown");
-    expect(view.baseElement.textContent).not.toContain("$0.00");
+    const h = setup(initial);
+    const usage = await openUsage(h.view);
+    expect(usage.textContent).toContain("— (Model unpriced)");
+    expect(usage.textContent).not.toContain("Unknown");
+    expect(usage.textContent).not.toContain("$0.00");
+    expect(h.view.baseElement.textContent).not.toContain("Unpriced");
   });
 
   it("localizes an entirely unpriced Run's cost label", async () => {
@@ -223,31 +233,30 @@ describe("RunDetailsView", () => {
     const initial = trace({
       run: runItem({ cost_micro_usd: 0, unpriced_calls: 1, provider_scope: "space" }),
     });
-    const { view } = setup(initial);
-    await waitFor(() =>
-      expect(element(view.baseElement, ".run-details__tech").textContent).toContain("未定价"),
-    );
-    expect(element(view.baseElement, ".run-details__tech").textContent).not.toContain("未知");
-    expect(view.baseElement.textContent).not.toContain("$0.00");
+    const h = setup(initial);
+    const usage = await openUsage(h.view);
+    expect(usage.textContent).toContain("—（模型未定价）");
+    expect(usage.textContent).not.toContain("未知");
+    expect(usage.textContent).not.toContain("$0.00");
   });
 
   it("marks a partly unpriced Run with a plus suffix", async () => {
     const initial = trace({
       run: runItem({ cost_micro_usd: 2_500_000, unpriced_calls: 1, provider_scope: "space" }),
     });
-    const { view } = setup(initial);
-    await waitFor(() => expect(view.baseElement.textContent).toContain("$2.50+"));
-    expect(view.baseElement.textContent).not.toContain("Unpriced");
+    const h = setup(initial);
+    const usage = await openUsage(h.view);
+    expect(usage.textContent).toContain("$2.50+");
+    expect(usage.textContent).not.toContain("Unpriced");
   });
 
   it("keeps a priced Provider's zero cost visible", async () => {
     const initial = trace({
       run: runItem({ cost_micro_usd: 0, provider_scope: "space" }),
     });
-    const { view } = setup(initial);
-    await waitFor(() =>
-      expect(element(view.baseElement, ".run-details__tech").textContent).toContain("$0.00"),
-    );
+    const h = setup(initial);
+    const usage = await openUsage(h.view);
+    expect(usage.textContent).toContain("$0.00");
   });
 
   it("omits the duration dash when an active Run has no duration", async () => {
@@ -306,12 +315,12 @@ describe("RunDetailsView", () => {
       expect(h.view.baseElement.querySelector('[data-action="a1"]')).toBeTruthy(),
     );
     const row = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
-    fireEvent.click(element<HTMLButtonElement>(row, "button"));
-    await waitFor(() => expect(row.querySelector(".run-details__action-error")).toBeTruthy());
-    expect(row.querySelector(".run-details__action-error")?.textContent).toBe(
-      "托管电脑正忙，暂时无法启动。",
-    );
+    expect(row.textContent).toContain("托管电脑正忙，暂时无法启动。");
     expect(h.view.baseElement.textContent).not.toContain(QUEUE_BUSY);
+    fireEvent.click(element<HTMLButtonElement>(row, "button"));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /终端命令/ }));
+    expect(sheet.textContent).toContain("托管电脑正忙，暂时无法启动。");
+    expect(sheet.textContent).not.toContain(QUEUE_BUSY);
   });
 
   it("opens at the backward tail and renders the Step and action", async () => {
@@ -338,32 +347,28 @@ describe("RunDetailsView", () => {
       expect(h.view.baseElement.querySelector('[data-action="a2"]')).toBeTruthy(),
     );
     expect(traceCalls(h.calls)).toEqual([{ run: "r1", direction: "backward", limit: 20 }]);
-    // A call's group carries no numbered heading: the reader sees its work,
-    // not an internal Step index.
-    expect(h.view.baseElement.textContent).not.toContain("Step 2");
-    expect(h.view.baseElement.querySelector(".run-details__step-title")).toBeNull();
-    expect(h.view.baseElement.querySelector(".run-details__toggle--reasoning")).toBeNull();
+    // Step rails name the Step and its token totals, while the flow stays a
+    // pure list with one chevron per actionable row.
+    expect(h.view.baseElement.textContent).toContain("Step 2");
     expect(h.view.baseElement.textContent).not.toContain("Reasoning text not provided");
     expect(h.view.baseElement.textContent).toContain("Shell command");
     expect(h.view.baseElement.textContent).toContain("printf tail");
-    expect(element(h.view.baseElement, ".run-details__tech-total").textContent).toBe(
-      "12,480 tokens",
-    );
-    expect(element(h.view.baseElement, ".run-details__tech-fold").tagName).toBe("DETAILS");
-    expect(
-      element(h.view.baseElement, ".run-details__tech .run-details__missing").textContent,
-    ).toBe("No per-counter token usage was recorded.");
+    expect(element(h.view.baseElement, "[data-usage-entry]").textContent).toContain("12.48K");
     const row = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
     const toggle = element<HTMLButtonElement>(row, "button");
-    // The Step's chevron is drawn at every width: the phone used to hide it.
-    expect(toggle.querySelector(".run-details__chev")).toBeTruthy();
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.querySelector(".run-details__go")).toBeTruthy();
+    expect(toggle.getAttribute("aria-expanded")).toBeNull();
     fireEvent.click(toggle);
-    await waitFor(() => expect(row.querySelector(".run-details__action-body")).toBeTruthy());
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(row.querySelector(".run-details__step-note")).toBeNull();
-    expect(row.textContent).toContain("exit 2");
-    expect(row.textContent).toContain("128 B");
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(sheet.textContent).toContain("exit 2");
+    expect(sheet.textContent).toContain("Output truncated; 128 B omitted.");
+    expect(sheet.textContent).toContain("128 B");
+    fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Shell command/ })).toBeNull());
+    fireEvent.click(element(h.view.baseElement, "[data-usage-entry]"));
+    const usage = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    expect(usage.textContent).toContain("No per-counter token usage was recorded.");
+    expect(h.view.baseElement.querySelector(".run-details__tech-fold")).toBeNull();
   });
 
   it("renders a plain truncation notice when truncated with zero omitted bytes", async () => {
@@ -505,7 +510,7 @@ describe("RunDetailsView", () => {
     );
   });
 
-  it("keeps failed and timed-out actions folded until asked, then caches and retries", async () => {
+  it("opens failed and timed-out details in the sheet, caches them, and retries a failed read", async () => {
     const first = action({
       action: "a1",
       status: "failed",
@@ -560,45 +565,45 @@ describe("RunDetailsView", () => {
       detailCalls(h.calls).filter(
         (call) => call.target.kind === "action" && call.target.action === actionId,
       ).length;
-    // Every Step starts folded, including a failed or timed-out call: no
-    // detail is fetched until the reader opens that row.
+    // No detail is fetched until the reader opens a row's sheet.
     expect(detailCalls(h.calls)).toEqual([]);
     expect(h.view.baseElement.textContent).not.toContain("first full output");
     expect(h.view.baseElement.textContent).not.toContain("second full output");
     const firstRow = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
     const firstToggle = element<HTMLButtonElement>(firstRow, "button");
-    expect(firstToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(firstToggle.getAttribute("aria-expanded")).toBeNull();
     expect(firstRow.textContent).toContain("Failed");
 
     fireEvent.click(firstToggle);
-    await waitFor(() => expect(firstRow.textContent).toContain("first full output"));
-    expect(firstToggle.getAttribute("aria-expanded")).toBe("true");
+    const firstSheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    await waitFor(() => expect(firstSheet.textContent).toContain("first full output"));
     expect(detailCount("a1")).toBe(1);
 
+    fireEvent.click(within(firstSheet).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Shell command/ })).toBeNull());
     fireEvent.click(element<HTMLButtonElement>(firstRow, "button"));
-    await waitFor(() =>
-      expect(element<HTMLButtonElement>(firstRow, "button").getAttribute("aria-expanded")).toBe(
-        "false",
-      ),
-    );
-    fireEvent.click(element<HTMLButtonElement>(firstRow, "button"));
-    await waitFor(() => expect(h.view.baseElement.textContent).toContain("first full output"));
+    const reopened = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(reopened.textContent).toContain("first full output");
     expect(detailCount("a1")).toBe(1);
+    fireEvent.click(within(reopened).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Shell command/ })).toBeNull());
 
     const secondRow = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
     const secondToggle = element<HTMLButtonElement>(secondRow, "button");
-    expect(secondToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(secondRow.textContent).toContain("Timed out");
     fireEvent.click(secondToggle);
-    await waitFor(() =>
-      expect(secondRow.textContent).toContain("The action details could not be loaded."),
-    );
+    const secondSheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    await waitFor(() => expect(within(secondSheet).getByRole("alert")).toBeTruthy());
+    expect(secondSheet.textContent).toContain("The action details could not be loaded.");
     expect(detailCount("a2")).toBe(1);
-    fireEvent.click(button(secondRow, "Try again"));
-    await waitFor(() => expect(secondRow.textContent).toContain("second full output"));
+    fireEvent.click(within(secondSheet).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(secondSheet.textContent).toContain("second full output"));
     expect(detailCount("a2")).toBe(2);
-
-    fireEvent.click(secondToggle);
-    fireEvent.click(secondToggle);
+    fireEvent.click(within(secondSheet).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Shell command/ })).toBeNull());
+    fireEvent.click(element<HTMLButtonElement>(secondRow, "button"));
+    const secondAgain = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(secondAgain.textContent).toContain("second full output");
     expect(detailCount("a2")).toBe(2);
   });
 
@@ -714,7 +719,7 @@ describe("RunDetailsView", () => {
     expect(h.view.baseElement.querySelector(".run-details__page")).toBeNull();
   });
 
-  it("keeps a redacted Thinking row quiet until opened and loads plaintext once", async () => {
+  it("keeps a redacted Thinking row static and loads a provided one once in the sheet", async () => {
     const initial = trace({
       steps: [
         step({
@@ -767,26 +772,26 @@ describe("RunDetailsView", () => {
     });
 
     await waitFor(() => expect(element(h.view.baseElement, '[data-step="2"]')).toBeTruthy());
-    // No missing-reasoning sentence sits in the flow before the reader asks.
+    // A redacted Thinking row has no preview, no button, and no chevron.
     expect(h.view.baseElement.textContent).not.toContain("Reasoning text not provided");
-    const missing = element<HTMLElement>(h.view.baseElement, '[data-step="1"]');
-    const missingToggle = element<HTMLButtonElement>(missing, ".run-details__toggle--reasoning");
-    expect(missingToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(missing.querySelector(".run-details__missing")).toBeNull();
-    fireEvent.click(missingToggle);
-    await waitFor(() => expect(missingToggle.getAttribute("aria-expanded")).toBe("true"));
-    expect(missing.textContent).toContain("Reasoning text not provided by the Provider");
-    expect(detailCalls(h.calls)).toHaveLength(0);
-    const provided = element<HTMLElement>(h.view.baseElement, '[data-step="2"]');
-    const reasoningToggle = element<HTMLButtonElement>(provided, ".run-details__toggle--reasoning");
-    expect(provided.querySelector(".run-details__missing")).toBeNull();
+    const missing = element<HTMLElement>(h.view.baseElement, '[data-reasoning="1"]');
+    expect(missing.querySelector("button")).toBeNull();
+    expect(missing.textContent).not.toContain("Reasoning text not provided");
+    const provided = element<HTMLElement>(h.view.baseElement, '[data-reasoning="2"]');
     expect(provided.textContent).toContain("First thought");
+    expect(provided.textContent).toContain("4.9 KB");
+    const reasoningToggle = element<HTMLButtonElement>(provided, "button");
+    expect(reasoningToggle.querySelector(".run-details__go")).toBeTruthy();
     fireEvent.click(reasoningToggle);
-    await waitFor(() => expect(provided.textContent).toContain("The full reasoning text."));
-    expect(provided.textContent).toContain("128 B");
-    expect(detailCalls(h.calls)).toHaveLength(1);
-    fireEvent.click(reasoningToggle);
-    fireEvent.click(reasoningToggle);
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
+    await waitFor(() => expect(sheet.textContent).toContain("The full reasoning text."));
+    expect(sheet.textContent).toContain("128 B");
+    expect(detailCalls(h.calls)).toEqual([{ run: "r1", target: { kind: "step", step: 2 } }]);
+    fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Thinking" })).toBeNull());
+    fireEvent.click(element<HTMLButtonElement>(provided, "button"));
+    const reopened = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
+    expect(reopened.textContent).toContain("The full reasoning text.");
     expect(detailCalls(h.calls)).toHaveLength(1);
     // A trailing Step with neither a call nor reasoning is the reply's own
     // closing text: it draws no empty "Step 3" row.
@@ -803,8 +808,8 @@ describe("RunDetailsView", () => {
     );
     const row = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
     fireEvent.click(element<HTMLButtonElement>(row, "button"));
-    await waitFor(() => expect(row.querySelector(".run-details__action-body")).toBeTruthy());
-    fireEvent.click(element<HTMLButtonElement>(row, ".run-details__image"));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Screenshot" }));
 
     await waitFor(() =>
       expect(h.view.baseElement.querySelector(".file-lightbox [role='dialog']")).toBeTruthy(),
@@ -1095,12 +1100,6 @@ describe("RunDetailsView", () => {
     expect(element<HTMLElement>(h.view.baseElement, ".run-details__meta").textContent).toContain(
       "2 s",
     );
-    expect(element<HTMLElement>(h.view.baseElement, ".run-details__tech").textContent).toContain(
-      "test-model",
-    );
-    expect(element<HTMLElement>(h.view.baseElement, ".run-details__tech").textContent).toContain(
-      "关闭",
-    );
     // A root card has no Back control: Close is the stable keyboard target.
     expect(h.view.baseElement.querySelector(".run-details__back")).toBeNull();
     const close = element<HTMLButtonElement>(h.view.baseElement, ".run-details__close");
@@ -1113,6 +1112,12 @@ describe("RunDetailsView", () => {
       element<HTMLElement>(h.view.baseElement, ".run-details__title").id,
     );
     await waitFor(() => expect(document.activeElement).toBe(close));
+    fireEvent.click(element(h.view.baseElement, "[data-usage-entry]"));
+    const usage = await waitFor(() => screen.getByRole("dialog", { name: "模型与用量" }));
+    expect(usage.textContent).toContain("test-model");
+    expect(usage.textContent).toContain("关闭");
+    fireEvent.click(within(usage).getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "模型与用量" })).toBeNull());
     fireEvent.click(close);
     expect(h.onClose).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(document, { key: "Escape" });
@@ -1264,8 +1269,10 @@ describe("RunDetailsView", () => {
       "a2",
     );
     await waitFor(() => expect(h.view.baseElement.textContent).toContain("focused output"));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(sheet.textContent).toContain("focused output");
     const row = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
-    expect(element<HTMLButtonElement>(row, "button").getAttribute("aria-expanded")).toBe("true");
+    expect(element<HTMLButtonElement>(row, "button").getAttribute("aria-expanded")).toBeNull();
     expect(row.textContent).toContain("check deploy");
     expect(detailCalls(h.calls)).toEqual([{ run: "r1", target: { kind: "action", action: "a2" } }]);
     expect(traceCalls(h.calls)).toEqual([{ run: "r1", direction: "backward", limit: 20 }]);
@@ -1317,12 +1324,14 @@ describe("RunDetailsView", () => {
       "a1",
     );
     await waitFor(() => expect(h.view.baseElement.textContent).toContain("earlier output"));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(sheet.textContent).toContain("earlier output");
     expect(traceCalls(h.calls)).toEqual([
       { run: "r1", direction: "backward", limit: 20 },
       { run: "r1", step_cursor: 1, direction: "backward", limit: 20 },
     ]);
     const row = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
-    expect(element<HTMLButtonElement>(row, "button").getAttribute("aria-expanded")).toBe("true");
+    expect(element<HTMLButtonElement>(row, "button").getAttribute("aria-expanded")).toBeNull();
     expect(detailCalls(h.calls)).toEqual([{ run: "r1", target: { kind: "action", action: "a1" } }]);
     expect(h.view.baseElement.querySelector('[data-action="a2"]')).toBeTruthy();
   });
@@ -1356,7 +1365,7 @@ describe("RunDetailsView", () => {
     expect(detailCalls(h.calls)).toEqual([]);
   });
 
-  it("puts Model, thinking, token counters, and cost in one Model and usage fold", async () => {
+  it("puts Model, thinking, token counters, and cost in the usage sheet", async () => {
     const usage: Usage = {
       uncached_input: 1_234,
       cache_read: 0,
@@ -1379,76 +1388,41 @@ describe("RunDetailsView", () => {
       }),
     );
     await waitFor(() =>
-      expect(h.view.baseElement.querySelector(".run-details__tech-fold")).toBeTruthy(),
+      expect(h.view.baseElement.querySelector("[data-usage-entry]")).toBeTruthy(),
     );
-    const fold = element<HTMLDetailsElement>(h.view.baseElement, ".run-details__tech-fold");
-    const trigger = element<HTMLElement>(fold, "summary");
-    const content = element<HTMLElement>(fold, ".disclosure__content");
-    expect(fold.open).toBe(false);
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(trigger.getAttribute("aria-controls")).toBe(content.id);
-    expect(trigger.getAttribute("aria-label")).toBeNull();
-    expect(element(h.view.baseElement, ".run-details__tech-total").textContent).toBe(
-      "1,297 tokens",
-    );
-    expect(trigger.querySelector(".disclosure__chevron use")?.getAttribute("href")).toBe(
-      "/sprite.svg#i-chevron-down",
-    );
-    // The fold keeps the Model and cost rows beside the five Usage counters.
-    const techRows = [...content.querySelectorAll<HTMLElement>(".run-details__tech-row")].map(
-      (row) => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent],
-    );
-    expect(techRows).toEqual([
-      ["Model", "deepseek-flash"],
-      ["Thinking", "Max"],
-      ["Cost", "$2.50+"],
-    ]);
-    const rows = [...content.querySelectorAll<HTMLElement>(".usage-counts__row")];
-    expect(rows.map((row) => row.dataset.counter)).toEqual([
-      "uncached_input",
-      "cache_read",
-      "cache_write",
-      "output",
-      "reasoning",
-    ]);
-    expect(rows.map((row) => row.querySelector("dt")?.textContent)).toEqual([
-      "Uncached input",
-      "Cache read",
-      "Cache write",
-      "Output",
-      "Reasoning",
-    ]);
-    expect(rows.map((row) => row.querySelector("dd")?.textContent)).toEqual([
-      "1,234 tokens",
-      "0 tokens",
-      "56 tokens",
-      "7 tokens",
-      "0 tokens",
-    ]);
-    const head = element<HTMLElement>(h.view.baseElement, ".dialog__head");
-    expect(head.querySelector(".run-details__tech")).toBeNull();
-    expect(element(h.view.baseElement, ".run-details__body").contains(fold)).toBe(true);
-    fireEvent.click(trigger);
-    await waitFor(() => expect(fold.open).toBe(true));
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(trigger);
-    await waitFor(() => expect(fold.open).toBe(false));
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    // The list row stays compact: total and cache share, not a token count.
+    const entry = element<HTMLElement>(h.view.baseElement, "[data-usage-entry]");
+    expect(entry.textContent).toContain("1.3K");
+    expect(entry.textContent).not.toContain("tokens");
+    fireEvent.click(entry);
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    expect(sheet.textContent).toContain("deepseek-flash");
+    expect(sheet.textContent).toContain("Thinking: Max");
+    expect(sheet.textContent).toContain("Total 1.3K");
+    expect(sheet.textContent).toContain("Uncached input");
+    expect(sheet.textContent).toContain("1.23K");
+    expect(sheet.textContent).toContain("95.1%");
+    expect(sheet.textContent).toContain("Cache write");
+    expect(sheet.textContent).toContain("56");
+    expect(sheet.textContent).toContain("Output");
+    expect(sheet.textContent).toContain("Cost");
+    expect(sheet.textContent).toContain("$2.50+");
+    // Zero counters are hidden, and 0% cache-hit is not shown.
+    expect(sheet.textContent).not.toContain("Cache read");
+    expect(sheet.textContent).not.toContain("Reasoning");
+    expect(sheet.textContent).not.toContain("Web search requests");
+    expect(sheet.textContent).not.toContain("Cache hit");
+    expect(sheet.textContent).not.toContain("个 Token");
   });
 
   it("keeps the Cost row out when the Run records no cost", async () => {
     const h = setup(trace({ run: runItem({ model: "deepseek-flash" }) }));
-    await waitFor(() =>
-      expect(h.view.baseElement.querySelector(".run-details__tech")).toBeTruthy(),
-    );
-    const labels = [
-      ...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__tech-row dt"),
-    ].map((label) => label.textContent);
-    expect(labels).toEqual(["Model"]);
-    const tech = element<HTMLElement>(h.view.baseElement, ".run-details__tech");
-    expect(tech.textContent).not.toContain("Cost");
-    expect(tech.textContent).not.toContain("Unpriced");
-    expect(tech.textContent).not.toContain("$0.00");
+    const sheet = await openUsage(h.view);
+    expect(sheet.textContent).toContain("deepseek-flash");
+    expect(sheet.textContent).toContain("No per-counter token usage was recorded.");
+    expect(sheet.textContent).not.toContain("Cost");
+    expect(sheet.textContent).not.toContain("Unpriced");
+    expect(sheet.textContent).not.toContain("$0.00");
   });
 
   it("offers Stop while the Run is active and updates its state after run_stop", async () => {
@@ -1759,10 +1733,21 @@ describe("RunDetailsView", () => {
     expect(text("a10").match(/退出码 2/g)).toHaveLength(1);
   });
 
-  it("labels a call's Step only inside its opened details when several Steps exist", async () => {
+  it("shows the Step rails with token summaries and repeats the Step in the detail chips", async () => {
     const initial = trace({
       steps: [
-        step({ step: 1, actions: [action({ action: "a1" })] }),
+        step({
+          step: 1,
+          usage: {
+            uncached_input: 1_820_000,
+            cache_read: 0,
+            cache_write: 0,
+            output: 12_000,
+            reasoning: 0,
+            web_search_requests: 0,
+          },
+          actions: [action({ action: "a1" })],
+        }),
         step({ step: 2, actions: [action({ action: "a2" })] }),
       ],
     });
@@ -1770,12 +1755,114 @@ describe("RunDetailsView", () => {
     await waitFor(() =>
       expect(h.view.baseElement.querySelector('[data-action="a2"]')).toBeTruthy(),
     );
-    expect(h.view.baseElement.textContent).not.toContain("Step 1");
-    expect(h.view.baseElement.textContent).not.toContain("Step 2");
+    const rails = Array.from(
+      h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__step-sep"),
+    );
+    expect(rails).toHaveLength(2);
+    expect(rails[0]?.textContent).toContain("Step 1");
+    expect(rails[0]?.textContent).toContain("1.82M in");
+    expect(rails[0]?.textContent).toContain("12K out");
+    expect(rails[1]?.textContent).toContain("Step 2");
     const row = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
     fireEvent.click(element<HTMLButtonElement>(row, "button"));
-    await waitFor(() => expect(row.querySelector(".run-details__action-body")).toBeTruthy());
-    expect(element(row, ".run-details__step-note").textContent).toBe("Step 2");
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(within(sheet).getByText("Step 2")).toBeTruthy();
+  });
+  it("keeps the list steady while a row opens its sheet and returns focus to the row on close", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          actions: [
+            action({ action: "a1", output: text("inline output") }),
+            action({ action: "a2", summary: "printf two" }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a2"]')).toBeTruthy(),
+    );
+    const body = element<HTMLElement>(h.view.baseElement, ".run-details__body");
+    body.scrollTop = 120;
+    const trigger = element<HTMLButtonElement>(h.view.baseElement, '[data-action="a1"] button');
+    trigger.focus();
+    fireEvent.click(trigger);
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(sheet.textContent).toContain("inline output");
+    expect(body.textContent).not.toContain("inline output");
+    expect(h.view.baseElement.querySelectorAll("[data-action]")).toHaveLength(2);
+    expect(trigger.getAttribute("aria-expanded")).toBeNull();
+    expect(body.scrollTop).toBe(120);
+    expect(detailCalls(h.calls)).toEqual([]);
+    fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Shell command/ })).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+    expect(body.scrollTop).toBe(120);
+    expect(h.view.baseElement.querySelectorAll("[data-action]")).toHaveLength(2);
+  });
+
+  it("shows a pending approval row and sheet, then closes and focuses the approval card", async () => {
+    const initial = trace({ approval: "ap1" });
+    const card: ApprovalCard = {
+      approval: "ap1",
+      run: "r1",
+      bot: "b1",
+      chat: "h1",
+      action: "a1",
+      step: 1,
+      tool: "shell",
+      arguments: { command: "rm -rf target" },
+      summary: "shell: rm -rf target",
+      reason: "rule",
+      cautions: ["not_undoable"],
+      cwd: "/home/ada/project",
+    };
+    const onClose = vi.fn();
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "run_trace") return initial;
+        if (name === "approval_list") return [card];
+        throw new Error(`unexpected ${name}`);
+      }),
+    } as unknown as Commands;
+    const h = render(() => {
+      const [open, setOpen] = createSignal(true);
+      return (
+        <Show when={open()}>
+          <RunDetailsView
+            run="r1"
+            commands={commands}
+            onClose={() => {
+              onClose();
+              setOpen(false);
+            }}
+          />
+        </Show>
+      );
+    });
+    const approvalCard = document.createElement("article");
+    approvalCard.dataset.approval = "ap1";
+    approvalCard.tabIndex = -1;
+    document.body.append(approvalCard);
+    try {
+      const row = await waitFor(() =>
+        element<HTMLButtonElement>(h.baseElement, '[data-approval-row="ap1"]'),
+      );
+      await waitFor(() => expect(row.textContent).toContain("rm -rf target"));
+      expect(row.textContent).toContain("Waiting for approval");
+      fireEvent.click(row);
+      const sheet = await waitFor(() =>
+        screen.getByRole("dialog", { name: /Waiting for approval/ }),
+      );
+      expect(sheet.textContent).toContain("Pending");
+      expect(sheet.textContent).toContain("rm -rf target");
+      fireEvent.click(within(sheet).getByRole("button", { name: "Go to approval" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      await waitFor(() => expect(document.activeElement).toBe(approvalCard));
+    } finally {
+      approvalCard.remove();
+    }
   });
 });
 
@@ -1810,15 +1897,16 @@ describe("RunDetailsView web activity", () => {
     expect(rows[0]?.textContent).toContain("Web search");
     expect(rows[0]?.textContent).toContain("lisbon weather");
     expect(rows[0]?.textContent).toContain("1 source");
-    // A page read without sources is a static row, never an empty fold.
+    // A page read without sources is a static row with no button or chevron.
     expect(rows[1]?.textContent).toContain("Read web page");
     expect(rows[1]?.textContent).toContain("https://example.com/page");
-    expect(rows[1]?.querySelector("summary")).toBeNull();
-    fireEvent.click(rows[0]?.querySelector("summary") as HTMLElement);
-    const link = rows[0]?.querySelector<HTMLAnchorElement>(".web-sources a");
-    expect(link?.getAttribute("href")).toBe("https://weather.example/lisbon");
-    expect(link?.getAttribute("target")).toBe("_blank");
-    expect(rows[0]?.textContent).not.toContain("Script");
+    expect(rows[1]?.querySelector("button")).toBeNull();
+    fireEvent.click(element<HTMLButtonElement>(rows[0] as HTMLElement, "button"));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Web search/ }));
+    const link = within(sheet).getByRole("link", { name: /Lisbon weather/ });
+    expect(link.getAttribute("href")).toBe("https://weather.example/lisbon");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(sheet.textContent).not.toContain("Script");
   });
 
   it("shows a web search action's sources inside its expanded details", async () => {
@@ -1852,16 +1940,17 @@ describe("RunDetailsView web activity", () => {
     });
     const { view } = setup(initial);
     await waitFor(() => expect(view.baseElement.textContent).toContain("Web search"));
-    const toggle = element<HTMLButtonElement>(view.baseElement, ".run-details__toggle--action");
-    fireEvent.click(toggle);
-    await waitFor(() => expect(view.baseElement.querySelector(".web-sources")).toBeTruthy());
-    const links = Array.from(
-      view.baseElement.querySelectorAll<HTMLAnchorElement>(".run-details__field .web-sources a"),
+    const toggle = element<HTMLButtonElement>(
+      element<HTMLElement>(view.baseElement, '[data-action="a1"]'),
+      "button",
     );
-    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+    fireEvent.click(toggle);
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Web search/ }));
+    const links = within(sheet).getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toContain(
       "https://weather.example/lisbon",
-    ]);
-    expect(view.baseElement.textContent).toContain("Plain page");
+    );
+    expect(sheet.textContent).toContain("Plain page");
   });
 });
 
@@ -1917,7 +2006,7 @@ describe("RunDetailsView conversation entry", () => {
     },
   };
 
-  it("offers the conversation for an expanded process_start whose session is inspectable", async () => {
+  it("offers the conversation from a process_start sheet whose session is inspectable", async () => {
     const initial = trace({
       steps: [step({ step: 1, actions: [processStart()] })],
     });
@@ -1931,12 +2020,10 @@ describe("RunDetailsView conversation entry", () => {
       expect(h.view.baseElement.querySelector('[data-action="p1"]')).toBeTruthy(),
     );
     fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="p1"] button'));
-    const entry = await waitFor(() =>
-      element<HTMLButtonElement>(
-        h.view.baseElement,
-        ".run-details__action-head .coding-conv-entry",
-      ),
+    const sheet = await waitFor(() =>
+      screen.getByRole("dialog", { name: /Start the coding agent/ }),
     );
+    const entry = await waitFor(() => within(sheet).getByRole("button", { name: "Coding chat" }));
     expect(entry.textContent).toBe("Coding chat");
 
     fireEvent.click(entry);
@@ -1965,10 +2052,14 @@ describe("RunDetailsView conversation entry", () => {
     fireEvent.click(
       element<HTMLButtonElement>(failing.view.baseElement, '[data-action="p1"] button'),
     );
+    const failingSheet = await waitFor(() =>
+      screen.getByRole("dialog", { name: /Start the coding agent/ }),
+    );
     await waitFor(() =>
       expect(failing.calls.some((call) => call.name === "background_process_list")).toBe(true),
     );
-    expect(failing.view.baseElement.querySelector(".run-details__action-head")).toBeNull();
+    await Promise.resolve();
+    expect(within(failingSheet).queryByRole("button", { name: "Coding chat" })).toBeNull();
     cleanup();
 
     const ordinary = setup(initial, (name) => {
@@ -1984,10 +2075,14 @@ describe("RunDetailsView conversation entry", () => {
     fireEvent.click(
       element<HTMLButtonElement>(ordinary.view.baseElement, '[data-action="p1"] button'),
     );
+    const ordinarySheet = await waitFor(() =>
+      screen.getByRole("dialog", { name: /Start the coding agent/ }),
+    );
     await waitFor(() =>
       expect(ordinary.calls.some((call) => call.name === "background_process_list")).toBe(true),
     );
-    expect(ordinary.view.baseElement.querySelector(".run-details__action-head")).toBeNull();
+    await Promise.resolve();
+    expect(within(ordinarySheet).queryByRole("button", { name: "Coding chat" })).toBeNull();
   });
 
   it("offers the conversation for a legacy session that records only its command", async () => {
@@ -2005,12 +2100,7 @@ describe("RunDetailsView conversation entry", () => {
       expect(h.view.baseElement.querySelector('[data-action="p1"]')).toBeTruthy(),
     );
     fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="p1"] button'));
-    const entry = await waitFor(() =>
-      element<HTMLButtonElement>(
-        h.view.baseElement,
-        ".run-details__action-head .coding-conv-entry",
-      ),
-    );
+    const entry = await waitFor(() => screen.getByRole("button", { name: "Coding chat" }));
     expect(entry.textContent).toBe("Coding chat");
   });
 
@@ -2035,9 +2125,12 @@ describe("RunDetailsView conversation entry", () => {
       expect(h.view.baseElement.querySelector('[data-action="p1"]')).toBeTruthy(),
     );
     fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="p1"] button'));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: /Start the coding agent/ })).toBeTruthy(),
+    );
     await Promise.resolve();
     expect(h.calls.some((call) => call.name === "background_process_list")).toBe(false);
-    expect(h.view.baseElement.querySelector(".run-details__action-head")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Coding chat" })).toBeNull();
   });
 
   it("returns to the Run from Back and Escape, and closes the whole layer from Close", async () => {
@@ -2052,9 +2145,7 @@ describe("RunDetailsView conversation entry", () => {
       expect(h.view.baseElement.querySelector('[data-action="p1"]')).toBeTruthy(),
     );
     fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="p1"] button'));
-    fireEvent.click(
-      await waitFor(() => element<HTMLButtonElement>(h.view.baseElement, ".coding-conv-entry")),
-    );
+    fireEvent.click(await waitFor(() => screen.getByRole("button", { name: "Coding chat" })));
     await waitFor(() => expect(document.querySelector(".coding-conv")).toBeTruthy());
 
     // Escape steps back to the Run it covers.
@@ -2068,7 +2159,8 @@ describe("RunDetailsView conversation entry", () => {
     expect(h.onClose).not.toHaveBeenCalled();
 
     // Reopening and pressing Close closes the Run beneath it too.
-    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, ".coding-conv-entry"));
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="p1"] button'));
+    fireEvent.click(await waitFor(() => screen.getByRole("button", { name: "Coding chat" })));
     const dialog = await waitFor(() => element<HTMLElement>(document.body, ".coding-conv"));
     fireEvent.click(element<HTMLButtonElement>(dialog, ".dialog__close"));
     expect(h.onClose).toHaveBeenCalledOnce();
