@@ -18,6 +18,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Callable
 
@@ -174,10 +175,53 @@ def check_changelog_notes(changelog: Path, version: str) -> str:
     )
 
 
-def update_cargo_workspace_version(cargo_toml: Path, new_version: str) -> None:
-    """Update only `[workspace.package].version` in Cargo.toml."""
+def check_cargo_lock_version(cargo_lock: Path, expected_version: str) -> str:
+    """Verify Cargo.lock's workspace `neha` package matches `expected_version`."""
+    try:
+        with cargo_lock.open("rb") as source:
+            document = tomllib.load(source)
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise PrepError(f"cannot read {cargo_lock}: {error}") from error
+    packages = document.get("package")
+    if not isinstance(packages, list):
+        raise PrepError(f"{cargo_lock}: missing [[package]] entries")
+    neha_versions = [
+        entry.get("version")
+        for entry in packages
+        if isinstance(entry, dict) and entry.get("name") == "neha"
+    ]
+    if not neha_versions or not isinstance(neha_versions[0], str):
+        raise PrepError(
+            f"{cargo_lock}: missing `neha` package entry; run "
+            "`cargo metadata --format-version 1 > /dev/null` to refresh Cargo.lock"
+        )
+    if any(found != expected_version for found in neha_versions):
+        found_text = ", ".join(str(found) for found in neha_versions)
+        raise PrepError(
+            f"{cargo_lock} `neha` version is {found_text!r}, expected {expected_version!r} to match "
+            "Cargo.toml; run `cargo metadata --format-version 1 > /dev/null` to refresh Cargo.lock"
+        )
+    return neha_versions[0]
+
+
+def validate_release_date(release_date: str) -> str:
+    """Verify `release_date` is a real calendar date in strict YYYY-MM-DD form."""
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", release_date) is None:
+        raise PrepError(f"invalid release date {release_date!r}; expected YYYY-MM-DD")
+    try:
+        date.fromisoformat(release_date)
+    except ValueError as error:
+        raise PrepError(f"invalid calendar date {release_date!r}: {error}") from error
+    return release_date
+
+
+def _render_cargo_workspace_version(cargo_toml: Path, new_version: str) -> str:
+    """Return Cargo.toml text with `[workspace.package].version` updated."""
     android_release.parse_version(new_version)
-    lines = cargo_toml.read_text(encoding="utf-8").splitlines(keepends=True)
+    try:
+        lines = cargo_toml.read_text(encoding="utf-8").splitlines(keepends=True)
+    except OSError as error:
+        raise PrepError(f"cannot read {cargo_toml}: {error}") from error
     in_workspace_package = False
     replaced = False
     output: list[str] = []
@@ -197,13 +241,22 @@ def update_cargo_workspace_version(cargo_toml: Path, new_version: str) -> None:
         output.append(line)
     if not replaced:
         raise PrepError(f"{cargo_toml}: could not find [workspace.package].version")
-    cargo_toml.write_text("".join(output), encoding="utf-8")
+    return "".join(output)
 
 
-def update_android_package_version(package_json: Path, new_version: str) -> None:
-    """Update top-level `version` in apps/android/package.json while preserving formatting."""
+def update_cargo_workspace_version(cargo_toml: Path, new_version: str) -> None:
+    """Update only `[workspace.package].version` in Cargo.toml."""
+    updated = _render_cargo_workspace_version(cargo_toml, new_version)
+    cargo_toml.write_text(updated, encoding="utf-8")
+
+
+def _render_android_package_version(package_json: Path, new_version: str) -> str:
+    """Return apps/android/package.json text with top-level `version` updated."""
     android_release.parse_version(new_version)
-    text = package_json.read_text(encoding="utf-8")
+    try:
+        text = package_json.read_text(encoding="utf-8")
+    except OSError as error:
+        raise PrepError(f"cannot read {package_json}: {error}") from error
     updated, count = re.subn(
         r'^(\s*"version"\s*:\s*)"[^"]+"',
         rf'\1"{new_version}"',
@@ -213,21 +266,29 @@ def update_android_package_version(package_json: Path, new_version: str) -> None
     )
     if count != 1:
         raise PrepError(f"{package_json}: could not find top-level 'version' field")
-    json.loads(updated)
+    try:
+        json.loads(updated)
+    except json.JSONDecodeError as error:
+        raise PrepError(f"{package_json}: updated JSON is invalid: {error}") from error
+    return updated
+
+
+def update_android_package_version(package_json: Path, new_version: str) -> None:
+    """Update top-level `version` in apps/android/package.json while preserving formatting."""
+    updated = _render_android_package_version(package_json, new_version)
     package_json.write_text(updated, encoding="utf-8")
 
 
-def cut_changelog(changelog: Path, version: str, release_date: str) -> bool:
-    """Move `## Unreleased` entries into `## <version> - <date>`.
-
-    Returns True when modified, False when `## <version>` already existed.
-    """
+def _render_cut_changelog(changelog: Path, version: str, release_date: str) -> str | None:
+    """Return updated CHANGELOG.md text, or None if `## <version>` already exists."""
     android_release.parse_version(version)
-    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", release_date) is None:
-        raise PrepError(f"invalid release date {release_date!r}; expected YYYY-MM-DD")
-    text = changelog.read_text(encoding="utf-8")
+    validate_release_date(release_date)
+    try:
+        text = changelog.read_text(encoding="utf-8")
+    except OSError as error:
+        raise PrepError(f"cannot read {changelog}: {error}") from error
     if _section_body(text, _version_heading_pattern(version)) is not None:
-        return False
+        return None
     lines = text.splitlines()
     unreleased_index = None
     for index, line in enumerate(lines):
@@ -259,8 +320,38 @@ def cut_changelog(changelog: Path, version: str, release_date: str) -> bool:
     ]
     if suffix:
         parts.extend(["", suffix])
-    changelog.write_text("\n".join(parts).rstrip() + "\n", encoding="utf-8")
+    return "\n".join(parts).rstrip() + "\n"
+
+
+def cut_changelog(changelog: Path, version: str, release_date: str) -> bool:
+    """Move `## Unreleased` entries into `## <version> - <date>`.
+
+    Returns True when modified, False when `## <version>` already existed.
+    """
+    updated = _render_cut_changelog(changelog, version, release_date)
+    if updated is None:
+        return False
+    changelog.write_text(updated, encoding="utf-8")
     return True
+
+
+def run_cut(root: Path, version: str, release_date: str) -> bool:
+    """Validate and compute all release-cut edits before writing any file."""
+    android_release.parse_version(version)
+    validate_release_date(release_date)
+    cargo_path = root / "Cargo.toml"
+    android_path = root / "apps/android/package.json"
+    changelog_path = root / "CHANGELOG.md"
+
+    cargo_updated = _render_cargo_workspace_version(cargo_path, version)
+    android_updated = _render_android_package_version(android_path, version)
+    changelog_updated = _render_cut_changelog(changelog_path, version, release_date)
+
+    cargo_path.write_text(cargo_updated, encoding="utf-8")
+    android_path.write_text(android_updated, encoding="utf-8")
+    if changelog_updated is not None:
+        changelog_path.write_text(changelog_updated, encoding="utf-8")
+    return changelog_updated is not None
 
 
 def run_check(
@@ -300,6 +391,11 @@ def run_check(
             f"{android_pkg} version is {android_version!r}, expected {version!r} to match Cargo.toml"
         )
     ok.append(f"apps/android/package.json: {android_version}")
+
+    cargo_lock = root / "Cargo.lock"
+    if cargo_lock.exists():
+        lock_version = check_cargo_lock_version(cargo_lock, version)
+        ok.append(f"Cargo.lock: neha {lock_version}")
 
     pubkey = check_official_pubkey(root / "crates/neha-crypto/src/release_manifest.rs")
     ok.append(f"OFFICIAL_RELEASE_PUBKEY: configured ({pubkey.hex()[:16]}...)")
@@ -378,6 +474,29 @@ def run_check(
             raise PrepError(
                 f"macOS notarization secrets in {repo} require CSC_LINK and CSC_KEY_PASSWORD"
             )
+
+        vars_raw = runner(
+            ["gh", "variable", "list", "--repo", repo, "--json", "name,value"],
+            cwd=root,
+        ).stdout
+        repo_vars = {
+            entry["name"]: str(entry.get("value", "")).strip()
+            for entry in json.loads(vars_raw)
+        }
+        require_win_signing = repo_vars.get("REQUIRE_WIN_SIGNING", "").lower() == "true"
+        require_mac_signing = repo_vars.get("REQUIRE_MAC_SIGNING", "").lower() == "true"
+        if require_win_signing and not (has_win_link and has_win_password):
+            raise PrepError(
+                f"REQUIRE_WIN_SIGNING=true in {repo} requires WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD"
+            )
+        if require_mac_signing and not (
+            has_mac_link and has_mac_password and len(notary_present) == 3
+        ):
+            raise PrepError(
+                f"REQUIRE_MAC_SIGNING=true in {repo} requires CSC_LINK, CSC_KEY_PASSWORD, "
+                "APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER"
+            )
+
         missing_desktop = [name for name in OPTIONAL_DESKTOP_SECRETS if name not in secret_names]
         if missing_desktop:
             warnings.append(
@@ -387,6 +506,45 @@ def run_check(
 
         if head_sha is None:
             head_sha = runner(["git", "rev-parse", "HEAD"], cwd=root).stdout.strip()
+
+        compare_raw = runner(
+            ["gh", "api", f"repos/{repo}/compare/main...{head_sha}"],
+            cwd=root,
+        ).stdout
+        compare_status = json.loads(compare_raw).get("status")
+        if compare_status not in {"identical", "behind"}:
+            raise PrepError(
+                f"commit {head_sha[:12]} is not on remote main in {repo} "
+                f"(compare status: {compare_status!r}); push or merge into main first"
+            )
+        ok.append(f"GitHub main: {head_sha[:12]} is {compare_status} relative to main")
+
+        tag_probe = runner(
+            ["gh", "api", f"repos/{repo}/git/ref/tags/{tag}"],
+            cwd=root,
+            check=False,
+        )
+        if tag_probe.returncode == 0:
+            raise PrepError(f"tag {tag} already exists remotely in {repo}")
+        tag_detail = (tag_probe.stderr + "\n" + tag_probe.stdout).lower()
+        tag_not_found = (
+            "http 404" in tag_detail
+            or '"status":"404"' in tag_detail
+            or '"status": "404"' in tag_detail
+        )
+        if not tag_not_found and tag_probe.stdout.strip():
+            try:
+                tag_payload = json.loads(tag_probe.stdout)
+                tag_not_found = isinstance(tag_payload, dict) and (
+                    str(tag_payload.get("status")) == "404"
+                    or tag_payload.get("message") == "Not Found"
+                )
+            except json.JSONDecodeError:
+                pass
+        if not tag_not_found:
+            detail = tag_probe.stderr.strip() or tag_probe.stdout.strip()
+            raise PrepError(f"could not inspect remote tag {tag} in {repo}: {detail}")
+        ok.append(f"GitHub tag: {tag} does not exist yet in {repo}")
         for workflow in REQUIRED_CI_WORKFLOWS:
             runs_raw = runner(
                 [
@@ -475,9 +633,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         root: Path = args.root
-        update_cargo_workspace_version(root / "Cargo.toml", args.version)
-        update_android_package_version(root / "apps/android/package.json", args.version)
-        changed_changelog = cut_changelog(root / "CHANGELOG.md", args.version, args.date)
+        changed_changelog = run_cut(root, args.version, args.date)
         print(f"updated Cargo.toml and apps/android/package.json to {args.version}")
         if changed_changelog:
             print(f"cut CHANGELOG.md Unreleased -> {args.version} - {args.date}")

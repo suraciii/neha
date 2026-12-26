@@ -1291,13 +1291,18 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > "$RUNNER_TEMP/neha-release.jks"
+          trap 'rm -f "$RUNNER_TEMP/neha-release.jks"' EXIT
+          (
+            umask 077
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > "$RUNNER_TEMP/neha-release.jks"
+          )
           test -s "$RUNNER_TEMP/neha-release.jks"
           export NEHA_ANDROID_KEYSTORE="$RUNNER_TEMP/neha-release.jks"
           export NEHA_ANDROID_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
           export NEHA_ANDROID_KEY_ALIAS="$ANDROID_KEY_ALIAS"
           export NEHA_ANDROID_KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
           pnpm --dir apps/android run apk:release
+          rm -f "$RUNNER_TEMP/neha-release.jks"
           tools="${ANDROID_HOME}/build-tools/36.0.0"
           apk="apps/android/android/app/build/outputs/apk/release/app-release.apk"
           test -f "$apk"
@@ -1349,6 +1354,10 @@ jobs:
             "$RUNNER_TEMP/android-latest.json" \
             --repo "$GH_REPO" \
             --clobber
+
+      - name: Remove the Android release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/neha-release.jks"
 
   publish:
     name: Publish the complete release

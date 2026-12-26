@@ -252,7 +252,7 @@ neha deployment downloads sync --dir /data/downloads --channel stable
 
 Each file downloads to a temporary name inside the directory, is checked for its exact SHA-256 and size, and only then replaces the old one. A failed check leaves the previous file in place and removes the partial download. Every redirect is checked against the Deployment's outbound policy, and one file is capped at 512 MiB.
 
-The trust boundary is the upstream and the digest: the command reads the manifest from the same HTTPS host it downloads from and binds each installer to the SHA-256 and size that manifest names. It does not verify the manifest's Ed25519 signature, because the official key is not provisioned yet; treat the upstream host as trusted, and use [`neha update`](computer.md) or a Computer on this Deployment when signature verification matters.
+The command verifies `manifest.json` against `manifest.json.sig` using the built-in official release Ed25519 public key before downloading any installer, and binds every downloaded file to the SHA-256 and size that signed manifest names. If `manifest.json` or `manifest.json.sig` is missing, malformed, mismatched in version, or fails signature verification, the command fails closed without writing any installer or falling back to unsigned metadata.
 
 Point `NEHA_CLIENT_DOWNLOADS_DIR` at the same directory to serve what the command fetched. The installers can share a directory with `NEHA_COMPUTER_RELEASES_DIR`, which reads the same signed `manifest.json`; the command fills only the installers, so keep that directory's `manifest.json` and `manifest.json.sig` in place (or regenerate them from the release) rather than letting the command manage them.
 
