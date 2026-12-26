@@ -13,7 +13,7 @@ Neha uses calendar versioning (`YYYY.M.N` for Stable releases and `YYYY.M.N-beta
 - Telegram chat channel support alongside WeChat (ClawBot), with inline approval buttons and one-to-one Chat isolation.
 - UnifiedPush native push notifications for the Android app.
 - Optional experimental features in Settings (`voice_realtime` for 1:1 real-time voice conversations and `local_app_control` for native desktop app inspection and control).
-- Separate Apple Silicon (`arm64`) and Intel (`x64`) macOS desktop release packages.
+- Apple Silicon (`arm64`) macOS desktop release package (`Neha-<version>-mac-arm64.dmg`) and signed release manifests (`manifest.json` + `manifest.json.sig`) supporting `neha downloads sync` and verified Local Computer updates.
 
 ### Changed
 

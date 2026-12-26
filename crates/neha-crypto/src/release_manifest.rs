@@ -21,11 +21,15 @@ pub const MANIFEST_DOMAIN_PREFIX: &[u8] = b"neha-release-manifest-v1\0";
 
 /// The Ed25519 public key that signs official release manifests.
 ///
-/// This is a placeholder until the official release signing key is
-/// provisioned. Replace it only by a reviewed key-rotation change; while it is
-/// all zeros (or not a valid Ed25519 point), [`official_verifying_key`] fails
-/// closed and every official verification is refused.
-pub const OFFICIAL_RELEASE_PUBKEY: [u8; 32] = [0_u8; 32];
+/// Replace it only by a reviewed key-rotation change; while it is all zeros
+/// (or not a valid Ed25519 point), [`official_verifying_key`] fails closed and
+/// every official verification is refused.
+///
+/// Base64url: `sJ6B3lgPFK1zIzM98nqNH90O5vDQPQq3ZzdebM6Y1kg`
+pub const OFFICIAL_RELEASE_PUBKEY: [u8; 32] = [
+    0xb0, 0x9e, 0x81, 0xde, 0x58, 0x0f, 0x14, 0xad, 0x73, 0x23, 0x33, 0x3d, 0xf2, 0x7a, 0x8d, 0x1f,
+    0xdd, 0x0e, 0xe6, 0xf0, 0xd0, 0x3d, 0x0a, 0xb7, 0x67, 0x37, 0x5e, 0x6c, 0xce, 0x98, 0xd6, 0x48,
+];
 
 /// The version and protocol window of one Space release, plus the artifacts a
 /// Computer can download for it.
@@ -744,17 +748,17 @@ mod tests {
     }
 
     #[test]
-    fn the_official_key_fails_closed_until_configured() {
-        if OFFICIAL_RELEASE_PUBKEY == [0_u8; 32] {
-            assert_eq!(
-                official_verifying_key(),
-                Err(ManifestError::OfficialKeyUnset)
-            );
-        }
+    fn the_official_key_is_configured_and_rejects_test_signatures() {
+        let official = official_verifying_key().expect("the official release key is provisioned");
+        assert_eq!(official.to_bytes(), OFFICIAL_RELEASE_PUBKEY);
+        assert_ne!(OFFICIAL_RELEASE_PUBKEY, [0_u8; 32]);
         let manifest = manifest();
         let signature = sign_manifest(&manifest, &test_key()).unwrap();
         assert!(
-            verify_official_manifest(&manifest, &signature).is_err(),
+            matches!(
+                verify_official_manifest(&manifest, &signature),
+                Err(ManifestError::SignatureMismatch)
+            ),
             "a test signature must never verify as an official release"
         );
     }

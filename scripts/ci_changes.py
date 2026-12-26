@@ -76,9 +76,11 @@ DOCS_SCRIPTS = {
     "scripts/ci_changed.py",
     "scripts/doctor.py",
     "scripts/install.py",
+    "scripts/release_prep.py",
     "scripts/test_check_specs.py",
     "scripts/test_check_windows_paths.py",
     "scripts/test_local_dx.py",
+    "scripts/test_release_prep.py",
     "scripts/update_models_dev.py",
 }
 

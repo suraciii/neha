@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""Preflight check and version-cut helper for Neha releases.
+
+Reuses scripts/android_release.py as the CalVer authority so release tagging,
+version bumping, changelog cutting, and official manifest key readiness follow
+one contract.
+
+Run with:
+  python3 scripts/release_prep.py check [--online]
+  python3 scripts/release_prep.py cut <version> [--date YYYY-MM-DD]
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import date
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Callable
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import android_release
+
+ROOT = SCRIPT_DIR.parent
+DEFAULT_REPO = "suraciii/neha"
+REQUIRED_ONLINE_SECRETS = (
+    "NEHA_RELEASE_SIGNING_KEY",
+    "ANDROID_KEYSTORE_BASE64",
+    "ANDROID_KEYSTORE_PASSWORD",
+    "ANDROID_KEY_ALIAS",
+    "ANDROID_KEY_PASSWORD",
+)
+OPTIONAL_DESKTOP_SECRETS = (
+    "WIN_CSC_LINK",
+    "WIN_CSC_KEY_PASSWORD",
+    "CSC_LINK",
+    "CSC_KEY_PASSWORD",
+    "APPLE_API_KEY",
+    "APPLE_API_KEY_ID",
+    "APPLE_API_ISSUER",
+)
+REQUIRED_CI_WORKFLOWS = ("ci.yml", "cross-platform.yml")
+
+PUBKEY_DECL_RE = re.compile(
+    r"pub const OFFICIAL_RELEASE_PUBKEY:\s*\[u8;\s*32\]\s*=\s*(\[[^\]]*\])\s*;",
+    re.DOTALL,
+)
+BYTE_LITERAL_RE = re.compile(r"0x[0-9a-fA-F]+(?:_u8)?|[0-9]+(?:_u8)?")
+LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+REQUIRED_CI_EVENTS = {"push", "workflow_dispatch"}
+
+
+class PrepError(ValueError):
+    """A release preflight check or version-cut operation failed."""
+
+
+def _run(
+    cmd: list[str], *, cwd: Path = ROOT, check: bool = True
+) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)
+    if check and result.returncode != 0:
+        raise PrepError(
+            f"command failed ({result.returncode}): {' '.join(cmd)}\n"
+            f"{result.stderr.strip() or result.stdout.strip()}"
+        )
+    return result
+
+
+def parse_official_release_pubkey(source: str) -> bytes:
+    """Extract OFFICIAL_RELEASE_PUBKEY bytes from release_manifest.rs."""
+    match = PUBKEY_DECL_RE.search(source)
+    if match is None:
+        raise PrepError("missing `pub const OFFICIAL_RELEASE_PUBKEY: [u8; 32]`")
+    expr = match.group(1).strip()
+    repeat = re.fullmatch(r"\[\s*(0x[0-9a-fA-F]+|[0-9]+)(?:_u8)?\s*;\s*32\s*\]", expr)
+    if repeat is not None:
+        byte = int(repeat.group(1), 0)
+        if not 0 <= byte <= 255:
+            raise PrepError(f"OFFICIAL_RELEASE_PUBKEY byte out of range: {byte}")
+        return bytes([byte] * 32)
+    if not (expr.startswith("[") and expr.endswith("]")):
+        raise PrepError(f"unsupported OFFICIAL_RELEASE_PUBKEY expression: {expr!r}")
+    body = LINE_COMMENT_RE.sub("", expr[1:-1])
+    tokens = BYTE_LITERAL_RE.findall(body)
+    if len(tokens) != 32:
+        raise PrepError(
+            f"OFFICIAL_RELEASE_PUBKEY must declare 32 bytes; found {len(tokens)}"
+        )
+    values = []
+    for token in tokens:
+        cleaned = token.removesuffix("_u8")
+        value = int(cleaned, 0)
+        if not 0 <= value <= 255:
+            raise PrepError(f"OFFICIAL_RELEASE_PUBKEY byte out of range: {value}")
+        values.append(value)
+    return bytes(values)
+
+
+def check_official_pubkey(manifest_rs: Path) -> bytes:
+    """Verify OFFICIAL_RELEASE_PUBKEY is provisioned and non-zero."""
+    try:
+        source = manifest_rs.read_text(encoding="utf-8")
+    except OSError as error:
+        raise PrepError(f"cannot read {manifest_rs}: {error}") from error
+    pubkey = parse_official_release_pubkey(source)
+    if pubkey == bytes(32):
+        raise PrepError(
+            f"{manifest_rs}: OFFICIAL_RELEASE_PUBKEY is still the all-zero placeholder"
+        )
+    return pubkey
+
+
+def read_android_package_version(package_json: Path) -> str:
+    try:
+        data = json.loads(package_json.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise PrepError(f"cannot read {package_json}: {error}") from error
+    version = data.get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise PrepError(f"{package_json}: missing string 'version' field")
+    return version.strip()
+
+
+def _section_body(markdown: str, heading_pattern: re.Pattern[str]) -> str | None:
+    lines = markdown.splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        if heading_pattern.fullmatch(line.strip()):
+            start = index + 1
+            break
+    if start is None:
+        return None
+    end = len(lines)
+    for index in range(start, len(lines)):
+        if lines[index].startswith("## "):
+            end = index
+            break
+    return "\n".join(lines[start:end]).strip()
+
+
+def _has_changelog_bullets(body: str | None) -> bool:
+    if not body:
+        return False
+    return any(line.lstrip().startswith("- ") and len(line.lstrip()) > 2 for line in body.splitlines())
+
+
+def _version_heading_pattern(version: str) -> re.Pattern[str]:
+    # Require whitespace before any trailing date/note separator so a Stable
+    # version like `2026.12.1` never matches `## 2026.12.1-beta.1 - ...`.
+    escaped = re.escape(version)
+    return re.compile(rf"##\s+v?{escaped}(?:\s+(?:-|—|\().*)?")
+
+
+def check_changelog_notes(changelog: Path, version: str) -> str:
+    """Confirm CHANGELOG.md carries notes for `version` or `Unreleased`."""
+    try:
+        text = changelog.read_text(encoding="utf-8")
+    except OSError as error:
+        raise PrepError(f"cannot read {changelog}: {error}") from error
+    version_body = _section_body(text, _version_heading_pattern(version))
+    if _has_changelog_bullets(version_body):
+        return f"version ({version})"
+    unreleased_body = _section_body(text, re.compile(r"##\s+Unreleased"))
+    if _has_changelog_bullets(unreleased_body):
+        return "Unreleased"
+    raise PrepError(
+        f"{changelog}: neither `## {version}` nor `## Unreleased` has release note entries"
+    )
+
+
+def update_cargo_workspace_version(cargo_toml: Path, new_version: str) -> None:
+    """Update only `[workspace.package].version` in Cargo.toml."""
+    android_release.parse_version(new_version)
+    lines = cargo_toml.read_text(encoding="utf-8").splitlines(keepends=True)
+    in_workspace_package = False
+    replaced = False
+    output: list[str] = []
+    for line in lines:
+        heading = re.match(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$", line)
+        if heading:
+            in_workspace_package = heading.group(1) == "workspace.package"
+            output.append(line)
+            continue
+        if in_workspace_package and not replaced:
+            match = re.match(r'^(\s*version\s*=\s*)"([^"]+)"(.*)$', line)
+            if match:
+                ending = "\n" if line.endswith("\n") else ""
+                output.append(f'{match.group(1)}"{new_version}"{match.group(3)}{ending}')
+                replaced = True
+                continue
+        output.append(line)
+    if not replaced:
+        raise PrepError(f"{cargo_toml}: could not find [workspace.package].version")
+    cargo_toml.write_text("".join(output), encoding="utf-8")
+
+
+def update_android_package_version(package_json: Path, new_version: str) -> None:
+    """Update top-level `version` in apps/android/package.json while preserving formatting."""
+    android_release.parse_version(new_version)
+    text = package_json.read_text(encoding="utf-8")
+    updated, count = re.subn(
+        r'^(\s*"version"\s*:\s*)"[^"]+"',
+        rf'\1"{new_version}"',
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if count != 1:
+        raise PrepError(f"{package_json}: could not find top-level 'version' field")
+    json.loads(updated)
+    package_json.write_text(updated, encoding="utf-8")
+
+
+def cut_changelog(changelog: Path, version: str, release_date: str) -> bool:
+    """Move `## Unreleased` entries into `## <version> - <date>`.
+
+    Returns True when modified, False when `## <version>` already existed.
+    """
+    android_release.parse_version(version)
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", release_date) is None:
+        raise PrepError(f"invalid release date {release_date!r}; expected YYYY-MM-DD")
+    text = changelog.read_text(encoding="utf-8")
+    if _section_body(text, _version_heading_pattern(version)) is not None:
+        return False
+    lines = text.splitlines()
+    unreleased_index = None
+    for index, line in enumerate(lines):
+        if re.fullmatch(r"##\s+Unreleased", line.strip()):
+            unreleased_index = index
+            break
+    if unreleased_index is None:
+        raise PrepError(f"{changelog}: missing `## Unreleased` heading")
+    next_section = len(lines)
+    for index in range(unreleased_index + 1, len(lines)):
+        if lines[index].startswith("## "):
+            next_section = index
+            break
+    body_lines = lines[unreleased_index + 1 : next_section]
+    body_text = "\n".join(body_lines).strip()
+    if not _has_changelog_bullets(body_text):
+        raise PrepError(f"{changelog}: `## Unreleased` has no entries to cut into {version}")
+
+    prefix = "\n".join(lines[:unreleased_index]).rstrip()
+    suffix = "\n".join(lines[next_section:]).lstrip("\n")
+    parts = [
+        prefix,
+        "",
+        "## Unreleased",
+        "",
+        f"## {version} - {release_date}",
+        "",
+        body_text,
+    ]
+    if suffix:
+        parts.extend(["", suffix])
+    changelog.write_text("\n".join(parts).rstrip() + "\n", encoding="utf-8")
+    return True
+
+
+def run_check(
+    *,
+    root: Path = ROOT,
+    expected_version: str | None = None,
+    skip_git: bool = False,
+    online: bool = False,
+    repo: str = DEFAULT_REPO,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = _run,
+) -> tuple[list[str], list[str]]:
+    """Run release preflight checks and return (ok_lines, warning_lines)."""
+    ok: list[str] = []
+    warnings: list[str] = []
+
+    try:
+        version = android_release.workspace_version(root / "Cargo.toml")
+    except android_release.ReleaseError as error:
+        raise PrepError(str(error)) from error
+    if expected_version is not None:
+        try:
+            android_release.parse_version(expected_version)
+        except android_release.ReleaseError as error:
+            raise PrepError(str(error)) from error
+        if expected_version != version:
+            raise PrepError(
+                f"expected version {expected_version}, but Cargo.toml declares {version}"
+            )
+    code = android_release.version_code(version)
+    track = "Beta" if android_release.is_prerelease(version) else "Stable"
+    ok.append(f"version: {version} ({track}, Android versionCode={code})")
+
+    android_pkg = root / "apps/android/package.json"
+    android_version = read_android_package_version(android_pkg)
+    if android_version != version:
+        raise PrepError(
+            f"{android_pkg} version is {android_version!r}, expected {version!r} to match Cargo.toml"
+        )
+    ok.append(f"apps/android/package.json: {android_version}")
+
+    pubkey = check_official_pubkey(root / "crates/neha-crypto/src/release_manifest.rs")
+    ok.append(f"OFFICIAL_RELEASE_PUBKEY: configured ({pubkey.hex()[:16]}...)")
+
+    changelog_source = check_changelog_notes(root / "CHANGELOG.md", version)
+    ok.append(f"CHANGELOG.md: notes present under {changelog_source}")
+
+    head_sha = None
+    tag = f"v{version}"
+    if not skip_git:
+        status = runner(["git", "status", "--porcelain"], cwd=root).stdout.strip()
+        if status:
+            raise PrepError("git working tree is not clean; commit or stash changes before tagging")
+        branch = runner(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=root).stdout.strip()
+        if branch != "main":
+            raise PrepError(f"current git branch is {branch!r}; cut releases from 'main'")
+        head_sha = runner(["git", "rev-parse", "HEAD"], cwd=root).stdout.strip()
+        origin_probe = runner(
+            ["git", "rev-parse", "--verify", "--quiet", "origin/main"],
+            cwd=root,
+            check=False,
+        )
+        if origin_probe.returncode == 0:
+            origin_sha = origin_probe.stdout.strip()
+            if origin_sha != head_sha:
+                raise PrepError(
+                    f"HEAD ({head_sha[:12]}) does not match origin/main ({origin_sha[:12]}); "
+                    "push or fast-forward main first"
+                )
+        existing_tag = runner(
+            ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}"],
+            cwd=root,
+            check=False,
+        )
+        if existing_tag.returncode == 0:
+            raise PrepError(f"tag {tag} already exists locally")
+        ok.append(f"git: clean 'main' at {head_sha[:12]}, tag {tag} is available")
+
+    if online:
+        secrets_raw = runner(
+            ["gh", "secret", "list", "--repo", repo, "--json", "name"], cwd=root
+        ).stdout
+        secret_names = {entry["name"] for entry in json.loads(secrets_raw)}
+        missing_secrets = [name for name in REQUIRED_ONLINE_SECRETS if name not in secret_names]
+        if missing_secrets:
+            raise PrepError(
+                f"missing required GitHub Actions secrets in {repo}: {', '.join(missing_secrets)}"
+            )
+        ok.append(f"GitHub secrets: all {len(REQUIRED_ONLINE_SECRETS)} required secrets configured")
+
+        has_win_link = "WIN_CSC_LINK" in secret_names
+        has_win_password = "WIN_CSC_KEY_PASSWORD" in secret_names
+        if has_win_link != has_win_password:
+            raise PrepError(
+                "half-configured Windows signing secrets in "
+                f"{repo}: set WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD together"
+            )
+        has_mac_link = "CSC_LINK" in secret_names
+        has_mac_password = "CSC_KEY_PASSWORD" in secret_names
+        if has_mac_link != has_mac_password:
+            raise PrepError(
+                "half-configured macOS signing secrets in "
+                f"{repo}: set CSC_LINK and CSC_KEY_PASSWORD together"
+            )
+        notary_present = [
+            name
+            for name in ("APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER")
+            if name in secret_names
+        ]
+        if 0 < len(notary_present) < 3:
+            raise PrepError(
+                "half-configured macOS notarization secrets in "
+                f"{repo}: set APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER together"
+            )
+        if notary_present and not has_mac_link:
+            raise PrepError(
+                f"macOS notarization secrets in {repo} require CSC_LINK and CSC_KEY_PASSWORD"
+            )
+        missing_desktop = [name for name in OPTIONAL_DESKTOP_SECRETS if name not in secret_names]
+        if missing_desktop:
+            warnings.append(
+                "optional Desktop signing/notarization secrets not configured "
+                f"({', '.join(missing_desktop)}); macOS/Windows builds will ship unsigned"
+            )
+
+        if head_sha is None:
+            head_sha = runner(["git", "rev-parse", "HEAD"], cwd=root).stdout.strip()
+        for workflow in REQUIRED_CI_WORKFLOWS:
+            runs_raw = runner(
+                [
+                    "gh",
+                    "run",
+                    "list",
+                    "--repo",
+                    repo,
+                    "--branch",
+                    "main",
+                    "--workflow",
+                    workflow,
+                    "--commit",
+                    head_sha,
+                    "--status",
+                    "completed",
+                    "--json",
+                    "conclusion,event",
+                ],
+                cwd=root,
+            ).stdout
+            runs = json.loads(runs_raw)
+            if not any(
+                entry.get("conclusion") == "success"
+                and entry.get("event") in REQUIRED_CI_EVENTS
+                for entry in runs
+            ):
+                raise PrepError(
+                    f"commit {head_sha[:12]} has no passing main push/dispatch {workflow} run in {repo}"
+                )
+        ok.append(f"GitHub CI: {', '.join(REQUIRED_CI_WORKFLOWS)} passed on {head_sha[:12]}")
+
+        release_probe = runner(
+            ["gh", "release", "view", tag, "--repo", repo, "--json", "isDraft"],
+            cwd=root,
+            check=False,
+        )
+        if release_probe.returncode == 0:
+            info = json.loads(release_probe.stdout)
+            if not info.get("isDraft"):
+                raise PrepError(f"GitHub release {tag} is already published in {repo}")
+            warnings.append(f"GitHub release {tag} already exists as a draft in {repo}")
+        elif "release not found" in release_probe.stderr.lower():
+            ok.append(f"GitHub release: {tag} does not exist yet in {repo}")
+        else:
+            detail = release_probe.stderr.strip() or release_probe.stdout.strip()
+            raise PrepError(f"could not inspect GitHub release {tag} in {repo}: {detail}")
+
+    return ok, warnings
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    check_cmd = commands.add_parser("check", help="validate local (and optionally online) release readiness")
+    check_cmd.add_argument("--version", help="expected version (defaults to Cargo.toml)")
+    check_cmd.add_argument("--root", type=Path, default=ROOT)
+    check_cmd.add_argument("--skip-git", action="store_true", help="skip git branch/cleanliness checks")
+    check_cmd.add_argument(
+        "--online",
+        action="store_true",
+        help="also verify GitHub Secrets, CI status on HEAD, and release state via gh",
+    )
+    check_cmd.add_argument("--repo", default=DEFAULT_REPO)
+
+    cut_cmd = commands.add_parser("cut", help="bump Cargo.toml/Android version and cut CHANGELOG.md")
+    cut_cmd.add_argument("version", help="target CalVer version, e.g. 2026.12.2 or 2026.12.2-beta.1")
+    cut_cmd.add_argument("--date", default=date.today().isoformat(), help="release date YYYY-MM-DD")
+    cut_cmd.add_argument("--root", type=Path, default=ROOT)
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "check":
+            ok, warnings = run_check(
+                root=args.root,
+                expected_version=args.version,
+                skip_git=args.skip_git,
+                online=args.online,
+                repo=args.repo,
+            )
+            for line in ok:
+                print(f"ok: {line}")
+            for line in warnings:
+                print(f"warning: {line}")
+            return 0
+
+        root: Path = args.root
+        update_cargo_workspace_version(root / "Cargo.toml", args.version)
+        update_android_package_version(root / "apps/android/package.json", args.version)
+        changed_changelog = cut_changelog(root / "CHANGELOG.md", args.version, args.date)
+        print(f"updated Cargo.toml and apps/android/package.json to {args.version}")
+        if changed_changelog:
+            print(f"cut CHANGELOG.md Unreleased -> {args.version} - {args.date}")
+        else:
+            print(f"CHANGELOG.md already has a section for {args.version}")
+        print(
+            "\nNext steps:\n"
+            "  1. Refresh Cargo.lock: cargo metadata --format-version 1 > /dev/null\n"
+            "  2. Commit & merge the release-cut PR into main and wait for CI + Cross-platform green\n"
+            "  3. Run: just release-check --online\n"
+            f"  4. Tag and push: git tag -a v{args.version} -m 'Release v{args.version}' && git push origin v{args.version}"
+        )
+        return 0
+    except (PrepError, android_release.ReleaseError) as error:
+        parser.exit(1, f"error: {error}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -36,16 +36,23 @@ def parse_platform(platform: str) -> tuple[str, str]:
     return os_name, arch
 
 
-def manifest_contains_platform(manifest: dict[str, Any], expected_platform: str) -> bool:
+def manifest_contains_platform(
+    manifest: dict[str, Any],
+    expected_platform: str,
+    *,
+    allow_single_manifest: bool = True,
+) -> bool:
     """Return True if an OCI image index contains `expected_platform`.
 
     Returns False if `manifest` is an index lacking the platform. If `manifest`
-    is a single-platform image manifest (no `manifests` list), returns True so
-    the caller verifies the pulled image's OS/arch with `docker inspect`.
+    is a single-platform image manifest (no `manifests` list), returns True only
+    when `allow_single_manifest` is True (meaning a single pulled platform will
+    be verified by `docker inspect`). Multi-architecture checks must pass
+    `allow_single_manifest=False` so a single-arch manifest cannot silently pass.
     """
     entries = manifest.get("manifests")
     if not isinstance(entries, list):
-        return True
+        return allow_single_manifest
     expected = parse_platform(expected_platform)
     platforms = {
         (
@@ -73,15 +80,23 @@ def verify_and_smoke(
     *,
     registry: str,
     tag: str,
-    channel_tag: str,
+    channel_tag: str | None,
     workspace_version: str,
     platform: str,
+    required_platforms: tuple[str, ...] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = _run,
 ) -> None:
     expected_os, expected_arch = parse_platform(platform)
+    manifest_platforms = required_platforms or (platform,)
+    for required_platform in manifest_platforms:
+        parse_platform(required_platform)
+
+    tags_to_inspect = [tag]
+    if channel_tag:
+        tags_to_inspect.insert(0, channel_tag)
 
     for image in IMAGES:
-        for current_tag in (channel_tag, tag):
+        for current_tag in tags_to_inspect:
             runner(["docker", "manifest", "inspect", f"{registry}/{image}:{current_tag}"])
 
         tagged_ref = f"{registry}/{image}:{tag}"
@@ -97,8 +112,14 @@ def verify_and_smoke(
             ]
         ).stdout
         manifest = json.loads(inspect_raw)
-        if not manifest_contains_platform(manifest, platform):
-            raise RuntimeError(f"{tagged_ref}: manifest index lacks {platform}")
+        allow_single_manifest = manifest_platforms == (platform,)
+        for required_platform in manifest_platforms:
+            if not manifest_contains_platform(
+                manifest,
+                required_platform,
+                allow_single_manifest=allow_single_manifest,
+            ):
+                raise RuntimeError(f"{tagged_ref}: manifest index lacks {required_platform}")
 
         runner(["docker", "pull", tagged_ref])
         try:
@@ -212,8 +233,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--registry", default="ghcr.io/suraciii")
     parser.add_argument("--tag", required=True)
-    parser.add_argument("--channel-tag", default="nightly")
+    parser.add_argument(
+        "--channel-tag",
+        default="nightly",
+        help="Optional channel tag to inspect alongside --tag; pass empty string to skip",
+    )
     parser.add_argument("--platform", default="linux/amd64")
+    parser.add_argument(
+        "--require-platform",
+        action="append",
+        dest="required_platforms",
+        help="Platform that must appear in the OCI manifest index (repeatable; defaults to --platform)",
+    )
     parser.add_argument("--cargo-toml", type=Path, default=Path("Cargo.toml"))
     args = parser.parse_args(argv)
 
@@ -221,9 +252,10 @@ def main(argv: list[str] | None = None) -> int:
     verify_and_smoke(
         registry=args.registry,
         tag=args.tag,
-        channel_tag=args.channel_tag,
+        channel_tag=args.channel_tag or None,
         workspace_version=workspace_version,
         platform=args.platform,
+        required_platforms=tuple(args.required_platforms) if args.required_platforms else None,
     )
     return 0
 
