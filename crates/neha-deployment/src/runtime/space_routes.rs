@@ -723,14 +723,25 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
-/// Keeps account, invitation, and Member data out of shared HTTP caches.
+/// Keeps account, invitation, Member, and Push Relay data out of shared HTTP caches.
 async fn no_store_api(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    let api = request.uri().path().starts_with("/api/host/");
+    let path = request.uri().path();
+    let host_api = path.starts_with("/api/host/");
+    let push_relay = neha::routing::is_push_relay_path(path);
     let mut response = next.run(request).await;
-    if api {
+    if host_api {
         response
             .headers_mut()
             .insert("cache-control", HeaderValue::from_static("no-store"));
+    } else if push_relay
+        && !response
+            .headers()
+            .contains_key(axum::http::header::CACHE_CONTROL)
+    {
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        );
     }
     response
 }

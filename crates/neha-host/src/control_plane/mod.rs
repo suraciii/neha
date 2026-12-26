@@ -157,8 +157,9 @@ pub struct ControlPlane {
     /// The client-installer distribution this Deployment offers, resolved once
     /// at startup from `NEHA_CLIENT_DOWNLOADS_*`.
     pub client_downloads: crate::client_downloads::ClientDownloads,
-    /// The built-in Push Relay state: whether this Deployment offers it, the
-    /// internal delivery URL, and the in-process wake fanout.
+    /// The built-in Push Relay state: whether this Deployment offers it,
+    /// stream concurrency limits, per-channel rate limiting, and the
+    /// in-process wake fanout.
     pub push_relay: push_relay::PushRelay,
     #[cfg(feature = "postgres")]
     /// The Cluster business database pool for owner lookups and control queries.
@@ -220,9 +221,9 @@ impl ControlPlane {
     pub fn begin_shutdown(&self) {
         self.draining
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        // Open Push Relay streams recheck shutdown when woken, so the
-        // listener's graceful stop does not wait for a keep-alive tick.
-        self.push_relay.wake_all();
+        // Open Push Relay streams watch shutdown directly, so the listener's
+        // graceful stop does not wait for a keep-alive tick.
+        self.push_relay.notify_shutdown();
     }
 
     /// Returns whether this deployment stopped taking new work.
@@ -235,6 +236,7 @@ impl ControlPlane {
     /// Called once every Space is released, so the last in-flight HTTP request
     /// finishes instead of being reset by an abort.
     pub fn stop_listener(&self) {
+        self.push_relay.notify_shutdown();
         let sender = self
             .shutdown
             .lock()

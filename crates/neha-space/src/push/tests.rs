@@ -517,7 +517,7 @@ fn backoff_schedule_is_bounded() {
 #[tokio::test]
 async fn the_failure_table_is_bounded_and_pruned_with_subscriptions() {
     let (_directory, push) = push().await;
-    for index in 0..40 {
+    for index in 0..(MAX_BACKOFF_ENTRIES + 8) {
         push.failed(
             &Subscription {
                 endpoint: format!("https://push.example.com/{index}"),
@@ -3628,16 +3628,54 @@ async fn subscriptions_are_bounded_per_account_and_per_space() {
     assert_eq!(push.store.lock().await.subscriptions.len(), 10);
     // Another Account still has room alongside a full one. (The assertion
     // above proves the bound; the second Account's write extends the set.)
+    let other_endpoint = "https://push.example.com/other/new".to_owned();
     push.subscribe(
         other,
         eleventh_session,
-        "https://push.example.com/other/new".to_owned(),
+        other_endpoint.clone(),
         P256DH.to_owned(),
         AUTH.to_owned(),
         Some(&live),
     )
     .await
     .expect("another Account is below its own limit");
+
+    // A full Account cannot bypass its per-Account quota by overwriting
+    // another Account's existing endpoint, while updating its own endpoint
+    // still succeeds.
+    assert!(matches!(
+        push.subscribe(
+            account,
+            eleventh_session,
+            other_endpoint.clone(),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            Some(&live),
+        )
+        .await,
+        Err(SubscribeError::TooMany)
+    ));
+    assert_eq!(
+        push.store
+            .lock()
+            .await
+            .subscriptions
+            .iter()
+            .find(|subscription| subscription.endpoint == other_endpoint)
+            .expect("other Account's subscription remains")
+            .account,
+        other
+    );
+    push.subscribe(
+        account,
+        eleventh_session,
+        "https://push.example.com/account/0".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        Some(&live),
+    )
+    .await
+    .expect("an Account at quota may refresh its own existing endpoint");
 
     // The Space-wide total is bounded separately from the per-Account limit.
     let mut space_live: std::collections::HashSet<Id> = HashSet::new();

@@ -69,7 +69,7 @@ const MAX_ENDPOINT_BYTES: usize = 2_048;
 const PUSH_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const BACKOFF_FAILURES: u32 = 3;
 const BACKOFF_MINUTES: [u64; 3] = [1, 5, 15];
-const MAX_BACKOFF_ENTRIES: usize = 32;
+const MAX_BACKOFF_ENTRIES: usize = MAX_SPACE_SUBSCRIPTIONS;
 
 /// One browser's push subscription.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -676,14 +676,16 @@ impl Push {
             .subscriptions
             .iter()
             .position(|subscription| subscription.endpoint == endpoint);
-        if existing.is_none()
-            && (next.subscriptions.len() >= MAX_SPACE_SUBSCRIPTIONS
-                || next
-                    .subscriptions
-                    .iter()
-                    .filter(|subscription| subscription.account == account)
-                    .count()
-                    >= MAX_ACCOUNT_SUBSCRIPTIONS)
+        if existing.is_none() && next.subscriptions.len() >= MAX_SPACE_SUBSCRIPTIONS {
+            return Err(SubscribeError::TooMany);
+        }
+        if !existing.is_some_and(|index| next.subscriptions[index].account == account)
+            && next
+                .subscriptions
+                .iter()
+                .filter(|subscription| subscription.account == account)
+                .count()
+                >= MAX_ACCOUNT_SUBSCRIPTIONS
         {
             return Err(SubscribeError::TooMany);
         }

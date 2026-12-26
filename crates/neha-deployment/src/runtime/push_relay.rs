@@ -9,11 +9,47 @@
 
 use std::time::Duration;
 
+#[cfg(feature = "postgres")]
 use neha_host::control_plane::push_relay::PG_NOTIFY_CHANNEL;
 
 /// How often the relay collects stale channels, expired messages, and
 /// refreshes the queued-message gauge.
 pub(crate) const PUSH_RELAY_TICK: Duration = Duration::from_secs(30);
+
+/// Capped exponential reconnect backoff for the PostgreSQL `LISTEN` loop.
+///
+/// Reconnect delay advances whenever a connection attempt fails or a newly
+/// connected listener drops before proving sustained health, and resets only
+/// after receiving a notification or surviving a maintenance tick while
+/// connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PushRelayBackoff {
+    current: Duration,
+}
+
+impl PushRelayBackoff {
+    pub(crate) const INITIAL: Duration = Duration::from_secs(1);
+    pub(crate) const MAX: Duration = Duration::from_secs(30);
+
+    pub(crate) const fn new() -> Self {
+        Self {
+            current: Self::INITIAL,
+        }
+    }
+
+    /// Returns the delay to wait before the next reconnect attempt and advances
+    /// the subsequent delay up to [`Self::MAX`].
+    pub(crate) fn next_delay(&mut self) -> Duration {
+        let delay = self.current;
+        self.current = self.current.saturating_mul(2).min(Self::MAX);
+        delay
+    }
+
+    /// Resets the backoff after the listener proved sustained health.
+    pub(crate) fn mark_healthy(&mut self) {
+        self.current = Self::INITIAL;
+    }
+}
 
 /// The PostgreSQL notification listener, or a no-op on SQLite.
 pub(crate) struct PushRelayListener {
@@ -22,6 +58,20 @@ pub(crate) struct PushRelayListener {
 }
 
 impl PushRelayListener {
+    /// Returns whether this store has a PostgreSQL control pool capable of
+    /// `LISTEN`/`NOTIFY` push-relay wakes.
+    pub(crate) fn supported(store: &neha_host::store::HostStore) -> bool {
+        #[cfg(feature = "postgres")]
+        {
+            store.control_pool().is_some()
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = store;
+            false
+        }
+    }
+
     /// Connects to the deployment's control pool and listens for relay wakes.
     ///
     /// Returns a listener whose `poll` is a no-op on a SQLite deployment or
@@ -75,25 +125,24 @@ impl PushRelayListener {
         }
     }
 
-    /// Waits for one notification and returns whether one arrived.
+    /// Waits for one notification and returns its channel payload, or `None`
+    /// when the connection dropped.
     ///
     /// The wait is cancel-safe, so the caller can race it with its tick and
     /// shutdown signal in a `select!`. A lost connection is dropped and
-    /// reported as `false`, so the next tick reconnects while every open SSE
-    /// stream still rechecks its backlog on its own short interval.
-    pub(crate) async fn recv(&mut self) -> bool {
+    /// reported as `None`, so the caller backs off and reconnects while every
+    /// open SSE stream still rechecks its backlog on its own short interval.
+    pub(crate) async fn recv(&mut self) -> Option<String> {
         #[cfg(feature = "postgres")]
         {
-            let Some(listener) = self.listener.as_mut() else {
-                return false;
-            };
+            let listener = self.listener.as_mut()?;
             match listener.try_recv().await {
-                Ok(Some(_notification)) => true,
+                Ok(Some(notification)) => Some(notification.payload().to_owned()),
                 Ok(None) => {
                     // A dropped connection was closed by sqlx; this loop drops
-                    // the listener and reconnects on its next tick.
+                    // the listener and backs off before reconnecting.
                     self.listener = None;
-                    false
+                    None
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -103,14 +152,35 @@ impl PushRelayListener {
                         "the Push Relay listener will reconnect"
                     );
                     self.listener = None;
-                    false
+                    None
                 }
             }
         }
         #[cfg(not(feature = "postgres"))]
         {
-            std::future::pending::<bool>().await
+            std::future::pending::<Option<String>>().await
         }
+    }
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use super::*;
+
+    #[test]
+    fn connect_then_immediate_drop_grows_until_capped_and_health_resets() {
+        let mut backoff = PushRelayBackoff::new();
+        let expected = [1, 2, 4, 8, 16, 30, 30];
+        for secs in expected {
+            // Connecting alone does not reset the backoff; each immediate drop
+            // schedules the next capped exponential delay.
+            assert_eq!(backoff.next_delay(), Duration::from_secs(secs));
+        }
+
+        // Receiving a notification or surviving a sustained tick resets to 1s.
+        backoff.mark_healthy();
+        assert_eq!(backoff.next_delay(), Duration::from_secs(1));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(2));
     }
 }
 
@@ -145,11 +215,16 @@ mod tests {
             .await
             .unwrap();
         let now = neha_host::control_plane::push_relay::relay_now();
-        let (channel_id, stream_token) = store
+        let neha_host::store::push_relay::CreatePushRelayChannel::Created {
+            channel_id,
+            stream_token,
+        } = store
             .create_push_relay_channel(account.id, Some(session.id), None, now)
             .await
             .unwrap()
-            .unwrap();
+        else {
+            panic!("expected channel creation to succeed");
+        };
         let accepted = store
             .enqueue_push_relay_message(&channel_id, &[8_u8; 32], "aes128gcm", 60, now)
             .await
@@ -163,17 +238,20 @@ mod tests {
             .await
             .expect("the Postgres listener connects");
         store.notify_push_relay(&channel_id).await.unwrap();
-        let mut received = false;
+        let mut received = None;
         for _ in 0..20 {
-            if tokio::time::timeout(Duration::from_millis(50), listener.recv())
-                .await
-                .unwrap_or(false)
+            if let Ok(Some(payload)) =
+                tokio::time::timeout(Duration::from_millis(50), listener.recv()).await
             {
-                received = true;
+                received = Some(payload);
                 break;
             }
         }
-        assert!(received, "NOTIFY neha_push_relay wakes the listener");
+        assert_eq!(
+            received.as_deref(),
+            Some(channel_id.as_str()),
+            "NOTIFY neha_push_relay wakes the listener with the channel id"
+        );
 
         // Another Host instance sees the same ciphertext and can ack it.
         let second = HostStore::open_postgres_with_control((*pool).clone(), control)
