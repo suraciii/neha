@@ -2000,7 +2000,7 @@ async fn blob_response(
     }
     let (status, length, content_range, body) = match range {
         ResolvedRange::Full => {
-            let (length, body) = match blobs.get_stream(sha256).await? {
+            let (length, body) = match blobs.open_stream_with_size(sha256, total).await? {
                 BlobStream::Empty => (0, Body::empty()),
                 BlobStream::Read { length, stream } => (length, Body::from_stream(stream)),
             };
@@ -2008,7 +2008,9 @@ async fn blob_response(
         }
         ResolvedRange::Partial { start, end } => {
             let length = end - start + 1;
-            let opened = blobs.get_range_stream(sha256, start..end + 1).await?;
+            let opened = blobs
+                .open_range_with_size(sha256, total, start..end + 1)
+                .await?;
             (
                 StatusCode::PARTIAL_CONTENT,
                 length,

@@ -24,6 +24,8 @@ pub struct FakeStore {
     /// copies with `NoSuchBucket` (OpenDAL classifies it `ConfigInvalid`, the
     /// same fallback arm as `Unsupported`).
     pub unsupported_copy: Arc<std::sync::atomic::AtomicBool>,
+    /// How many `HEAD` requests reached the fake.
+    pub head_attempts: Arc<std::sync::atomic::AtomicUsize>,
     /// How many `DELETE` requests reached the fake.
     pub delete_attempts: Arc<std::sync::atomic::AtomicUsize>,
     /// Object keys deleted via `DELETE`, in arrival order.
@@ -66,6 +68,11 @@ impl FakeStore {
     pub fn set_unsupported_copy(&self, unsupported: bool) {
         self.unsupported_copy
             .store(unsupported, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Returns how many `HEAD` requests reached the fake.
+    pub fn head_attempts(&self) -> usize {
+        self.head_attempts.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Returns how many `DELETE` requests reached the fake.
@@ -432,6 +439,11 @@ async fn fake_s3_handler(
         store.objects.lock().unwrap().remove(&key);
         store.deleted_keys.lock().unwrap().push(key);
         return response(StatusCode::NO_CONTENT, &[], Vec::new());
+    }
+    if method == Method::HEAD {
+        store
+            .head_attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
     let Some(object) = object else {
         return response(StatusCode::NOT_FOUND, &[], Vec::new());

@@ -242,8 +242,13 @@ pub(super) async fn read_template_file(
     if !neha::file::is_sha256(file) {
         return Err(ApiError::not_found("no such template file"));
     }
-    let Some(bytes) = context.blobs.get_bot_template(file).await? else {
-        return Err(ApiError::not_found("no such template file"));
+    let bytes = match context.blobs.get_bot_template(file).await {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Err(ApiError::not_found("no such template file")),
+        Err(error @ neha_blob::blobs::BlobsError::BotTemplateTooLarge) => {
+            return Err(template_invalid(error));
+        }
+        Err(error) => return Err(error.into()),
     };
     if neha::blob::digest(&bytes) != file {
         return Err(ApiError::internal(
