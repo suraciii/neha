@@ -1,6 +1,6 @@
-// One Run as a quiet card over the mounted Chat: its status, reasoning, and
-// merged tool calls. Every Step starts folded and its large fields arrive only
-// when the reader opens that row.
+// One Run as a quiet card over the mounted Chat: a pure, fixed-height reading
+// list of Steps, Thinking lines, web activity, and tool calls. Every row opens
+// the shared detail card; the list itself never expands or changes height.
 
 import {
   createEffect,
@@ -12,50 +12,57 @@ import {
   Show,
 } from "solid-js";
 import { FileLightbox } from "@/entities/file";
-import UsageCounts from "@/entities/usage";
 import type {
-  ActionDetail,
+  ApprovalCard,
   Commands,
   Computer,
   ProviderScope,
+  RunItemDetailResult,
   RunStatus,
   RunTrace,
   RunTraceResult,
-  StepReasoningDetail,
   TraceAction,
   TraceDirection,
   TraceStep,
-  WebActivityRecord,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
-import {
-  type BackgroundProcessItem,
-  computerNameOf,
-  hasReadableConversation,
-  sessionsOf,
-} from "@/shared/lib/computers";
+import { locale, t } from "@/shared/i18n";
+import { computerNameOf } from "@/shared/lib/computers";
 import { failureLooksLikeModel, failureLooksLikeQueueExhausted } from "@/shared/lib/errors";
-import { dateTimeLabel, durationLabel, escapeControls, tokenCount } from "@/shared/lib/format";
 import {
-  actionSummary,
-  toolDisplayName,
-  webActionSources,
-  webActivitiesOf,
-  webActivityTarget,
-  webSourcesOf,
-} from "@/shared/lib/tools";
-import { formatRunCost } from "@/shared/lib/usage";
+  byteSize,
+  cacheHitPercent,
+  compactTokens,
+  dateTimeLabel,
+  dayLabel,
+  durationLabel,
+  isToday,
+  timeOfDay,
+} from "@/shared/lib/format";
+import { createNarrowViewport } from "@/shared/lib/interaction";
+import { webActionSources, webActivityTarget, webSourcesOf } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
-import CodeBlock from "@/shared/ui/CodeBlock";
 import DialogShell from "@/shared/ui/DialogShell";
-import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import RunStatusMark, { type RunMarkStatus } from "@/shared/ui/RunStatusMark";
 import { LoadingState } from "@/shared/ui/Spinner";
-import WebSources from "@/shared/ui/WebSources";
-import { CodingConversationView, ViewConversationButton } from "@/widgets/background-processes";
-import { localizeResultHint, localizeScreenActFallback } from "../model/actionIntent";
+import { CodingConversationView } from "@/widgets/background-processes";
+import RunDetailSheet, {
+  type DetailTarget,
+  type ProcessConversationTarget,
+} from "./RunDetailSheet";
+import {
+  actionErrorLine,
+  actionHeadline,
+  actionStatusLabel,
+  approvalTargetText,
+} from "./runDetailText";
+import {
+  type actionRowStatus,
+  buildTraceRows,
+  contentSteps,
+  reasoningPreview,
+} from "./runTraceSlice";
 import "./RunDetailsView.css";
 
 interface RunDetailsViewProps {
@@ -84,44 +91,6 @@ interface RunDetailsViewProps {
   computerNames?: Record<string, string>;
 }
 
-interface ReasoningRowProps {
-  step: TraceStep;
-  expanded: boolean;
-  detail?: StepReasoningDetail;
-  loading: boolean;
-  error: boolean;
-  onToggle: () => void;
-  onRetry: () => void;
-}
-
-interface ActionRowProps {
-  action: TraceAction;
-  actionRun: string;
-  step: number;
-  // Show the call's Step only inside its opened details: a reader looking at
-  // one call still knows where it sits, while the flow keeps no numbered heads.
-  showStep: boolean;
-  // The name of the Computer the action ran on, when it ran on one. The list
-  // prints the name once above a contiguous group; each call keeps its own
-  // Computer for assistive technology.
-  computer?: string | null;
-  expanded: boolean;
-  detail?: ActionDetail;
-  loading: boolean;
-  error: boolean;
-  onToggle: () => void;
-  onRetry: () => void;
-  onImage: (src: string, name: string) => void;
-  commands: Commands;
-  onOpenConversation: (target: ProcessConversationTarget) => void;
-}
-
-interface ProcessConversationTarget {
-  computer: string;
-  sessionId: string;
-  item: BackgroundProcessItem;
-}
-
 const PAGE_SIZE = 20;
 
 function runStatusLabel(status: RunStatus): string {
@@ -131,30 +100,6 @@ function runStatusLabel(status: RunStatus): string {
   if (status === "succeeded") return t("runDetails.status.succeeded");
   if (status === "failed") return t("runDetails.status.failed");
   return t("runDetails.status.cancelled");
-}
-
-function actionStatusLabel(action: TraceAction): string {
-  if (action.in_progress === true) return t("runDetails.status.running");
-  if (action.status === "succeeded") return t("runDetails.status.succeeded");
-  if (action.status === "failed") return t("runDetails.status.failed");
-  if (action.status === "timed_out") return t("runDetails.status.timed_out");
-  return t("runDetails.status.unknown");
-}
-
-// The shape beside the status word: a call in flight moves, the ended calls
-// keep their outcome shape, and an unreadable record stays one quiet dot.
-function actionMarkStatus(action: TraceAction): RunMarkStatus {
-  if (action.in_progress === true) return "running";
-  if (action.status === "succeeded") return "succeeded";
-  if (action.status === "failed") return "failed";
-  if (action.status === "timed_out") return "timed_out";
-  return "unknown";
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1_024) return `${bytes} B`;
-  if (bytes < 1_048_576) return `${(bytes / 1_024).toFixed(bytes < 10_240 ? 1 : 0)} KiB`;
-  return `${(bytes / 1_048_576).toFixed(1)} MiB`;
 }
 
 function firstStep(steps: TraceStep[]): number | undefined {
@@ -189,15 +134,13 @@ function findAction(trace: RunTraceResult, action: string): TraceAction | undefi
   return undefined;
 }
 
-// A closing Step that only wrote the reply's text holds no call and no
-// reasoning; a Space that still sends one keeps its row out of the reader.
-function stepHasContent(step: TraceStep): boolean {
-  return (
-    step.actions.length > 0 ||
-    (step.web_activities?.length ?? 0) > 0 ||
-    step.reasoning !== undefined ||
-    (step.usage?.reasoning ?? 0) > 0
-  );
+function stepOfAction(trace: RunTraceResult, action: string): number | null {
+  for (const step of trace.steps) {
+    for (const candidate of step.actions) {
+      if (candidate.action === action) return step.step;
+    }
+  }
+  return null;
 }
 
 type ActionOrderRequest = Pick<RunTrace, "step_cursor" | "action_cursor">;
@@ -309,482 +252,85 @@ function mergeTrace(
   };
 }
 
-function reasoningText(step: TraceStep, detail?: StepReasoningDetail): string | undefined {
-  if (detail) return detail.text;
-  return step.reasoning?.inlined ? step.reasoning.text : undefined;
-}
-
-function argumentText(action: TraceAction, detail?: ActionDetail): string {
-  const value = detail ? detail.arguments : action.arguments.text;
-  if (action.tool === "shell") {
-    let candidate = value;
-    if (typeof candidate === "string") {
-      const source = candidate;
-      try {
-        candidate = JSON.parse(source) as unknown;
-      } catch {
-        return source;
-      }
-    }
-    if (candidate !== null && typeof candidate === "object" && "command" in candidate) {
-      const command = (candidate as { command?: unknown }).command;
-      if (typeof command === "string") return command;
+function actionSuffix(action: TraceAction): string {
+  const parts: string[] = [];
+  const duration = (action as TraceAction & { duration_ms?: number }).duration_ms;
+  if (typeof duration === "number") parts.push(durationLabel(duration));
+  if (action.output.bytes > 0) {
+    parts.push(byteSize(action.output.bytes));
+  } else if (action.output.inlined && action.output.text) {
+    const sources = webActionSources(action.tool, action.server, action.output.text);
+    if (sources.length > 0) {
+      parts.push(
+        t(sources.length === 1 ? "chat.activity.hint.sources.one" : "chat.activity.hint.sources", {
+          count: sources.length,
+        }),
+      );
     }
   }
-  if (typeof value === "string") return value;
-  if (value === undefined) return "";
-  return JSON.stringify(value, null, 2);
+  return parts.join(" · ");
 }
 
-// A `process_start` answer names the Computer session it opened. Only a whole
-// JSON object names that session; a truncated or plain-text answer offers no
-// conversation to open.
-function processStartSession(output: string): string | null {
-  try {
-    const parsed: unknown = JSON.parse(output);
-    if (parsed === null || typeof parsed !== "object") return null;
-    const session = (parsed as { session?: unknown }).session;
-    return typeof session === "string" && session.trim() !== "" ? session.trim() : null;
-  } catch {
-    return null;
+function stepSummary(step: TraceStep): string {
+  const usage = step.usage;
+  if (!usage) return "";
+  const parts: string[] = [];
+  const input = usage.uncached_input + usage.cache_read + usage.cache_write;
+  if (input > 0) parts.push(t("runDetails.stepSummaryIn", { tokens: compactTokens(input) }));
+  if (usage.output > 0) {
+    parts.push(t("runDetails.stepSummaryOut", { tokens: compactTokens(usage.output) }));
   }
+  return parts.join(" · ");
 }
 
-// One call's readable line: the tool's name, its human summary, and a short
-// result cue, with the duplicate shapes an older Space wrote folded away.
-function actionHeadline(action: TraceAction): {
-  lead: string | null;
-  body: string | null;
-  hint: string | null;
-} {
-  const external = action.server != null;
-  const tool = toolDisplayName(action.tool, external);
-  const raw = action.summary?.trim() ?? "";
-  const summary = actionSummary(action.tool, raw, external).trim();
-  const displaySummary = localizeScreenActFallback(action.tool, summary, external) ?? summary;
-  let lead: string | null = null;
-  let body: string | null = null;
-  if (displaySummary === "" || displaySummary === tool || displaySummary === action.tool) {
-    lead = tool;
-  } else if (external) {
-    // An MCP summary already names its server and tool; prefixing the tool
-    // again would repeat the same call.
-    body = displaySummary;
-  } else if (displaySummary.startsWith(`${tool}:`) || displaySummary.startsWith(`${tool}：`)) {
-    // A localized summary shape uses the catalog's colon (`终端命令：…`) while
-    // an English or older one keeps ASCII `:`.
-    lead = tool;
-    body = displaySummary.slice(tool.length + 1).trim() || null;
-  } else if (
-    displaySummary === t("tool.summary.computer", { tool }) ||
-    displaySummary.startsWith(`${tool} `)
-  ) {
-    body = displaySummary;
-  } else {
-    lead = tool;
-    body = displaySummary;
+function sameDetailTarget(current: DetailTarget | null, next: DetailTarget): boolean {
+  if (current === null || current.kind !== next.kind) return false;
+  if (current.kind === "action" && next.kind === "action") {
+    return current.step === next.step && current.action.action === next.action.action;
   }
-  const rawHint = action.result_hint?.trim() ?? "";
-  const displayHint = rawHint === "" ? null : localizeResultHint(rawHint);
-  const hint =
-    displayHint !== null &&
-    !displaySummary.includes(rawHint) &&
-    !raw.includes(rawHint) &&
-    !displaySummary.includes(displayHint) &&
-    !raw.includes(displayHint)
-      ? escapeControls(displayHint)
-      : null;
-  return { lead, body, hint };
-}
-
-function ReasoningRow(props: ReasoningRowProps) {
-  const reasoning = () => props.step.reasoning;
-  const provided = () => {
-    const current = props.detail ?? reasoning();
-    return current?.provided === true;
-  };
-  const preview = () => reasoning()?.preview ?? reasoning()?.text?.slice(0, 160) ?? "";
-  const omitted = () => props.detail?.omitted_bytes ?? reasoning()?.omitted_bytes ?? 0;
-
-  return (
-    <>
-      <Button
-        variant="ghost"
-        class="run-details__toggle run-details__toggle--reasoning"
-        ariaExpanded={props.expanded}
-        onClick={props.onToggle}
-      >
-        <span class="run-details__toggle-label">{t("runDetails.reasoning")}</span>
-        <span class="run-details__preview">{preview()}</span>
-        <Icon name="chevron-down" size="sm" class="run-details__chev" />
-      </Button>
-      <Show when={props.expanded}>
-        <div class="run-details__reasoning-body">
-          <Show
-            when={provided()}
-            fallback={
-              <p class="run-details__missing" role="note">
-                {t("runDetails.reasoningMissing")}
-              </p>
-            }
-          >
-            <Show
-              when={reasoningText(props.step, props.detail) !== undefined}
-              fallback={
-                <Show
-                  when={props.error}
-                  fallback={<LoadingState class="run-details__state" label={t("common.loading")} />}
-                >
-                  <div class="run-details__detail-error" role="alert">
-                    <span>{t("runDetails.loadFailed")}</span>
-                    <Button
-                      variant="ghost"
-                      class="run-details__retry"
-                      disabled={props.loading}
-                      onClick={props.onRetry}
-                    >
-                      {t("runDetails.retry")}
-                    </Button>
-                  </div>
-                </Show>
-              }
-            >
-              <p class="run-details__prose">{reasoningText(props.step, props.detail)}</p>
-            </Show>
-          </Show>
-          <Show when={omitted() > 0}>
-            <p class="run-details__omitted">
-              {t("runDetails.reasoningOmitted", { bytes: formatBytes(omitted()) })}
-            </p>
-          </Show>
-        </div>
-      </Show>
-    </>
-  );
-}
-
-function ActionRow(props: ActionRowProps) {
-  const action = () => props.action;
-  const headline = () => actionHeadline(action());
-  const detail = () => props.detail;
-  const needsDetail = () => !action().arguments.inlined || !action().output.inlined;
-  const output = () => detail()?.output ?? action().output.text ?? "";
-  const exitCode = () => detail()?.exit_code ?? action().exit_code;
-  const truncated = () => detail()?.truncated ?? action().truncated;
-  const omitted = () => detail()?.omitted_bytes ?? action().omitted_bytes;
-  const statusClass = () => {
-    if (action().in_progress === true) return "";
-    const status = action().status;
-    return status === "failed" || status === "timed_out" ? "run-details__status--danger" : "";
-  };
-  // The links a finished built-in web tool left behind: a search's result list
-  // or the page a fetch read. An MCP tool that borrows the name carries none.
-  const webSources = () => webActionSources(action().tool, action().server, output());
-  const [conversationItem, setConversationItem] = createSignal<BackgroundProcessItem | null>(null);
-  let conversationGeneration = 0;
-
-  const processStartSessionId = () => {
-    if (action().tool !== "process_start") return null;
-    const computer = action().computer?.trim() ?? "";
-    if (computer === "") return null;
-    const loaded = detail();
-    if (loaded !== undefined) {
-      if (loaded.tool !== "process_start" || loaded.truncated || loaded.omitted_bytes > 0) {
-        return null;
-      }
-      return processStartSession(loaded.output);
-    }
-    // A short answer stays inlined in the trace, so its detail row is never
-    // fetched. The same session then comes straight from the trace's output.
-    if (!action().output.inlined || action().truncated || action().omitted_bytes > 0) return null;
-    return processStartSession(action().output.text ?? "");
-  };
-
-  // An expanded coding `process_start` matches its session against the
-  // Computer's current sessions. A missing or offline answer keeps the row
-  // quiet: no button, no error, nothing to retry here.
-  createEffect(
-    () => ({
-      open: props.expanded,
-      computer: action().computer?.trim() ?? "",
-      sessionId: processStartSessionId(),
-    }),
-    ({ open, computer, sessionId }) => {
-      const gen = ++conversationGeneration;
-      if (!open || computer === "" || sessionId === null) {
-        setConversationItem(null);
-        return;
-      }
-      void props.commands
-        .command("background_process_list", { computer })
-        .then((answer) => {
-          if (gen !== conversationGeneration) return;
-          const match =
-            sessionsOf(answer).find(
-              (item) => item.session_id === sessionId && hasReadableConversation(item),
-            ) ?? null;
-          setConversationItem(match);
-        })
-        .catch(() => {
-          if (gen === conversationGeneration) setConversationItem(null);
-        });
-    },
-  );
-  onCleanup(() => {
-    conversationGeneration += 1;
-  });
-
-  return (
-    <li class="run-details__action" data-action={action().action}>
-      <Button
-        variant="ghost"
-        class="run-details__toggle run-details__toggle--action"
-        ariaExpanded={props.expanded}
-        onClick={props.onToggle}
-      >
-        <RunStatusMark status={actionMarkStatus(action())} class="run-details__action-mark" />
-        <span class="run-details__action-main">
-          <span class="run-details__action-text">
-            <Show when={headline().lead}>
-              {(lead) => <span class="run-details__tool">{lead()}</span>}
-            </Show>
-            <Show when={headline().body}>
-              {(body) => (
-                <>
-                  <Show when={headline().lead}>
-                    <span class="run-details__dot" aria-hidden="true">
-                      ·
-                    </span>
-                  </Show>
-                  <span class="run-details__summary">{body()}</span>
-                </>
-              )}
-            </Show>
-            <Show when={headline().hint}>
-              {(hint) => (
-                <>
-                  <Show when={headline().lead || headline().body}>
-                    <span class="run-details__dot" aria-hidden="true">
-                      ·
-                    </span>
-                  </Show>
-                  <span class="run-details__hint">{hint()}</span>
-                </>
-              )}
-            </Show>
-          </span>
-        </span>
-        {/* The visible group heading above the list names the machine once;
-            each call keeps that fact in its accessible name. */}
-        <Show when={props.computer}>
-          {(computer) => (
-            <span class="run-details__computer-sr sr-only">
-              {t("runDetails.computerGroup", { computer: computer() })}
-            </span>
-          )}
-        </Show>
-        <span class={`run-details__status ${statusClass()}`}>{actionStatusLabel(action())}</span>
-        <Icon name="chevron-down" size="sm" class="run-details__chev" />
-      </Button>
-      <Show when={props.expanded}>
-        <div class="run-details__action-body">
-          <Show when={conversationItem()}>
-            {(target) => (
-              <div class="run-details__action-head">
-                <ViewConversationButton
-                  onClick={() =>
-                    props.onOpenConversation({
-                      computer: target().computer,
-                      sessionId: target().session_id,
-                      item: target(),
-                    })
-                  }
-                />
-              </div>
-            )}
-          </Show>
-          <Show when={props.showStep}>
-            <p class="run-details__step-note">{t("runDetails.step", { count: props.step })}</p>
-          </Show>
-          <Show
-            when={!needsDetail() || detail() !== undefined}
-            fallback={
-              <Show
-                when={props.error}
-                fallback={<LoadingState class="run-details__state" label={t("common.loading")} />}
-              >
-                <div class="run-details__detail-error" role="alert">
-                  <span>{t("runDetails.actionError")}</span>
-                  <Button
-                    variant="ghost"
-                    class="run-details__retry"
-                    disabled={props.loading}
-                    onClick={props.onRetry}
-                  >
-                    {t("runDetails.retry")}
-                  </Button>
-                </div>
-              </Show>
-            }
-          >
-            <section class="run-details__field" aria-label={t("runDetails.input")}>
-              <CodeBlock
-                code={argumentText(action(), detail())}
-                label={t("runDetails.input")}
-                wrap
-                copyLabel={t("runDetails.copyInput")}
-                copiedLabel={t("chat.markdown.copied")}
-                failedLabel={t("chat.message.copyFailed")}
-              />
-            </section>
-            <section class="run-details__field" aria-label={t("runDetails.output")}>
-              <CodeBlock
-                code={output()}
-                label={t("runDetails.output")}
-                wrap
-                copyLabel={t("chat.processes.copyOutput")}
-                copiedLabel={t("chat.markdown.copied")}
-                failedLabel={t("chat.message.copyFailed")}
-              />
-              <Show when={exitCode() !== undefined && exitCode() !== 0}>
-                <p class="run-details__exit">{t("runDetails.exit", { code: exitCode() ?? 0 })}</p>
-              </Show>
-              <Show when={truncated() || omitted() > 0}>
-                <p class="run-details__omitted">
-                  {omitted() > 0
-                    ? t("runDetails.truncated", { bytes: formatBytes(omitted()) })
-                    : t("runDetails.truncatedNoBytes")}
-                </p>
-              </Show>
-            </section>
-            <Show when={webSources().length > 0}>
-              <section class="run-details__field" aria-label={t("chat.activity.sources")}>
-                <span class="run-details__field-label">{t("chat.activity.sources")}</span>
-                <WebSources sources={webSources()} detail />
-              </section>
-            </Show>
-            <Show when={detail()?.error ?? action().error}>
-              {(error) => (
-                <p class="run-details__action-error">
-                  {failureLooksLikeQueueExhausted(error())
-                    ? t("chat.activity.queueExhausted")
-                    : error()}
-                </p>
-              )}
-            </Show>
-            <Show when={action().image !== undefined}>
-              {(_) => (
-                <Button
-                  variant="ghost"
-                  class="run-details__image"
-                  ariaLabel={t("runDetails.image")}
-                  onClick={() =>
-                    props.onImage(
-                      `/api/runs/${encodeURIComponent(props.actionRun)}/actions/${encodeURIComponent(action().action)}/image`,
-                      t("runDetails.image"),
-                    )
-                  }
-                >
-                  <img
-                    src={`/api/runs/${encodeURIComponent(props.actionRun)}/actions/${encodeURIComponent(action().action)}/image`}
-                    alt={t("runDetails.image")}
-                    loading="lazy"
-                    decoding="async"
-                  />
-                </Button>
-              )}
-            </Show>
-          </Show>
-        </div>
-      </Show>
-    </li>
-  );
-}
-
-// One native web search or page read a Step's Model ran inside its reply. The
-// record is not a tool call, so the row names the built-in tool it stood in
-// for and folds its sources without a status mark or a Computer group.
-function WebActivityRow(props: { activity: WebActivityRecord }) {
-  const activity = () => props.activity;
-  const sources = () => webSourcesOf(activity().sources);
-  const tool = () => (activity().kind === "search" ? t("tool.webSearch") : t("tool.webFetch"));
-  const target = () => webActivityTarget(activity());
-  const count = () =>
-    t(sources().length === 1 ? "chat.activity.hint.sources.one" : "chat.activity.hint.sources", {
-      count: sources().length,
-    });
-  const head = () => (
-    <span class="run-details__web-head">
-      <Icon
-        name={activity().kind === "search" ? "search" : "globe"}
-        size="sm"
-        class="run-details__web-icon"
-      />
-      <span class="run-details__web-text">
-        <span class="run-details__web-tool">{tool()}</span>
-        <Show when={target()}>
-          {(value) => (
-            <>
-              <span class="run-details__dot" aria-hidden="true">
-                ·
-              </span>
-              <span class="run-details__web-target">{value()}</span>
-            </>
-          )}
-        </Show>
-      </span>
-      <Show when={sources().length > 0}>
-        <span class="run-details__web-count">{count()}</span>
-      </Show>
-    </span>
-  );
-  return (
-    <li class="run-details__web" data-web-activity={activity().kind}>
-      <Show
-        when={sources().length > 0}
-        fallback={<div class="run-details__web-static">{head()}</div>}
-      >
-        <Disclosure class="run-details__web-fold" summary={head()}>
-          <div class="run-details__web-body">
-            <WebSources sources={sources()} detail />
-          </div>
-        </Disclosure>
-      </Show>
-    </li>
-  );
+  if (current.kind === "reasoning" && next.kind === "reasoning") {
+    return current.step === next.step;
+  }
+  if (current.kind === "web" && next.kind === "web") {
+    return (
+      current.step === next.step &&
+      current.activity.kind === next.activity.kind &&
+      webActivityTarget(current.activity) === webActivityTarget(next.activity)
+    );
+  }
+  if (current.kind === "approval" && next.kind === "approval") {
+    return current.approval === next.approval;
+  }
+  return current.kind === "usage";
 }
 
 export default function RunDetailsView(props: RunDetailsViewProps) {
   const titleId = createUniqueId();
+  const narrow = createNarrowViewport();
+  const [clock, setClock] = createSignal(Date.now());
   const [trace, setTrace] = createSignal<RunTraceResult | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [pageError, setPageError] = createSignal(false);
   const [paging, setPaging] = createSignal<"earlier" | "later" | null>(null);
   const [earlierActionCursor, setEarlierActionCursor] = createSignal<number | undefined>();
   const [laterActionCursor, setLaterActionCursor] = createSignal<number | undefined>();
-  const [reasoningExpanded, setReasoningExpanded] = createSignal<Record<number, boolean>>({});
-  const [actionExpanded, setActionExpanded] = createSignal<Record<string, boolean>>({});
-  const [reasoningDetails, setReasoningDetails] = createSignal<Record<number, StepReasoningDetail>>(
-    {},
-  );
-  const [actionDetails, setActionDetails] = createSignal<Record<string, ActionDetail>>({});
-  const [reasoningLoading, setReasoningLoading] = createSignal<Record<number, boolean>>({});
-  const [actionLoading, setActionLoading] = createSignal<Record<string, boolean>>({});
-  const [reasoningErrors, setReasoningErrors] = createSignal<Record<number, boolean>>({});
-  const [actionErrors, setActionErrors] = createSignal<Record<string, boolean>>({});
   const [lightbox, setLightbox] = createSignal<{ src: string; name: string } | null>(null);
   const [stopping, setStopping] = createSignal(false);
   const [stopError, setStopError] = createSignal(false);
   const [conversation, setConversation] = createSignal<ProcessConversationTarget | null>(null);
+  const [activeSheet, setActiveSheet] = createSignal<DetailTarget | null>(null);
+  const [approvalCard, setApprovalCard] = createSignal<ApprovalCard | null>(null);
 
   let body: HTMLDivElement | undefined;
   let restoredScroll = false;
   let backButton: HTMLButtonElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
+  let openerRow: HTMLElement | undefined;
   let generation = 0;
-  const reasoningPending = new Set<number>();
-  const actionPending = new Set<string>();
+  let approvalGeneration = 0;
   const actionOrder = new Map<string, number>();
+  const detailCache = new Map<string, RunItemDetailResult>();
+  const processCache = new Map<string, ProcessConversationTarget["item"] | null>();
   // The last loaded Step whose newer calls may still be unloaded: a backward
   // tail that cut the Step leaves omitted_actions > 0, so the next forward
   // read starts from that Step instead of jumping past it.
@@ -798,27 +344,22 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     setPaging(null);
     setEarlierActionCursor(undefined);
     setLaterActionCursor(undefined);
-    setReasoningExpanded({});
-    setActionExpanded({});
-    setReasoningDetails({});
-    setActionDetails({});
-    setReasoningLoading({});
-    setActionLoading({});
-    setReasoningErrors({});
-    setActionErrors({});
     setLightbox(null);
     setStopping(false);
     setStopError(false);
     setConversation(null);
-    reasoningPending.clear();
-    actionPending.clear();
+    setActiveSheet(null);
+    setApprovalCard(null);
     actionOrder.clear();
+    detailCache.clear();
+    processCache.clear();
+    openerRow = undefined;
     laterProbeStep = null;
     laterCursorStep = null;
   }
 
   // A live row that asked for one action: read back as far as the action
-  // lives, open it, fetch its details, and bring it into view once.
+  // lives, bring its row into view, and open its detail card.
   async function locateFocus(gen: number, focus: string, initial: RunTraceResult) {
     let current = initial;
     let earlierCursor = initial.next_action_cursor;
@@ -861,16 +402,19 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     if (gen !== generation) return;
     const found = findAction(current, focus);
     if (found === undefined) return;
-    setActionExpanded((expanded) => ({ ...expanded, [focus]: true }));
-    void loadAction(found);
+    const step = stepOfAction(current, focus);
+    if (step === null) return;
     queueMicrotask(() => {
       if (gen !== generation) return;
       const row = [...(body?.querySelectorAll<HTMLElement>("[data-action]") ?? [])].find(
         (element) => element.dataset.action === focus,
       );
-      if (!row) return;
-      if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
-      else if (body) body.scrollTop = Math.max(0, row.offsetTop - body.offsetTop);
+      if (row) {
+        openerRow = row.querySelector<HTMLElement>("button") ?? row;
+        if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
+        else if (body) body.scrollTop = Math.max(0, row.offsetTop - body.offsetTop);
+      }
+      setActiveSheet({ kind: "action", step, action: found });
     });
   }
 
@@ -934,93 +478,31 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     },
   );
 
-  async function loadReasoning(step: TraceStep) {
-    if (
-      reasoningPending.has(step.step) ||
-      reasoningDetails()[step.step] !== undefined ||
-      step.reasoning?.inlined
-    ) {
-      return;
-    }
-    const run = props.run;
-    const gen = generation;
-    reasoningPending.add(step.step);
-    setReasoningLoading((current) => ({ ...current, [step.step]: true }));
-    setReasoningErrors((current) => ({ ...current, [step.step]: false }));
-    try {
-      const result = await props.commands.command("run_item_detail", {
-        run,
-        target: { kind: "step", step: step.step },
-      });
-      if (gen !== generation) return;
-      const reasoning = result.reasoning;
-      if (!reasoning || reasoning.step !== step.step) throw new Error("missing step");
-      setReasoningDetails((current) => ({ ...current, [step.step]: reasoning }));
-    } catch {
-      if (gen === generation) {
-        setReasoningErrors((current) => ({ ...current, [step.step]: true }));
+  // The pending approval row names the approval the Run waits on. The card is
+  // read quietly; a failed or missing answer leaves the row with its label.
+  createEffect(
+    () => trace()?.approval?.trim() || null,
+    (approval) => {
+      approvalGeneration += 1;
+      if (!approval) {
+        setApprovalCard(null);
+        return;
       }
-    } finally {
-      reasoningPending.delete(step.step);
-      if (gen === generation) {
-        setReasoningLoading((current) => ({ ...current, [step.step]: false }));
-      }
-    }
-  }
-
-  async function loadAction(action: TraceAction) {
-    if (
-      actionPending.has(action.action) ||
-      actionDetails()[action.action] !== undefined ||
-      (action.arguments.inlined && action.output.inlined)
-    ) {
-      return;
-    }
-    const run = props.run;
-    const gen = generation;
-    actionPending.add(action.action);
-    setActionLoading((current) => ({ ...current, [action.action]: true }));
-    setActionErrors((current) => ({ ...current, [action.action]: false }));
-    try {
-      const result = await props.commands.command("run_item_detail", {
-        run,
-        target: { kind: "action", action: action.action },
-      });
-      if (gen !== generation) return;
-      const detail = result.action;
-      if (!detail || detail.action !== action.action) throw new Error("missing action");
-      setActionDetails((current) => ({ ...current, [action.action]: detail }));
-    } catch {
-      if (gen === generation) {
-        setActionErrors((current) => ({ ...current, [action.action]: true }));
-      }
-    } finally {
-      actionPending.delete(action.action);
-      if (gen === generation) {
-        setActionLoading((current) => ({ ...current, [action.action]: false }));
-      }
-    }
-  }
-
-  function reasoningOpen(step: TraceStep): boolean {
-    return reasoningExpanded()[step.step] ?? false;
-  }
-
-  function actionOpen(action: TraceAction): boolean {
-    return actionExpanded()[action.action] ?? false;
-  }
-
-  function toggleReasoning(step: TraceStep) {
-    const open = !reasoningOpen(step);
-    setReasoningExpanded((current) => ({ ...current, [step.step]: open }));
-    if (open && step.reasoning?.provided === true) void loadReasoning(step);
-  }
-
-  function toggleAction(action: TraceAction) {
-    const open = !actionOpen(action);
-    setActionExpanded((current) => ({ ...current, [action.action]: open }));
-    if (open) void loadAction(action);
-  }
+      const gen = approvalGeneration;
+      void props.commands
+        .command("approval_list", {})
+        .then((cards) => {
+          if (gen !== approvalGeneration) return;
+          const found = Array.isArray(cards)
+            ? (cards.find((card) => card.approval === approval) ?? null)
+            : null;
+          setApprovalCard(found);
+        })
+        .catch(() => {
+          if (gen === approvalGeneration) setApprovalCard(null);
+        });
+    },
+  );
 
   function captureAnchor(): { selector: string; offset: number } | null {
     const panel = body;
@@ -1147,13 +629,61 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
 
   const run = () => trace()?.run;
   const usage = () => trace()?.usage ?? null;
-  const contentSteps = () => (trace()?.steps ?? []).filter(stepHasContent);
+  const steps = () => contentSteps(trace()?.steps ?? []);
   const runActive = () => {
     const status = run()?.status;
     return status === "running" || status === "waiting" || status === "queued";
   };
   const canLoadEarlier = () => trace()?.has_earlier === true || earlierActionCursor() !== undefined;
   const canLoadLater = () => trace()?.has_later === true || laterActionCursor() !== undefined;
+
+  const totalTokens = (): number => {
+    const current = usage();
+    if (current) {
+      return current.uncached_input + current.cache_read + current.cache_write + current.output;
+    }
+    return run()?.total_tokens ?? 0;
+  };
+  const cachePercentText = (): string => {
+    const current = usage();
+    const hit = current ? cacheHitPercent(current) : null;
+    if (hit === null || hit <= 0) return "";
+    const rounded = Math.round(hit);
+    const percent = hit >= 100 ? "100" : rounded >= 100 ? hit.toFixed(1) : String(rounded);
+    return t("runDetails.cachePercent", { percent });
+  };
+  const usageSummary = (): string =>
+    [totalTokens() > 0 ? compactTokens(totalTokens()) : "", cachePercentText()]
+      .filter((part) => part !== "")
+      .join(" · ");
+
+  const durationValue = (): string => {
+    const current = run();
+    if (!current) return "";
+    if (current.duration_ms !== undefined && current.duration_ms !== null) {
+      return durationLabel(current.duration_ms);
+    }
+    if (!runActive()) return "";
+    const started = current.started_at?.trim() ?? "";
+    if (started === "") return "";
+    const timestamp = new Date(started).getTime();
+    if (!Number.isFinite(timestamp)) return "";
+    return durationLabel(Math.max(0, clock() - timestamp));
+  };
+
+  createEffect(
+    () => ({
+      active: runActive(),
+      started: run()?.started_at?.trim() ?? "",
+      duration: run()?.duration_ms ?? null,
+    }),
+    ({ active, started, duration }) => {
+      if (!active || duration !== null || started === "") return;
+      setClock(Date.now());
+      const timer = window.setInterval(() => setClock(Date.now()), 1_000);
+      return () => window.clearInterval(timer);
+    },
+  );
 
   const botName = (): string | null => {
     const current = run();
@@ -1163,20 +693,43 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     return name === "" ? null : name;
   };
 
-  // The meta line names who and when; the Model and usage facts live in their
-  // own fold below the timeline.
-  const metaParts = (): string[] => {
+  // The meta line names who and when; duration, call counts, tokens, and the
+  // Model facts sit in the Glance band and subline directly below it.
+  const metaFacts = (): string[] => {
     const current = run();
     if (!current) return [];
     const parts: string[] = [];
     const name = botName();
     if (name !== null) parts.push(name);
     const started = current.started_at?.trim() ?? "";
-    if (started !== "") parts.push(t("runDetails.started", { time: dateTimeLabel(started) }));
-    if (current.duration_ms !== undefined && current.duration_ms !== null) {
-      parts.push(durationLabel(current.duration_ms));
+    if (started !== "") {
+      if (narrow()) {
+        const time = timeOfDay(started);
+        if (time !== "") {
+          parts.push(
+            isToday(new Date(started))
+              ? `${t("format.today")} ${time}`
+              : `${dayLabel(started, locale())} ${time}`.trim(),
+          );
+        }
+      } else {
+        parts.push(t("runDetails.started", { time: dateTimeLabel(started) }));
+      }
     }
     return parts;
+  };
+
+  const modelLine = (): string => {
+    const current = run();
+    if (!current) return "";
+    const parts: string[] = [];
+    const model = current.model?.trim() ?? "";
+    if (model !== "") parts.push(model);
+    const thinking = current.thinking;
+    if (thinking) {
+      parts.push(t("runDetails.thinkingLevel", { level: t(`level.${thinking}`) }));
+    }
+    return parts.join(" · ");
   };
 
   // The Computer one call ran on, named the way the Chat names it. A call that
@@ -1197,7 +750,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     const groups = new Map<string, { id: string; name: string; starts: boolean }>();
     let previous: string | null = null;
     let current = { id: "", name: "" };
-    for (const step of contentSteps()) {
+    for (const step of steps()) {
       for (const action of step.actions) {
         const computer = actionComputer(action);
         if (computer === null) {
@@ -1216,24 +769,66 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     return groups;
   });
 
-  const costLabel = (): string | null => {
-    const current = run();
-    if (!current) return null;
-    const cost = current.cost_micro_usd;
-    if (cost === undefined) return null;
-    const unpriced = current.unpriced_calls ?? 0;
-    if (unpriced > 0 && cost === 0) return t("runDetails.cost.unpriced");
-    if (cost > 0 || unpriced > 0 || current.provider_scope !== undefined) {
-      return formatRunCost(cost, unpriced, current.provider_scope);
-    }
-    return null;
+  const approvalId = () => trace()?.approval?.trim() || null;
+  const approvalRowText = (): string => {
+    const card = approvalCard();
+    return card ? approvalTargetText(card) : "";
   };
+
+  function openSheet(target: DetailTarget, opener?: HTMLElement) {
+    if (sameDetailTarget(activeSheet(), target)) return;
+    if (opener) openerRow = opener;
+    setActiveSheet(target);
+  }
+
+  function closeSheet() {
+    setActiveSheet(null);
+  }
+
+  function openConversation(target: ProcessConversationTarget) {
+    setActiveSheet(null);
+    setConversation(target);
+  }
+
+  function openApproval(approval: string) {
+    setActiveSheet(null);
+    props.onClose();
+    // A phone closes the Run drawer asynchronously (history.back → popstate),
+    // leaving #root inert until the overlay unmounts. Wait for both before
+    // focusing, otherwise focus() is silently refused.
+    const deadline = Date.now() + 2_500;
+    const findCard = () =>
+      [...document.querySelectorAll<HTMLElement>("[data-approval]")].find(
+        (element) => element.dataset.approval === approval,
+      );
+    const focusWhenReady = () => {
+      const card = findCard();
+      const drawerOpen = document.querySelector("[data-run-details]") !== null;
+      const root = document.getElementById("root");
+      const rootInert = root instanceof HTMLElement && root.inert;
+      const inertAncestor = card !== undefined && card.closest("[inert]") !== null;
+      if (card?.isConnected && !drawerOpen && !rootInert && !inertAncestor) {
+        if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "center" });
+        card.focus({ preventScroll: true });
+        return;
+      }
+      if (Date.now() < deadline) window.setTimeout(focusWhenReady, 16);
+    };
+    focusWhenReady();
+  }
+
+  function openImage(src: string, name: string) {
+    setLightbox({ src, name });
+  }
 
   onCleanup(() => {
     generation += 1;
+    approvalGeneration += 1;
   });
 
   const title = () => run()?.title?.trim() || t("runDetails.title");
+
+  const actionMark = (status: ReturnType<typeof actionRowStatus>): RunMarkStatus => status;
 
   return (
     <>
@@ -1269,31 +864,47 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
             </h2>
             <Show when={run()}>
               {(current) => (
-                <div class="run-details__meta">
-                  <span class="run-details__meta-group run-details__meta-group--lead">
-                    <span class="run-details__meta-part">
-                      <RunStatusMark status={current().status} class="run-details__run-mark" />
-                      <span class="run-details__meta-text">{runStatusLabel(current().status)}</span>
-                    </span>
-                    <For each={metaParts()}>
-                      {(part) => (
-                        <span class="run-details__meta-part">
-                          <span class="run-details__dot" aria-hidden="true">
-                            ·
+                <>
+                  <div class="run-details__meta-row">
+                    <div class="run-details__meta">
+                      <span class="run-details__meta-status">
+                        <RunStatusMark status={current().status} class="run-details__run-mark" />
+                        <span>{runStatusLabel(current().status)}</span>
+                      </span>
+                      {metaFacts().length > 0 ? "\u00a0· " : ""}
+                      <For each={metaFacts()}>
+                        {(part, index) => (
+                          <span class="run-details__meta-text">
+                            {part}
+                            {index() < metaFacts().length - 1 ? "\u00a0· " : ""}
                           </span>
-                          <span class="run-details__meta-text">{part}</span>
-                        </span>
-                      )}
-                    </For>
-                  </span>
-                </div>
+                        )}
+                      </For>
+                    </div>
+                    <Show when={narrow() && runActive()}>
+                      <IconButton
+                        class="run-details__stop run-details__stop--inline"
+                        variant="soft"
+                        shape="circle"
+                        icon="stop"
+                        label={stopping() ? t("chat.stopping") : t("chat.stop")}
+                        loading={stopping()}
+                        disabled={stopping()}
+                        onClick={() => void stopRun()}
+                      />
+                    </Show>
+                  </div>
+                  <Show when={modelLine() !== ""}>
+                    <div class="run-details__model-line">{modelLine()}</div>
+                  </Show>
+                </>
               )}
             </Show>
           </div>
         )}
         headerActions={
           <div class="run-details__head-actions">
-            <Show when={runActive()}>
+            <Show when={runActive() && !narrow()}>
               <IconButton
                 class="run-details__stop"
                 variant="soft"
@@ -1318,6 +929,13 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
           </div>
         }
         onClose={props.onClose}
+        onBackdrop={() => {
+          if (activeSheet() !== null) {
+            setActiveSheet(null);
+            return false;
+          }
+          return true;
+        }}
       >
         <div class="run-details__head-tray" data-error={stopError() ? "true" : undefined}>
           <div class="run-details__head-tray-inner">
@@ -1358,6 +976,83 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
               >
                 {(shown) => (
                   <>
+                    <Show
+                      when={
+                        durationValue() !== "" ||
+                        (shown().run.action_count ?? 0) > 0 ||
+                        totalTokens() > 0
+                      }
+                    >
+                      <section
+                        class="run-details__glance"
+                        data-run-glance
+                        aria-label={t("runDetails.glance")}
+                      >
+                        <Show when={durationValue() !== ""}>
+                          <div class="run-details__glance-cell">
+                            <span class="run-details__glance-label">
+                              {t("runDetails.glanceDuration")}
+                            </span>
+                            <span class="run-details__glance-value">{durationValue()}</span>
+                          </div>
+                        </Show>
+                        <Show when={(shown().run.action_count ?? 0) > 0}>
+                          <div class="run-details__glance-cell">
+                            <span class="run-details__glance-label">
+                              {t("runDetails.glanceCalls")}
+                            </span>
+                            <span class="run-details__glance-value">
+                              {t("runDetails.calls", { count: shown().run.action_count })}
+                            </span>
+                          </div>
+                        </Show>
+                        <Show when={totalTokens() > 0}>
+                          <div class="run-details__glance-cell">
+                            <span class="run-details__glance-label">
+                              {t("runDetails.glanceTokens")}
+                            </span>
+                            <span class="run-details__glance-value">
+                              {compactTokens(totalTokens())}
+                            </span>
+                            <Show when={cachePercentText() !== ""}>
+                              <span class="run-details__glance-sub">{cachePercentText()}</span>
+                            </Show>
+                          </div>
+                        </Show>
+                      </section>
+                    </Show>
+                    <Show when={shown().run.error}>
+                      {(error) => (
+                        <>
+                          <p class="run-details__run-error" role="alert">
+                            <span class="run-details__run-error-label">
+                              {t("runDetails.failed")}
+                            </span>
+                            {failureLooksLikeQueueExhausted(error())
+                              ? t("chat.activity.queueExhausted")
+                              : error()}
+                          </p>
+                          <Show
+                            when={
+                              props.onOpenSettingsModels !== undefined &&
+                              failureLooksLikeModel(error())
+                            }
+                          >
+                            <Button
+                              variant="quiet"
+                              onClick={() =>
+                                props.onOpenSettingsModels?.(
+                                  shown().run.model ?? undefined,
+                                  shown().run.provider_scope ?? undefined,
+                                )
+                              }
+                            >
+                              {t("runDetails.openModels")}
+                            </Button>
+                          </Show>
+                        </>
+                      )}
+                    </Show>
                     <Show when={(shown().subagents?.length ?? 0) > 0}>
                       <section
                         class="run-details__subagents"
@@ -1426,8 +1121,39 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                         {paging() === "earlier" ? t("common.working") : t("runDetails.loadEarlier")}
                       </Button>
                     </Show>
+                    <Show when={approvalId()}>
+                      {(id) => (
+                        <button
+                          type="button"
+                          class="run-details__row run-details__approval-row"
+                          data-approval-row={id()}
+                          onClick={(event) =>
+                            openSheet({ kind: "approval", approval: id() }, event.currentTarget)
+                          }
+                        >
+                          <span class="run-details__mark run-details__mark--danger">
+                            <Icon name="alert" size="sm" />
+                          </span>
+                          <span class="run-details__action-text">
+                            <span class="run-details__tool">{t("runDetails.approval")}</span>
+                            <Show when={approvalRowText()}>
+                              {(text) => (
+                                <>
+                                  <span class="run-details__dot" aria-hidden="true">
+                                    ·
+                                  </span>
+                                  <span class="run-details__summary">{text()}</span>
+                                </>
+                              )}
+                            </Show>
+                          </span>
+                          <span class="run-details__suffix" />
+                          <Icon name="chevron-right" size="sm" class="run-details__go" />
+                        </button>
+                      )}
+                    </Show>
                     <Show
-                      when={contentSteps().length > 0}
+                      when={steps().length > 0}
                       fallback={
                         <div class="run-details__page-shell">
                           <p class="run-details__state">{t("runDetails.empty")}</p>
@@ -1435,86 +1161,292 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                       }
                     >
                       <ol class="run-details__steps">
-                        <For each={contentSteps()}>
+                        <For each={steps()}>
                           {(step) => (
                             <li class="run-details__step" data-step={step.step}>
-                              <span
-                                class="run-details__step-sep"
-                                data-step-title={step.step}
-                                aria-hidden="true"
-                              />
-                              <Show
-                                when={
-                                  step.reasoning !== undefined || (step.usage?.reasoning ?? 0) > 0
-                                }
-                              >
-                                <ReasoningRow
-                                  step={step}
-                                  expanded={reasoningOpen(step)}
-                                  detail={reasoningDetails()[step.step]}
-                                  loading={reasoningLoading()[step.step] ?? false}
-                                  error={reasoningErrors()[step.step] ?? false}
-                                  onToggle={() => toggleReasoning(step)}
-                                  onRetry={() => void loadReasoning(step)}
-                                />
-                              </Show>
-                              <Show when={(step.web_activities?.length ?? 0) > 0}>
-                                <ol
-                                  class="run-details__web-list"
-                                  aria-label={t("runDetails.webActivity")}
-                                >
-                                  <For each={webActivitiesOf(step.web_activities)}>
-                                    {(activity) => <WebActivityRow activity={activity} />}
-                                  </For>
-                                </ol>
-                              </Show>
-                              <Show when={step.actions.length > 0}>
-                                <ol class="run-details__actions">
-                                  <For each={step.actions}>
-                                    {(action) => {
-                                      const group = () => computerGroups().get(action.action);
-                                      return (
+                              <div class="run-details__step-sep" data-step-title={step.step}>
+                                <span class="run-details__step-name">
+                                  {t("runDetails.step", { count: step.step })}
+                                </span>
+                                <span class="run-details__step-line" />
+                                <Show when={stepSummary(step) !== ""}>
+                                  <span class="run-details__step-meta">{stepSummary(step)}</span>
+                                </Show>
+                              </div>
+                              <ol class="run-details__actions">
+                                <For each={buildTraceRows([step])}>
+                                  {(row) => {
+                                    if (row.kind === "step") return null;
+                                    if (row.kind === "reasoning") {
+                                      const reasoning = row.reasoning;
+                                      const preview = () => reasoningPreview(reasoning, "").text;
+                                      const suffix = () =>
+                                        reasoning?.bytes && reasoning.bytes > 0
+                                          ? byteSize(reasoning.bytes)
+                                          : "";
+                                      const content = (
                                         <>
-                                          <Show when={group()}>
-                                            {(entry) => (
-                                              <Show when={entry().starts}>
-                                                <li
-                                                  class="run-details__computer-group"
-                                                  data-computer={entry().id}
-                                                  role="presentation"
-                                                >
-                                                  <Icon name="monitor" size="sm" />
-                                                  <span class="run-details__computer-heading">
-                                                    {t("runDetails.computerGroup", {
-                                                      computer: entry().name,
-                                                    })}
-                                                  </span>
-                                                </li>
-                                              </Show>
-                                            )}
+                                          <span class="run-details__mark">
+                                            <Icon name="sparkles" size="sm" />
+                                          </span>
+                                          <Show
+                                            when={preview() !== ""}
+                                            fallback={
+                                              <span class="sr-only">
+                                                {t("runDetails.reasoning")}
+                                              </span>
+                                            }
+                                          >
+                                            <span class="run-details__think">{preview()}</span>
                                           </Show>
-                                          <ActionRow
-                                            action={action}
-                                            actionRun={shown().run.run}
-                                            step={step.step}
-                                            showStep={contentSteps().length > 1}
-                                            computer={group()?.name ?? null}
-                                            expanded={actionOpen(action)}
-                                            detail={actionDetails()[action.action]}
-                                            loading={actionLoading()[action.action] ?? false}
-                                            error={actionErrors()[action.action] ?? false}
-                                            onToggle={() => toggleAction(action)}
-                                            onRetry={() => void loadAction(action)}
-                                            onImage={(src, name) => setLightbox({ src, name })}
-                                            commands={props.commands}
-                                            onOpenConversation={setConversation}
-                                          />
+                                          <span class="run-details__suffix">{suffix()}</span>
                                         </>
                                       );
-                                    }}
-                                  </For>
-                                </ol>
-                              </Show>
+                                      return (
+                                        <li
+                                          class="run-details__reasoning"
+                                          data-reasoning={row.step}
+                                        >
+                                          <Show
+                                            when={row.clickable}
+                                            fallback={
+                                              <div class="run-details__row run-details__row--static">
+                                                {content}
+                                              </div>
+                                            }
+                                          >
+                                            <button
+                                              type="button"
+                                              class="run-details__row"
+                                              onClick={(event) =>
+                                                openSheet(
+                                                  {
+                                                    kind: "reasoning",
+                                                    step: row.step,
+                                                    reasoning,
+                                                  },
+                                                  event.currentTarget,
+                                                )
+                                              }
+                                            >
+                                              {content}
+                                              <Icon
+                                                name="chevron-right"
+                                                size="sm"
+                                                class="run-details__go"
+                                              />
+                                            </button>
+                                          </Show>
+                                        </li>
+                                      );
+                                    }
+                                    if (row.kind === "web") {
+                                      const activity = row.activity;
+                                      const sources = () => webSourcesOf(activity.sources);
+                                      const tool = () =>
+                                        activity.kind === "search"
+                                          ? t("tool.webSearch")
+                                          : t("tool.webFetch");
+                                      const target = () => webActivityTarget(activity);
+                                      const content = (
+                                        <>
+                                          <span class="run-details__mark">
+                                            <Icon
+                                              name={activity.kind === "search" ? "search" : "globe"}
+                                              size="sm"
+                                            />
+                                          </span>
+                                          <span class="run-details__web-text">
+                                            <span class="run-details__tool">{tool()}</span>
+                                            <Show when={target()}>
+                                              {(value) => (
+                                                <>
+                                                  <span class="run-details__dot" aria-hidden="true">
+                                                    ·
+                                                  </span>
+                                                  <span class="run-details__web-target">
+                                                    {value()}
+                                                  </span>
+                                                </>
+                                              )}
+                                            </Show>
+                                          </span>
+                                          <span class="run-details__suffix">
+                                            {sources().length > 0
+                                              ? t(
+                                                  sources().length === 1
+                                                    ? "chat.activity.hint.sources.one"
+                                                    : "chat.activity.hint.sources",
+                                                  { count: sources().length },
+                                                )
+                                              : ""}
+                                          </span>
+                                        </>
+                                      );
+                                      return (
+                                        <li
+                                          class="run-details__web"
+                                          data-web-activity={activity.kind}
+                                        >
+                                          <Show
+                                            when={row.clickable}
+                                            fallback={
+                                              <div class="run-details__row run-details__row--static">
+                                                {content}
+                                              </div>
+                                            }
+                                          >
+                                            <button
+                                              type="button"
+                                              class="run-details__row"
+                                              onClick={(event) =>
+                                                openSheet(
+                                                  { kind: "web", step: row.step, activity },
+                                                  event.currentTarget,
+                                                )
+                                              }
+                                            >
+                                              {content}
+                                              <Icon
+                                                name="chevron-right"
+                                                size="sm"
+                                                class="run-details__go"
+                                              />
+                                            </button>
+                                          </Show>
+                                        </li>
+                                      );
+                                    }
+                                    const action = row.action;
+                                    const headline = () => actionHeadline(action);
+                                    const computer = () => actionComputer(action);
+                                    const errorLine = () =>
+                                      row.status === "failed" || row.status === "timed_out"
+                                        ? actionErrorLine(action)
+                                        : "";
+                                    const suffix = () => actionSuffix(action);
+                                    const group = () => computerGroups().get(action.action);
+                                    const failed = () => errorLine() !== "";
+                                    return (
+                                      <>
+                                        <Show when={group()}>
+                                          {(entry) => (
+                                            <Show when={entry().starts}>
+                                              <li
+                                                class="run-details__computer-group"
+                                                data-computer={entry().id}
+                                                role="presentation"
+                                              >
+                                                <Icon name="monitor" size="sm" />
+                                                <span class="run-details__computer-heading">
+                                                  {t("runDetails.computerGroup", {
+                                                    computer: entry().name,
+                                                  })}
+                                                </span>
+                                              </li>
+                                            </Show>
+                                          )}
+                                        </Show>
+                                        <li class="run-details__action" data-action={action.action}>
+                                          <button
+                                            type="button"
+                                            class={`run-details__row ${
+                                              failed() ? "run-details__row--error" : ""
+                                            }`}
+                                            onClick={(event) =>
+                                              openSheet(
+                                                {
+                                                  kind: "action",
+                                                  step: row.step,
+                                                  action,
+                                                },
+                                                event.currentTarget,
+                                              )
+                                            }
+                                          >
+                                            <RunStatusMark
+                                              status={actionMark(row.status)}
+                                              class="run-details__action-mark"
+                                            />
+                                            <span
+                                              class={`run-details__action-main ${
+                                                failed() ? "run-details__action-main--stack" : ""
+                                              }`}
+                                            >
+                                              <span class="run-details__action-text">
+                                                <Show when={headline().lead}>
+                                                  {(lead) => (
+                                                    <span class="run-details__tool">{lead()}</span>
+                                                  )}
+                                                </Show>
+                                                <Show when={headline().body}>
+                                                  {(body) => (
+                                                    <>
+                                                      <Show when={headline().lead}>
+                                                        <span
+                                                          class="run-details__dot"
+                                                          aria-hidden="true"
+                                                        >
+                                                          ·
+                                                        </span>
+                                                      </Show>
+                                                      <span class="run-details__summary">
+                                                        {body()}
+                                                      </span>
+                                                    </>
+                                                  )}
+                                                </Show>
+                                                <Show when={failed() ? null : headline().hint}>
+                                                  {(hint) => (
+                                                    <>
+                                                      <Show
+                                                        when={headline().lead || headline().body}
+                                                      >
+                                                        <span
+                                                          class="run-details__dot"
+                                                          aria-hidden="true"
+                                                        >
+                                                          ·
+                                                        </span>
+                                                      </Show>
+                                                      <span class="run-details__hint">
+                                                        {hint()}
+                                                      </span>
+                                                    </>
+                                                  )}
+                                                </Show>
+                                              </span>
+                                              <Show when={failed()}>
+                                                <span class="run-details__error-line">
+                                                  {errorLine()}
+                                                </span>
+                                              </Show>
+                                            </span>
+                                            <Show when={computer()}>
+                                              {(entry) => (
+                                                <span class="run-details__computer-sr sr-only">
+                                                  {t("runDetails.computerGroup", {
+                                                    computer: entry().name,
+                                                  })}
+                                                </span>
+                                              )}
+                                            </Show>
+                                            <span class="run-details__status sr-only">
+                                              {actionStatusLabel(action)}
+                                            </span>
+                                            <span class="run-details__suffix">{suffix()}</span>
+                                            <Icon
+                                              name="chevron-right"
+                                              size="sm"
+                                              class="run-details__go"
+                                            />
+                                          </button>
+                                        </li>
+                                      </>
+                                    );
+                                  }}
+                                </For>
+                              </ol>
                             </li>
                           )}
                         </For>
@@ -1530,118 +1462,70 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                         {paging() === "later" ? t("common.working") : t("runDetails.loadLater")}
                       </Button>
                     </Show>
-                    <Show when={shown().run.error}>
-                      {(error) => (
-                        <>
-                          <p class="run-details__run-error" role="alert">
-                            <span class="run-details__run-error-label">
-                              {t("runDetails.failed")}
-                            </span>
-                            {failureLooksLikeQueueExhausted(error())
-                              ? t("chat.activity.queueExhausted")
-                              : error()}
-                          </p>
-                          <Show
-                            when={
-                              props.onOpenSettingsModels !== undefined &&
-                              failureLooksLikeModel(error())
-                            }
-                          >
-                            <Button
-                              variant="quiet"
-                              onClick={() =>
-                                props.onOpenSettingsModels?.(
-                                  shown().run.model ?? undefined,
-                                  shown().run.provider_scope ?? undefined,
-                                )
-                              }
-                            >
-                              {t("runDetails.openModels")}
-                            </Button>
-                          </Show>
-                        </>
-                      )}
-                    </Show>
-                    <section class="run-details__tech" aria-label={t("runDetails.modelUsage")}>
-                      <Disclosure
-                        class="run-details__tech-fold"
-                        summary={
-                          <span class="run-details__tech-head">
-                            <span class="run-details__tech-title">
-                              <Icon name="cpu" size="sm" />
-                              <span>{t("runDetails.modelUsage")}</span>
-                            </span>
-                            <span class="run-details__tech-total">
-                              {tokenCount(shown().run.total_tokens)}
-                            </span>
-                          </span>
-                        }
-                      >
-                        <div class="run-details__tech-body">
-                          <dl class="run-details__tech-list">
-                            <Show when={shown().run.model?.trim()}>
-                              {(model) => (
-                                <div class="run-details__tech-row">
-                                  <dt>{t("bot.section.model")}</dt>
-                                  <dd>{model()}</dd>
-                                </div>
-                              )}
-                            </Show>
-                            <Show when={shown().run.thinking}>
-                              {(thinking) => (
-                                <div class="run-details__tech-row">
-                                  <dt>{t("bot.model.thinking")}</dt>
-                                  <dd>{t(`level.${thinking()}`)}</dd>
-                                </div>
-                              )}
-                            </Show>
-                          </dl>
-                          <Show
-                            when={usage()}
-                            fallback={
-                              <p class="run-details__missing">{t("runDetails.usageUnavailable")}</p>
-                            }
-                          >
-                            {(currentUsage) => (
-                              <>
-                                <h3 class="run-details__usage-title">
-                                  {t("runDetails.tokenBreakdown")}
-                                </h3>
-                                <UsageCounts usage={currentUsage()} />
-                              </>
-                            )}
-                          </Show>
-                          <Show when={costLabel()}>
-                            {(cost) => (
-                              <dl class="run-details__tech-list">
-                                <div class="run-details__tech-row">
-                                  <dt>{t("runDetails.cost")}</dt>
-                                  <dd>{cost()}</dd>
-                                </div>
-                              </dl>
-                            )}
-                          </Show>
-                        </div>
-                      </Disclosure>
-                    </section>
+                    <button
+                      type="button"
+                      class="run-details__row run-details__usage-entry"
+                      data-usage-entry
+                      onClick={(event) => openSheet({ kind: "usage" }, event.currentTarget)}
+                    >
+                      <span class="run-details__mark">
+                        <Icon name="gear" size="sm" />
+                      </span>
+                      <span class="run-details__action-text">
+                        <span class="run-details__tool">{t("runDetails.usage")}</span>
+                        <Show when={usageSummary()}>
+                          {(summary) => (
+                            <>
+                              <span class="run-details__dot" aria-hidden="true">
+                                ·
+                              </span>
+                              <span class="run-details__usage-summary">{summary()}</span>
+                            </>
+                          )}
+                        </Show>
+                      </span>
+                      <span class="run-details__suffix" />
+                      <Icon name="chevron-right" size="sm" class="run-details__go" />
+                    </button>
                   </>
                 )}
               </Show>
             </Show>
           </div>
         </div>
-
-        <Show when={lightbox()}>
-          {(image) => (
-            <FileLightbox
-              id={null}
-              src={image().src}
-              name={image().name}
-              onClose={() => setLightbox(null)}
-            />
-          )}
-        </Show>
       </DialogShell>
+      <Show when={activeSheet()} keyed>
+        {(target) => (
+          <Show when={trace()}>
+            {(shown) => (
+              <RunDetailSheet
+                run={props.run}
+                commands={props.commands}
+                target={target}
+                trace={shown()}
+                approvalCard={approvalCard()}
+                cache={detailCache}
+                processCache={processCache}
+                opener={() => openerRow}
+                onClose={closeSheet}
+                onOpenConversation={openConversation}
+                onOpenApproval={openApproval}
+                onImage={openImage}
+              />
+            )}
+          </Show>
+        )}
+      </Show>
+      <Show when={lightbox()}>
+        {(image) => (
+          <FileLightbox
+            id={null}
+            src={image().src}
+            name={image().name}
+            onClose={() => setLightbox(null)}
+          />
+        )}
+      </Show>
       <Show when={conversation()} keyed>
         {(target) => (
           <CodingConversationView

@@ -223,7 +223,7 @@ describe("App run activity", () => {
     );
   });
 
-  it("expands L1 in place and opens the action in RunDetailsView focused on it", async () => {
+  it("opens the focused action in its detail sheet without expanding the L1 list", async () => {
     workingChat();
     // The own Message names the Run, so the activity row belongs to this
     // reader and may open the reader on one of its actions.
@@ -291,11 +291,13 @@ describe("App run activity", () => {
     row.focus();
     flush(() => fireEvent.click(row));
     const page = await waitFor(() => screen.getByRole("dialog", { name: "Run details" }));
-    await waitFor(() => expect(page.textContent).toContain("deployed"));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /check deploy config/ }));
+    await waitFor(() => expect(sheet.textContent).toContain("deployed"));
+    expect(page.textContent).not.toContain("deployed");
     expect(space.frames.some((frame) => frame.name === "run_trace")).toBe(true);
     expect(space.frames.some((frame) => frame.name === "run_item_detail")).toBe(true);
     const readerRow = page.querySelector<HTMLButtonElement>('[data-action="act1"] button');
-    expect(readerRow?.getAttribute("aria-expanded")).toBe("true");
+    expect(readerRow?.getAttribute("aria-expanded")).toBeNull();
     const back = page.querySelector<HTMLButtonElement>(".run-details__close");
     if (!back) throw new Error("no reader Close");
     flush(() => fireEvent.click(back));

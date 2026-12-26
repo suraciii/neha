@@ -220,3 +220,82 @@ const CONTROLS =
 export function escapeControls(text: string): string {
   return text.replace(CONTROLS, (char) => `\\u{${char.codePointAt(0)?.toString(16)}}`);
 }
+
+const COMPACT_UNITS = [
+  { unit: "B", value: 1_000_000_000 },
+  { unit: "M", value: 1_000_000 },
+  { unit: "K", value: 1_000 },
+] as const;
+
+function compactDigits(scaled: number): number {
+  return scaled < 10 ? 2 : scaled < 100 ? 1 : 0;
+}
+
+function compactScaled(scaled: number): string {
+  return scaled.toFixed(compactDigits(scaled)).replace(/\.?0+$/, "");
+}
+
+function compactNumber(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0";
+  const whole = Math.round(value);
+  if (whole < 1_000) return String(whole);
+  let index = COMPACT_UNITS.findIndex((entry) => whole >= entry.value);
+  if (index < 0) index = COMPACT_UNITS.length - 1;
+  let scaled = whole / (COMPACT_UNITS[index]?.value ?? 1);
+  const rounded = Number(scaled.toFixed(compactDigits(scaled)));
+  // Three significant digits at the top of a unit (999.95K) carry into the
+  // next unit instead of printing a four-digit mantissa.
+  if (rounded >= 1_000 && index > 0) {
+    index -= 1;
+    scaled = whole / (COMPACT_UNITS[index]?.value ?? 1);
+  }
+  return `${compactScaled(scaled)}${COMPACT_UNITS[index]?.unit ?? ""}`;
+}
+
+/** Compact token counts with three significant digits: `940`, `1.25K`, `12.5K`, `278K`, `1M`, `5.27M`. */
+export function compactTokens(value: number): string {
+  return compactNumber(value);
+}
+
+/**
+ * The share of input tokens served from the Provider's cache, as a percentage
+ * with one decimal. A ratio below 100% never rounds up to a false 100%.
+ */
+export function cacheHitPercent(usage: {
+  uncached_input: number;
+  cache_read: number;
+  cache_write?: number;
+}): number | null {
+  const uncached = Number.isFinite(usage.uncached_input) ? Math.max(0, usage.uncached_input) : 0;
+  const cached = Number.isFinite(usage.cache_read) ? Math.max(0, usage.cache_read) : 0;
+  const written = Number.isFinite(usage.cache_write) ? Math.max(0, usage.cache_write ?? 0) : 0;
+  const total = uncached + cached + written;
+  if (total <= 0) return null;
+  if (cached >= total) return 100;
+  const rounded = Math.round((cached / total) * 1000) / 10;
+  return rounded >= 100 ? 99.9 : rounded;
+}
+
+/**
+ * Compact byte sizes using 1024-byte binary steps, labelled with the
+ * conventional KB / MB / GB units: `940 B`, `4.8 KB`, `42.3 KB`, `1 MB`.
+ */
+export function byteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"] as const;
+  let value = bytes;
+  let index = 0;
+  while (value >= 1_024 && index < units.length - 1) {
+    value /= 1_024;
+    index += 1;
+  }
+  if (index === 0) return `${Math.round(value)} B`;
+  let rounded = Number(value.toFixed(1));
+  // Rounding 1023.97 KB with one decimal reaches 1024 KB; carry to 1 MB.
+  if (rounded >= 1_024 && index < units.length - 1) {
+    value /= 1_024;
+    index += 1;
+    rounded = Number(value.toFixed(1));
+  }
+  return `${rounded.toFixed(1).replace(/\.0$/, "")} ${units[index]}`;
+}
