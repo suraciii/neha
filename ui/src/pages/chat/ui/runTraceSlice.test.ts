@@ -36,6 +36,7 @@ describe("sliceHeadTail", () => {
       omittedLines: 0,
       omittedBytes: 0,
       truncated: false,
+      windowed: false,
       clipped: false,
       totalLines: 0,
       totalBytes: 0,
@@ -48,6 +49,7 @@ describe("sliceHeadTail", () => {
     expect(slice.tail).toEqual([]);
     expect(slice.omittedLines).toBe(0);
     expect(slice.truncated).toBe(false);
+    expect(slice.windowed).toBe(false);
   });
 
   it("does not split exactly 200 lines", () => {
@@ -66,6 +68,7 @@ describe("sliceHeadTail", () => {
     expect(slice.omittedLines).toBe(201 - 16);
     expect(slice.totalLines).toBe(201);
     expect(slice.truncated).toBe(true);
+    expect(slice.windowed).toBe(true);
   });
 
   it("counts the omitted middle bytes independently of the clipped display", () => {
@@ -86,6 +89,7 @@ describe("sliceHeadTail", () => {
     expect(slice.head[0]?.endsWith("…")).toBe(true);
     expect(slice.clipped).toBe(true);
     expect(slice.truncated).toBe(true);
+    expect(slice.windowed).toBe(false);
     expect(slice.omittedLines).toBe(0);
   });
 
@@ -134,13 +138,7 @@ describe("reading rows", () => {
         ],
       }),
     ]);
-    expect(rows.map((row) => row.kind)).toEqual([
-      "step",
-      "reasoning",
-      "web",
-      "action",
-      "action",
-    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["step", "reasoning", "web", "action", "action"]);
     const actionRows = rows.filter((row) => row.kind === "action");
     expect(actionRows.map((row) => row.skill)).toEqual([true, true]);
     expect(actionRows.map((row) => row.status)).toEqual(["succeeded", "succeeded"]);

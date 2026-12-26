@@ -250,8 +250,8 @@ export function compactTokens(value: number): string {
 }
 
 /**
- * The share of input tokens served from the Provider's cache, as a whole
- * percent. A ratio below 100% never rounds up to a false 100%.
+ * The share of input tokens served from the Provider's cache, as a percentage
+ * with one decimal. A ratio below 100% never rounds up to a false 100%.
  */
 export function cacheHitPercent(usage: {
   uncached_input: number;
@@ -264,9 +264,8 @@ export function cacheHitPercent(usage: {
   const total = uncached + cached + written;
   if (total <= 0) return null;
   if (cached >= total) return 100;
-  const raw = (cached / total) * 100;
-  const rounded = Math.round(raw);
-  return rounded >= 100 ? 99 : rounded;
+  const rounded = Math.round((cached / total) * 1000) / 10;
+  return rounded >= 100 ? 99.9 : rounded;
 }
 
 /** Binary byte sizes with compact units: `940 B`, `4.8 KB`, `42.3 KB`, `2 MiB`. */

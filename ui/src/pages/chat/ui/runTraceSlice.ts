@@ -32,6 +32,8 @@ export interface TextSlice {
   omittedLines: number;
   omittedBytes: number;
   truncated: boolean;
+  // The head/tail window dropped lines (as opposed to clipping one long line).
+  windowed: boolean;
   clipped: boolean;
   totalLines: number;
   totalBytes: number;
@@ -74,6 +76,7 @@ export function sliceHeadTail(text: string, options: SliceOptions = {}): TextSli
       omittedLines: 0,
       omittedBytes: 0,
       truncated: false,
+      windowed: false,
       clipped: false,
       totalLines: 0,
       totalBytes: 0,
@@ -94,6 +97,7 @@ export function sliceHeadTail(text: string, options: SliceOptions = {}): TextSli
       omittedLines: 0,
       omittedBytes: 0,
       truncated: clipped,
+      windowed: false,
       clipped,
       totalLines: lines.length,
       totalBytes,
@@ -112,6 +116,7 @@ export function sliceHeadTail(text: string, options: SliceOptions = {}): TextSli
     omittedLines: middle.length,
     omittedBytes,
     truncated: true,
+    windowed: true,
     clipped,
     totalLines: lines.length,
     totalBytes,

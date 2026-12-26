@@ -226,12 +226,12 @@ describe("cacheHitPercent", () => {
   it("measures the cached share of input tokens", () => {
     expect(
       cacheHitPercent({ uncached_input: 2_710_000, cache_read: 2_490_000, cache_write: 0 }),
-    ).toBe(48);
+    ).toBe(47.9);
     expect(cacheHitPercent({ uncached_input: 50, cache_read: 50 })).toBe(50);
   });
 
   it("never rounds a nearly-all-cached ratio up to a false 100%", () => {
-    expect(cacheHitPercent({ uncached_input: 4, cache_read: 9_996 })).toBe(99);
+    expect(cacheHitPercent({ uncached_input: 4, cache_read: 9_996 })).toBe(99.9);
     expect(cacheHitPercent({ uncached_input: 0, cache_read: 9_996 })).toBe(100);
   });
 
