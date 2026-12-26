@@ -262,6 +262,37 @@
           </div>
           <ul class="push-list" id="push-spaces"></ul>
           <p class="error-banner" id="push-note" role="alert" hidden></p>
+          <details class="push-custom" id="push-custom">
+            <summary id="push-custom-summary">Custom Push Relay</summary>
+            <p class="helper-text" id="push-custom-hint"></p>
+            <div class="field-row">
+              <label class="field-label" id="push-custom-url-label" for="push-custom-url">
+                Relay URL
+              </label>
+              <input
+                class="input"
+                id="push-custom-url"
+                type="url"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="https://relay.example.com"
+              />
+            </div>
+            <div class="field-row">
+              <label class="field-label" id="push-custom-token-label" for="push-custom-token">
+                Invite token
+              </label>
+              <input
+                class="input"
+                id="push-custom-token"
+                type="password"
+                autocomplete="off"
+              />
+            </div>
+            <p class="helper-text" id="push-custom-status"></p>
+            <button class="action primary" id="push-custom-save" type="button">Save</button>
+            <button class="action plain" id="push-custom-clear" type="button">Clear</button>
+          </details>
         </div>
 
         <div class="panel" id="panel-manage" hidden>

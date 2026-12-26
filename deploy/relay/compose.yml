@@ -46,6 +46,9 @@ services:
       # Caddy is the only client of the public listener and writes
       # X-Forwarded-For from the visitor's address.
       NEHA_RELAY_TRUST_PROXY: "true"
+      # Optional built-in Push Relay at https://<domain>/api/push-relay/...;
+      # default off.
+      NEHA_RELAY_PUSH_ENABLED: ${NEHA_RELAY_PUSH_ENABLED:-false}
       # The TLS ask listener stays on the Compose network and is never
       # published on the host.
       NEHA_RELAY_INTERNAL_LISTEN: 0.0.0.0:8081

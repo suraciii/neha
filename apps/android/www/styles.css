@@ -950,6 +950,42 @@ a.action:active {
   font-size: 13px;
 }
 
+.push-custom {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.push-custom summary {
+  margin-bottom: 12px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.push-custom .input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.push-custom .input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+
+.push-custom .input:focus-visible {
+  border-color: var(--focus);
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 .push-battery {
   display: flex;
   flex-direction: column;

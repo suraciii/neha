@@ -3,6 +3,7 @@
 
 mod forward;
 mod limits;
+mod push;
 mod registry;
 mod timed_io;
 
@@ -40,6 +41,7 @@ use crate::protocol::{
 };
 use crate::server::registry::RegisterError;
 use crate::tunnel::{MAX_WS_MESSAGE_BYTES, yamux_config};
+use neha_push_relay::{MemoryPushRelay, PUSH_RELAY_PATH, PushRelay};
 
 /// How long the control handshake waits for the client's auth message.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -128,6 +130,7 @@ impl RunningRelay {
             .lock()
             .expect("the registry lock is not poisoned")
             .begin_shutdown();
+        state.push_relay.notify_shutdown();
         state.shutdown.send_replace(true);
         let drained = tokio::time::timeout(SHUTDOWN_GRACE, async {
             let _ = tokio::join!(&mut public_task, &mut internal_task);
@@ -152,7 +155,8 @@ impl RunningRelay {
 
 struct ServerState {
     config: Config,
-    tokens: TokenStore,
+    tokens: Arc<TokenStore>,
+    push_relay: Arc<PushRelay>,
     registry: Mutex<registry::Registry>,
     limiter: limits::TrafficLimiter,
     shutdown: watch::Sender<bool>,
@@ -202,7 +206,11 @@ impl Drop for ActiveTunnelGuard {
 
 /// Binds both listeners and starts serving.
 pub async fn start(config: Config) -> Result<RunningRelay, RelayError> {
-    let tokens = TokenStore::new(&config)?;
+    crate::config::validate_push_mode(&config)?;
+    let tokens = Arc::new(TokenStore::new(&config)?);
+    let push_origin = format!("https://{}", config.domain.authority());
+    let push_relay_url = format!("{push_origin}{PUSH_RELAY_PATH}");
+    let push_relay = Arc::new(PushRelay::with_enabled(config.push_enabled));
     let mut config = config;
     config.token = None;
     let limiter = limits::TrafficLimiter::new(config.limits.max_mb_per_address_per_hour);
@@ -232,16 +240,26 @@ pub async fn start(config: Config) -> Result<RunningRelay, RelayError> {
     let (shutdown, _) = watch::channel(false);
     let state = Arc::new(ServerState {
         config,
-        tokens,
+        tokens: Arc::clone(&tokens),
+        push_relay: Arc::clone(&push_relay),
         registry: Mutex::new(registry::Registry::default()),
         limiter,
         shutdown,
         active_tunnels: AtomicUsize::new(0),
     });
+    let push_backend = push::RelayPushBackend::new(
+        push_origin,
+        push_relay_url,
+        tokens,
+        Arc::new(MemoryPushRelay::new()),
+    );
+    let push_router =
+        neha_push_relay::router::<Arc<ServerState>, _>(Arc::clone(&push_relay), push_backend);
     let public_router = Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/auth-info", get(auth_info))
         .route("/v1/tunnel", get(tunnel))
+        .merge(push_router)
         .fallback(public_fallback)
         .with_state(Arc::clone(&state));
     let internal_router = Router::new()

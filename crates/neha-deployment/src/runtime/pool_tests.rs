@@ -3047,6 +3047,7 @@ async fn a_plan_gateway_url_with_a_path_prefix_is_refused_at_start() {
         passivation_idle: Duration::from_secs(45),
         gateway_url: Some("https://edge.example.com/edge".to_owned()),
         default_local_space_name: None,
+        local_push_relay_url: None,
     };
     let error = Hosting::start_with_plan(
         Config {

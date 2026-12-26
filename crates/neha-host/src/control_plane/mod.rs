@@ -160,7 +160,7 @@ pub struct ControlPlane {
     /// The built-in Push Relay state: whether this Deployment offers it,
     /// stream concurrency limits, per-channel rate limiting, and the
     /// in-process wake fanout.
-    pub push_relay: push_relay::PushRelay,
+    pub push_relay: std::sync::Arc<push_relay::PushRelay>,
     #[cfg(feature = "postgres")]
     /// The Cluster business database pool for owner lookups and control queries.
     pub cluster_pool: Option<sqlx::PgPool>,

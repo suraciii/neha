@@ -108,6 +108,9 @@ pub struct DeploymentRuntime {
     /// from the computer the deployment runs on; Hosted deployments keep it
     /// `None` and never use it.
     pub(crate) default_local_space_name: Option<String>,
+    /// The custom Push Relay base URL a Local Space advertises in
+    /// `GET /api/push`, when `--relay` or `NEHA_PUSH_RELAY_URL` configured one.
+    pub(crate) local_push_relay_url: Option<String>,
     /// Where Spaces execute and which request planes this process serves.
     pub(crate) placement: SpacePlacement,
     /// Set when a critical background task exits unexpectedly or a fenced
@@ -2010,13 +2013,16 @@ impl DeploymentRuntime {
                 desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
-                push_relay: neha_host::control_plane::push_relay::PushRelay::for_test(),
+                push_relay: std::sync::Arc::new(
+                    neha_host::control_plane::push_relay::PushRelay::for_test(),
+                ),
             }),
             feature_flags: Arc::new(neha::flags::FlagRuleSet::default()),
             placement: SpacePlacement::in_process(),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
             default_local_space_name: None,
+            local_push_relay_url: None,
             spaces: tokio::sync::RwLock::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "postgres")]
@@ -2311,6 +2317,7 @@ impl DeploymentRuntime {
             passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
             gateway_url: None,
             default_local_space_name,
+            local_push_relay_url: None,
         };
         Self::start_with_plan_and_auth_and_downloads(
             config,
@@ -2519,6 +2526,7 @@ impl DeploymentRuntime {
             passivation_idle,
             gateway_url: plan_gateway_url,
             default_local_space_name,
+            local_push_relay_url,
         } = plan;
         // Internal control routes start at `/internal`, so a prefix would
         // disagree with the Gateway's route and HMAC raw target. Refuse it
@@ -2696,13 +2704,16 @@ impl DeploymentRuntime {
                 desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
-                push_relay: neha_host::control_plane::push_relay::PushRelay::from_environment(),
+                push_relay: std::sync::Arc::new(
+                    neha_host::control_plane::push_relay::PushRelay::from_environment(),
+                ),
             }),
             feature_flags,
             placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(desktop_local_auth_from_env()),
             default_local_space_name,
+            local_push_relay_url,
             spaces: tokio::sync::RwLock::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "postgres")]
@@ -3312,13 +3323,16 @@ impl DeploymentRuntime {
                 desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
-                push_relay: neha_host::control_plane::push_relay::PushRelay::for_test(),
+                push_relay: std::sync::Arc::new(
+                    neha_host::control_plane::push_relay::PushRelay::for_test(),
+                ),
             }),
             feature_flags: Arc::new(neha::flags::FlagRuleSet::default()),
             placement: SpacePlacement::cluster(role, node),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
             default_local_space_name: None,
+            local_push_relay_url: None,
             spaces: tokio::sync::RwLock::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "postgres")]

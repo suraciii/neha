@@ -292,6 +292,8 @@ pub struct Config {
     pub tokens_file: Option<PathBuf>,
     /// Resource caps.
     pub limits: Limits,
+    /// Whether the optional Push Relay routes are enabled (`[push] enabled`).
+    pub push_enabled: bool,
     /// Test-only override of the response-header stall timeout.
     #[cfg(feature = "test-support")]
     response_header_timeout: Option<Duration>,
@@ -312,6 +314,7 @@ impl fmt::Debug for Config {
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("tokens_file", &self.tokens_file)
             .field("limits", &self.limits)
+            .field("push_enabled", &self.push_enabled)
             .finish()
     }
 }
@@ -332,6 +335,7 @@ impl Config {
             token: None,
             tokens_file: None,
             limits: Limits::default(),
+            push_enabled: false,
             #[cfg(feature = "test-support")]
             response_header_timeout: None,
             #[cfg(feature = "test-support")]
@@ -365,6 +369,12 @@ impl Config {
         }
     }
 
+    /// Enables or disables the optional Push Relay routes for tests.
+    #[cfg(feature = "test-support")]
+    pub fn set_push_enabled_for_test(&mut self, enabled: bool) {
+        self.push_enabled = enabled;
+    }
+
     /// Overrides the response-header stall timeout for integration tests.
     #[cfg(feature = "test-support")]
     pub fn set_response_header_timeout_for_test(&mut self, timeout: Duration) {
@@ -387,6 +397,13 @@ struct FileConfig {
     trust_proxy: Option<bool>,
     auth: Option<FileAuth>,
     limits: Option<FileLimits>,
+    push: Option<FilePush>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilePush {
+    enabled: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -439,6 +456,7 @@ pub fn load(explicit: Option<&Path>) -> Result<Config, ConfigError> {
                     trust_proxy: None,
                     auth: None,
                     limits: None,
+                    push: None,
                 }
             } else {
                 toml::from_str::<FileConfig>(&text)
@@ -452,6 +470,7 @@ pub fn load(explicit: Option<&Path>) -> Result<Config, ConfigError> {
             trust_proxy: None,
             auth: None,
             limits: None,
+            push: None,
         },
     };
     let base_dir = path
@@ -518,6 +537,10 @@ pub fn load(explicit: Option<&Path>) -> Result<Config, ConfigError> {
             .or(limits.max_mb_per_address_per_hour)
             .unwrap_or(DEFAULT_MAX_MB_PER_ADDRESS_PER_HOUR),
     };
+    let push_enabled = match env_string("NEHA_RELAY_PUSH_ENABLED") {
+        Some(value) => parse_bool_named(&value, "NEHA_RELAY_PUSH_ENABLED")?,
+        None => file.push.and_then(|push| push.enabled).unwrap_or(false),
+    };
     let config = Config {
         domain: Domain::parse(&domain)?,
         listen,
@@ -527,6 +550,7 @@ pub fn load(explicit: Option<&Path>) -> Result<Config, ConfigError> {
         token,
         tokens_file,
         limits,
+        push_enabled,
         #[cfg(feature = "test-support")]
         response_header_timeout: None,
         #[cfg(feature = "test-support")]
@@ -536,7 +560,18 @@ pub fn load(explicit: Option<&Path>) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
+pub(crate) fn validate_push_mode(config: &Config) -> Result<(), ConfigError> {
+    if config.push_enabled && config.auth_mode == AuthMode::Off {
+        return Err(ConfigError::Invalid(
+            "push.enabled requires auth.mode = \"token\"; invite tokens identify channel owners"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn validate(config: &Config) -> Result<(), ConfigError> {
+    validate_push_mode(config)?;
     if config.limits.max_tunnels == 0 {
         return Err(ConfigError::Invalid(
             "limits.max_tunnels must be at least 1".to_owned(),
@@ -607,12 +642,16 @@ fn parse_listen(value: String, field: &str) -> Result<SocketAddr, ConfigError> {
 }
 
 fn parse_bool(value: &str) -> Result<bool, ConfigError> {
+    parse_bool_named(value, "NEHA_RELAY_TRUST_PROXY")
+}
+
+fn parse_bool_named(value: &str, name: &str) -> Result<bool, ConfigError> {
     match value.trim().to_ascii_lowercase().as_str() {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),
-        _ => Err(ConfigError::Invalid(
-            "NEHA_RELAY_TRUST_PROXY must be true or false".to_owned(),
-        )),
+        _ => Err(ConfigError::Invalid(format!(
+            "{name} must be true or false"
+        ))),
     }
 }
 
@@ -982,6 +1021,22 @@ mod tests {
         ] {
             assert!(Domain::parse(bad).is_err(), "{bad:?} should be refused");
         }
+    }
+
+    #[test]
+    fn push_config_defaults_off_and_parses_the_optional_section() {
+        assert!(!Config::new("relay.example.com").unwrap().push_enabled);
+        let default: FileConfig = toml::from_str("domain = \"relay.example.com\"").unwrap();
+        assert!(default.push.is_none());
+        let enabled: FileConfig =
+            toml::from_str("domain = \"relay.example.com\"\n[push]\nenabled = true").unwrap();
+        assert_eq!(enabled.push.unwrap().enabled, Some(true));
+        assert!(parse_bool_named("true", "NEHA_RELAY_PUSH_ENABLED").unwrap());
+        assert!(parse_bool_named("maybe", "NEHA_RELAY_PUSH_ENABLED").is_err());
+        let mut open = Config::new("relay.example.com").unwrap();
+        open.auth_mode = AuthMode::Off;
+        open.push_enabled = true;
+        assert!(validate_push_mode(&open).is_err());
     }
 
     #[test]

@@ -11,12 +11,34 @@ use neha_host::types::HostingError;
 
 use super::*;
 
+/// Chooses the `relay_url` a Space advertises: an explicit Local push relay
+/// URL wins for Local deployments, otherwise the Host advertises its own relay.
+fn select_push_relay_url(
+    deployment: neha::deployment::DeploymentMode,
+    local_push_relay_url: Option<&str>,
+    host_public: Option<String>,
+) -> Option<String> {
+    if deployment == neha::deployment::DeploymentMode::Local
+        && let Some(url) = local_push_relay_url
+    {
+        return Some(url.to_owned());
+    }
+    host_public
+}
+
 impl SessionAuthority for DeploymentRuntime {
     fn push_relay_url<'a>(
         &'a self,
         _space_id: &'a str,
     ) -> neha_space::server::BoxFuture<'a, Result<Option<String>, String>> {
-        Box::pin(async move { Ok(self.cp.push_relay.public_relay_url(&self.cp)) })
+        Box::pin(async move {
+            let host_public = neha_host::control_plane::push_relay::public_relay_url(&self.cp);
+            Ok(select_push_relay_url(
+                self.cp.proxy.deployment(),
+                self.local_push_relay_url.as_deref(),
+                host_public,
+            ))
+        })
     }
 
     fn session_cookie_name(&self, space_id: &str) -> String {
@@ -1038,5 +1060,34 @@ mod tests {
                 .expect("departed Member bearer resolution")
                 .is_none()
         );
+    }
+    #[test]
+    fn local_custom_push_relay_url_wins_for_local_deployments() {
+        use neha::deployment::DeploymentMode as SharedMode;
+        assert_eq!(
+            select_push_relay_url(
+                SharedMode::Local,
+                Some("https://relay.example.com/api/push-relay"),
+                Some("https://host.example.com/api/push-relay".to_owned()),
+            ),
+            Some("https://relay.example.com/api/push-relay".to_owned())
+        );
+        assert_eq!(
+            select_push_relay_url(
+                SharedMode::Local,
+                Some("https://relay.example.com/api/push-relay"),
+                None,
+            ),
+            Some("https://relay.example.com/api/push-relay".to_owned())
+        );
+        assert_eq!(
+            select_push_relay_url(
+                SharedMode::Standalone,
+                Some("https://relay.example.com/api/push-relay"),
+                Some("https://host.example.com/api/push-relay".to_owned()),
+            ),
+            Some("https://host.example.com/api/push-relay".to_owned())
+        );
+        assert_eq!(select_push_relay_url(SharedMode::Local, None, None), None);
     }
 }

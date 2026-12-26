@@ -434,6 +434,30 @@ fn passivation_idle_from_lookup(
         .unwrap_or(DEFAULT_PASSIVATION_IDLE)
 }
 
+fn local_push_relay_url_from_lookup(
+    deployment: DeploymentMode,
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<String>, ConfigError> {
+    if deployment != DeploymentMode::Local {
+        return Ok(None);
+    }
+    let Some(value) = utf8_env(&mut lookup, "NEHA_PUSH_RELAY_URL")? else {
+        return Ok(None);
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    neha_push_relay::normalize_custom_relay_url(trimmed)
+        .map(Some)
+        .ok_or_else(|| {
+            ConfigError::Invalid(
+                "NEHA_PUSH_RELAY_URL must be an https origin or an https://host/api/push-relay URL"
+                    .to_owned(),
+            )
+        })
+}
+
 fn gateway_url_from_lookup(
     mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> Option<String> {
@@ -595,6 +619,9 @@ pub struct DeploymentPlan {
     /// none. The Local deployment's host fills it with the computer's own
     /// name before start; Hosted deployments keep it `None` and ignore it.
     pub default_local_space_name: Option<String>,
+    /// The custom Push Relay base URL (`https://…/api/push-relay`) a Local
+    /// Space advertises in `GET /api/push`; `None` for Hosted deployments.
+    pub local_push_relay_url: Option<String>,
 }
 
 impl fmt::Debug for DeploymentPlan {
@@ -612,6 +639,7 @@ impl fmt::Debug for DeploymentPlan {
             .field("passivation_idle", &self.passivation_idle)
             .field("gateway_url", &self.gateway_url)
             .field("default_local_space_name", &self.default_local_space_name)
+            .field("local_push_relay_url", &self.local_push_relay_url)
             .finish()
     }
 }
@@ -701,6 +729,7 @@ impl DeploymentPlan {
         }
         let passivation_idle = passivation_idle_from_lookup(&mut lookup);
         let gateway_url = gateway_url_from_lookup(&mut lookup);
+        let local_push_relay_url = local_push_relay_url_from_lookup(deployment, &mut lookup)?;
 
         Ok(Self {
             deployment,
@@ -714,6 +743,7 @@ impl DeploymentPlan {
             passivation_idle,
             gateway_url,
             default_local_space_name: None,
+            local_push_relay_url,
         })
     }
 }

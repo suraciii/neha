@@ -180,6 +180,7 @@ function openChooser(options = {}) {
     transport: [],
     realtime: [],
     battery: 0,
+    custom: [],
     sync: 0,
     scan: 0,
     checkUpdate: 0,
@@ -318,6 +319,28 @@ function openChooser(options = {}) {
     openBatterySettings: async () => {
       calls.battery += 1;
       if (options.batteryError) throw options.batteryError;
+    },
+    setPushCustomRelay: async ({ url, token }) => {
+      calls.custom.push({ action: "set", url, token });
+      if (options.customError) throw options.customError;
+      pushState = {
+        ...pushState,
+        builtIn: { ...(pushState.builtIn || {}), available: true },
+        customRelay: { configured: true, url },
+        spaces: pushState.spaces.map((space) => ({ ...space, builtInAvailable: true })),
+      };
+      return pushState;
+    },
+    clearPushCustomRelay: async () => {
+      calls.custom.push({ action: "clear" });
+      if (options.customError) throw options.customError;
+      pushState = {
+        ...pushState,
+        builtIn: { ...(pushState.builtIn || {}), available: false },
+        customRelay: { configured: false, url: null },
+        spaces: pushState.spaces.map((space) => ({ ...space, builtInAvailable: false })),
+      };
+      return pushState;
     },
     addListener(event, listener) {
       listeners.set(event, listener);
@@ -1216,6 +1239,75 @@ test("the Chinese built-in notification panel localizes its method, mode, and ba
   assert.match(chooser.el("push-realtime-hint").textContent, /常驻通知/);
   assert.match(chooser.el("push-battery-text").textContent, /电池/);
   assert.equal(chooser.el("push-battery-settings").textContent, "电池优化设置");
+  assert.equal(chooser.el("push-custom-summary").textContent, "自定义 Push Relay");
+  assert.equal(chooser.el("push-custom-url-label").textContent, "Relay 地址");
+  assert.equal(chooser.el("push-custom-token-label").textContent, "邀请令牌");
+  assert.equal(chooser.el("push-custom-save").textContent, "保存");
+  assert.equal(chooser.el("push-custom-clear").textContent, "清除");
+});
+
+test("a custom Push Relay unlocks built-in notifications for a Direct Space", async () => {
+  const chooser = openChooser({
+    state: TWO_SPACES,
+    pushState: {
+      distributors: [],
+      defaultDistributor: null,
+      builtIn: { available: false, realtime: true, batteryOptimizationIgnored: true },
+      customRelay: { configured: false, url: null },
+      spaces: [
+        {
+          origin: "https://home.example.com",
+          label: "Home",
+          enabled: false,
+          status: "off",
+          transport: null,
+          builtInAvailable: false,
+        },
+      ],
+    },
+  });
+  await settle();
+
+  chooser.el("settings-open").fire("click");
+  chooser.el("settings-notifications").fire("click");
+  assert.equal(chooser.el("push-guide").hidden, false);
+  assert.equal(chooser.el("push-custom").hidden, false);
+  assert.equal(chooser.el("push-custom-status").textContent, "No custom relay configured.");
+  assert.equal(chooser.el("push-custom-clear").disabled, true);
+
+  chooser.el("push-custom-save").fire("click");
+  await settle();
+  assert.equal(
+    chooser.el("push-note").textContent,
+    "Enter an https Push Relay address and invite token.",
+  );
+  assert.deepEqual(chooser.calls.custom, []);
+
+  chooser.el("push-custom-url").value = "https://relay.example.com/api/push-relay";
+  chooser.el("push-custom-token").value = "invite-secret";
+  chooser.el("push-custom-save").fire("click");
+  await settle();
+  assert.deepEqual(chooser.calls.custom, [
+    {
+      action: "set",
+      url: "https://relay.example.com/api/push-relay",
+      token: "invite-secret",
+    },
+  ]);
+  assert.equal(
+    chooser.el("push-custom-status").textContent,
+    "Configured: https://relay.example.com/api/push-relay",
+  );
+  assert.equal(chooser.el("push-custom-token").value, "");
+  assert.equal(chooser.el("push-guide").hidden, true);
+  assert.equal(chooser.el("push-distributor").value, "builtin");
+  assert.equal(chooser.el("push-spaces").children[0].children[0].children[0].disabled, false);
+
+  chooser.el("push-custom-clear").fire("click");
+  await settle();
+  assert.deepEqual(chooser.calls.custom[1], { action: "clear" });
+  assert.equal(chooser.el("push-custom-status").textContent, "No custom relay configured.");
+  assert.equal(chooser.el("push-guide").hidden, false);
 });
 
 test("only the reported status decides whether an update check succeeded", async () => {

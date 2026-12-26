@@ -35,6 +35,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tower::ServiceExt as _;
 use url::Url;
 
+mod push;
+
 fn relay_url(addr: SocketAddr) -> Url {
     Url::parse(&format!("http://{addr}")).expect("a loopback relay URL")
 }

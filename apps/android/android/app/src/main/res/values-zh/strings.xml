@@ -58,6 +58,8 @@
     <string name="push_service_channel_description">保持后台通知接收。</string>
     <string name="push_service_notification_title">Neha 通知已开启</string>
     <string name="push_service_notification_text">正在接收 Space 通知。</string>
+    <string name="error_push_relay_token_rejected">自定义 Push Relay 拒绝了邀请令牌。</string>
+    <string name="error_push_custom_relay_invalid">请输入 https 的 Push Relay 地址与邀请令牌。</string>
 
     <!-- Deep links and shared addresses -->
     <string name="deeplink_open_title">连接到这个 Space？</string>

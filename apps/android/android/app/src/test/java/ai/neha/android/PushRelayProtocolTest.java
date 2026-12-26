@@ -268,6 +268,68 @@ public class PushRelayProtocolTest {
     }
 
     @Test
+    public void pinsDeploymentRelaysAndRejectsForeignRelays() {
+        assertEquals(
+            "https://host.example.com/api/push-relay",
+            PushRelayProtocol.pinnedDeploymentRelayUrl(
+                "https://host.example.com/api/push-relay",
+                "https://host.example.com"
+            )
+        );
+        assertNull(
+            PushRelayProtocol.pinnedDeploymentRelayUrl(
+                "https://custom.example.com/api/push-relay",
+                "https://host.example.com"
+            )
+        );
+        assertNull(
+            PushRelayProtocol.pinnedDeploymentRelayUrl(
+                "https://host.example.com/api/push-relay",
+                null
+            )
+        );
+        assertNull(
+            PushRelayProtocol.pinnedDeploymentRelayUrl(
+                "https://host.example.com/other",
+                "https://host.example.com"
+            )
+        );
+    }
+
+    @Test
+    public void normalizesACustomRelayUrlToTheCanonicalPushRelayBase() {
+        assertEquals(
+            "https://relay.example.com/api/push-relay",
+            PushRelayProtocol.normalizeCustomRelayUrl("https://relay.example.com")
+        );
+        assertEquals(
+            "https://relay.example.com/api/push-relay",
+            PushRelayProtocol.normalizeCustomRelayUrl(" https://relay.example.com/ ")
+        );
+        assertEquals(
+            "https://relay.example.com/api/push-relay",
+            PushRelayProtocol.normalizeCustomRelayUrl(
+                "https://relay.example.com/api/push-relay/"
+            )
+        );
+        assertEquals(
+            "https://relay.example.com:8443/api/push-relay",
+            PushRelayProtocol.normalizeCustomRelayUrl("https://relay.example.com:8443")
+        );
+        assertEquals(
+            "https://relay.example.com/api/push-relay",
+            PushRelayProtocol.normalizeCustomRelayUrl("https://relay.example.com:443/")
+        );
+        assertNull(PushRelayProtocol.normalizeCustomRelayUrl("http://relay.example.com"));
+        assertNull(
+            PushRelayProtocol.normalizeCustomRelayUrl("https://relay.example.com/other")
+        );
+        assertNull(PushRelayProtocol.normalizeCustomRelayUrl("https://user:pass@relay.example.com"));
+        assertNull(PushRelayProtocol.normalizeCustomRelayUrl(""));
+        assertNull(PushRelayProtocol.normalizeCustomRelayUrl(null));
+    }
+
+    @Test
     public void relayOriginDropsTheDefaultHttpsPort() {
         assertEquals(
             "https://neha.example.com",

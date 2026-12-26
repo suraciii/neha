@@ -467,16 +467,31 @@ public class NehaSpacePlugin extends Plugin {
             // the user removes it there.
             call.setKeepAlive(true);
             Runnable forget = () -> forgetDirect(saved, activity, call);
-            if (UnifiedPushManager.hasRecord(getContext(), saved)) {
+            if (
+                UnifiedPushManager.hasRecord(getContext(), saved)
+                    || BuiltInPushManager.hasRecord(getContext(), saved)
+            ) {
                 runDirectPush(
                     activity,
                     saved,
-                    transport -> UnifiedPushManager.cleanupForForget(getContext(), saved, transport),
+                    transport -> {
+                        UnifiedPushManager.cleanupForForget(
+                            getContext(),
+                            saved,
+                            transport
+                        );
+                        BuiltInPushManager.cleanupForForget(
+                            getContext(),
+                            saved,
+                            transport
+                        );
+                    },
                     error -> {
                         if (error != null) {
                             // No bridge: still unregister the distributor and
                             // remove local keys before the pairing goes away.
                             UnifiedPushManager.cleanupForForget(getContext(), saved);
+                            BuiltInPushManager.cleanupForForget(getContext(), saved);
                         }
                         forget.run();
                     }
@@ -734,6 +749,38 @@ public class NehaSpacePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setPushCustomRelay(PluginCall call) {
+        onBundledPage(
+            call,
+            R.string.error_push_bundled_only,
+            () -> {
+                String url = PushRelayProtocol.normalizeCustomRelayUrl(call.getString("url"));
+                String token = call.getString("token");
+                if (url == null || token == null || token.trim().isEmpty()) {
+                    call.reject(
+                        getContext().getString(R.string.error_push_custom_relay_invalid)
+                    );
+                    return;
+                }
+                BuiltInPushManager.setCustomRelay(getContext(), url, token.trim());
+                call.resolve(buildPushState());
+            }
+        );
+    }
+
+    @PluginMethod
+    public void clearPushCustomRelay(PluginCall call) {
+        onBundledPage(
+            call,
+            R.string.error_push_bundled_only,
+            () -> {
+                BuiltInPushManager.clearCustomRelay(getContext());
+                call.resolve(buildPushState());
+            }
+        );
+    }
+
+    @PluginMethod
     public void setPushEnabled(PluginCall call) {
         onBundledPage(
             call,
@@ -831,7 +878,7 @@ public class NehaSpacePlugin extends Plugin {
         if (
             enabled
                 && BuiltInPushManager.TRANSPORT_BUILTIN.equals(chosen)
-                && (direct || !BuiltInPushManager.isAvailable(context, origin))
+                && !BuiltInPushManager.isAvailable(context, store.spaces(), origin)
         ) {
             call.setKeepAlive(false);
             call.reject(context.getString(R.string.error_push_builtin_unavailable));
@@ -845,14 +892,41 @@ public class NehaSpacePlugin extends Plugin {
                 call.reject(context.getString(R.string.error_shell_unavailable));
                 return;
             }
+            final boolean builtInSelected = BuiltInPushManager.TRANSPORT_BUILTIN.equals(
+                chosenTransport
+            );
             runDirectPush(
                 activity,
                 origin,
                 directTransport -> {
                     if (enabled) {
-                        UnifiedPushManager.enable(context, origin, distributor, directTransport);
+                        if (builtInSelected) {
+                            UnifiedPushManager.cleanupForForget(
+                                context,
+                                origin,
+                                directTransport
+                            );
+                            BuiltInPushManager.enable(context, origin, directTransport);
+                        } else {
+                            BuiltInPushManager.cleanupForForget(
+                                context,
+                                origin,
+                                directTransport
+                            );
+                            UnifiedPushManager.enable(
+                                context,
+                                origin,
+                                distributor,
+                                directTransport
+                            );
+                        }
                     } else {
                         UnifiedPushManager.cleanupForForget(context, origin, directTransport);
+                        BuiltInPushManager.cleanupForForget(
+                            context,
+                            origin,
+                            directTransport
+                        );
                     }
                 },
                 error -> {
@@ -1012,18 +1086,24 @@ public class NehaSpacePlugin extends Plugin {
                     ? BuiltInPushManager.TRANSPORT_BUILTIN
                     : (upEnabled ? "unifiedpush" : JSONObject.NULL)
             );
-            entry.put("builtInAvailable", BuiltInPushManager.isAvailable(saved, origin));
+            entry.put("builtInAvailable", BuiltInPushManager.isAvailable(context, saved, origin));
             spaces.put(entry);
         }
         JSObject builtInInfo = new JSObject();
         builtInInfo.put("available", builtInAvailable);
         builtInInfo.put("realtime", BuiltInPushManager.isRealTime(context));
         builtInInfo.put("batteryOptimizationIgnored", isIgnoringBatteryOptimizations(context));
+        boolean customConfigured = BuiltInPushManager.hasCustomRelay(context);
+        String customUrl = BuiltInPushManager.customRelayUrl(context);
+        JSObject customRelay = new JSObject();
+        customRelay.put("configured", customConfigured);
+        customRelay.put("url", customUrl == null ? JSONObject.NULL : customUrl);
         JSObject result = new JSObject();
         result.put("distributors", distributors);
         result.put("defaultDistributor", defaultDist == null ? JSONObject.NULL : defaultDist);
         result.put("transport", transport == null ? JSONObject.NULL : transport);
         result.put("builtIn", builtInInfo);
+        result.put("customRelay", customRelay);
         result.put("spaces", spaces);
         return result;
     }

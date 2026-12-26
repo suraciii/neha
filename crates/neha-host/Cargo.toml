@@ -42,6 +42,7 @@ neha-net = { path = "../neha-net", features = ["cluster"] }
 neha-record = { path = "../neha-record" }
 neha-sql = { path = "../neha-sql" }
 neha-supervisor-client = { path = "../neha-supervisor-client" }
+neha-push-relay = { path = "../neha-push-relay" }
 neha-telemetry = { path = "../neha-telemetry" }
 rand.workspace = true
 reqwest = { workspace = true, features = ["form", "json", "query", "rustls", "stream"] }
