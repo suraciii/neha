@@ -1761,7 +1761,15 @@ async fn present_card_stages_for_non_primary_bot_enforces_two_card_cap_and_refus
             .await
             .unwrap();
         assert_eq!(answer.status, ActionStatus::Succeeded, "{answer:?}");
-        assert_eq!(answer.output.text, r#"{"presented":true}"#);
+        let output: serde_json::Value =
+            serde_json::from_str(&answer.output.text).expect("present_card returns JSON");
+        assert_eq!(output["presented"], json!(true), "{output}");
+        assert!(
+            output["note"]
+                .as_str()
+                .is_some_and(|note| note.contains("Do not repeat its details")),
+            "successful Card presentation tells the model not to repeat Card details: {output}"
+        );
     }
 
     // Third view Card in the same Run is refused without staging.

@@ -912,7 +912,9 @@ impl RedactingRuntime<'_> {
             );
         }
         cards.insert(action, vec![draft]);
-        ActionResult::succeeded(ToolOutput::full(r#"{"presented":true}"#))
+        ActionResult::succeeded(ToolOutput::full(
+            r#"{"presented":true,"note":"The Card is now on screen. Do not repeat its details in your text reply; add at most one short line of context or follow-up, or end your turn."}"#,
+        ))
     }
 }
 

@@ -417,21 +417,29 @@ fn web_search_unavailable_prompt(
 /// and Page delivery because they have no `neha` CLI.
 fn presentation_prompt(ssh_home: bool) -> String {
     let (examples, page_sentence) = if ssh_home {
-        ("key metrics, comparisons, or a curated list of links", "")
+        (
+            "a multi-field lookup (\"Tomorrow's weather\" with temp, rain, wind, humidity; \
+             travel; quotes; schedules), key metrics, comparisons, or curated link lists",
+            "",
+        )
     } else {
         (
-            "key metrics, comparisons, a curated list of links, or a pre-action check with \
-             local screenshots (`neha file put`)",
+            "a multi-field lookup (\"Tomorrow's weather\" with temp, rain, wind, humidity; \
+             travel; quotes; schedules), key metrics, comparisons, curated link lists, or a \
+             pre-action check with local screenshots (`neha file put`)",
             " Save full reports, wide tables, or interactive views as a Page.",
         )
     };
     format!(
-        "\n\nPresentation: default to concise prose. Reach for `present_card` when a compact \
-         visual layout is noticeably easier to scan or verify—such as {examples}—and do not \
-         repeat the Card's details in your text reply. Use fenced ```mermaid (`flowchart`, \
-         `sequence`, `state`, `class`, `er`) or ```vega-lite (with inline `data.values`, \
-         never external `url` or `image` marks) when a diagram or chart clarifies faster than \
-         words.{page_sentence}"
+        "\n\nPresentation: use 1–2 sentences of prose for a single fact, yes/no answer \
+         (e.g. \"Will it rain tomorrow?\"), or explanation. When a reply would turn into a \
+         bullet list of 3+ `label: value` facts or items—such as {examples}—use `present_card` \
+         instead of prose bullets. Keep Cards compact (1–2 headline `metric`s, a few \
+         `detail`s, `fold`/`tabs` for extras); do not repeat the Card's details in your text \
+         reply—add at most one short line of context or follow-up, or end with no extra prose \
+         if the Card stands alone. Use fenced ```mermaid (`flowchart`, `sequence`, `state`, \
+         `class`, `er`) or ```vega-lite (with inline `data.values`, never external `url` or \
+         `image` marks) when a diagram or chart clarifies faster than words.{page_sentence}"
     )
 }
 
@@ -450,7 +458,7 @@ fn reply_style_prompt(ssh_home: bool) -> String {
          with the answer or deliverable, and summarize finished work by outcome, verification, \
          and open items rather than replaying tool steps the User already saw. Prefer short \
          prose paragraphs over walls of text; omit titles, mini-headings, and clipped \
-         \"label: value\" fragments in ordinary chat. Avoid Markdown tables in chat messages \
+         \"label: value\" fragments in ordinary prose. Avoid Markdown tables in chat messages \
          unless the User explicitly asks for one or genuine multi-column numeric comparison \
          needs alignment—for a few links or options in prose, use compact \
          single-line bullets (`- [Name](url) — short note`), and deliver wide tables or full \
@@ -4767,6 +4775,16 @@ mod tests {
             "hosted main prompt carries Card, anti-duplication, Page, and narrowed prose-bullet guidance"
         );
         assert!(
+            hosted.contains("use 1–2 sentences of prose for a single fact, yes/no answer")
+                && hosted.contains("Will it rain tomorrow?")
+                && hosted.contains("bullet list of 3+ `label: value` facts or items")
+                && hosted.contains("use `present_card` instead of prose bullets")
+                && hosted.contains("end with no extra prose if the Card stands alone")
+                && hosted.contains("in ordinary prose.")
+                && !hosted.contains("in ordinary chat."),
+            "presentation guidance anchors the single-fact counterexample and the 3+ label:value bullet replacement"
+        );
+        assert!(
             hosted.find(&hosted_section) < hosted.find("Tool labels:"),
             "presentation guidance stays ahead of locale-varying tool labels"
         );
@@ -4791,6 +4809,8 @@ mod tests {
             ssh_prompt.contains("`present_card`")
                 && ssh_prompt.contains("```mermaid")
                 && ssh_prompt.contains("```vega-lite")
+                && ssh_prompt.contains("Will it rain tomorrow?")
+                && ssh_prompt.contains("bullet list of 3+ `label: value` facts or items")
                 && !ssh_prompt.contains("neha file put")
                 && !ssh_prompt.contains("as a Page"),
             "SSH main prompt keeps Card/Mermaid/Vega-Lite guidance and omits CLI-only `neha file put` and Pages"
@@ -4800,8 +4820,10 @@ mod tests {
         subagent.state.runs.get_mut(&subagent.run).unwrap().subagent = Some(Id::new());
         let subagent_prompt = prompt(&subagent);
         assert!(
-            !subagent_prompt.contains("Presentation:"),
-            "Subagent prompt stays focused and omits visual presentation guidance"
+            !subagent_prompt.contains("Presentation:")
+                && !subagent_prompt.contains("instead of prose bullets")
+                && !subagent_prompt.contains("Reply style:"),
+            "Subagent prompt stays focused and omits visual presentation and reply-style guidance"
         );
     }
 
@@ -12246,7 +12268,9 @@ mod tests {
         // Enforcer for `eng/context-engineering.md`: default 1:1 owner Chat
         // with no screen/MCP/memory/skills stays concise and never duplicates
         // `request_credential`'s parameter rules from `crates/neha-loop/src/tools/vault.rs`.
-        const FIRST_TURN_BASE_PROMPT_CHAR_CEILING: usize = 6_200;
+        // Raised from 6,200 to 6,600 chars for the multi-field lookup Card
+        // trigger and anti-repetition guidance in `presentation_prompt`.
+        const FIRST_TURN_BASE_PROMPT_CHAR_CEILING: usize = 6_600;
 
         let base = fixture(false, false);
         let text = prompt(&base);

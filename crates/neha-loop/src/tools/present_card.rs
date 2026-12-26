@@ -104,12 +104,11 @@ pub fn present_card_spec() -> ToolSpec {
     });
     ToolSpec {
         name: PRESENT_CARD.to_owned(),
-        description:
-            "Show a compact structured Card for metrics, comparisons, curated link lists, \
-                      tabs, images, or collapsible details; do not repeat Card details in text. \
-                      Use prose for ordinary answers and a Page for full reports. Max 2 \
-                      Cards/Run, 32 nodes; `prompt` fills the composer and `link` opens a URL."
-                .to_owned(),
+        description: "Show a compact Card instead of a 3+ item label:value bullet list—lookups \
+                      (weather, travel, quotes), metrics, comparisons, link lists, or image checks. \
+                      Use prose for 1-2 sentence answers/explanations and a Page for full reports. \
+                      Never repeat Card details in text. Max 2/Run."
+            .to_owned(),
         parameters: json!({
             "type": "object",
             "properties": {
