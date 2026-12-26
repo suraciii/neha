@@ -59,6 +59,9 @@ pub(super) struct PushStatusBody {
     key: String,
     /// The signed-in User's recorded Space-wide mute.
     muted: bool,
+    /// The deployment Push Relay base URL, when the deployment offers one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relay_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +101,7 @@ pub(super) async fn push_status(
     Ok(Json(PushStatusBody {
         key: status.key,
         muted,
+        relay_url: status.relay_url,
     }))
 }
 

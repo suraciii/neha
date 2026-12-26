@@ -87,6 +87,34 @@ pub fn is_host_api_path(path: &str) -> bool {
     path == "/api/host" || path.starts_with("/api/host/")
 }
 
+/// The canonical base path of the Host Push Relay API.
+pub const PUSH_RELAY_PATH: &str = "/api/push-relay";
+
+/// Returns whether `path` targets the Host Push Relay API
+/// (`/api/push-relay` or `/api/push-relay/*`).
+///
+/// The relay lives on the Host control plane in every topology, so a
+/// SingleOrigin deployment must route these paths to the Host instead of the
+/// default Space.
+#[must_use]
+pub fn is_push_relay_path(path: &str) -> bool {
+    path == PUSH_RELAY_PATH || path.starts_with("/api/push-relay/")
+}
+
+/// Returns whether `value` has the exact shape of a Push Relay channel id:
+/// 16 to 64 ASCII letters, digits, hyphens, or underscores.
+///
+/// Both the relay routes and the Space's internal delivery rewrite enforce
+/// this one rule, so a subscription endpoint can never smuggle a path segment
+/// or query past the trusted rewrite.
+#[must_use]
+pub fn is_push_relay_channel_id(value: &str) -> bool {
+    (16..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 /// Returns whether `path` targets a Space protocol path outside `/api`.
 ///
 /// The OAuth Client ID Metadata Document (`/.well-known/neha-oauth-client/*`)
@@ -386,7 +414,11 @@ pub fn classify_single_origin_path<'a>(default_address: &'a str, path: &str) -> 
     if path == "/metrics" {
         return RequestTarget::SingleOriginMetrics;
     }
-    if is_host_api_path(path) || is_console_path(path) || is_client_downloads_path(path) {
+    if is_host_api_path(path)
+        || is_push_relay_path(path)
+        || is_console_path(path)
+        || is_client_downloads_path(path)
+    {
         return RequestTarget::HostPlane;
     }
     RequestTarget::SingleOriginSpace {
@@ -468,8 +500,8 @@ mod tests {
         PublicSnapshotKind, PublicSnapshotPath, RequestTarget, RoutingTopology,
         classify_public_snapshot_path, classify_request, classify_single_origin_path,
         is_client_downloads_path, is_console_path, is_host_api_path, is_internal_path,
-        is_ip_authority, is_probe_path, is_space_api_path, is_space_well_known_path,
-        normalize_domain, valid_subdomain_label,
+        is_ip_authority, is_probe_path, is_push_relay_channel_id, is_push_relay_path,
+        is_space_api_path, is_space_well_known_path, normalize_domain, valid_subdomain_label,
     };
     use crate::id::Id;
 
@@ -494,6 +526,22 @@ mod tests {
         assert!(is_host_api_path("/api/host"));
         assert!(is_host_api_path("/api/host/config"));
         assert!(!is_host_api_path("/api/host-extra"));
+
+        assert!(is_push_relay_path("/api/push-relay"));
+        assert!(is_push_relay_path("/api/push-relay/channels"));
+        assert!(is_push_relay_path("/api/push-relay/push/id"));
+        assert!(is_push_relay_path("/api/push-relay/stream"));
+        assert!(!is_push_relay_path("/api/push-relay-other"));
+        assert!(!is_push_relay_path("/api/push-relayfoo"));
+        assert!(!is_push_relay_path("/api/push"));
+
+        assert!(is_push_relay_channel_id("abcdefghijklmnop"));
+        assert!(is_push_relay_channel_id(&"A".repeat(64)));
+        assert!(is_push_relay_channel_id("abc_DEF-0123456789"));
+        assert!(!is_push_relay_channel_id("short"));
+        assert!(!is_push_relay_channel_id(&"A".repeat(65)));
+        assert!(!is_push_relay_channel_id("abcdefghijklmnop/extra"));
+        assert!(!is_push_relay_channel_id("abcdefghijklmnop?x=1"));
 
         assert!(is_client_downloads_path("/downloads"));
         assert!(is_client_downloads_path("/downloads/"));
@@ -574,6 +622,30 @@ mod tests {
             classify_single_origin_path("default", "/api/host/setup"),
             RequestTarget::HostPlane
         );
+        for path in [
+            "/api/push-relay",
+            "/api/push-relay/channels",
+            "/api/push-relay/push/id",
+            "/api/push-relay/stream",
+            "/api/push-relay/poll",
+            "/api/push-relay/ack",
+        ] {
+            assert_eq!(
+                classify_single_origin_path("default", path),
+                RequestTarget::HostPlane,
+                "{path}"
+            );
+        }
+        for path in ["/api/push-relay-other", "/api/push-relayfoo", "/api/push"] {
+            assert_eq!(
+                classify_single_origin_path("default", path),
+                RequestTarget::SingleOriginSpace {
+                    address: "default",
+                    is_api: true,
+                },
+                "{path}"
+            );
+        }
         assert_eq!(
             classify_single_origin_path("default", "/admin"),
             RequestTarget::HostPlane

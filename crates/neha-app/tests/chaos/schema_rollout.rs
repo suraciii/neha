@@ -28,9 +28,9 @@ use super::{BINARY, cluster_env, database_url};
 
 // The real old binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
 // 72 baseline (eng/chaos-baseline.lock), which writes Host schema 19. It is one
-// Space release and one Host release behind this build's Space schema 73 /
-// Host schema 20.
-const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION - 1;
+// Space release and two Host releases behind this build's Space schema 73 /
+// Host schema 21.
+const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
 const OLD_BINARY_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 1;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
@@ -230,8 +230,9 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // Rewind the Host schema 20 additive Account-credit objects so the
-        // fixture matches the pinned Host schema 19 baseline before expand.
+        // Rewind the Host schema 20 Account-credit and schema 21 Push Relay
+        // additive objects so the fixture matches the pinned Host schema 19
+        // baseline before expand.
         for statement in [
             "DROP TABLE IF EXISTS host_account_credit_grants",
             "DROP TABLE IF EXISTS host_account_credits",
@@ -239,6 +240,8 @@ impl Rollout {
             "DROP INDEX IF EXISTS host_deployment_compute_usage_account_created",
             "ALTER TABLE host_deployment_usage DROP COLUMN IF EXISTS account_id",
             "ALTER TABLE host_deployment_compute_usage DROP COLUMN IF EXISTS account_id",
+            "DROP TABLE IF EXISTS push_relay_messages",
+            "DROP TABLE IF EXISTS push_relay_channels",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&admin)
@@ -246,7 +249,7 @@ impl Rollout {
         }
         // The old binary is the pinned Space schema 72 / Host schema 19
         // baseline; its Host 19 objects stay in place while the Host 20
-        // Account-credit tables and attribution columns were rewound above
+        // Account-credit and Host 21 Push Relay objects were rewound above
         // until expand installs them.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
@@ -553,6 +556,32 @@ impl Rollout {
         Ok(columns == 2)
     }
 
+    async fn host_v21_objects_present(&self) -> Result<bool> {
+        let tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND c.relname IN ('push_relay_channels', 'push_relay_messages') \
+               AND c.relkind IN ('r', 'p')",
+        )
+        .fetch_one(&self.admin)
+        .await?;
+        if tables != 2 {
+            return Ok(false);
+        }
+        let indexes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_catalog.pg_index i \
+             JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND c.relname IN ('push_relay_channels_account', 'push_relay_messages_channel') \
+               AND i.indisvalid",
+        )
+        .fetch_one(&self.admin)
+        .await?;
+        Ok(indexes == 2)
+    }
+
     async fn v69_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
         Ok(
@@ -634,6 +663,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     assert!(
         !rollout.host_v20_objects_present().await?,
         "the unexpanded old-binary Host 19 fixture must not have the Host 20 Account-credit objects"
+    );
+    assert!(
+        !rollout.host_v21_objects_present().await?,
+        "the unexpanded old-binary Host 19 fixture must not have the Host 21 Push Relay objects"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -719,6 +752,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     assert!(
         rollout.host_v20_objects_present().await?,
         "expand must install the Host 20 Account-credit objects"
+    );
+    assert!(
+        rollout.host_v21_objects_present().await?,
+        "expand must install the Host 21 Push Relay objects"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -1101,6 +1138,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
     assert!(
         rollout.host_v20_objects_present().await?,
         "contract must keep the Host 20 Account-credit objects"
+    );
+    assert!(
+        rollout.host_v21_objects_present().await?,
+        "contract must keep the Host 21 Push Relay objects"
     );
     for table in RETIRED_V39_TABLES
         .into_iter()

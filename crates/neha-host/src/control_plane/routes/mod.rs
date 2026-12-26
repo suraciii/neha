@@ -11,6 +11,7 @@ mod downloads;
 mod error;
 mod external;
 mod invitations;
+mod push_relay;
 
 use std::sync::Arc;
 
@@ -98,6 +99,7 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .merge(downloads::router())
+        .merge(push_relay::router())
         .route("/api/host/config", get(config))
         .route("/api/host/space-domain", get(verify_space_domain))
         .route("/api/host/login", post(login))

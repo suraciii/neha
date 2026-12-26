@@ -170,6 +170,20 @@ impl DeploymentRuntime {
     /// process's pool, so a pool's runner can never command another pool's
     /// Supervisor or purge another pool's Space row.
     pub(crate) async fn maintenance_round(self: &Arc<Self>) -> Result<bool, HostingError> {
+        if self.cp.push_relay.enabled()
+            && let Err(error) = self
+                .cp
+                .store
+                .maintain_push_relay(neha_host::control_plane::push_relay::relay_now())
+                .await
+        {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.push_relay.maintenance_failed",
+                error = %error,
+                "Push Relay maintenance will be retried"
+            );
+        }
         // Drain this process's failed post-Record directory syncs first so
         // every Pod self-heals its own failed role/transfer syncs even when
         // another Pod holds the cross-process maintenance lease.

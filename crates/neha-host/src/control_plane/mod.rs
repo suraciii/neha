@@ -33,6 +33,7 @@ pub mod key;
 pub mod mail;
 pub mod plugins;
 pub mod providers;
+pub mod push_relay;
 pub mod recovery;
 pub mod routes;
 pub mod seam;
@@ -156,6 +157,9 @@ pub struct ControlPlane {
     /// The client-installer distribution this Deployment offers, resolved once
     /// at startup from `NEHA_CLIENT_DOWNLOADS_*`.
     pub client_downloads: crate::client_downloads::ClientDownloads,
+    /// The built-in Push Relay state: whether this Deployment offers it, the
+    /// internal delivery URL, and the in-process wake fanout.
+    pub push_relay: push_relay::PushRelay,
     #[cfg(feature = "postgres")]
     /// The Cluster business database pool for owner lookups and control queries.
     pub cluster_pool: Option<sqlx::PgPool>,
@@ -194,6 +198,20 @@ impl ControlPlane {
         receiver
     }
 
+    /// Subscribes to this deployment's shutdown signal.
+    ///
+    /// Before the listener installs its signal, the receiver starts in the
+    /// current state and never fires; the caller still checks the plan on each
+    /// tick.
+    pub fn shutdown_receiver(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.shutdown
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(tokio::sync::watch::Sender::subscribe)
+            .unwrap_or_else(|| tokio::sync::watch::channel(self.is_shutting_down()).1)
+    }
+
     /// Marks this deployment as shutting down.
     ///
     /// Idempotent, and deliberately separate from the listener stop: readiness
@@ -202,6 +220,9 @@ impl ControlPlane {
     pub fn begin_shutdown(&self) {
         self.draining
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Open Push Relay streams recheck shutdown when woken, so the
+        // listener's graceful stop does not wait for a keep-alive tick.
+        self.push_relay.wake_all();
     }
 
     /// Returns whether this deployment stopped taking new work.

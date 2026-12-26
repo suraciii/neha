@@ -337,6 +337,10 @@ async fn push_subscriptions_are_stored_and_the_legacy_mute_routes_are_gone() {
     let status: serde_json::Value = status.json().await.unwrap();
     assert!(status["key"].as_str().unwrap().len() > 80);
     assert_eq!(status["muted"], false);
+    assert!(
+        status.get("relay_url").is_none(),
+        "a standalone Space with no Deployment relay advertises no relay_url"
+    );
 
     let unauthorized = client
         .get(format!("{}/api/push", running.url()))
@@ -359,6 +363,15 @@ async fn push_subscriptions_are_stored_and_the_legacy_mute_routes_are_gone() {
         .await
         .unwrap();
     assert_eq!(stored.status(), reqwest::StatusCode::OK);
+    // A live push subscription lives in the Space database, not in the
+    // SpaceServer's connection state, so it must never block passivation.
+    assert!(
+        neha_space::test_support::server::passivation_due_for_test(
+            neha_space::test_support::server::server_for_test(&running),
+            std::time::Duration::ZERO,
+        ),
+        "registering a push device does not keep an idle Space alive"
+    );
     let invalid = subscribe("https://push.example.com/b", "not-a-key")
         .await
         .unwrap();

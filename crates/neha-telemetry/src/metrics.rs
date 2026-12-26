@@ -222,6 +222,14 @@ pub fn install() -> &'static Metrics {
                 .u64_counter("neha_push_deliveries_total")
                 .with_description("Push deliveries")
                 .build(),
+            push_relay_active_streams: meter
+                .u64_gauge("neha_push_relay_active_streams")
+                .with_description("Open Push Relay SSE streams on this Host")
+                .build(),
+            push_relay_queued_messages: meter
+                .u64_gauge("neha_push_relay_queued_messages")
+                .with_description("Queued unexpired Push Relay ciphertexts")
+                .build(),
             worker_operations: meter
                 .u64_counter("neha_worker_operations_total")
                 .with_description("Worker Supervisor operations")
@@ -382,6 +390,10 @@ pub struct Metrics {
     pub workers_running: Gauge<u64>,
     /// Push deliveries, by outcome.
     pub push_deliveries: Counter<u64>,
+    /// Open Push Relay SSE streams on this Host.
+    pub push_relay_active_streams: Gauge<u64>,
+    /// Queued unexpired Push Relay ciphertexts.
+    pub push_relay_queued_messages: Gauge<u64>,
     /// Supervisor operations, by operation and outcome.
     pub worker_operations: Counter<u64>,
     /// Worker wake duration, by hot, cold, or restore.
@@ -567,6 +579,16 @@ impl Metrics {
     pub fn mcp_discovery_failure(&self, transport: &str) {
         self.mcp_discovery_failures
             .add(1, &[KeyValue::new("transport", transport.to_owned())]);
+    }
+
+    /// Records the number of open Push Relay SSE streams on this Host.
+    pub fn push_relay_streams(&self, streams: u64) {
+        self.push_relay_active_streams.record(streams, &[]);
+    }
+
+    /// Records the number of queued unexpired Push Relay ciphertexts.
+    pub fn push_relay_queued(&self, messages: u64) {
+        self.push_relay_queued_messages.record(messages, &[]);
     }
 
     /// Records one push delivery end.
@@ -955,6 +977,22 @@ mod tests {
         ] {
             assert!(output.contains(expected), "missing {expected} in {output}");
         }
+    }
+
+    #[test]
+    fn push_relay_stream_and_queue_metrics_render() {
+        let metrics = install();
+        metrics.push_relay_streams(3);
+        metrics.push_relay_queued(17);
+        let output = String::from_utf8(metrics.render().expect("the metrics registry")).unwrap();
+        assert!(
+            output.contains("neha_push_relay_active_streams 3"),
+            "{output}"
+        );
+        assert!(
+            output.contains("neha_push_relay_queued_messages 17"),
+            "{output}"
+        );
     }
 
     #[test]

@@ -48,6 +48,7 @@ mod membership;
 mod plugins;
 #[cfg(feature = "postgres")]
 mod postgres_tests;
+mod push_relay;
 mod security;
 mod settings;
 mod single_origin;

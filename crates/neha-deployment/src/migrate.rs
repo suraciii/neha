@@ -43,15 +43,18 @@ use neha_space::migration::{
 /// plugin directory exists has neither `host_plugin_settings` nor
 /// `host_mcp_oauth_clients`. One written before Host schema v20 has neither
 /// `host_account_credits` nor `host_account_credit_grants` (backfilled on
-/// PostgreSQL from `host_space_credits` after table copy). The target starts
-/// each absent source table empty instead of refusing the migration.
-const OPTIONAL_HOST_SOURCE_TABLES: [&str; 6] = [
+/// PostgreSQL from `host_space_credits` after table copy), and one written
+/// before Host schema v21 has neither Push Relay table. The target starts each
+/// absent source table empty instead of refusing the migration.
+const OPTIONAL_HOST_SOURCE_TABLES: [&str; 8] = [
     "host_deployment_compute_usage",
     "host_account_identities",
     "host_plugin_settings",
     "host_mcp_oauth_clients",
     "host_account_credits",
     "host_account_credit_grants",
+    "push_relay_channels",
+    "push_relay_messages",
 ];
 
 /// Migrates a stopped SQLite Home or deployment into PostgreSQL.
@@ -728,7 +731,8 @@ async fn verify_target_versions(
         && crate::postgres::host_v17_schema_present(connection).await?
         && crate::postgres::host_v18_schema_present(connection).await?
         && crate::postgres::host_v19_schema_present(connection).await?
-        && crate::postgres::host_v20_schema_present(connection).await?;
+        && crate::postgres::host_v20_schema_present(connection).await?
+        && crate::postgres::host_v21_schema_present(connection).await?;
     let host_supported = host_schema_ready
         && ((host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION))
             || (host_version == HOST_SCHEMA_VERSION - 1
@@ -737,7 +741,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with baseline and schema 63/64/65/66/67/68/69/70 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, 17, 18, and 19 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with baseline and schema 63/64/65/66/67/68/69/70 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, 17, 18, 19, 20, and 21 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,

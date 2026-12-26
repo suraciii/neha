@@ -108,6 +108,18 @@ pub trait SessionAuthority: Send + Sync {
         code: &'a str,
     ) -> BoxFuture<'a, Result<Option<DelegatedSignIn>, String>>;
 
+    /// Returns the public Push Relay base URL this Space advertises through
+    /// `GET /api/push`, when its deployment offers one.
+    ///
+    /// The default answer is `None` so a standalone test Space keeps its
+    /// existing response shape and only a Deployment with a Push Relay.
+    fn push_relay_url<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Returns the live Control Plane Session identifiers for one Membership.
     fn live_sessions<'a>(
         &'a self,
