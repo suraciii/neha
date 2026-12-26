@@ -332,7 +332,10 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
             else updateShell({ syncError: false });
           },
           onCursorExpired: clearCursor,
-          onError: (reason) => updateShell({ error: reason, syncError: true }),
+          onError: (reason) => {
+            initialSnapshotHandled = true;
+            updateShell({ error: reason, syncError: true });
+          },
         },
         { cursor: readCursor() },
       );
@@ -350,6 +353,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         void loadFeatureFlags();
       }
     } catch (reason) {
+      initialSnapshotHandled = true;
       following = false;
       updateShell({ error: reason, syncError: true });
     }

@@ -7,6 +7,7 @@ import {
   createClientUpdateController,
   hasActiveTypedInput,
   hasOpenDialog,
+  registerClientUpdateGuard,
 } from "./clientUpdate";
 
 afterEach(() => {
@@ -32,6 +33,7 @@ function createHarness(
   let intervalCallback: (() => void) | null = null;
   const reloadCompatible = vi.fn(options.reloadCompatible ?? (async () => true));
   const reloadRequired = vi.fn(options.reloadRequired ?? (async () => true));
+  const onRequiredDeferred = vi.fn();
   const onShowExpired = vi.fn();
 
   const doc = {
@@ -73,6 +75,7 @@ function createHarness(
   const controller = createClientUpdateController({
     holdsWorkInFlight: () => workInFlight,
     hasUnsentDraft: () => unsentDraft,
+    onRequiredDeferred,
     onShowExpired,
     reloadCompatible,
     reloadRequired,
@@ -88,6 +91,7 @@ function createHarness(
     dispose,
     reloadCompatible,
     reloadRequired,
+    onRequiredDeferred,
     onShowExpired,
     advance(ms: number) {
       now += ms;
@@ -269,5 +273,106 @@ describe("safe-moment client update coordinator", () => {
     h.controller.reset();
     expect(captured.beforeNavigate?.()).toBe(false);
     h.dispose();
+  });
+
+  it("defers noteRequired non-destructively while unsafe and reloads once safe", async () => {
+    const h = createHarness({
+      holdsWorkInFlight: true,
+      reloadRequired: async () => true,
+    });
+    const first = await h.controller.noteRequired("0.1.0+v50");
+    expect(first).toBe(false);
+    expect(h.reloadRequired).not.toHaveBeenCalled();
+    expect(h.onRequiredDeferred).toHaveBeenCalledWith("0.1.0+v50");
+    expect(h.onShowExpired).not.toHaveBeenCalled();
+
+    // Still unsafe across ticks: never shows expired or burns retries.
+    for (let i = 0; i < CLIENT_UPDATE_REQUIRED_RETRIES + 2; i += 1) {
+      h.tick();
+      await flush();
+    }
+    expect(h.reloadRequired).not.toHaveBeenCalled();
+    expect(h.onShowExpired).not.toHaveBeenCalled();
+
+    // Once work finishes, the next navigation reloads silently without flashing expired.
+    h.setWorkInFlight(false);
+    h.controller.noteNavigated();
+    await flush();
+    expect(h.reloadRequired).toHaveBeenCalledTimes(1);
+    expect(h.onShowExpired).not.toHaveBeenCalled();
+    h.dispose();
+  });
+
+  it("defers noteRequired without showing expired when safety flips mid-probe", async () => {
+    let finishProbe!: (value: boolean) => void;
+    const captured: { beforeNavigate: (() => boolean) | null } = { beforeNavigate: null };
+    const h = createHarness({
+      reloadRequired: async (_build, beforeNavigate) => {
+        captured.beforeNavigate = beforeNavigate;
+        return await new Promise<boolean>((resolve) => {
+          finishProbe = resolve;
+        });
+      },
+    });
+    const pending = h.controller.noteRequired("0.1.0+v50");
+    await flush();
+    expect(captured.beforeNavigate?.()).toBe(true);
+
+    // User opens a dialog while the probe is in flight.
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.append(dialog);
+    expect(captured.beforeNavigate?.()).toBe(false);
+    finishProbe(false);
+    expect(await pending).toBe(false);
+    expect(h.onRequiredDeferred).toHaveBeenCalledWith("0.1.0+v50");
+    expect(h.onShowExpired).not.toHaveBeenCalled();
+
+    // After closing the dialog, a rolling-deploy miss shows expired once.
+    dialog.remove();
+    h.reloadRequired.mockResolvedValue(false);
+    h.controller.noteNavigated();
+    await flush();
+    expect(h.onShowExpired).toHaveBeenCalledTimes(1);
+    expect(h.onShowExpired).toHaveBeenCalledWith("0.1.0+v50");
+    h.dispose();
+  });
+
+  it("respects registered work and draft guards and cleans them up on unregister", async () => {
+    let hasDraftAttachment = true;
+    let hasInFlightUpload = false;
+    const stopDraft = registerClientUpdateGuard("draft", () => hasDraftAttachment);
+    const stopWork = registerClientUpdateGuard("work", () => hasInFlightUpload);
+    const h = createHarness({
+      reloadCompatible: async () => true,
+      reloadRequired: async () => true,
+    });
+    try {
+      h.controller.noteAvailable("0.1.0+next");
+      h.controller.noteNavigated();
+      await flush();
+      expect(h.reloadCompatible).not.toHaveBeenCalled();
+
+      // Draft guard does not block a required protocol reload.
+      hasInFlightUpload = true;
+      expect(await h.controller.noteRequired("0.1.0+v50")).toBe(false);
+      expect(h.reloadRequired).not.toHaveBeenCalled();
+      expect(h.onRequiredDeferred).toHaveBeenCalledWith("0.1.0+v50");
+
+      hasInFlightUpload = false;
+      h.controller.noteNavigated();
+      await flush();
+      expect(h.reloadRequired).toHaveBeenCalledTimes(1);
+
+      hasDraftAttachment = false;
+      h.advance(CLIENT_UPDATE_CHECK_SPACING_MS);
+      h.controller.noteNavigated();
+      await flush();
+      expect(h.reloadCompatible).toHaveBeenCalledTimes(1);
+    } finally {
+      stopDraft();
+      stopWork();
+      h.dispose();
+    }
   });
 });

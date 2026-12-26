@@ -252,7 +252,7 @@ type MessageTimelineProps = Pick<
   onQuoteSelection?: (quote: ChatQuote) => void;
   onReply: (message: Message) => void;
   hideReply?: boolean;
-  onOpenThread?: (thread: string) => void;
+  onOpenThread?: (thread: string, focus?: boolean) => void;
   threadSummaries?: ThreadSummary[];
   tasks?: TaskView[];
   titles?: Record<string, string>;
@@ -1898,13 +1898,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 };
               }
               const prev = previous();
-              if (
-                prev &&
+              const canRetryPrev =
+                message.automation == null &&
+                !(props.group && !props.thread) &&
+                prev !== undefined &&
+                (message.reply_to == null || message.reply_to === prev.id) &&
+                ((prev.runs?.length ?? 0) === 0 || (prev.runs ?? []).includes(message.run)) &&
                 prev.author.kind === "user" &&
                 prev.author.id === props.account.id &&
                 prev.text.trim().length > 0 &&
-                messageFiles(prev).length === 0
-              ) {
+                messageFiles(prev).length === 0;
+              if (canRetryPrev) {
                 return {
                   mode: "retry" as const,
                   label: t("chat.failure.retry"),
@@ -2357,9 +2361,21 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               onClick={() => {
                                 if (retryingRun()) return;
                                 setRetryingRun(true);
+                                const nextAction = action();
                                 void Promise.resolve(
-                                  props.onSend(action().text, [], action().route),
-                                ).finally(() => setRetryingRun(false));
+                                  props.onSend(nextAction.text, [], nextAction.route),
+                                )
+                                  .then((outcome) => {
+                                    if (
+                                      outcome === "sent" &&
+                                      props.group &&
+                                      !props.thread &&
+                                      nextAction.route?.thread
+                                    ) {
+                                      props.onOpenThread?.(nextAction.route.thread, false);
+                                    }
+                                  })
+                                  .finally(() => setRetryingRun(false));
                               }}
                             >
                               {action().label}

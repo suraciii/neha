@@ -253,10 +253,18 @@ test("browserPushSpace prefers the active public HTTPS Space and excludes direct
       { origin: "https://192.168.1.5", label: "192.168.1.5" },
       { origin: "https://10.0.0.8:8443", label: "10.0.0.8:8443" },
       { origin: "https://[::1]:8443", label: "[::1]:8443" },
+      { origin: "https://[fc00::1]", label: "[fc00::1]" },
+      { origin: "https://[fd12:3456::1]:8443", label: "[fd12:3456::1]:8443" },
+      { origin: "https://[fe80::1]", label: "[fe80::1]" },
+      { origin: "https://[fe80::1%25wlan0]:8443", label: "[fe80::1%25wlan0]:8443" },
       { origin: "https://nas.local", label: "nas.local" },
       { origin: "https://space.internal", label: "space.internal" },
     ]),
     null,
+  );
+  assert.equal(
+    browserPushSpace([{ origin: "https://[2606:4700:4700::1111]", label: "IPv6" }])?.origin,
+    "https://[2606:4700:4700::1111]",
   );
   assert.equal(
     browserPushSpace([{ origin: "https://8.8.8.8", label: "8.8.8.8" }])?.origin,

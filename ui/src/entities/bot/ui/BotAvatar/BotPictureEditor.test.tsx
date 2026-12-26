@@ -514,4 +514,42 @@ describe("BotPictureEditor", () => {
     localStorage.setItem("neha.avatarEngine", "vermilion");
     expect(loadPreferredEngine()).toBe("gummy");
   });
+
+  it("isolates a failing lazy engine Controls chunk and recovers when switching series", async () => {
+    const baseEngine = AVATAR_ENGINES.find((entry) => entry.id === "gummy");
+    const healthyEngine = AVATAR_ENGINES.find((entry) => entry.id === "grokbot");
+    if (!baseEngine || !healthyEngine) throw new Error("expected gummy and grokbot engines");
+    const brokenEngine = {
+      ...baseEngine,
+      Controls: () => {
+        throw new Error("chunk load failed");
+      },
+    };
+    const [picture, setPicture] = createSignal<BotPicture>({ engine: "gummy", material: "amber" });
+    const view = render(() => (
+      <BotPictureEditor
+        name="Scout"
+        picture={picture()}
+        engines={[brokenEngine, healthyEngine]}
+        onChange={(next) => setPicture(next)}
+      />
+    ));
+
+    // The broken engine's Controls failure stays inside the inline FaultBoundary,
+    // leaving the series buttons interactive.
+    expect(view.getByRole("alert")).toBeTruthy();
+    const grokButton = view.container.querySelector<HTMLButtonElement>(
+      '[data-avatar-series="grokbot"]',
+    );
+    if (!grokButton) throw new Error("missing grokbot series button");
+    flush(() => fireEvent.click(grokButton));
+
+    await waitFor(() => expect(picture().engine).toBe("grokbot"));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("[data-grokbot-shape-option]").length).toBeGreaterThan(
+        0,
+      ),
+    );
+    expect(view.queryByRole("alert")).toBeNull();
+  });
 });

@@ -911,4 +911,34 @@ describe("Space invitation external sign-in", () => {
       within(singleOriginView.getByRole("banner")).getByRole("link").getAttribute("href"),
     ).toBe("/");
   });
+
+  it("treats a 401 from logout during switchAccount as already signed out", async () => {
+    const signedIn = {
+      id: "a1",
+      email: "ada@example.test",
+      username: null,
+      email_verified: true,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    };
+    const onSignedOut = vi.fn();
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(answer({ error: "unauthorized" }, 401));
+    const view = render(() => (
+      <SpaceInviteView
+        config={{ ...config, account: signedIn }}
+        token="space-secret"
+        onSignedOut={onSignedOut}
+      />
+    ));
+
+    const switchBtn = await view.findByRole("button", { name: "Use another account" });
+    flush(() => fireEvent.click(switchBtn));
+
+    await waitFor(() => expect(onSignedOut).toHaveBeenCalledTimes(1));
+  });
 });

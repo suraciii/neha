@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Commands, RecordEvent, SubscriptionHandlers } from "@/shared/api";
+import {
+  type Commands,
+  ProtocolError,
+  type RecordEvent,
+  type SubscriptionHandlers,
+} from "@/shared/api";
 import { CURSOR_KEY } from "@/shared/lib/browser";
 import { createRecordFeed } from "./record";
 
@@ -231,5 +236,53 @@ describe("snapshot cursor persistence", () => {
     expect(refreshAfterResume).toHaveBeenCalledTimes(1);
     expect(loadMutes).toHaveBeenCalledTimes(2);
     expect(command.mock.calls.filter(([name]) => name === "feature_flags")).toHaveLength(2);
+  });
+
+  it("treats a post-error reconnect snapshot as a real resume even if no boot snapshot landed", async () => {
+    let handlers!: SubscriptionHandlers;
+    const calibrate = vi.fn(async () => {});
+    const refreshAfterResume = vi.fn(async () => {});
+    const command = vi.fn(async (name: string) => {
+      if (name === "space_settings") return { solo_local: false };
+      if (name === "feature_flags") return { flags: {}, labs: [] };
+      return [];
+    });
+    const record = createRecordFeed({
+      commands: {
+        command,
+        subscribe: vi.fn(async (value: SubscriptionHandlers) => {
+          handlers = value;
+        }),
+        supportsAutomations: () => false,
+        supportsFeatureFlags: () => true,
+      } as unknown as Commands,
+      updateShell: vi.fn(),
+      updateChat: vi.fn(),
+      applyRecordEvent: vi.fn(),
+      applyMutedEvent: vi.fn(),
+      calibrate,
+      refreshAfterResume,
+      loadMutes: vi.fn(async () => {}),
+      startPresence: vi.fn(),
+      setAutomationsSupported: vi.fn(),
+      markMutesLoaded: vi.fn(),
+      orderBots: (bots) => bots,
+      seedChats: vi.fn(),
+      seedGroups: vi.fn(),
+      activeConversation: () => null,
+      activeId: () => null,
+      isMobile: () => false,
+      remember: vi.fn(),
+      selectConversation: vi.fn(async () => {}),
+    });
+
+    await Promise.all([record.startFollowing(), record.loadWorkspace(false)]);
+    handlers.onError?.(new ProtocolError("closed", "socket dropped before first snapshot", false));
+
+    handlers.onSnapshot?.([], "20", true);
+    await Promise.resolve();
+
+    expect(calibrate).toHaveBeenCalledWith(undefined);
+    expect(refreshAfterResume).toHaveBeenCalledTimes(1);
   });
 });

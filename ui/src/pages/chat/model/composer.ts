@@ -40,6 +40,7 @@ export interface ComposerDeps {
   accountId(): string | null;
   noteRun(run: string, chat: string, bot?: string | null): void;
   setThread(run: string, thread: string): void;
+  noteRootRun?(run: string): void;
   isFollowing(run: string): boolean;
   advanceRun(
     run: string,
@@ -159,7 +160,14 @@ export function createComposer(deps: ComposerDeps): Composer {
         // into the active projection, and a projected step must not regress.
         if (deps.isSettled(target.run)) continue;
         deps.noteRun(target.run, chat.id, target.bot);
-        if (isGroup(chat)) deps.setThread(target.run, threadId ?? result.message);
+        if (isGroup(chat)) {
+          if (threadId !== null) {
+            deps.setThread(target.run, threadId);
+          } else {
+            deps.setThread(target.run, result.message);
+            deps.noteRootRun?.(target.run);
+          }
+        }
         // A steered Message joined a Run that was already working; it starts
         // no Run, so the follow state the Run already has stays as it is.
         if (target.kind !== "queued") continue;

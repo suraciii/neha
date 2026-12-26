@@ -1,6 +1,12 @@
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api, type VoiceConfig, type VoiceModelOption } from "@/shared/api";
-import { createDictation, type DictationOptions } from "./dictation";
+import {
+  createDictation,
+  type DictationController,
+  type DictationOptions,
+  hasActiveDictation,
+} from "./dictation";
 import {
   dictationPolishEnabled,
   setDictationPolishEnabled,
@@ -79,6 +85,8 @@ class FakeAudioContext {
   }
 }
 
+const createdDictations: DictationController[] = [];
+
 function makeDictation(overrides: Partial<DictationOptions> = {}) {
   const inserted: Array<{ text: string; info: { rawText: string; polished: boolean } }> = [];
   const options: DictationOptions = {
@@ -88,7 +96,9 @@ function makeDictation(overrides: Partial<DictationOptions> = {}) {
     onInsert: (text, info) => inserted.push({ text, info }),
     ...overrides,
   };
-  return { dictation: createDictation(options), inserted, options };
+  const dictation = createDictation(options);
+  createdDictations.push(dictation);
+  return { dictation, inserted, options };
 }
 
 async function recordingDictation(overrides: Partial<DictationOptions> = {}) {
@@ -106,6 +116,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const dictation of createdDictations.splice(0)) dictation.dispose();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -381,5 +392,39 @@ describe("the dictation controller", () => {
     await pending;
     expect(recorderMocks.create).not.toHaveBeenCalled();
     expect(dictation.phase()).toBe("idle");
+  });
+
+  it("tracks active dictation across recording, failed retryable takes, dismissal, and dispose", async () => {
+    expect(hasActiveDictation()).toBe(false);
+    installRecorder();
+    vi.spyOn(api, "transcribeAudio").mockRejectedValue(new TypeError("offline"));
+    const { dictation } = await recordingDictation();
+    expect(hasActiveDictation()).toBe(true);
+
+    await dictation.stop();
+    expect(dictation.phase()).toBe("failed");
+    expect(dictation.retryPending()).toBe(true);
+    expect(hasActiveDictation()).toBe(true);
+
+    flush(() => dictation.dismiss());
+    expect(dictation.phase()).toBe("idle");
+    expect(hasActiveDictation()).toBe(false);
+
+    // Disposing while recording immediately clears the active set.
+    const second = await recordingDictation();
+    expect(hasActiveDictation()).toBe(true);
+    second.dictation.dispose();
+    expect(hasActiveDictation()).toBe(false);
+
+    // Non-retryable 403 leaves phase="failed" with no pending take and must not block reloads.
+    vi.spyOn(api, "transcribeAudio").mockRejectedValue(
+      new ApiError(403, "forbidden", "voice forbidden"),
+    );
+    const third = await recordingDictation();
+    expect(hasActiveDictation()).toBe(true);
+    await third.dictation.stop();
+    expect(third.dictation.phase()).toBe("failed");
+    expect(third.dictation.retryPending()).toBe(false);
+    expect(hasActiveDictation()).toBe(false);
   });
 });

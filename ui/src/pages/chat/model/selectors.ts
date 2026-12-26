@@ -244,6 +244,10 @@ export interface ChatSelectorInputs {
   runChatOf: (run: string) => string | undefined;
   // The Bot the runtime last saw for a Run, when no projection names it yet.
   runBotOf: (run: string) => string | null;
+  // The Group Thread a Run belongs to, when known.
+  runThreadOf?: (run: string) => string | undefined;
+  // Whether a Run was started by a Group root Message rather than a Thread reply.
+  isRootRun?: (run: string) => boolean;
   // The Run a queued follow works behind, when the Chat still has one.
   workingPredecessor: Accessor<string | null>;
 }
@@ -260,6 +264,8 @@ export function createChatSelectors({
   plans,
   runChatOf,
   runBotOf,
+  runThreadOf,
+  isRootRun,
   workingPredecessor,
 }: ChatSelectorInputs) {
   // What each Chat is doing, for the roster row that names it.
@@ -556,13 +562,24 @@ export function createChatSelectors({
       const summaryStatus = new Map(
         group.active_runs.map((summary) => [summary.run, summary.status]),
       );
-      return Object.values(groupActivities()).filter((entry) => {
-        const owner = runChatOf(entry.run);
-        if (owner !== undefined && owner !== group.id) return false;
-        if (entry.failed) return true;
-        const step = steps?.[entry.run] ?? summaryStatus.get(entry.run);
-        return step !== "waiting" && step !== "queued";
-      });
+      return Object.values(groupActivities())
+        .filter((entry) => {
+          const owner = runChatOf(entry.run);
+          if (owner !== undefined && owner !== group.id) return false;
+          if (entry.failed) return true;
+          const step = steps?.[entry.run] ?? summaryStatus.get(entry.run);
+          return step !== "waiting" && step !== "queued";
+        })
+        .map((entry) => {
+          const threadId = runThreadOf?.(entry.run);
+          const rootRun = isRootRun?.(entry.run) === true;
+          if (threadId === undefined && !rootRun) return entry;
+          return {
+            ...entry,
+            ...(threadId !== undefined ? { threadId } : {}),
+            ...(rootRun ? { rootRun: true } : {}),
+          };
+        });
     }
     const shown = shownActivity();
     return shown ? [shown] : [];

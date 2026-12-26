@@ -7760,4 +7760,102 @@ describe("ChatView coding conversations", () => {
     expect(screen.getByRole("button", { name: /Root check/ })).toBeTruthy();
     expect(screen.queryByText(/Step 36/)).toBeNull();
   });
+
+  it("filters Thread runs stamped with threadId even when active_runs is empty and keeps rootRun visible", () => {
+    const group = {
+      id: "g1",
+      name: "Team",
+      owner: "u1",
+      status: "working",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "owner" },
+        { member: { kind: "bot", id: "b1" }, role: "member" },
+      ],
+      active_runs: [],
+    } as unknown as Group;
+    const rootMessage: Message = {
+      ...message("Start review", "user", AT, "m-root"),
+      run: null,
+      runs: [],
+    };
+    const screen = view({
+      group,
+      chat: null,
+      bot: undefined,
+      bots: [{ id: "b1", name: "Scout", owner: "u1" } as unknown as Bot],
+      conversationId: "g1",
+      messages: [rootMessage],
+      activities: [
+        {
+          run: "r-new-root",
+          bot: "b1",
+          step: 11,
+          threadId: "m-root",
+          rootRun: true,
+          actions: [
+            {
+              action: "a-root",
+              step: 11,
+              tool: "shell",
+              status: "running",
+              summary: "New root work",
+              error: null,
+              image: null,
+            },
+          ],
+          plan: [],
+          files: [],
+          error: null,
+          usage: null,
+        },
+        {
+          run: "r-thread-live",
+          bot: "b1",
+          step: 22,
+          threadId: "m-root",
+          actions: [
+            {
+              action: "a-live",
+              step: 22,
+              tool: "shell",
+              status: "running",
+              summary: "Live thread reply work",
+              error: null,
+              image: null,
+            },
+          ],
+          plan: [],
+          files: [],
+          error: null,
+          usage: null,
+        },
+        {
+          run: "r-thread-failed",
+          bot: "b1",
+          step: 33,
+          threadId: "m-root",
+          failed: true,
+          actions: [
+            {
+              action: "a-failed",
+              step: 33,
+              tool: "shell",
+              status: "failed",
+              summary: "Failed thread reply work",
+              error: "timeout",
+              image: null,
+            },
+          ],
+          plan: [],
+          files: [],
+          error: "timeout",
+          usage: null,
+        },
+      ],
+    });
+
+    expect(screen.container.textContent).toContain("Step 11");
+    expect(screen.container.textContent).not.toContain("Step 22");
+    expect(screen.container.textContent).not.toContain("Step 33");
+  });
 });

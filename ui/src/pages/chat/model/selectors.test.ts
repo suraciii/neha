@@ -15,6 +15,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { botUsageOf } from "@/test/fakeSpace";
+import { createRunRegistry } from "./runRegistry";
 import {
   createChatSelectors,
   type FollowedRun,
@@ -729,6 +730,81 @@ describe("stopping a Conversation's remaining work", () => {
           "r-run",
           "r-queued-live",
         ]);
+      },
+    );
+  });
+
+  it("reactively stamps threadId and rootRun onto Group shownActivities when RunRegistry updates later", () => {
+    inRoot(
+      () => {
+        const registry = createRunRegistry();
+        const current = group("g1", { status: "working" });
+        const [chatState] = createStore<ChatState>({
+          ...emptyChatState(),
+          activeGroup: current,
+          groups: [current],
+          runs: { g1: { active: { "r-1": "running" }, last: null } },
+        });
+        const [account] = createSignal<Account | null>({
+          id: "u1",
+          display_name: "User",
+          is_admin: false,
+          role: "member",
+        });
+        const [plans] = createSignal<Record<string, PlanEntry[]>>({});
+        const [liveActivity] = createSignal<RunActivity | null>(null);
+        const [groupActivities] = createSignal<Record<string, RunActivity>>({
+          "r-1": {
+            run: "r-1",
+            bot: "b1",
+            step: 1,
+            actions: [],
+            plan: [],
+            files: [],
+            error: null,
+            usage: null,
+          },
+        });
+        registry.setChat("r-1", "g1");
+        const selectors = createChatSelectors({
+          account,
+          activeConversation: () => chatState.activeGroup,
+          activeId: () => chatState.activeGroup?.id ?? null,
+          activity: liveActivity,
+          chatState,
+          followed: () => null,
+          groupActivities,
+          isSubagentRun: () => false,
+          plans,
+          runChatOf: (run) => registry.chatOf(run),
+          runBotOf: () => "b1",
+          runThreadOf: (run) => registry.threadOf(run),
+          isRootRun: (run) => registry.isRootRun(run),
+          workingPredecessor: () => null,
+        });
+        const shown = createMemo(() => selectors.shownActivities());
+        return { registry, shown };
+      },
+      ({ registry, shown }) => {
+        // Initially the activity exists with no threadId or rootRun.
+        expect(shown()).toHaveLength(1);
+        expect(shown()[0]?.threadId).toBeUndefined();
+        expect(shown()[0]?.rootRun).toBeUndefined();
+
+        // Later message/receipt ingestion records thread ownership and rootRun.
+        flush(() => {
+          registry.setThread("r-1", "m-root");
+          registry.noteRootRun("r-1");
+        });
+        expect(shown()[0]?.threadId).toBe("m-root");
+        expect(shown()[0]?.rootRun).toBe(true);
+
+        // Forgetting the thread clears both threadId and rootRun reactively.
+        flush(() => {
+          registry.forgetThread("r-1");
+        });
+        expect(shown()[0]?.threadId).toBeUndefined();
+        expect(shown()[0]?.rootRun).toBeUndefined();
       },
     );
   });

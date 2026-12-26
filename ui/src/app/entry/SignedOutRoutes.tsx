@@ -1,7 +1,14 @@
 import { Show } from "solid-js";
 import type { AuthStep } from "@/app/model/session";
 import type { DeploymentConfig } from "@/shared/api";
-import { LoginView, ResetView, SetupView, SpaceInviteView } from "@/shared/authentication";
+import {
+  deviceLoginFromReturnTo,
+  fragmentToken,
+  LoginView,
+  ResetView,
+  SetupView,
+  SpaceInviteView,
+} from "@/shared/authentication";
 
 export default function SignedOutRoutes(props: {
   mode: AuthStep;
@@ -12,6 +19,12 @@ export default function SignedOutRoutes(props: {
   onAuthed: () => void;
   onSignedOut?: () => void | Promise<void>;
 }) {
+  const deviceLogin = () =>
+    deviceLoginFromReturnTo(
+      props.returnTo,
+      props.config,
+      props.invitationToken ?? (fragmentToken() || props.token),
+    );
   return (
     <>
       <Show when={props.mode === "setup"}>
@@ -31,8 +44,10 @@ export default function SignedOutRoutes(props: {
       <Show when={props.mode === "login"}>
         <LoginView
           config={props.config}
+          deviceCode={deviceLogin().deviceCode}
           returnTo={props.returnTo}
           invitationToken={props.invitationToken}
+          inviteRegisterHref={deviceLogin().inviteRegisterHref}
           onAuthed={props.onAuthed}
         />
       </Show>

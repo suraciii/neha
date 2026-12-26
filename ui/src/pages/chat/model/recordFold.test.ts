@@ -4,6 +4,7 @@ import { createAttentionRuntime } from "./attentionRuntime";
 import { handleRecordEvent } from "./recordFold";
 import type { RecordHost } from "./recordHost";
 import { createLiveRetention } from "./retention";
+import { createRunRegistry } from "./runRegistry";
 import { type ChatState, emptyChatState } from "./store";
 
 function bot(description: string): Bot {
@@ -1136,6 +1137,87 @@ describe("Space policy events", () => {
     });
     expect(rememberAnswerable).toHaveBeenCalledWith("takeovers", "r1", "c1");
     expect(holdChatRun).toHaveBeenCalledWith("c1", "r1", "waiting");
+  });
+
+  it("tracks Group root runs vs Thread reply runs across message.added and run.queued", () => {
+    const world = messageHost();
+    world.host.chat.activeGroup = {
+      id: "g1",
+      name: "Team",
+      owner: "u1",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [],
+      status: "idle",
+      active_runs: [],
+    };
+    world.host.activeId = () => "g1";
+    world.host.isGroupConversation = (id) => id === "g1";
+    world.host.registry = createRunRegistry();
+    world.host.groups = { refreshGroups: vi.fn(async () => {}) } as unknown as RecordHost["groups"];
+    world.host.background = {
+      isBackgroundRun: () => false,
+      applyBackground: vi.fn(),
+      holdChatRun: vi.fn(),
+    } as unknown as RecordHost["background"];
+    world.host.activity = {
+      noteStartedAt: vi.fn(),
+      noteFile: vi.fn(),
+      registerSubagent: vi.fn(),
+    } as unknown as RecordHost["activity"];
+    world.host.run = {
+      isQuiet: () => false,
+      isFollowing: () => false,
+      keepsRun: () => false,
+      refreshRunPlace: vi.fn(async () => {}),
+    } as unknown as RecordHost["run"];
+
+    // New Group root message + queued run triggered by that root message.
+    handleRecordEvent(world.host, {
+      seq: "1",
+      kind: "neha.message.added",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: { chat: "g1", message: "m-root", text: "Root prompt" },
+    } as unknown as RecordEvent);
+    handleRecordEvent(world.host, {
+      seq: "2",
+      kind: "neha.run.queued",
+      version: 1,
+      at: "2026-01-02T10:00:01.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: { chat: "g1", run: "r-root", bot: "b1", message: "m-root" },
+    } as unknown as RecordEvent);
+
+    expect(world.host.registry.threadOf("r-root")).toBe("m-root");
+    expect(world.host.registry.isRootRun("r-root")).toBe(true);
+
+    // Follow-up reply inside that Thread + queued run triggered by the reply.
+    handleRecordEvent(world.host, {
+      seq: "3",
+      kind: "neha.message.added",
+      version: 1,
+      at: "2026-01-02T10:00:02.000Z",
+      author: { kind: "user", id: "u1" },
+      data: {
+        chat: "g1",
+        message: "m-reply",
+        text: "Follow-up",
+        thread_id: "m-root",
+        reply_to: "m-root",
+      },
+    } as unknown as RecordEvent);
+    handleRecordEvent(world.host, {
+      seq: "4",
+      kind: "neha.run.queued",
+      version: 1,
+      at: "2026-01-02T10:00:03.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: { chat: "g1", run: "r-reply", bot: "b1", message: "m-reply" },
+    } as unknown as RecordEvent);
+
+    expect(world.host.registry.threadOf("r-reply")).toBe("m-root");
+    expect(world.host.registry.isRootRun("r-reply")).toBe(false);
   });
 });
 

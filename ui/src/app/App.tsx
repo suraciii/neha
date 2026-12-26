@@ -1153,6 +1153,20 @@ export default function App() {
     // The approved view replaces the page with the workspace.
   }
 
+  const homeConnectLocation = createMemo(() => {
+    void route.view();
+    void route.screen();
+    void chatState.activeChat?.id;
+    void chatState.activeGroup?.id;
+    void route.threadRequest();
+    return {
+      origin: window.location.origin,
+      protocol: window.location.protocol,
+      hostname: window.location.hostname,
+      href: window.location.href,
+    };
+  });
+
   // The roster's own notices, above its list. They stay there on every
   // viewport: a wide window that auto-opens the Primary Bot has no empty home
   // surface left to hold them.
@@ -1170,6 +1184,7 @@ export default function App() {
           <ConnectHintBanner
             deployment={deployment()}
             downloads={appDownloadStateFrom(deployment())}
+            location={homeConnectLocation()}
             onDismiss={() => {
               dismissBrowserConnectHint();
               setHomeConnectHint(false);

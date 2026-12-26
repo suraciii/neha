@@ -667,6 +667,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     accountId: () => account()?.id ?? null,
     noteRun,
     setThread: registry.setThread,
+    noteRootRun: registry.noteRootRun,
     isFollowing,
     advanceRun,
     followRun,
@@ -1106,8 +1107,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function noteThreads(messages: Message[]) {
     for (const message of messages) {
       const thread = message.thread_id ?? message.id;
+      const isRoot = !message.thread_id || message.thread_id === message.id;
+      registry.noteMessageThread(message.id, thread, message.chat);
       for (const run of [message.run, ...(message.runs ?? [])]) {
-        if (run) registry.setThread(run, thread);
+        if (run) {
+          registry.setThread(run, thread);
+          if (isRoot) registry.noteRootRun(run);
+        }
       }
     }
   }
@@ -1665,6 +1671,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     plans,
     runChatOf: (run) => registry.chatOf(run),
     runBotOf: (run) => registry.botOf(run) ?? null,
+    runThreadOf: (run) => registry.threadOf(run),
+    isRootRun: (run) => registry.isRootRun(run),
     workingPredecessor,
   });
 
