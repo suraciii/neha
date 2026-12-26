@@ -562,6 +562,7 @@ async fn serve(
             owner_key,
             view,
             watch_idle_secs,
+            watch_max_secs,
         } => {
             let read = context
                 .processes
@@ -575,7 +576,8 @@ async fn serve(
                     Duration::from_millis(wait_ms),
                     wait_for_exit,
                     view,
-                    watch_idle_secs.map(WatchUpdate::from_secs),
+                    watch_idle_secs
+                        .map(|secs| WatchUpdate::from_secs_with_max(secs, watch_max_secs)),
                 )
                 .await;
             session_answer(id, read)
@@ -602,6 +604,7 @@ async fn serve(
             signal,
             owner_key,
             watch_idle_secs,
+            watch_max_secs,
         } => {
             let written = context
                 .processes
@@ -610,7 +613,8 @@ async fn serve(
                     &session,
                     input.as_deref(),
                     signal,
-                    watch_idle_secs.map(WatchUpdate::from_secs),
+                    watch_idle_secs
+                        .map(|secs| WatchUpdate::from_secs_with_max(secs, watch_max_secs)),
                 )
                 .await;
             session_answer(id, written)
@@ -950,6 +954,7 @@ mod tests {
             owner_key: None,
             view: crate::channel::ProcessReadView::Stream,
             watch_idle_secs: None,
+            watch_max_secs: None,
         };
         let (reached, release) = super::answer_pause::arm(101);
         spawn(second_context, read(101));
@@ -1317,6 +1322,7 @@ mod tests {
                 owner_key: None,
                 view: crate::channel::ProcessReadView::Stream,
                 watch_idle_secs: None,
+                watch_max_secs: None,
             },
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1454,6 +1460,7 @@ mod tests {
                 owner_key: None,
                 view: crate::channel::ProcessReadView::Stream,
                 watch_idle_secs: None,
+                watch_max_secs: None,
             },
         );
         tokio::time::sleep(Duration::from_millis(50)).await;

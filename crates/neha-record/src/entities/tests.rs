@@ -323,3 +323,169 @@ fn legacy_standing_work_hot_dtos_decode_into_automation_fields() {
     assert!(run.automation_manual);
     assert_eq!(run.automation_instruction.as_deref(), Some("Check digest"));
 }
+
+/// Append-only golden fixture gate: historical persisted events and Bot rows
+/// from earlier Neha releases (including retired `BotPicture::Dice` avatars in
+/// both `neha.bot.created` and `neha.bot.updated`, plus legacy `standing_work`
+/// settings/events) must always decode, replay cleanly from `Seq::ZERO`, and
+/// hydrate from `BotRow` without errors.
+#[test]
+fn golden_persisted_events_and_bot_pictures_decode_and_replay_from_seq0() {
+    use neha::surface::{BotPicture, GummyMaterial};
+
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot_cyan = Id::new();
+    let chat_cyan = Id::new();
+    let bot_red = Id::new();
+    let chat_red = Id::new();
+    let bot_gray = Id::new();
+    let chat_gray = Id::new();
+
+    let events = vec![
+        event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+            1,
+        ),
+        event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/var/lib/neha",
+                "name": "Cloud",
+                "sharing": "shared",
+            }),
+            2,
+        ),
+        // Historical Bots created with retired `engine: "dice"` pictures.
+        event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot_cyan,
+                "owner": owner,
+                "name": "Dev",
+                "computer": computer,
+                "chat": chat_cyan,
+                "picture": {"engine": "dice", "colour": "cyan", "value": 17},
+            }),
+            3,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat_cyan, "owner": owner, "bot": bot_cyan}),
+            4,
+        ),
+        event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot_red,
+                "owner": owner,
+                "name": "Primary",
+                "computer": computer,
+                "chat": chat_red,
+                "picture": {"engine": "dice", "colour": "red", "value": 6},
+            }),
+            5,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat_red, "owner": owner, "bot": bot_red}),
+            6,
+        ),
+        event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot_gray,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat_gray,
+            }),
+            7,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat_gray, "owner": owner, "bot": bot_gray}),
+            8,
+        ),
+        // Historical `neha.bot.updated` carrying a retired `dice` avatar.
+        event(
+            EventKind::BotUpdated,
+            Author::User(owner),
+            json!({
+                "bot": bot_gray,
+                "picture": {"engine": "dice", "colour": "gray", "value": 4},
+            }),
+            9,
+        ),
+        // Historical `neha.space.updated` using the retired
+        // `standing_work_paused` field name.
+        event(
+            EventKind::SpaceUpdated,
+            Author::User(owner),
+            json!({
+                "standing_work_paused": true,
+            }),
+            10,
+        ),
+    ];
+
+    let mut state = State::default();
+    let mut wakeup = WakeupState::default();
+    let plan = CommitPlan::build(&state, Seq::ZERO, events, &wakeup, Timestamp::UNIX_EPOCH)
+        .expect("golden historical event log must apply from seq 0");
+    plan.apply(Seq::ZERO, &mut state, &mut wakeup)
+        .expect("golden plan applies cleanly");
+
+    assert!(
+        state.automations_paused,
+        "legacy standing_work_paused setting event replays into automations_paused"
+    );
+    assert_eq!(
+        state.bots[&bot_cyan].picture,
+        Some(BotPicture::Gummy {
+            material: GummyMaterial::SeaSalt,
+        })
+    );
+    assert_eq!(
+        state.bots[&bot_red].picture,
+        Some(BotPicture::Gummy {
+            material: GummyMaterial::Raspberry,
+        })
+    );
+    assert_eq!(
+        state.bots[&bot_gray].picture,
+        Some(BotPicture::Gummy {
+            material: GummyMaterial::Galaxy,
+        })
+    );
+
+    // Persisted `bots.picture_json` rows written before migration must also
+    // hydrate cleanly on cold boot.
+    let mut legacy_row = BotRow::from_view(&state.bots[&bot_cyan]).expect("bot row encodes");
+    legacy_row.picture_json = Some(r#"{"engine":"dice","colour":"cyan","value":17}"#.to_owned());
+    let seq = Seq::from_i64(10).expect("sequence fits");
+    let hydrated = hydrate_hot_state(&HotProjectionRows {
+        bots: vec![legacy_row],
+        space_settings: vec![SpaceSettingsRow::from_state(&state, seq).expect("settings encode")],
+        ..Default::default()
+    })
+    .expect("legacy dice BotRow hydrates cleanly");
+    assert_eq!(
+        hydrated.bots[&bot_cyan].picture,
+        Some(BotPicture::Gummy {
+            material: GummyMaterial::SeaSalt,
+        })
+    );
+}

@@ -54,27 +54,31 @@
 
   .process-meta {
     display: inline-flex;
-    flex: none;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
     align-items: center;
     gap: 4px;
+    min-width: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
     line-height: 1.35;
-    white-space: nowrap;
   }
 
   .process-run {
     color: var(--ink-2);
+    white-space: nowrap;
   }
 
   .process-exit {
     color: var(--ink-4);
+    white-space: nowrap;
   }
 
   .process-sep,
   .process-detail {
     color: var(--ink-4);
+    white-space: nowrap;
   }
 
   .process-cwd-row,

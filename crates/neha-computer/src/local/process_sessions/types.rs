@@ -39,8 +39,11 @@ pub const MIN_WATCH_IDLE_SECS: u32 = 5;
 pub const MAX_WATCH_IDLE_SECS: u32 = 300;
 /// The shortest upper bound a one-shot watch accepts, in seconds.
 pub const MIN_WATCH_MAX_SECS: u32 = 10;
-/// The longest upper bound a one-shot watch accepts, in seconds.
+/// The longest upper bound a one-shot watch accepts on start, in seconds.
 pub const MAX_WATCH_MAX_SECS: u32 = 1_800;
+/// The longest upper bound a Space-driven adaptive backoff re-arm accepts, in
+/// seconds.
+pub use neha::computer::MAX_ADAPTIVE_WATCH_MAX_SECS;
 /// The longest one start may wait for initial output.
 pub const MAX_START_WAIT: Duration = Duration::from_secs(30);
 /// The longest one read may wait for output or exit.
@@ -218,6 +221,14 @@ pub enum WatchUpdate {
     /// The session's upper bound is the one its start configured, or the
     /// default.
     Arm(Duration),
+    /// Arm a new one-shot watch with an explicit Space-computed upper bound
+    /// (for adaptive backoff on long-running sessions).
+    ArmWithMax {
+        /// How long the session must stay silent after a substantive change.
+        idle: Duration,
+        /// The longest this watch may stay armed.
+        max_wait: Duration,
+    },
 }
 
 impl WatchUpdate {
@@ -227,12 +238,28 @@ impl WatchUpdate {
     /// tool's documented window.
     #[must_use]
     pub fn from_secs(secs: u32) -> Self {
+        Self::from_secs_with_max(secs, None)
+    }
+
+    /// Decodes one read's or write's optional watch change with an optional
+    /// Space-computed maximum wait bound.
+    #[must_use]
+    pub fn from_secs_with_max(secs: u32, max_secs: Option<u32>) -> Self {
         if secs == 0 {
             Self::Disarm
         } else {
-            Self::Arm(Duration::from_secs(u64::from(
+            let idle = Duration::from_secs(u64::from(
                 secs.clamp(MIN_WATCH_IDLE_SECS, MAX_WATCH_IDLE_SECS),
-            )))
+            ));
+            match max_secs {
+                Some(max) => Self::ArmWithMax {
+                    idle,
+                    max_wait: Duration::from_secs(u64::from(
+                        max.clamp(MIN_WATCH_MAX_SECS, MAX_ADAPTIVE_WATCH_MAX_SECS),
+                    )),
+                },
+                None => Self::Arm(idle),
+            }
         }
     }
 }

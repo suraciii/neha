@@ -1332,6 +1332,9 @@ pub enum ProcessCall {
         view: ProcessReadView,
         /// Rearm or spend a one-shot silence watch; zero disarms it.
         watch_idle_secs: Option<u32>,
+        /// Optional Space-computed upper bound for the re-armed silence watch,
+        /// in seconds (used for adaptive backoff on long-running sessions).
+        watch_max_secs: Option<u32>,
     },
     /// Writes text, or one signal, into a session.
     Write {
@@ -1343,6 +1346,9 @@ pub enum ProcessCall {
         signal: Option<ProcessSignal>,
         /// Rearm or spend a one-shot silence watch; zero disarms it.
         watch_idle_secs: Option<u32>,
+        /// Optional Space-computed upper bound for the re-armed silence watch,
+        /// in seconds (used for adaptive backoff on long-running sessions).
+        watch_max_secs: Option<u32>,
     },
     /// Stops one session.
     Stop {
@@ -1454,6 +1460,9 @@ pub const EXITED_BACKGROUND_RETENTION: Duration = Duration::from_secs(30 * 60);
 pub const EXITED_BACKGROUND_METADATA_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The default longest a one-shot watch may stay armed, in seconds.
 pub const DEFAULT_WATCH_MAX_SECS: u32 = 600;
+/// The longest adaptive maximum wait window a Space-driven silence watch
+/// re-arm may request across repeated automatic wakes, in seconds.
+pub const MAX_ADAPTIVE_WATCH_MAX_SECS: u32 = 3_600;
 /// The most output one process read returns across both streams.
 pub const MAX_PROCESS_READ_BYTES: usize = 16 * 1024;
 

@@ -393,6 +393,29 @@ impl RedactingRuntime<'_> {
                 // without a watch.
                 return ActionResult::failed(reason);
             }
+            // Stretch the upper wait bound progressively across repeated
+            // automatic wakes without human input so multi-hour background
+            // tasks stay monitored within the fixed wake budget.
+            if let neha_computer::ProcessCall::Read {
+                watch_idle_secs: Some(secs),
+                watch_max_secs,
+                ..
+            }
+            | neha_computer::ProcessCall::Write {
+                watch_idle_secs: Some(secs),
+                watch_max_secs,
+                ..
+            } = &mut call
+                && *secs > 0
+            {
+                let base_max = row
+                    .watch_max_secs
+                    .unwrap_or(neha::computer::DEFAULT_WATCH_MAX_SECS);
+                *watch_max_secs = Some(neha_bot::run::process_wake::adaptive_watch_max_secs(
+                    base_max,
+                    row.consecutive_auto_wakes,
+                ));
+            }
             background = Some(row);
         }
         let runtime = match self.runtime_for(target).await {
@@ -897,6 +920,7 @@ impl RedactingRuntime<'_> {
                 wait_for_exit,
                 view,
                 watch_idle_secs,
+                watch_max_secs,
                 ..
             } => managed_reply(
                 manager
@@ -907,7 +931,12 @@ impl RedactingRuntime<'_> {
                         std::time::Duration::from_millis(wait_ms),
                         wait_for_exit,
                         view,
-                        watch_idle_secs.map(neha_computer::local::WatchUpdate::from_secs),
+                        watch_idle_secs.map(|secs| {
+                            neha_computer::local::WatchUpdate::from_secs_with_max(
+                                secs,
+                                watch_max_secs,
+                            )
+                        }),
                     )
                     .await,
             ),
@@ -916,6 +945,7 @@ impl RedactingRuntime<'_> {
                 input,
                 signal,
                 watch_idle_secs,
+                watch_max_secs,
             } => managed_reply(
                 manager
                     .write(
@@ -923,7 +953,12 @@ impl RedactingRuntime<'_> {
                         &session,
                         input.as_deref(),
                         signal,
-                        watch_idle_secs.map(neha_computer::local::WatchUpdate::from_secs),
+                        watch_idle_secs.map(|secs| {
+                            neha_computer::local::WatchUpdate::from_secs_with_max(
+                                secs,
+                                watch_max_secs,
+                            )
+                        }),
                     )
                     .await,
             ),
@@ -1436,22 +1471,21 @@ impl RedactingRuntime<'_> {
             // text explains.
             if let Some(secs) = process_call_watch(call)
                 && !matches!(call, neha_computer::ProcessCall::Start { .. })
+                && let Some(holder) = self.plane_holder()
             {
-                let max_secs = match call {
-                    neha_computer::ProcessCall::Start { watch_max_secs, .. } => *watch_max_secs,
-                    _ => None,
-                };
-                if let Some(holder) = self.plane_holder() {
-                    neha_bot::process_events::record_watch_request(
-                        holder,
-                        computer,
-                        &reply.session,
-                        reply.watch_id,
-                        Some(secs),
-                        max_secs,
-                    )
-                    .await;
-                }
+                // Pass `None` for `max_secs` so the durable row preserves the
+                // process's configured base ceiling; adaptive backoff is
+                // computed per re-arm from `(base_max, consecutive_auto_wakes)`
+                // and snaps back when a human message resets the wake counter.
+                neha_bot::process_events::record_watch_request(
+                    holder,
+                    computer,
+                    &reply.session,
+                    reply.watch_id,
+                    Some(secs),
+                    None,
+                )
+                .await;
             }
         }
         // A stop that left the process running keeps its record: the session

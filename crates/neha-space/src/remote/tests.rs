@@ -3622,6 +3622,7 @@ async fn a_process_call_forwards_cwd_wait_for_exit_and_extends_read_timeout() {
                         wait_for_exit: true,
                         view: neha_computer::channel::ProcessReadView::Stream,
                         watch_idle_secs: None,
+                        watch_max_secs: None,
                     },
                     neha_computer::local::ProcessCursors::default(),
                     || None,

@@ -23,6 +23,7 @@ import {
   listedProcesses,
   processCwd,
   processDetail,
+  processNotifiesOnExitOnly,
   processTitle,
   resolveCodingAgent,
 } from "@/shared/lib/computers";
@@ -98,6 +99,12 @@ function ProcessMeta(props: { item: BackgroundProcessItem; now: number }) {
             <span class="process-detail">{text()}</span>
           </>
         )}
+      </Show>
+      <Show when={processNotifiesOnExitOnly(props.item)}>
+        <span class="process-sep" aria-hidden="true">
+          ·
+        </span>
+        <span class="process-detail">{t("chat.processes.exitOnly")}</span>
       </Show>
     </span>
   );

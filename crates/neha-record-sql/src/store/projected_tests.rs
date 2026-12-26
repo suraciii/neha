@@ -4349,6 +4349,79 @@ async fn record_usage_clamps_cost_totals_to_match_stored_ledger_row() {
     store.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
+    use neha::surface::{BotPicture, GummyMaterial};
+
+    let (directory, _record, projected) = sqlite_store().await;
+    let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "golden-dice-bot".to_owned(),
+            vec![
+                joined(owner, "Ada"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/golden",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Neha Dev",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    drop(projected);
+
+    // Simulate a pre-migration database whose `bots.picture_json` column still
+    // stores the retired `dice` engine JSON.
+    let db = sqlite_db_path(directory.path());
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    let updated = sqlx::query("UPDATE bots SET picture_json = ? WHERE bot_id = ?")
+        .bind(r#"{"engine":"dice","colour":"cyan","value":17}"#)
+        .bind(bot.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    pool.close().await;
+
+    // Cold-opening `ProjectedStore` must hydrate without failing on the legacy
+    // avatar JSON and deterministically map it to `BotPicture::Gummy`.
+    let record = Arc::new(Store::open(&db).await.unwrap());
+    let reopened = ProjectedStore::open(record).await.unwrap();
+    let state = reopened.shared_state();
+    let guard = state.read().unwrap();
+    assert_eq!(
+        guard.bots[&bot].picture,
+        Some(BotPicture::Gummy {
+            material: GummyMaterial::SeaSalt,
+        })
+    );
+}
+
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn pg_unified_group_task_writable_follows_min_reader_version() {

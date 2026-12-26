@@ -52,6 +52,12 @@
     white-space: nowrap;
   }
 
+  @media (max-width: 560px) {
+    .coding-summary:has(.coding-summary__title) .coding-summary__label {
+      display: none;
+    }
+  }
+
   @media (hover: hover) {
     .coding-summary:hover {
       background: var(--ink-hover-soft);

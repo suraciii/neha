@@ -302,6 +302,10 @@ pub struct BackgroundProcessItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub watch_armed: Option<bool>,
+    /// Whether the Space will wake the Conversation when the process exits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub notify_on_exit: Option<bool>,
     /// The coding agent the command line drives, when the caller may inspect it.
     ///
     /// The Space recognizes the tool from the recorded command line, so the
