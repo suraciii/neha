@@ -64,13 +64,13 @@ An Operator runs the Deployment settings from the CLI with `neha operator web-se
 
 ```bash
 neha operator web-search show --json
-neha operator web-search set --provider tavily --price-per-1k-usd 0.50
+neha operator web-search set --provider tavily --price-per-1k 500
 neha operator web-search set-key
 neha operator web-search clear-key
 neha operator web-search test
 ```
 
-`set` accepts `--mode`, `--provider`, `--base-url`, `--price-per-1k-usd`, and `--free`. The Deployment's mode is inherited by Spaces without their own setting. `set-key` reads the key from `NEHA_WEB_SEARCH_KEY`, `--api-key-stdin`, or `--api-key-file PATH`; it never takes a raw secret flag.
+`set` accepts `--mode`, `--provider`, `--base-url`, `--price-per-1k`, and `--free`. The Deployment's mode is inherited by Spaces without their own setting. `set-key` reads the key from `NEHA_WEB_SEARCH_KEY`, `--api-key-stdin`, or `--api-key-file PATH`; it never takes a raw secret flag.
 
 ## How Automatic picks a source
 

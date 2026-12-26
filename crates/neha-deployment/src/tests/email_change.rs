@@ -538,6 +538,122 @@ async fn a_local_deployment_refuses_both_email_change_routes() {
 }
 
 #[tokio::test]
+async fn hosted_without_require_email_allows_email_bearing_accounts_and_refuses_email_less_accounts()
+ {
+    let mail = MailServer::start().await;
+    let fixture = Fixture::builder()
+        .mailer(mailer(&mail))
+        .auth(neha_space::config::AuthConfig {
+            password_login: true,
+            require_email: Some(false),
+            ..neha_space::config::AuthConfig::default()
+        })
+        .start()
+        .await;
+    let token = std::fs::read_to_string(fixture._directory.path().join("host/operator-token"))
+        .expect("operator token")
+        .trim()
+        .to_owned();
+    let setup = fixture
+        .post(
+            "/api/host/setup",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "username": "owner",
+                "display_name": "Owner",
+                "password": PASSWORD,
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), StatusCode::OK);
+    let no_email_cookie = session_cookie(&setup, "__Host-neha_host");
+
+    // Email-less Account on require_email = false cannot use email-change and
+    // is not advertised console.account.email.
+    let no_email_config: Value = fixture
+        .get("/api/host/config", DOMAIN, Some(&no_email_cookie))
+        .await
+        .json()
+        .await
+        .expect("config");
+    assert_eq!(no_email_config["console"]["account"]["email"], json!(false));
+    for (path, body) in [
+        (
+            REQUEST,
+            json!({"email": "new@example.com", "password": PASSWORD}),
+        ),
+        (
+            CONFIRM,
+            json!({"email": "new@example.com", "code": "123456"}),
+        ),
+    ] {
+        let refused = fixture
+            .post(path, DOMAIN, Some(&no_email_cookie), body)
+            .await;
+        let answer = refusal(refused, StatusCode::BAD_REQUEST, "invalid_argument").await;
+        assert_eq!(
+            answer["message"],
+            json!("email invitation registration is unavailable for this deployment"),
+            "{path}"
+        );
+    }
+
+    // An Account that carries an email (e.g. from an external provider) on the
+    // same require_email = false Hosted deployment CAN change its email.
+    let store = &fixture._running.hosting.cp.store;
+    let hash = neha_host::password::hash_password(PASSWORD).expect("password hash");
+    let _email_account = store
+        .create_account(OLD_ADDRESS, "Email User", &hash, false, 0)
+        .await
+        .expect("email-bearing account");
+    let login = fixture
+        .post(
+            "/api/host/login",
+            DOMAIN,
+            None,
+            json!({"identifier": OLD_ADDRESS, "password": PASSWORD}),
+        )
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let email_cookie = session_cookie(&login, "__Host-neha_host");
+
+    let email_config: Value = fixture
+        .get("/api/host/config", DOMAIN, Some(&email_cookie))
+        .await
+        .json()
+        .await
+        .expect("config");
+    assert_eq!(email_config["console"]["account"]["email"], json!(true));
+
+    let requested = fixture
+        .post(
+            REQUEST,
+            DOMAIN,
+            Some(&email_cookie),
+            json!({"email": "updated@example.com", "password": PASSWORD}),
+        )
+        .await;
+    assert_eq!(requested.status(), StatusCode::OK);
+    let messages = wait_for_messages(&mail, 1).await;
+    assert_eq!(messages[0].body["to"], json!("updated@example.com"));
+    let code = email_code(&messages[0]);
+
+    let confirmed = fixture
+        .post(
+            CONFIRM,
+            DOMAIN,
+            Some(&email_cookie),
+            json!({"email": "updated@example.com", "code": code}),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    let body: Value = confirmed.json().await.expect("updated account");
+    assert_eq!(body["email"], json!("updated@example.com"));
+}
+
+#[tokio::test]
 async fn the_current_address_is_not_a_change() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;

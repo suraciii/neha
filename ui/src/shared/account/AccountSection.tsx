@@ -369,12 +369,10 @@ export default function AccountSection(props: {
   let revokeFocusGeneration = 0;
   let pendingRevokeFocus: RevokeFocus | null = null;
   let cancelRevokeFocusFrame: (() => void) | null = null;
-  // A Hosted Deployment names its Accounts by email, so this is where the
-  // address changes. A Local Deployment has no address.
+  // A Hosted Account that carries an email address may change it here, even
+  // when `require_email` is off. A Local Deployment has no email-change flow.
   const canChangeEmail = () =>
-    props.deployment?.require_email === true &&
-    !isLocalDeployment(props.deployment) &&
-    (hostIdentity()?.email ?? "") !== "";
+    !isLocalDeployment(props.deployment) && (hostIdentity()?.email ?? "") !== "";
   const emailRequestReady = () =>
     !emailBusy() &&
     newEmail().trim() !== "" &&

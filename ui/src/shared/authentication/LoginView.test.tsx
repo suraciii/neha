@@ -976,6 +976,125 @@ describe("LoginView Get the app entry", () => {
     }
   });
 
+  it("reveals an optional identifier for non-resident passkeys when password login is off and submits it on Enter", async () => {
+    const passkeyStart = vi
+      .spyOn(api, "passkeyLoginStart")
+      .mockResolvedValue({ challenge: "nr-1", options: {} as PublicKeyCredentialRequestOptions });
+    vi.spyOn(api, "passkeyLoginFinish").mockResolvedValue({
+      id: "a1",
+      email: null,
+      username: "octocat",
+      email_verified: false,
+      display_name: "Octo",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    });
+    const originalCreds = navigator.credentials;
+    Object.defineProperty(navigator, "credentials", {
+      configurable: true,
+      value: {
+        get: vi.fn().mockResolvedValue({
+          id: "cred-1",
+          rawId: new Uint8Array([1]).buffer,
+          type: "public-key",
+          response: {
+            authenticatorData: new Uint8Array([1]).buffer,
+            clientDataJSON: new Uint8Array([1]).buffer,
+            signature: new Uint8Array([1]).buffer,
+            userHandle: new Uint8Array([1]).buffer,
+          },
+          getClientExtensionResults: () => ({}),
+        }),
+      },
+    });
+    const originalPublicKey = globalThis.PublicKeyCredential;
+    const originalSecureContext = window.isSecureContext;
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+    Object.defineProperty(globalThis, "PublicKeyCredential", {
+      configurable: true,
+      value: function PublicKeyCredential() {},
+    });
+    const onAuthed = vi.fn();
+    try {
+      const view = render(() => (
+        <LoginView
+          config={{
+            ...baseConfig,
+            password_login: false,
+            passkey_enabled: true,
+            external_providers: [{ id: "github", kind: "github", display_name: "GitHub" }],
+          }}
+          onAuthed={onAuthed}
+        />
+      ));
+      // 1-tap discoverable passkey stays front-and-center by default without an input field.
+      expect(view.queryByLabelText("Email")).toBeNull();
+      const disclose = view.getByRole<HTMLButtonElement>("button", {
+        name: "Enter email or username for passkey",
+      });
+      flush(() => fireEvent.click(disclose));
+
+      const input = view.getByLabelText("Email") as HTMLInputElement;
+      expect(input.required).toBe(false);
+      // External providers may create username-only Accounts even when require_email is true.
+      expect(input.type).toBe("text");
+      expect(input.getAttribute("autocomplete")).toBe("username");
+
+      flush(() => fireEvent.input(input, { target: { value: "octocat" } }));
+      flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+      await waitFor(() => expect(passkeyStart).toHaveBeenCalledWith("octocat"));
+      await waitFor(() => expect(onAuthed).toHaveBeenCalledTimes(1));
+    } finally {
+      Object.defineProperty(navigator, "credentials", { configurable: true, value: originalCreds });
+      Object.defineProperty(window, "isSecureContext", {
+        configurable: true,
+        value: originalSecureContext,
+      });
+      Object.defineProperty(globalThis, "PublicKeyCredential", {
+        configurable: true,
+        value: originalPublicKey,
+      });
+    }
+  });
+
+  it("uses type=text for password login when require_email is true and external providers exist", () => {
+    const withExternal = render(() => (
+      <LoginView
+        config={{
+          ...baseConfig,
+          require_email: true,
+          registration_mode: "open",
+          external_providers: [{ id: "github", kind: "github", display_name: "GitHub" }],
+        }}
+        onAuthed={() => {}}
+      />
+    ));
+    const loginInput = withExternal.getByLabelText("Email") as HTMLInputElement;
+    expect(loginInput.type).toBe("text");
+    expect(loginInput.getAttribute("autocomplete")).toBe("username");
+
+    // Open registration still requires an email address when require_email is true.
+    flush(() =>
+      fireEvent.click(
+        withExternal.getByRole<HTMLButtonElement>("button", { name: "Create an account" }),
+      ),
+    );
+    const registerInput = withExternal.getByLabelText("Email") as HTMLInputElement;
+    expect(registerInput.type).toBe("email");
+    expect(registerInput.getAttribute("autocomplete")).toBe("email");
+    cleanup();
+
+    const emailOnly = render(() => (
+      <LoginView config={{ ...baseConfig, require_email: true }} onAuthed={() => {}} />
+    ));
+    const strictInput = emailOnly.getByLabelText("Email") as HTMLInputElement;
+    expect(strictInput.type).toBe("email");
+    expect(strictInput.getAttribute("autocomplete")).toBe("email");
+  });
+
   it("renders GitHub external login above the form with a divider and guides linking without a mailer", () => {
     history.replaceState(null, "", "/login?oauth_error=verify_first");
     const view = render(() => (

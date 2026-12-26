@@ -63,6 +63,7 @@ const core = {
     "Passkeys are enabled for this Deployment, but this browser cannot use them. Sign in with your password.",
   "auth.passkey.cancelled": "The passkey prompt was dismissed.",
   "auth.passkey.refused": "No passkey signed this account in. The password still works.",
+  "auth.passkey.withIdentifier": "Enter email or username for passkey",
   "auth.password": "Password",
   "auth.password.hint": "At least 8 characters. A short phrase is fine.",
   "auth.register.action": "Create account",

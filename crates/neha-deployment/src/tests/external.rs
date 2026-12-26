@@ -74,6 +74,14 @@ async fn uninitialized_fixture_with(auth: AuthConfig) -> Fixture {
 }
 
 async fn uninitialized_fixture_with_mode(auth: AuthConfig, multi_space: bool) -> Fixture {
+    uninitialized_fixture_with_mode_and_mailer(auth, multi_space, None).await
+}
+
+async fn uninitialized_fixture_with_mode_and_mailer(
+    auth: AuthConfig,
+    multi_space: bool,
+    mailer: Option<Mailer>,
+) -> Fixture {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let ui = directory.path().join("ui");
     std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
@@ -91,7 +99,7 @@ async fn uninitialized_fixture_with_mode(auth: AuthConfig, multi_space: bool) ->
         ui: Some(ui),
         multi_space,
         worker_config: None,
-        mailer: None,
+        mailer,
     };
     let running = if multi_space {
         Hosting::start_for_test_with_auth_and_private_endpoints(
@@ -2854,7 +2862,84 @@ async fn hosted_without_email_supports_invitations_and_invited_only_initial_cred
         "invited account must receive the initial Deployment credit"
     );
 
-    // 4. Operator system snapshot reports both settings accurately.
+    // 4. An existing uninvited Account that later accepts an Account invitation
+    //    receives the initial Deployment credit only when the invitation is
+    //    actually consumed (quota strictly above its current quota).
+    let unconsumed_invite_resp = fixture
+        .post(
+            "/api/host/invitations",
+            DOMAIN,
+            Some(&operator_cookie),
+            json!({ "quota": 1 }),
+        )
+        .await;
+    assert_eq!(unconsumed_invite_resp.status(), StatusCode::OK);
+    let unconsumed_token = unconsumed_invite_resp
+        .json::<Value>()
+        .await
+        .expect("unconsumed invite")["url"]
+        .as_str()
+        .unwrap()
+        .rsplit_once('#')
+        .unwrap()
+        .1
+        .to_owned();
+    let not_consumed = fixture
+        .post(
+            "/api/host/invitations/accept",
+            DOMAIN,
+            Some(&open_cookie),
+            json!({ "token": unconsumed_token }),
+        )
+        .await;
+    assert_eq!(not_consumed.status(), StatusCode::OK);
+    assert_eq!(
+        store
+            .account_credit(open_id)
+            .await
+            .unwrap()
+            .map(|credit| credit.granted_micro_usd)
+            .unwrap_or(0),
+        0,
+        "an unconsumed invitation must not grant initial Deployment credit"
+    );
+
+    let accept_invite_resp = fixture
+        .post(
+            "/api/host/invitations",
+            DOMAIN,
+            Some(&operator_cookie),
+            json!({ "quota": 2 }),
+        )
+        .await;
+    assert_eq!(accept_invite_resp.status(), StatusCode::OK);
+    let accept_invite_json: Value = accept_invite_resp.json().await.expect("accept invite");
+    let accept_token = accept_invite_json["url"]
+        .as_str()
+        .unwrap()
+        .rsplit_once('#')
+        .unwrap()
+        .1;
+    let accepted = fixture
+        .post(
+            "/api/host/invitations/accept",
+            DOMAIN,
+            Some(&open_cookie),
+            json!({ "token": accept_token }),
+        )
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let open_credit_after_accept = store
+        .account_credit(open_id)
+        .await
+        .unwrap()
+        .expect("open account should receive initial credit upon accepting an invitation");
+    assert_eq!(
+        open_credit_after_accept.granted_micro_usd, 5_000_000,
+        "accepting an Account invitation must grant the initial Deployment credit"
+    );
+
+    // 5. Operator system snapshot reports both settings accurately.
     let sys = fixture
         .get("/api/host/admin/system", DOMAIN, Some(&operator_cookie))
         .await
@@ -2863,4 +2948,183 @@ async fn hosted_without_email_supports_invitations_and_invited_only_initial_cred
         .expect("admin system");
     assert_eq!(sys["require_email"], json!(false));
     assert_eq!(sys["initial_credit_invited_only"], json!(true));
+}
+
+#[tokio::test]
+async fn unlinking_last_external_identity_is_refused_when_require_email_is_false_even_with_mailer()
+{
+    let idp = MockIdp::start().await;
+    let mail = MailServer::start().await;
+    let mut external = provider(&idp);
+    external.allow_sign_up = Some(true);
+    let fixture = uninitialized_fixture_with_mode_and_mailer(
+        AuthConfig {
+            password_login: false,
+            require_email: Some(false),
+            providers: vec![external],
+            ..AuthConfig::default()
+        },
+        false,
+        Some(Mailer::http(mail.url(), None, "no-reply@neha.test")),
+    )
+    .await;
+    // Set up the first Operator using username-only setup.
+    let setup_url = fixture._running.setup_url().expect("setup URL");
+    let token = reqwest::Url::parse(setup_url)
+        .expect("setup URL")
+        .fragment()
+        .expect("setup token")
+        .to_owned();
+    let setup = fixture
+        .post(
+            "/api/host/setup",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "username": "operator",
+                "display_name": "Operator",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), StatusCode::OK);
+    set_registration_mode(&fixture, neha_host::RegistrationMode::Open).await;
+
+    // Even with a mailer configured, email OTP is disabled because require_email = false.
+    let config: Value = fixture
+        .get("/api/host/config", DOMAIN, None)
+        .await
+        .json()
+        .await
+        .expect("config");
+    assert_eq!(config["email_delivery"], json!(true));
+    assert_eq!(config["email_otp_enabled"], json!(false));
+
+    // A passwordless Account signed in via external provider with a verified email
+    // must NOT be allowed to unlink its last external identity.
+    let started = begin(&fixture, &idp).await;
+    idp.issue_identity(&started.nonce, Some(MEMBER_EMAIL), Some(true));
+    let cookie = assert_signed_in(
+        &callback(
+            &fixture,
+            &started,
+            Some(TEST_CODE),
+            None,
+            Some(&started.binding),
+        )
+        .await,
+    );
+    let me: Value = fixture
+        .get("/api/host/me", DOMAIN, Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("me");
+    assert_eq!(me["email_verified"], json!(true));
+    let account: Id = me["id"].as_str().unwrap().parse().unwrap();
+    let only = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .identities(account)
+        .await
+        .expect("identities")[0]
+        .id;
+
+    let refused = fixture
+        .delete(
+            &format!("/api/host/identities/{only}"),
+            DOMAIN,
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let body: Value = refused.json().await.expect("refusal");
+    assert_eq!(body["code"], json!("last_sign_in_method"));
+}
+
+#[tokio::test]
+async fn email_less_external_account_receives_initial_credit_even_when_deployment_requires_email_and_mailer()
+ {
+    let idp = MockIdp::start().await;
+    let mail = MailServer::start().await;
+    let mut external = provider(&idp);
+    external.allow_sign_up = Some(true);
+    external.require_email = Some(false);
+    let fixture = uninitialized_fixture_with_mode_and_mailer(
+        AuthConfig {
+            password_login: true,
+            require_email: Some(true),
+            providers: vec![external],
+            ..AuthConfig::default()
+        },
+        true,
+        Some(Mailer::http(mail.url(), None, "no-reply@neha.test")),
+    )
+    .await;
+    let token = std::fs::read_to_string(fixture._directory.path().join("host/operator-token"))
+        .expect("operator token")
+        .trim()
+        .to_owned();
+    let setup = fixture
+        .post(
+            "/api/host/setup",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "email": "operator@example.com",
+                "display_name": "Operator",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), StatusCode::OK);
+
+    let store = &fixture._running.hosting.cp.store;
+    let mut dep_cfg = store.deployment_config().await.expect("deployment config");
+    dep_cfg.registration_mode = Some(neha_host::RegistrationMode::Open);
+    dep_cfg.default_space_quota = Some(1);
+    dep_cfg.default_initial_credit_micro_usd = 5_000_000;
+    dep_cfg.updated_at = neha::time::Timestamp::now().as_microseconds();
+    store
+        .set_deployment_config(&dep_cfg)
+        .await
+        .expect("save deployment config");
+
+    // Sign up via an external provider configured with require_email = false.
+    let started = begin(&fixture, &idp).await;
+    idp.issue_identity(&started.nonce, None, None);
+    idp.set_userinfo(json!({
+        "sub": SUBJECT,
+        "preferred_username": "octocat",
+        "name": "Octo Cat",
+    }));
+    let response = callback(
+        &fixture,
+        &started,
+        Some(TEST_CODE),
+        None,
+        Some(&started.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let cookie = signed_in_cookie(&response);
+    let me: Value = fixture
+        .get("/api/host/me", DOMAIN, Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("me");
+    assert_eq!(me["email"], json!(null));
+    let account_id: Id = me["id"].as_str().unwrap().parse().unwrap();
+
+    let credit = store
+        .account_credit(account_id)
+        .await
+        .unwrap()
+        .expect("email-less external account must receive initial credit");
+    assert_eq!(credit.granted_micro_usd, 5_000_000);
 }

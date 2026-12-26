@@ -438,6 +438,11 @@ pub struct IdTokenRules<'a> {
     /// token is held to `iss`/`tid` rules and to the provider's own way of
     /// proving an address; every other provider keeps the standard rules.
     pub microsoft_tenant: Option<MicrosoftTenantMode>,
+    /// Whether this provider requires an email address from the identity.
+    ///
+    /// When `false`, a non-subject-mismatch UserInfo failure degrades cleanly
+    /// and keeps the verified `id_token` identity.
+    pub require_email: bool,
     /// The current UNIX time in seconds.
     pub now: i64,
 }
@@ -559,12 +564,20 @@ pub async fn verify_id_token(
 
     let mut identity = Identity {
         subject: claims.sub,
-        email: claims.email,
+        email: claims.email.filter(|email| !email.trim().is_empty()),
         email_verified: claims.email_verified,
         name: claims.name,
         username: claims.preferred_username,
     };
-    complete_from_userinfo(client, endpoints, &mut identity, access_token, egress).await?;
+    complete_from_userinfo(
+        client,
+        endpoints,
+        &mut identity,
+        access_token,
+        rules.require_email,
+        egress,
+    )
+    .await?;
     // The provider's own way of proving an address is applied once, after every
     // source of the address and its verification has contributed.
     identity.email_verified = email_verified(
@@ -692,6 +705,21 @@ enum Audience {
     Many(Vec<String>),
 }
 
+/// Why a UserInfo lookup did not return usable claims.
+enum UserInfoError {
+    /// UserInfo returned a different `sub` than the verified `id_token`.
+    /// This must always be refused, even when an email is not required.
+    SubjectMismatch(ProtocolError),
+    /// Any transport, status, decoding, or missing-subject failure.
+    Other(ProtocolError),
+}
+
+impl From<ProtocolError> for UserInfoError {
+    fn from(error: ProtocolError) -> Self {
+        Self::Other(error)
+    }
+}
+
 /// Reads the UserInfo claims one access token is allowed to see.
 async fn userinfo_claims(
     client: &reqwest::Client,
@@ -699,7 +727,7 @@ async fn userinfo_claims(
     access_token: &str,
     subject: &str,
     egress: &SecurityPolicy,
-) -> Result<UserInfoClaims, ProtocolError> {
+) -> Result<UserInfoClaims, UserInfoError> {
     let url = parse_url(endpoint, "the user information endpoint")?;
     require_endpoint(&url, "the user information endpoint", egress)?;
     let response = client
@@ -714,24 +742,31 @@ async fn userinfo_claims(
         .map_err(|_| refused("the user information answer is not valid"))?;
     match claims.sub.as_deref() {
         Some(named) if named == subject => Ok(claims),
-        Some(_) => Err(refused("the user information answer names another subject")),
-        None => Err(refused("the user information answer names no subject")),
+        Some(_) => Err(UserInfoError::SubjectMismatch(refused(
+            "the user information answer names another subject",
+        ))),
+        None => Err(UserInfoError::Other(refused(
+            "the user information answer names no subject",
+        ))),
     }
 }
 
 /// Completes one identity from the provider's UserInfo endpoint.
 ///
-/// A token that names no address is completed from UserInfo, as it always was.
-/// A token that names one but carries no `email_verified` gets one UserInfo
-/// request to look for that claim, and the answer only counts for the same
-/// address: UserInfo speaking for another mailbox must not verify this one.
-/// That second request is best-effort — a complete token does not fail because
-/// a supplementary lookup did.
+/// A token that names no address is completed from UserInfo, as it always was;
+/// when the provider does not require an email, a non-subject-mismatch
+/// UserInfo failure degrades cleanly and keeps the verified `id_token`
+/// identity. A token that names an address but carries no `email_verified`
+/// gets one UserInfo request to look for that claim, and the answer only
+/// counts for the same address: UserInfo speaking for another mailbox must not
+/// verify this one. That second request is best-effort except for a subject
+/// mismatch, which is always refused.
 async fn complete_from_userinfo(
     client: &reqwest::Client,
     endpoints: &OidcEndpoints,
     identity: &mut Identity,
     access_token: Option<&str>,
+    require_email: bool,
     egress: &SecurityPolicy,
 ) -> Result<(), ProtocolError> {
     let (Some(userinfo), Some(access_token)) =
@@ -740,8 +775,24 @@ async fn complete_from_userinfo(
         return Ok(());
     };
     if identity.email.is_none() {
-        let claims =
-            userinfo_claims(client, userinfo, access_token, &identity.subject, egress).await?;
+        let claims = match userinfo_claims(
+            client,
+            userinfo,
+            access_token,
+            &identity.subject,
+            egress,
+        )
+        .await
+        {
+            Ok(claims) => claims,
+            Err(UserInfoError::SubjectMismatch(error)) => return Err(error),
+            Err(UserInfoError::Other(error)) => {
+                if require_email {
+                    return Err(error);
+                }
+                return Ok(());
+            }
+        };
         identity.email_verified = claims.email_verified;
         if identity.name.is_none() {
             identity.name = claims.name;
@@ -749,18 +800,19 @@ async fn complete_from_userinfo(
         if identity.username.is_none() {
             identity.username = claims.preferred_username;
         }
-        identity.email = claims.email;
+        identity.email = claims.email.filter(|email| !email.trim().is_empty());
 
         return Ok(());
     }
     if identity.email_verified.is_some() {
         return Ok(());
     }
-    let Ok(claims) =
-        userinfo_claims(client, userinfo, access_token, &identity.subject, egress).await
-    else {
-        return Ok(());
-    };
+    let claims =
+        match userinfo_claims(client, userinfo, access_token, &identity.subject, egress).await {
+            Ok(claims) => claims,
+            Err(UserInfoError::SubjectMismatch(error)) => return Err(error),
+            Err(UserInfoError::Other(_)) => return Ok(()),
+        };
     let speaks_for_the_token = match (identity.email.as_deref(), claims.email.as_deref()) {
         (Some(asserted), Some(found)) => same_address(asserted, found),
         _ => false,
@@ -1912,6 +1964,13 @@ mod tests {
             self.state.lock().expect("the fake provider state").userinfo = userinfo;
         }
 
+        fn set_userinfo_status(&self, status: u16) {
+            self.state
+                .lock()
+                .expect("the fake provider state")
+                .userinfo_status = status;
+        }
+
         fn set_github_user(&self, user: Value) {
             self.state
                 .lock()
@@ -2074,6 +2133,7 @@ mod tests {
             audience: AUDIENCE,
             nonce: Some(NONCE),
             microsoft_tenant: None,
+            require_email: true,
             now,
         }
     }
@@ -3118,6 +3178,101 @@ mod tests {
         .await
         .expect_err("a UserInfo answer for another subject");
         assert!(matches!(&error, ProtocolError::Refused(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn userinfo_without_required_email_degrades_errors_but_still_refuses_subject_mismatch() {
+        let idp = FakeIdp::start().await;
+        idp.set_jwks(json!({ "keys": [rsa_key().jwk.clone()] }));
+        let now = 1_800_000_000;
+        let client = client();
+        let endpoints = idp.endpoints();
+        let issuer = idp.issuer();
+        let mut optional_email_rules = rules(&issuer, now);
+        optional_email_rules.require_email = false;
+
+        // Blank email in id_token + failing /userinfo degrades cleanly to the
+        // verified id_token identity when require_email is false.
+        let mut blank_email = claims(&issuer, now);
+        blank_email["email"] = json!("   ");
+        blank_email
+            .as_object_mut()
+            .expect("claims")
+            .remove("email_verified");
+        blank_email["preferred_username"] = json!("octocat");
+        idp.set_userinfo_status(500);
+        let token = id_token(rsa_key(), Algorithm::RS256, &blank_email);
+        let identity = verify_id_token(
+            &client,
+            &endpoints,
+            &token,
+            &optional_email_rules,
+            Some("the-access-token"),
+            &egress(),
+        )
+        .await
+        .expect("a failing /userinfo degrades cleanly when email is not required");
+        assert_eq!(identity.subject, "subject-1");
+        assert_eq!(identity.email, None);
+        assert_eq!(identity.name.as_deref(), Some("Person Example"));
+        assert_eq!(identity.username.as_deref(), Some("octocat"));
+
+        // The same failure is still propagated when require_email is true.
+        let strict_rules = rules(&issuer, now);
+        let strict_error = verify_id_token(
+            &client,
+            &endpoints,
+            &token,
+            &strict_rules,
+            Some("the-access-token"),
+            &egress(),
+        )
+        .await
+        .expect_err("a failing /userinfo must still fail when email is required");
+        assert!(
+            matches!(strict_error, ProtocolError::Unreachable),
+            "{strict_error:?}"
+        );
+
+        // Blank email returned by /userinfo is also normalized to None.
+        idp.set_userinfo_status(200);
+        idp.set_userinfo(json!({
+            "sub": "subject-1",
+            "email": "",
+            "name": "User Info Name",
+        }));
+        let identity = verify_id_token(
+            &client,
+            &endpoints,
+            &token,
+            &optional_email_rules,
+            Some("the-access-token"),
+            &egress(),
+        )
+        .await
+        .expect("blank email from /userinfo normalizes to None");
+        assert_eq!(identity.email, None);
+
+        // Subject mismatch from /userinfo is ALWAYS refused, even when require_email is false.
+        idp.set_userinfo(json!({
+            "sub": "another-subject",
+            "email": "attacker@example.com",
+            "email_verified": true,
+        }));
+        let mismatch = verify_id_token(
+            &client,
+            &endpoints,
+            &token,
+            &optional_email_rules,
+            Some("the-access-token"),
+            &egress(),
+        )
+        .await
+        .expect_err("a subject mismatch must still be refused when email is not required");
+        assert!(
+            matches!(&mismatch, ProtocolError::Refused(_)),
+            "{mismatch:?}"
+        );
     }
 
     #[tokio::test]

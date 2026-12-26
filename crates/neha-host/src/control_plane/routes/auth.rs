@@ -281,8 +281,11 @@ pub(super) async fn config(
                 }),
                 account: ConsoleAccountCapability {
                     credentials: true,
-                    email: hosting.policy.security.require_email
-                        || account.as_ref().is_some_and(|a| a.email.is_some()),
+                    email: account
+                        .as_ref()
+                        .map_or(hosting.policy.security.require_email, |a| {
+                            hosting.email_change_allowed(a)
+                        }),
                     external_identities: !hosting.external_providers().is_empty(),
                     sessions: true,
                     devices: true,
@@ -323,7 +326,7 @@ pub(super) async fn config(
         address_mode,
         require_email: hosting.policy.security.require_email,
         email_delivery,
-        email_otp_enabled: hosting.policy.security.require_email && email_delivery,
+        email_otp_enabled: hosting.email_otp_enabled(),
         direct_invitations: Some(direct_invitations),
         registration_mode: admission.registration_mode,
         default_space_quota: admission.default_space_quota,

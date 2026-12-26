@@ -386,6 +386,25 @@ impl ControlPlane {
         self.config.mailer.is_some()
     }
 
+    /// Returns whether Accounts on this Deployment can sign in with an emailed
+    /// one-time code.
+    #[must_use]
+    pub fn email_otp_enabled(&self) -> bool {
+        self.policy.security.require_email && self.mailer().is_some()
+    }
+
+    /// Returns whether `account` may change its email address on this
+    /// Deployment.
+    ///
+    /// Local deployments carry no email-change workflow. Hosted deployments
+    /// allow changing an email whenever `require_email` is enabled or the
+    /// Account already carries an email address.
+    #[must_use]
+    pub fn email_change_allowed(&self, account: &HostAccount) -> bool {
+        self.proxy.deployment() != neha::deployment::DeploymentMode::Local
+            && (self.policy.security.require_email || account.email.is_some())
+    }
+
     /// Returns whether this process's own configuration offers direct
     /// (named-recipient) Space invitations.
     ///
