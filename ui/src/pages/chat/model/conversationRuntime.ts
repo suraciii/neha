@@ -53,6 +53,7 @@ export interface ConversationDeps {
   applyApprovalEvents(): void;
   applyRequestEvents(): void;
   noteThreads(messages: Message[]): void;
+  setThread?: (run: string, thread: string) => void;
   seedBackground(chat: string, background: Chat["background"] | undefined): void;
   seedChats(chats: Chat[]): void;
   attachCards(messages: Message[]): Message[];
@@ -362,6 +363,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       } else if (isGroup(answered)) {
         for (const summary of answered.active_runs) {
           deps.noteRun(summary.run, answered.id, summary.bot);
+          if (summary.thread_id) deps.setThread?.(summary.run, summary.thread_id);
           deps.holdChatRun(
             answered.id,
             summary.run,

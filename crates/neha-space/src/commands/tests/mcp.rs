@@ -2608,6 +2608,178 @@ async fn an_mcp_app_html_over_the_space_quota_fails_without_a_file() {
     server_task.abort();
 }
 
+#[tokio::test]
+async fn an_mcp_app_card_in_a_group_thread_stays_in_its_thread() {
+    let (space, owner, bot, _chat, _chat_run) = vault_recorder_space().await;
+    let group = super::test_support::seed_group(&space, owner, "Design", &[]).await;
+    space
+        .record(
+            Id::new(),
+            "seed-group-bot",
+            vec![EventDraft::new(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                json!({
+                    "group": group,
+                    "principal": {"kind": "bot", "id": bot},
+                    "role": "post",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let root = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    space
+        .plane
+        .store
+        .append(AppendRequest::new(
+            command,
+            format!("group-root:{root}"),
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": root,
+                        "chat": group,
+                        "text": "@Bot open app",
+                        "run": run,
+                        "runs": [run],
+                        "mentions": [bot],
+                        "all_bots": false,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": command,
+                        "message": root,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let workspace = tempfile::tempdir().unwrap();
+    let mut runtime = vault_runtime(&space, (owner, bot, _chat, run), workspace.path());
+    runtime.log.as_mut().expect("runtime carries RunLog").chat = group;
+    runtime.plane = Some(&space.plane);
+    let server = Id::new();
+    runtime.mcp = super::super::McpCatalog::build(vec![super::super::ExposedMcpTool {
+        model_name: "mcp__docs__search".to_owned(),
+        server,
+        server_name: "docs".to_owned(),
+        tool: "search".to_owned(),
+        description: "Search.".to_owned(),
+        input_schema: json!({"type": "object"}),
+        ui_resource: Some("ui://docs/app".to_owned()),
+        read_only_hint: None,
+        destructive_hint: false,
+        computer: None,
+    }]);
+    let (url, _log, server_task) = app_relay_server().await;
+    let mut client =
+        crate::mcp::McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
+    client.open().await.unwrap();
+    let answer = crate::mcp::McpAnswer {
+        content: Vec::new(),
+        is_error: false,
+        raw: json!({"content": []}),
+    };
+    let secrets = crate::vault::SecretSet::default();
+    let action = Id::new();
+    let refused = runtime
+        .stage_app_card(
+            action,
+            "mcp__docs__search",
+            &json!({}),
+            &answer,
+            group,
+            &secrets,
+            &secrets,
+            &mut client,
+        )
+        .await
+        .unwrap();
+    assert!(refused.is_none());
+
+    // Commit the staged App Card drafts and verify the Message belongs to the
+    // existing Thread rather than spawning a new Group root Thread.
+    let drafts = runtime
+        .log
+        .expect("runtime carries RunLog")
+        .take_card_for_test(action);
+    assert_eq!(drafts.len(), 2);
+    space
+        .plane
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("mcp-card:{action}"),
+            drafts,
+        ))
+        .await
+        .unwrap();
+
+    let roots = space
+        .plane
+        .store
+        .reader()
+        .message_page(neha_record::store::read::MessagePageQuery {
+            chat: group,
+            thread: None,
+            roots_only: true,
+            message: None,
+            after: None,
+            before: None,
+            limit: 20,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        roots.messages.len(),
+        1,
+        "an MCP App Card inside a Thread must not become a Group root"
+    );
+    assert_eq!(roots.messages[0].id, root);
+
+    let thread_messages = space
+        .plane
+        .store
+        .reader()
+        .message_page(neha_record::store::read::MessagePageQuery {
+            chat: group,
+            thread: Some(root),
+            roots_only: false,
+            message: None,
+            after: None,
+            before: None,
+            limit: 20,
+        })
+        .await
+        .unwrap();
+    let app_msg = thread_messages
+        .messages
+        .iter()
+        .find(|m| {
+            m.card
+                .as_ref()
+                .is_some_and(|c| c.kind == neha::record::APP_CARD_KIND)
+        })
+        .expect("the MCP App Card must land in the Run's Thread");
+    assert_eq!(app_msg.run, Some(run));
+    assert_eq!(app_msg.thread_id, Some(root));
+    server_task.abort();
+}
+
 /// A server whose declarations exercise the same visibility and secrecy rules
 /// a Run's tool offer uses.
 async fn mcp_tools_server() -> (

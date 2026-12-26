@@ -2198,4 +2198,54 @@ describe("TaskDialog", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("shows waiting credentials from a Thread-bound wake Run even when it is not task.active_run", async () => {
+    const groupContainer: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Ops",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "bot", id: "b1" }, role: "post" },
+      ],
+      status: "waiting",
+      active_runs: [{ run: "r-wake", bot: "b1", status: "waiting", thread_id: "m1" }],
+    };
+    renderDialog({
+      target: { kind: "group", container: "g1", task: "t1", thread: "m1" },
+      groups: [groupContainer],
+      tasks: [taskOf({ group: "g1", state: "blocked", active_run: "r-main", thread: "m1" })],
+      credentials: [
+        {
+          request: "v-wake",
+          run: "r-wake",
+          chat: "g1",
+          bot: "b1",
+          kind: "secret",
+          name: "deploy-token",
+          label: "Deploy token",
+          purpose: "Finish background deploy.",
+          saved: false,
+          declined: false,
+        },
+        {
+          request: "v-other",
+          run: "r-other-thread",
+          chat: "g1",
+          bot: "b1",
+          kind: "secret",
+          name: "other-token",
+          label: "Other token",
+          purpose: "Unrelated Thread.",
+          saved: false,
+          declined: false,
+        },
+      ],
+    });
+    await waitFor(() =>
+      expect(document.querySelector('button[aria-label="Open Deploy token"]')).toBeTruthy(),
+    );
+    expect(document.body.textContent).not.toContain("Other token");
+  });
 });

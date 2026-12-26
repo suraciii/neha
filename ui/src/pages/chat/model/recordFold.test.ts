@@ -1138,3 +1138,159 @@ describe("Space policy events", () => {
     expect(holdChatRun).toHaveBeenCalledWith("c1", "r1", "waiting");
   });
 });
+
+describe("Group Thread live message routing", () => {
+  function groupHost() {
+    const state = emptyChatState();
+    state.activeGroup = {
+      id: "g1",
+      owner: "u1",
+      name: "neha-dev",
+      created: "2026-01-01T00:00:00Z",
+      members: [],
+      status: "working",
+      active_runs: [],
+    };
+    state.groups = [state.activeGroup];
+    state.messages = [
+      {
+        id: "m-root",
+        chat: "g1",
+        author: { kind: "user", id: "u1" },
+        acting: null,
+        text: "Design this page",
+        at: "2026-01-02T11:59:00.000Z",
+        seq: "10",
+        run: "r-root",
+        runs: ["r-root"],
+        mentions: ["b1"],
+        all_bots: false,
+        reply_to: null,
+        thread_id: "m-root",
+        file: null,
+      },
+    ];
+    const retention = createLiveRetention();
+    const runThreads = new Map<string, string>();
+    const setChatState = ((update: unknown) => {
+      if (typeof update === "function") (update as (draft: ChatState) => void)(state);
+      else if (update && typeof update === "object") Object.assign(state, update);
+    }) as unknown as RecordHost["setChatState"];
+    const host = {
+      notifications: { applyEvent: () => false },
+      desktop: { notify: vi.fn() },
+      automation: { applyEvent: () => false },
+      accountId: () => "u1",
+      chat: state,
+      setChatState,
+      updateChat: vi.fn(),
+      isBoardConversation: () => false,
+      isGroupConversation: (id: string) => id === "g1",
+      readsConversation: (id: string) => id === "g1",
+      activeId: () => "g1",
+      registry: {
+        noteRun: vi.fn(),
+        noteSubagent: vi.fn(),
+        threadOf: (run: string) => runThreads.get(run),
+        setThread: (run: string, thread: string) => {
+          runThreads.set(run, thread);
+        },
+      },
+      activity: { noteStartedAt: vi.fn(), noteFile: vi.fn(), registerSubagent: vi.fn() },
+      background: {
+        isBackgroundRun: () => false,
+        applyBackground: vi.fn(),
+        holdChatRun: vi.fn(),
+      },
+      groups: { refreshGroups: vi.fn() },
+      run: { isQuiet: () => false, isFollowing: () => false, keepsRun: () => false },
+      retention,
+      scheduler: { queueRefresh: vi.fn() },
+    } as unknown as RecordHost;
+    return { host, state, retention, runThreads };
+  }
+
+  it("keeps ProcessEvent wake Thread replies out of the Group root stream", () => {
+    const world = groupHost();
+
+    // 1) ProcessEvent wake Run queued for the existing Thread.
+    handleRecordEvent(world.host, {
+      seq: "20",
+      kind: "neha.run.queued",
+      version: 1,
+      at: "2026-01-02T13:13:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        run: "r-wake",
+        chat: "g1",
+        bot: "b1",
+        message: "m-root",
+        origin: "process_event",
+        input: "[neha-wake] thread=m-root\n[background process s1]\nExited.",
+      },
+    } as unknown as RecordEvent);
+    expect(world.runThreads.get("r-wake")).toBe("m-root");
+
+    // 2) Bot sends a file Message in that wake Run with authoritative thread_id.
+    handleRecordEvent(world.host, {
+      seq: "21",
+      kind: "neha.message.added",
+      version: 1,
+      at: "2026-01-02T13:13:05.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        chat: "g1",
+        message: "m-wake-file",
+        text: "",
+        file: "f-v3",
+        run: "r-wake",
+        reply_to: null,
+        thread_id: "m-root",
+      },
+    } as unknown as RecordEvent);
+
+    // 3) Against an older Space (no thread_id and unknown Run ID), a Run-scoped
+    // Bot Message still does not leak into the Group root retention list.
+    handleRecordEvent(world.host, {
+      seq: "22",
+      kind: "neha.message.added",
+      version: 1,
+      at: "2026-01-02T13:25:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        chat: "g1",
+        message: "m-legacy-wake",
+        text: "v4 ready",
+        file: null,
+        run: "r-unknown-wake",
+        reply_to: null,
+      },
+    } as unknown as RecordEvent);
+
+    // 4) A genuine new Group root Message (thread_id === message) is retained.
+    handleRecordEvent(world.host, {
+      seq: "23",
+      kind: "neha.message.added",
+      version: 1,
+      at: "2026-01-02T13:30:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: {
+        chat: "g1",
+        message: "m-new-root",
+        text: "New topic",
+        file: null,
+        run: null,
+        runs: [],
+        reply_to: null,
+        thread_id: "m-new-root",
+      },
+    } as unknown as RecordEvent);
+
+    const retained = world.retention.withCards("g1", []);
+    expect(retained.map((m) => m.id)).toEqual(["m-new-root"]);
+    expect(world.state.groupMessageVersion).toBe(3);
+  });
+});

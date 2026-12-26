@@ -3482,6 +3482,7 @@ mod tests {
             tasks: vec![task],
             pages: vec![page],
             vault_requests: Vec::new(),
+            messages: Vec::new(),
         };
         let reader = PostgresReader::new((*pool).clone(), space);
         let routing = reader.routing_for(&ids).await.unwrap();

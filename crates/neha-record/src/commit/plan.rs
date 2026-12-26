@@ -84,6 +84,7 @@ pub struct CommitRoutingMeta {
     pub vault_requests: HashMap<Id, VaultRequestRoutingMeta>,
     pub tasks: HashMap<Id, TaskRoutingMeta>,
     pub pages: HashMap<Id, PageRoutingMeta>,
+    pub message_threads: HashMap<Id, Id>,
 }
 
 impl CommitRoutingMeta {
@@ -94,6 +95,7 @@ impl CommitRoutingMeta {
             && self.vault_requests.is_empty()
             && self.tasks.is_empty()
             && self.pages.is_empty()
+            && self.message_threads.is_empty()
     }
 }
 
@@ -515,14 +517,30 @@ fn capture_routing_meta(
         chat: run.chat,
         acting: run.acting,
         computer: run.computer,
-        thread_id: run.thread_id.or_else(|| {
-            cold_base
-                .messages
-                .get_first(run.message, run.chat)
-                .and_then(|message| message.thread_id)
-        }),
+        thread_id: run
+            .thread_id
+            .or_else(|| {
+                cold_delta
+                    .messages
+                    .projection
+                    .get(&run.message)
+                    .and_then(|change| change.value.as_ref())
+                    .and_then(|message| message.thread_id)
+            })
+            .or_else(|| {
+                cold_base
+                    .messages
+                    .get_first(run.message, run.chat)
+                    .and_then(|message| message.thread_id)
+            }),
         subagent_title: run.subagent_title.clone(),
     };
+
+    for (id, change) in &cold_delta.messages.projection {
+        if let Some(thread_id) = change.value.as_ref().and_then(|message| message.thread_id) {
+            meta.message_threads.insert(*id, thread_id);
+        }
+    }
 
     for (id, change) in &delta.runs.changes {
         match change {
@@ -3231,5 +3249,130 @@ mod tests {
                 .count(),
             256
         );
+    }
+
+    #[test]
+    fn commit_routing_meta_captures_group_message_threads_and_same_batch_run_thread() {
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let base = State::default();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
+        let setup = CommitPlan::build(
+            &base,
+            Seq::ZERO,
+            vec![
+                joined(owner, 1),
+                computer_created(owner, computer, 2),
+                bot_created(owner, bot, computer, chat, 3),
+                chat_created(owner, chat, owner, bot, 4),
+                Event {
+                    seq: at(5),
+                    kind: EventKind::GroupCreated,
+                    version: 1,
+                    at: Timestamp::UNIX_EPOCH,
+                    author: Author::User(owner),
+                    acting: None,
+                    command: None,
+                    data: serde_json::json!({
+                        "group": group,
+                        "owner": owner,
+                        "name": "Dev",
+                    }),
+                },
+                Event {
+                    seq: at(6),
+                    kind: EventKind::GroupGrantSet,
+                    version: 1,
+                    at: Timestamp::UNIX_EPOCH,
+                    author: Author::User(owner),
+                    acting: None,
+                    command: None,
+                    data: serde_json::json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                },
+            ],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        let mut state = base;
+        let mut wakeup = wakeup;
+        setup.apply(Seq::ZERO, &mut state, &mut wakeup).unwrap();
+
+        let root = Id::new();
+        let run = Id::new();
+        let reply = Id::new();
+        let command = Id::new();
+        let plan = CommitPlan::build(
+            &state,
+            at(6),
+            vec![
+                Event {
+                    seq: at(7),
+                    kind: EventKind::MessageAdded,
+                    version: 1,
+                    at: Timestamp::UNIX_EPOCH,
+                    author: Author::User(owner),
+                    acting: None,
+                    command: None,
+                    data: serde_json::json!({
+                        "message": root,
+                        "chat": group,
+                        "text": "@Bot hello",
+                        "run": run,
+                        "runs": [run],
+                        "mentions": [bot],
+                        "all_bots": false,
+                    }),
+                },
+                Event {
+                    seq: at(8),
+                    kind: EventKind::RunQueued,
+                    version: 1,
+                    at: Timestamp::UNIX_EPOCH,
+                    author: Author::Bot(bot),
+                    acting: Some(owner),
+                    command: None,
+                    data: serde_json::json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": command,
+                        "message": root,
+                    }),
+                },
+                Event {
+                    seq: at(9),
+                    kind: EventKind::MessageAdded,
+                    version: 1,
+                    at: Timestamp::UNIX_EPOCH,
+                    author: Author::Bot(bot),
+                    acting: Some(owner),
+                    command: None,
+                    data: serde_json::json!({
+                        "message": reply,
+                        "chat": group,
+                        "text": "Working on it",
+                        "run": run,
+                        "mentions": [],
+                    }),
+                },
+            ],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        let meta = plan
+            .routing_meta()
+            .expect("Group MessageAdded batch captures routing meta");
+        assert_eq!(meta.message_threads.get(&root), Some(&root));
+        assert_eq!(meta.message_threads.get(&reply), Some(&root));
+        assert_eq!(meta.runs[&run].thread_id, Some(root));
     }
 }

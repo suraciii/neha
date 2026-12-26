@@ -483,8 +483,14 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
           (message) => message.run === run || (message.runs ?? []).includes(run),
         )
       : undefined;
+    const activeRunThread = run
+      ? (host.chat.activeGroup?.id === chat
+          ? host.chat.activeGroup
+          : host.chat.groups.find((g) => g.id === chat)
+        )?.active_runs.find((entry) => entry.run === run)?.thread_id
+      : undefined;
     const runThread = run
-      ? (host.registry.threadOf(run) ?? runMessage?.thread_id ?? runMessage?.id)
+      ? (host.registry.threadOf(run) ?? activeRunThread ?? runMessage?.thread_id ?? runMessage?.id)
       : undefined;
     const threadId =
       retiredField("thread_id", isString) ??
@@ -497,16 +503,29 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         draft.groupMessageVersion += 1;
       });
     }
+    const isActiveGroup = host.chat.activeGroup?.id === chat;
+    const isGroup = isActiveGroup || host.isGroupConversation?.(chat) === true;
+    if (isGroup && threadId) {
+      for (const targetRun of [run, ...runs]) {
+        if (targetRun) host.registry.setThread?.(targetRun, threadId);
+      }
+    }
     const isGroupThreadReply =
-      host.chat.activeGroup?.id === chat &&
-      Boolean((threadId && threadId !== id) || replyTo !== null);
+      isActiveGroup && Boolean((threadId && threadId !== id) || replyTo !== null);
+    // Against an older Space that does not yet project `thread_id` onto live
+    // `MessageAdded` events, a Run-scoped Bot Message whose Run is not mapped
+    // to a root is almost always a Thread reply (e.g. ProcessEvent wake or
+    // SubagentDelivery). Do not splice it into the `roots_only` stream;
+    // `queueRefresh()` below brings any genuine Bot root authoritatively.
+    const unattributedGroupBotMessage =
+      isActiveGroup && event.author.kind === "bot" && run !== null && !threadId && !automation;
     if (shown && card && id && !known?.card) host.retention.keepCard(id, chat, card);
     // The read that follows may predate the record's write of this Message,
     // so the live event keeps the whole Message, not only its Card. Non-root
     // Group Thread replies are excluded so `roots_only` Group reads do not
     // leave them unretired in the root stream; `groupMessageVersion` triggers
     // open ThreadView reloads directly.
-    if (shown && id && !known && !isGroupThreadReply) {
+    if (shown && id && !known && !isGroupThreadReply && !unattributedGroupBotMessage) {
       host.retention.keepMessage({
         id,
         chat,
@@ -592,6 +611,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         typeof event.data.subagent_title === "string" ? event.data.subagent_title : "";
       const subagent = typeof event.data.subagent === "string" || event.data.origin === "subagent";
       host.registry.noteRun(run, chat, bot, event.data.subagent_title);
+      if (host.isGroupConversation?.(chat) === true) {
+        const queuedThread = resolveGroupRunThread(host, chat, run, event.data);
+        if (queuedThread) host.registry.setThread?.(run, queuedThread);
+      }
       // A Subagent's turn is its parent's work in the background: it is
       // recorded here so every later event about the Run is recognized, but
       // it holds no place in the Chat's own projection.
@@ -626,6 +649,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const bot = typeof event.data.bot === "string" ? event.data.bot : null;
     const subagentTitle = retiredField("subagent_title", isString);
     host.registry.noteRun(run, chat, bot, subagentTitle);
+    if (host.isGroupConversation?.(chat) === true) {
+      const startedThread = resolveGroupRunThread(host, chat, run, event.data);
+      if (startedThread) host.registry.setThread?.(run, startedThread);
+    }
     if (typeof event.data.subagent === "string")
       host.registry.noteSubagent(run, chat, subagentTitle, bot);
     // A started Subagent Run updates its background line (the caller already
@@ -1373,6 +1400,44 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (chat && host.activeId() === chat) {
     host.scheduler.queueRefresh();
   }
+}
+
+// Parses the Thread identifier a ProcessEvent wake recorded on its marker line.
+function parseProcessWakeThread(origin: unknown, input: unknown): string | undefined {
+  if (origin !== "process_event" || typeof input !== "string") return undefined;
+  const firstLine = input.split("\n", 1)[0];
+  if (!firstLine?.startsWith("[neha-wake] thread=")) return undefined;
+  const thread = firstLine.slice("[neha-wake] thread=".length).trim();
+  return thread.length > 0 ? thread : undefined;
+}
+
+// Resolves a Group Run's Thread from explicit fields, wake markers, anchor
+// Messages, parent Runs, or the Group's active_runs projection.
+function resolveGroupRunThread(
+  host: RecordHost,
+  chat: string,
+  run: string,
+  data: Record<string, unknown>,
+): string | undefined {
+  const existing = host.registry.threadOf?.(run);
+  if (existing) return existing;
+  if (typeof data.thread_id === "string" && data.thread_id.length > 0) return data.thread_id;
+  const wake = parseProcessWakeThread(data.origin, data.input);
+  if (wake) return wake;
+  if (typeof data.message === "string" && data.message.length > 0) {
+    const anchor = host.chat.messages.find((message) => message.id === data.message);
+    if (anchor) return anchor.thread_id ?? anchor.id;
+  }
+  if (typeof data.subagent_parent === "string" && data.subagent_parent.length > 0) {
+    const parentThread = host.registry.threadOf?.(data.subagent_parent);
+    if (parentThread) return parentThread;
+  }
+  const group =
+    host.chat.activeGroup?.id === chat
+      ? host.chat.activeGroup
+      : host.chat.groups.find((entry) => entry.id === chat);
+  const summaryThread = group?.active_runs.find((entry) => entry.run === run)?.thread_id;
+  return summaryThread ?? undefined;
 }
 
 // Whether an event changed what a library view lists, or who may use it.

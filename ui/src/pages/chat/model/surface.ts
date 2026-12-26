@@ -237,6 +237,8 @@ export interface ChatPageSurface {
     setControlRequestClaim: Setter<boolean>;
     controlRequestIntent: Accessor<{ run: string; request: string } | null>;
     clearControlRequestIntent: () => void;
+    noteThreads: ChatRuntime["noteThreads"];
+    threadOf: ChatRuntime["runThreadOf"];
   };
 
   panes: {
@@ -389,6 +391,8 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       setControlRequestClaim: runtime.setControlRequestClaim,
       controlRequestIntent: runtime.controlRequestIntent,
       clearControlRequestIntent: runtime.clearControlRequestIntent,
+      noteThreads: runtime.noteThreads,
+      threadOf: runtime.runThreadOf,
     },
     panes: {
       mounted: runtime.panes,

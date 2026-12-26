@@ -199,6 +199,7 @@ export default function ThreadView(props: ThreadViewProps) {
       if (current !== generation) return;
       const page = unpackMessagePage(answer);
       const next = mergeRefreshedMessages(untrack(messages), page.messages, page.has_more);
+      props.onNoteThreads?.(next);
       setMessages(next);
       if (next.length === page.messages.length) {
         setHasEarlier(page.has_more);
@@ -227,6 +228,7 @@ export default function ThreadView(props: ThreadViewProps) {
       });
       if (currentVisit !== visitGeneration) return false;
       const page = unpackMessagePage(answer);
+      props.onNoteThreads?.(page.messages);
       setMessages((previous) => prependEarlierMessages(previous, page.messages));
       setHasEarlier(page.has_more);
       setOlderCursor(page.older_cursor ?? null);
@@ -298,14 +300,27 @@ export default function ThreadView(props: ThreadViewProps) {
       ),
   );
   // Runs anchored directly to this Thread's Messages plus active Group Runs
-  // attributed to this Thread via `GroupRunSummary.thread_id` (covering
-  // ProcessEvent and SubagentDelivery Runs whose anchor Message belongs to
-  // this Thread without listing their Run ID).
+  // attributed to this Thread via `GroupRunSummary.thread_id` or the live Run
+  // registry (covering ProcessEvent and SubagentDelivery Runs whose anchor
+  // Message belongs to this Thread without listing their Run ID).
   const threadRunIds = createMemo(() => {
     const ids = new Set(runIds());
     for (const summary of props.group.active_runs) {
       if (summary.thread_id === props.thread) {
         ids.add(summary.run);
+      }
+    }
+    if (props.runThreadOf) {
+      for (const activity of props.activities ?? []) {
+        if (props.runThreadOf(activity.run) === props.thread) ids.add(activity.run);
+      }
+      for (const request of props.credentials ?? []) {
+        if (props.runThreadOf(request.run) === props.thread) ids.add(request.run);
+      }
+      for (const approval of props.groupApprovals ?? []) {
+        if ("run" in approval && props.runThreadOf(approval.run) === props.thread) {
+          ids.add(approval.run);
+        }
       }
     }
     return ids;

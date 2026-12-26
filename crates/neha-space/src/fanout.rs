@@ -96,6 +96,34 @@ impl std::ops::Deref for BroadcastEvent {
     }
 }
 
+/// Enriches a broadcast Event with viewer-independent routing metadata once so
+/// every live subscriber whose projection is `Unmodified` shares one cached
+/// serialized frame instead of cloning and serializing per connection.
+fn enrich_broadcast_event(
+    event: &Event,
+    routing: Option<&crate::commit::CommitRoutingMeta>,
+) -> Event {
+    if event.kind == EventKind::MessageAdded
+        && event
+            .data
+            .get("thread_id")
+            .is_none_or(serde_json::Value::is_null)
+        && let Some(message) = event
+            .data
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.parse::<Id>().ok())
+        && let Some(thread_id) = routing.and_then(|meta| meta.message_threads.get(&message))
+    {
+        let mut enriched = event.clone();
+        if let Some(data) = enriched.data.as_object_mut() {
+            data.insert("thread_id".to_owned(), serde_json::json!(thread_id));
+        }
+        return enriched;
+    }
+    event.clone()
+}
+
 /// The latest Page ACL facts resolved for live fanout, updated when a Page
 /// event is published and filled by the SQL fallback on a miss.
 ///
@@ -560,7 +588,7 @@ impl FanoutRouter {
             }
             let shared = Arc::clone(shared_event.get_or_insert_with(|| {
                 Arc::new(BroadcastEvent {
-                    event: event.clone(),
+                    event: enrich_broadcast_event(event, routing.map(Arc::as_ref)),
                     encoded: OnceLock::new(),
                 })
             }));

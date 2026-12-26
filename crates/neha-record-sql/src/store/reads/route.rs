@@ -121,6 +121,22 @@ pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Rou
         }
     }
 
+    for chunk in batch_chunks(exec.dialect(), &ids.messages) {
+        let message_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT message_id, thread_id FROM messages WHERE ")
+            .where_space()
+            .push("message_id ")
+            .in_strings(&message_ids)
+            .push(" AND thread_id IS NOT NULL");
+        for row in exec.fetch_all(q).await? {
+            let message = required_id(row.get_str("message_id")?)?;
+            if let Some(thread_id) = parse_id(row.get_opt_str("thread_id")?)? {
+                routing.message_threads.insert(message, thread_id);
+            }
+        }
+    }
+
     Ok(routing)
 }
 

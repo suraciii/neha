@@ -2042,7 +2042,7 @@ export default function ChatView(props: ChatViewProps) {
       for (const run of message.runs ?? []) rootRuns.add(run);
     }
     return all.filter((activity) => {
-      const thread = runThread.get(activity.run);
+      const thread = runThread.get(activity.run) ?? props.runThreadOf?.(activity.run);
       if (!thread) return true;
       if (openThread !== null && thread === openThread) return false;
       return rootRuns.has(activity.run);

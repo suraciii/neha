@@ -1,7 +1,10 @@
 // The Run identity table: which Conversation each Run works in, which Bot and
 // Thread it belongs to, and which Runs are Subagents the page must keep out of
 // the Chat's own state machine. The maps are the page's memory of the events
-// it has heard, not a projection it renders.
+// it has heard, not a projection it renders; only `runThreads` carries a
+// version signal so reactive Thread views pick up late Run->Thread updates.
+import { createSignal } from "solid-js";
+
 export interface RunRegistry {
   noteRun(run: string, chat: string, bot?: string | null, title?: unknown): void;
   isSubagent(run: string | null | undefined): boolean;
@@ -42,6 +45,8 @@ export function createRunRegistry(): RunRegistry {
   const runTitles = new Map<string, string>();
   const subagentRuns = new Set<string>();
   const seeded = new Set<string>();
+  const [threadVersion, setThreadVersion] = createSignal(0);
+  const bumpThreads = () => setThreadVersion((version) => version + 1);
 
   return {
     noteRun: (run, chat, bot, title) => {
@@ -69,7 +74,10 @@ export function createRunRegistry(): RunRegistry {
     chatOf: (run) => runChats.get(run),
     botOf: (run) => runBots.get(run),
     titleOf: (run) => runTitles.get(run),
-    threadOf: (run) => runThreads.get(run),
+    threadOf: (run) => {
+      threadVersion();
+      return runThreads.get(run);
+    },
     setChat: (run, chat) => {
       runChats.set(run, chat);
     },
@@ -80,21 +88,23 @@ export function createRunRegistry(): RunRegistry {
       runTitles.set(run, title);
     },
     setThread: (run, thread) => {
+      if (runThreads.get(run) === thread) return;
       runThreads.set(run, thread);
+      bumpThreads();
     },
     hasChat: (run) => runChats.has(run),
     forgetRun: (run) => {
       subagentRuns.delete(run);
       runChats.delete(run);
       runTitles.delete(run);
-      runThreads.delete(run);
+      if (runThreads.delete(run)) bumpThreads();
       runBots.delete(run);
     },
     forgetTitle: (run) => {
       runTitles.delete(run);
     },
     forgetThread: (run) => {
-      runThreads.delete(run);
+      if (runThreads.delete(run)) bumpThreads();
     },
 
     runsIn: (chat) =>
@@ -111,23 +121,27 @@ export function createRunRegistry(): RunRegistry {
     },
     forgetConversation: (chat) => {
       seeded.delete(chat);
+      let removedThread = false;
       for (const [run, conversation] of runChats) {
         if (conversation === chat) {
           runChats.delete(run);
           subagentRuns.delete(run);
           runTitles.delete(run);
-          runThreads.delete(run);
+          if (runThreads.delete(run)) removedThread = true;
           runBots.delete(run);
         }
       }
+      if (removedThread) bumpThreads();
     },
     clear: () => {
       runChats.clear();
+      const hadThreads = runThreads.size > 0;
       runThreads.clear();
       runBots.clear();
       runTitles.clear();
       subagentRuns.clear();
       seeded.clear();
+      if (hadThreads) bumpThreads();
     },
   };
 }

@@ -686,6 +686,12 @@ impl<'a> RunLog<'a> {
             .unwrap_or_default()
     }
 
+    /// Takes the staged Card drafts of one action, for tests outside this crate.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn take_card_for_test(&self, action: Id) -> Vec<EventDraft> {
+        self.take_card(action)
+    }
+
     /// Takes the command-plane locks the Card one action staged holds.
     pub fn take_card_locks(&self, action: Id) -> Vec<LockGuard<'a>> {
         self.card_locks

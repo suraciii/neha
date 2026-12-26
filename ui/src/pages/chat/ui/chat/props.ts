@@ -73,6 +73,10 @@ export interface ChatViewProps {
   onReadQuoteSource?: (message: string) => Promise<void>;
   // Monotonic tick bumped when a live Message lands in the active Conversation.
   groupMessageVersion?: number;
+  // Registers loaded Thread Messages' Runs into the page's Run->Thread table.
+  onNoteThreads?: (messages: Message[]) => void;
+  // Looks up the Thread a Run belongs to from live events and Group snapshots.
+  runThreadOf?: (run: string) => string | undefined;
   account: Account;
   // The Space's Users, so the Page viewer may offer the owner the people a
   // Page can be shared with.

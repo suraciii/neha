@@ -44,6 +44,7 @@ export interface CalibrationDeps {
   clearPendingUnknownUnread(): void;
   isSettled(run: string): boolean;
   noteRun(run: string, chat: string, bot?: string | null): void;
+  setThread?: (run: string, thread: string) => void;
   isSubagentRun(run: string | null | undefined): boolean;
   controlRequestRevision(): number;
   controlRequestRevisionOf(run: string): number;
@@ -122,6 +123,7 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
       for (const summary of group.active_runs) {
         if (deps.isSettled(summary.run)) continue;
         deps.noteRun(summary.run, group.id, summary.bot);
+        if (summary.thread_id) deps.setThread?.(summary.run, summary.thread_id);
         seedRun(
           deps.setChatState,
           group.id,
