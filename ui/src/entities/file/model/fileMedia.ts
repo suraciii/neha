@@ -30,6 +30,20 @@ function recordedExtension(name: string): string | undefined {
   return name.slice(dot + 1).toLowerCase();
 }
 
+export type FileThumbTier = "sm" | "md";
+
+export function fileDownloadUrl(id: string): string {
+  return `/api/files/${encodeURIComponent(id)}`;
+}
+
+export function fileInlineUrl(id: string): string {
+  return `${fileDownloadUrl(id)}?inline=1`;
+}
+
+export function fileThumbUrl(id: string, tier: FileThumbTier): string {
+  return `${fileDownloadUrl(id)}?inline=1&thumb=${tier}`;
+}
+
 export function isSafeRasterImage(mediaType: string | null | undefined): boolean {
   const normalized = normalizedMediaType(mediaType);
   return normalized !== undefined && SAFE_RASTER_MEDIA_TYPES.has(normalized);

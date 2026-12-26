@@ -369,7 +369,7 @@ describe("ViewCard images", () => {
     ];
     expect(triggers).toHaveLength(2);
     const firstImage = triggers[0]?.querySelector<HTMLImageElement>(".view-card__image");
-    expect(firstImage?.getAttribute("src")).toBe(`/api/files/${FIRST_IMAGE}?inline=1`);
+    expect(firstImage?.getAttribute("src")).toBe(`/api/files/${FIRST_IMAGE}?inline=1&thumb=md`);
     expect(firstImage?.getAttribute("alt")).toBe("Checkout page");
     expect(view.container.querySelector(".view-card__image-caption")?.textContent).toBe(
       "Before ordering",

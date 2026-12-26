@@ -709,7 +709,9 @@ describe("the Bot Library's row menus", () => {
       '[data-library-preview="file:img1"]',
     );
     expect(preview?.getAttribute("aria-label")).toBe("View image photo.png");
-    expect(preview?.querySelector("img")?.getAttribute("src")).toBe("/api/files/img1?inline=1");
+    expect(preview?.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/files/img1?inline=1&thumb=sm",
+    );
 
     // Right-clicking the rendered thumbnail keeps the browser's image menu.
     const thumbEvent = rightClick(preview!.querySelector("img")!);

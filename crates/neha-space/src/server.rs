@@ -155,6 +155,7 @@ mod sign_in;
 mod socket;
 mod ssh_upgrade;
 mod startup;
+mod thumbnails;
 mod viewer;
 mod voice;
 mod voice_session;
@@ -260,6 +261,10 @@ pub struct SpaceServer {
     /// One open voice conversation per Account per Chat, held for the life of
     /// the socket so a second connection to the same Chat is refused.
     voice_session_locks: Mutex<WeakLocks<(Id, Id)>>,
+    /// Singleflight locks deduplicating concurrent thumbnail builds per `(sha256, tier)`.
+    thumb_locks: Mutex<WeakLocks<(String, thumbnails::ThumbTier)>>,
+    /// Bounds concurrent CPU-heavy thumbnail decodes and encodes per Space.
+    pub(super) thumb_work: Arc<tokio::sync::Semaphore>,
     ui: Option<PathBuf>,
     /// Additional credential and machine configuration paths that `ui` must
     /// never overlap.

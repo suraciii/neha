@@ -8,7 +8,12 @@ import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/i
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
-import { fileReaderKind, isSafeRasterImage } from "../../model/fileMedia";
+import {
+  fileDownloadUrl,
+  fileReaderKind,
+  fileThumbUrl,
+  isSafeRasterImage,
+} from "../../model/fileMedia";
 import {
   contextMenuAnchor,
   desktopFiles,
@@ -70,8 +75,8 @@ export default function FileCard(props: FileCardProps) {
   const name = () => props.file?.name ?? props.placeholderName ?? props.id;
   const visibleName = () =>
     props.variant === "document-row" && props.shortName ? props.shortName : name();
-  const downloadUrl = () => `/api/files/${encodeURIComponent(props.id)}`;
-  const previewUrl = () => `${downloadUrl()}?inline=1`;
+  const downloadUrl = () => fileDownloadUrl(props.id);
+  const previewUrl = () => fileThumbUrl(props.id, props.variant === "row" ? "sm" : "md");
   const [failedPreviewId, setFailedPreviewId] = createSignal<string | null>(null);
   const [lightboxOpen, setLightboxOpen] = createSignal(false);
   const [pdfOpen, setPdfOpen] = createSignal(false);
@@ -521,7 +526,12 @@ export default function FileCard(props: FileCardProps) {
       </Show>
       {actionNote()}
       <Show when={lightboxOpen()}>
-        <FileLightbox id={props.id} name={name()} onClose={() => setLightboxOpen(false)} />
+        <FileLightbox
+          id={props.id}
+          name={name()}
+          previewSrc={previewUrl()}
+          onClose={() => setLightboxOpen(false)}
+        />
       </Show>
       <Show when={pdfOpen()}>{readerPreview()}</Show>
     </div>
@@ -682,6 +692,7 @@ export default function FileCard(props: FileCardProps) {
                     <FileLightbox
                       id={props.id}
                       name={name()}
+                      previewSrc={previewUrl()}
                       onClose={() => setLightboxOpen(false)}
                     />
                   </Show>

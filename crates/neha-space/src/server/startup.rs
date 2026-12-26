@@ -1313,6 +1313,10 @@ impl SpaceServer {
             bot_transcribe_permits: Mutex::new(std::collections::HashMap::new()),
             speech_locks: Mutex::new(std::collections::HashMap::new()),
             voice_session_locks: Mutex::new(std::collections::HashMap::new()),
+            thumb_locks: Mutex::new(std::collections::HashMap::new()),
+            thumb_work: Arc::new(tokio::sync::Semaphore::new(
+                super::thumbnails::THUMB_WORK_PERMITS,
+            )),
             ui,
             protected_ui_paths,
             client_release_cache: tokio::sync::Mutex::new(
@@ -1414,6 +1418,24 @@ impl SpaceServer {
     /// to the same Chat is refused `429` instead of joining it.
     pub(super) fn voice_session_lock(&self, account: Id, chat: Id) -> Arc<tokio::sync::Mutex<()>> {
         Self::account_lock(&self.voice_session_locks, (account, chat))
+    }
+
+    /// Returns the singleflight lock for one `(sha256, tier)` thumbnail build,
+    /// dropping entries whose last waiter has finished.
+    pub(super) fn thumb_lock(
+        &self,
+        sha256: &str,
+        tier: super::thumbnails::ThumbTier,
+    ) -> Arc<tokio::sync::Mutex<()>> {
+        let key = (sha256.to_owned(), tier);
+        let mut locks = self.thumb_locks.lock().expect("thumbnail lock");
+        if let Some(lock) = locks.get(&key).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(key, Arc::downgrade(&lock));
+        lock
     }
 
     /// Returns the lock one voice route serializes on for `key` — an Account,

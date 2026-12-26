@@ -75,6 +75,8 @@ pub enum DerivedKind {
     Vision,
     /// A rendered first-page preview image.
     PagePreview,
+    /// A downscaled display thumbnail for an uploaded raster image.
+    ImageThumb,
 }
 
 impl DerivedKind {
@@ -83,6 +85,7 @@ impl DerivedKind {
         match self {
             Self::Vision => "derived/vision/",
             Self::PagePreview => "derived/page-preview/",
+            Self::ImageThumb => "derived/thumbs/",
         }
     }
 }

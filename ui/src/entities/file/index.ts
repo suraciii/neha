@@ -1,5 +1,9 @@
 export {
+  type FileThumbTier,
+  fileDownloadUrl,
+  fileInlineUrl,
   fileReaderKind,
+  fileThumbUrl,
   isPdfFile,
   isPreviewableDocument,
   isSafeRasterImage,

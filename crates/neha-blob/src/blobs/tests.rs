@@ -1185,6 +1185,33 @@ async fn derived_objects_round_trip_overwrite_and_stay_inside_their_kind() {
             .unwrap(),
         None
     );
+
+    blobs
+        .put_derived_if_absent(
+            DerivedKind::ImageThumb,
+            "abc-md.thumb",
+            Bytes::from_static(b"thumb"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        blobs
+            .get_derived(DerivedKind::ImageThumb, "abc-md.thumb")
+            .await
+            .unwrap(),
+        Some(b"thumb".to_vec())
+    );
+    assert_eq!(
+        std::fs::read(root.join("derived").join("thumbs").join("abc-md.thumb")).unwrap(),
+        b"thumb"
+    );
+    assert_eq!(
+        blobs
+            .get_derived(DerivedKind::Vision, "abc-md.thumb")
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
