@@ -71,15 +71,29 @@ describe("sliceHeadTail", () => {
     expect(slice.windowed).toBe(true);
   });
 
-  it("counts the omitted middle bytes independently of the clipped display", () => {
+  it("counts the omitted middle bytes with its newlines, independently of clipping", () => {
     const head = Array.from({ length: 8 }, (_, index) => `head ${index}`);
     const middle = ["a".repeat(50), "b".repeat(50)];
     const tail = Array.from({ length: 8 }, (_, index) => `tail ${index}`);
     const lines = [...head, ...middle, ...tail];
     const slice = sliceHeadTail(lines.join("\n"), { maxLines: 10 });
     expect(slice.omittedLines).toBe(2);
-    expect(slice.omittedBytes).toBe(100);
+    expect(slice.omittedBytes).toBe(101);
+    expect(slice.omittedBytes).toBe(new TextEncoder().encode(middle.join("\n")).length);
     expect(slice.totalBytes).toBe(lines.join("\n").length);
+  });
+
+  it("clips ten long lines over the byte cap without claiming an omitted middle", () => {
+    const lines = Array.from({ length: 10 }, (_, index) => `${index}:${"x".repeat(1_499)}`);
+    const slice = sliceHeadTail(lines.join("\n"));
+    expect(slice.totalBytes).toBeGreaterThan(12_288);
+    expect(slice.windowed).toBe(false);
+    expect(slice.clipped).toBe(true);
+    expect(slice.omittedLines).toBe(0);
+    expect(slice.omittedBytes).toBe(0);
+    expect(slice.truncated).toBe(true);
+    expect(slice.head).toHaveLength(10);
+    expect(slice.tail).toEqual([]);
   });
 
   it("clips one overlong line to 160 characters and marks it", () => {

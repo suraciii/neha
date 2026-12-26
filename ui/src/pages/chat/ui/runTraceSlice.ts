@@ -105,11 +105,25 @@ export function sliceHeadTail(text: string, options: SliceOptions = {}): TextSli
   }
   const headCount = Math.min(headLines, lines.length);
   const tailCount = Math.min(tailLines, lines.length - headCount);
+  const middle = lines.slice(headCount, lines.length - tailCount);
+  if (middle.length === 0) {
+    // Over budget only because a few lines are long: clipping already bounds
+    // them, and there is no omitted middle to advertise.
+    return {
+      head: lines.map(clip),
+      tail: [],
+      omittedLines: 0,
+      omittedBytes: 0,
+      truncated: clipped,
+      windowed: false,
+      clipped,
+      totalLines: lines.length,
+      totalBytes,
+    };
+  }
   const head = lines.slice(0, headCount).map(clip);
   const tail = tailCount > 0 ? lines.slice(lines.length - tailCount).map(clip) : [];
-  const middle = lines.slice(headCount, lines.length - tailCount);
-  let omittedBytes = 0;
-  for (const line of middle) omittedBytes += utf8Bytes(line);
+  const omittedBytes = utf8Bytes(middle.join("\n"));
   return {
     head,
     tail,

@@ -55,7 +55,7 @@ import {
   argumentText,
   processStartSession,
 } from "./runDetailText";
-import { actionRowStatus, sliceHeadTail, utf8Bytes } from "./runTraceSlice";
+import { actionRowStatus, sliceHeadTail, type TextSlice, utf8Bytes } from "./runTraceSlice";
 import "./RunDetailSheet.css";
 
 export type DetailTarget =
@@ -145,30 +145,29 @@ function CodeLines(props: { lines: string[] }) {
   );
 }
 
-function OutputBlock(props: { text: string; full: boolean }) {
-  const slice = createMemo(() => sliceHeadTail(props.text));
+function OutputBlock(props: { text: string; full: boolean; slice: TextSlice }) {
   const fullLines = createMemo(() => normalizedLines(props.text));
   return (
     <div class="run-detail-sheet__output">
       <Show
-        when={!props.full && slice().windowed}
+        when={!props.full && props.slice.windowed}
         fallback={
           <pre class="run-detail-sheet__pre">
-            <CodeLines lines={props.full ? fullLines() : slice().head} />
+            <CodeLines lines={props.full ? fullLines() : props.slice.head} />
           </pre>
         }
       >
         <pre class="run-detail-sheet__pre">
-          <CodeLines lines={slice().head} />
+          <CodeLines lines={props.slice.head} />
         </pre>
         <p class="run-detail-sheet__omitted">
           {t("runDetails.omittedLines", {
-            count: slice().omittedLines,
-            bytes: byteSize(slice().omittedBytes),
+            count: props.slice.omittedLines,
+            bytes: byteSize(props.slice.omittedBytes),
           })}
         </p>
         <pre class="run-detail-sheet__pre">
-          <CodeLines lines={slice().tail} />
+          <CodeLines lines={props.slice.tail} />
         </pre>
       </Show>
     </div>
@@ -271,7 +270,8 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
       (exit !== undefined && exit !== 0);
     return failed ? actionErrorLine(current, loaded) : "";
   };
-  const outputSlice = () => sliceHeadTail(outputText());
+  const outputSlice = createMemo(() => sliceHeadTail(outputText()));
+  const argumentSlice = createMemo(() => sliceHeadTail(argument()));
   const exitCode = (): number | undefined =>
     actionDetail()?.exit_code ?? actionTarget?.action.exit_code;
   const truncated = (): boolean =>
@@ -541,9 +541,8 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
 
   function sizeChipText(bytes: number): string {
     if (isSkill() && !full()) return byteSize(bytes);
-    const text = outputText();
-    if (text !== "") {
-      const slice = sliceHeadTail(text);
+    if (outputText() !== "") {
+      const slice = outputSlice();
       if (slice.totalLines > 1) {
         return t("runDetails.lineCount", {
           lines: slice.totalLines.toLocaleString(),
@@ -675,8 +674,9 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   };
   const canExpandAction = () => {
     if (!actionTarget || isSkill() || full()) return false;
-    const slice = outputSlice();
-    return slice.windowed || slice.clipped;
+    const output = outputSlice();
+    const args = argumentSlice();
+    return output.windowed || output.clipped || args.windowed || args.clipped;
   };
   const footerVisible = () => !webTarget;
 
@@ -1054,7 +1054,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
               <Show when={outputText() !== ""}>
                 <section class="run-detail-sheet__section">
                   <h3 class="run-detail-sheet__label">{t("runDetails.output")}</h3>
-                  <OutputBlock text={outputText()} full />
+                  <OutputBlock text={outputText()} full slice={outputSlice()} />
                 </section>
               </Show>
             </Show>
@@ -1091,13 +1091,13 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
               <Show when={!isShell() && argument().trim() !== ""}>
                 <section class="run-detail-sheet__section">
                   <h3 class="run-detail-sheet__label">{t("runDetails.parameters")}</h3>
-                  <pre class="run-detail-sheet__pre">{argument()}</pre>
+                  <OutputBlock text={argument()} full={full()} slice={argumentSlice()} />
                 </section>
               </Show>
               <Show when={outputText() !== ""}>
                 <section class="run-detail-sheet__section">
                   <h3 class="run-detail-sheet__label">{t("runDetails.output")}</h3>
-                  <OutputBlock text={outputText()} full={full()} />
+                  <OutputBlock text={outputText()} full={full()} slice={outputSlice()} />
                 </section>
               </Show>
               <Show when={truncated() || omitted() > 0}>

@@ -333,6 +333,57 @@ describe("RunDetailSheet", () => {
     expect(h.onClose).toHaveBeenCalledOnce();
   });
 
+  it("windows a non-shell tool's 300-line arguments to eight head and eight tail lines with full text", async () => {
+    const lines = Array.from({ length: 300 }, (_, index) => `content line ${index + 1}`);
+    const h = setup({
+      kind: "action",
+      step: 1,
+      action: action({
+        tool: "write_file",
+        summary: "big.txt",
+        arguments: text(lines.join("\n")),
+        output: text("written"),
+      }),
+    });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Write file/ }));
+    expect(within(dialog).getByText("Parameters")).toBeTruthy();
+    expect(dialog.textContent).toContain("content line 1\ncontent line 2");
+    expect(dialog.textContent).toContain("content line 8");
+    expect(dialog.textContent).toContain("content line 293");
+    expect(dialog.textContent).toContain("content line 300");
+    expect(dialog.textContent).not.toContain("content line 150");
+    expect(within(dialog).getByText(/284 lines omitted/)).toBeTruthy();
+    expect(dialog.textContent).not.toContain("0 lines omitted");
+    expect(h.detailCalls()).toHaveLength(0);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "View full text" }));
+    await waitFor(() => expect(dialog.textContent).toContain("content line 150"));
+    expect(within(dialog).queryByText(/lines omitted/)).toBeNull();
+    expect(dialog.textContent).toContain("written");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(dialog.textContent).not.toContain("content line 150"));
+    expect(within(dialog).getByText(/284 lines omitted/)).toBeTruthy();
+  });
+
+  it("never prints a zero-line omitted marker for ten long lines over the byte cap", async () => {
+    const longLines = Array.from({ length: 10 }, (_, index) => `${index}:${"x".repeat(1_499)}`);
+    setup({
+      kind: "action",
+      step: 1,
+      action: action({
+        tool: "edit_file",
+        summary: "big.txt",
+        arguments: text(longLines.join("\n")),
+        output: text("ok"),
+      }),
+    });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Edit file/ }));
+    expect(dialog.textContent).not.toContain("lines omitted");
+    expect(dialog.textContent).toContain(`${"x".repeat(150)}…`);
+    fireEvent.click(within(dialog).getByRole("button", { name: "View full text" }));
+    await waitFor(() => expect(dialog.textContent).toContain(longLines[0] as string));
+  });
+
   it("shows reasoning prose with head/tail slicing, its omitted note, and full text", async () => {
     stubClipboard();
     const full = Array.from({ length: 240 }, (_, index) => `thought ${index + 1}`).join("\n");
