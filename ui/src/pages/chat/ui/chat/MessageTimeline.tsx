@@ -2162,11 +2162,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // a right-click target and a keyboard menu target when focused.
             const bubbleMenuable = () =>
               isBot() || Boolean(props.group) || props.canTrackFromChat === true;
+            // On a phone, a light tap opens the bottom action sheet: in a
+            // Thread, and on the Group main Stream where a fresh 0-reply
+            // topic has no other touch entry point. The native long press
+            // still belongs to text selection.
+            const phoneBubbleSheet = () =>
+              Boolean(props.group) &&
+              (props.thread !== undefined ? props.mobile === true : groupPhone());
             const onBubbleContextMenu = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
               if (!bubbleMenuable()) return;
-              // On a phone Thread the native long press belongs to text
-              // selection; a light tap opens the bottom action sheet instead.
-              if (props.mobile === true && props.thread !== undefined && props.group) return;
+              if (phoneBubbleSheet()) return;
               if (shouldYieldToNativeContextMenu(event)) return;
               // Files and quoted cards embedded in a bubble keep their own
               // pointer behavior; a right-click on them is not a bubble menu.
@@ -2191,7 +2196,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               event.preventDefault();
             };
             const onBubbleClick = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
-              if (!(props.mobile === true && props.thread !== undefined && props.group)) return;
+              if (!phoneBubbleSheet()) return;
               if (!bubbleMenuable()) return;
               const target = event.target instanceof Element ? event.target : null;
               if (

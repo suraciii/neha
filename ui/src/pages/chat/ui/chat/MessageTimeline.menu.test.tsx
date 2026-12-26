@@ -620,6 +620,71 @@ describe("Message bubble context menu", () => {
     expect(actions).toEqual(["reply", "copy"]);
   });
 
+  it("opens the bottom action sheet on a phone Group main-stream tap", async () => {
+    stubMatchMedia({ width: 390 });
+    const onReply = vi.fn();
+    const onPromoteTask = vi.fn();
+    const view = renderTimeline({
+      group,
+      onReply,
+      onPromoteTask,
+      messages: [userMessage("t-fresh", "Fresh topic", { chat: "g1", seq: "t-fresh" })],
+    });
+    await waitFor(() => expect(view.getByText("Fresh topic")).toBeTruthy());
+
+    const target = bubble(view.container, "t-fresh");
+    const context = rightClick(target);
+    expect(context.defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+
+    flush(() => fireEvent.click(target));
+    const sheet = await waitFor(() => {
+      const found = menuFor("t-fresh");
+      if (!found) throw new Error("no phone bubble action sheet");
+      return found;
+    });
+    expect(sheet.className).toContain("message-sheet");
+    expect(menuLabels()).toEqual(["Reply to Ada", "Track as Task", "Copy message"]);
+
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="reply"]')!));
+    expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: "t-fresh" }));
+    await waitFor(() => expect(menuFor("t-fresh")).toBeNull());
+
+    flush(() => fireEvent.click(target));
+    await waitFor(() => expect(menuFor("t-fresh")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="promote"]')!));
+    expect(onPromoteTask).toHaveBeenCalledWith(expect.objectContaining({ id: "t-fresh" }));
+  });
+
+  it("keeps the phone tap sheet off the desktop Group stream and off a Thread without the phone flag", async () => {
+    const view = renderTimeline({
+      group,
+      messages: [userMessage("t-desktop", "Desktop root", { chat: "g1", seq: "t-desktop" })],
+    });
+    await waitFor(() => expect(view.getByText("Desktop root")).toBeTruthy());
+    const desktopBubble = bubble(view.container, "t-desktop");
+    flush(() => fireEvent.click(desktopBubble));
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+    expect(rightClick(desktopBubble).defaultPrevented).toBe(true);
+    await waitFor(() => expect(menuFor("t-desktop")).toBeTruthy());
+    expect(menuFor("t-desktop")?.className).not.toContain("message-sheet");
+    view.unmount();
+    document.body.replaceChildren();
+
+    stubMatchMedia({ width: 390 });
+    const threadView = renderTimeline({
+      group,
+      thread: "t1",
+      messages: [userMessage("t1", "Thread root", { chat: "g1", thread_id: "t1", seq: "t1" })],
+    });
+    await waitFor(() => expect(threadView.getByText("Thread root")).toBeTruthy());
+    const threadBubble = bubble(threadView.container, "t1");
+    flush(() => fireEvent.click(threadBubble));
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+    expect(rightClick(threadBubble).defaultPrevented).toBe(true);
+    await waitFor(() => expect(menuFor("t1")).toBeTruthy());
+  });
+
   it("yields to the native menu inside a selection, link, code, and editable target", async () => {
     const view = renderTimeline({
       messages: [
