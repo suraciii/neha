@@ -6,6 +6,7 @@ import {
   reloadToCurrentShell,
   resetAndReloadApp,
   restoreShellRoute,
+  tryAutoReloadCompatibleShell,
   tryAutoReloadOutdatedShell,
 } from "./shellReload";
 
@@ -461,9 +462,56 @@ describe("automatic protocol-mismatch shell reload", () => {
       expect(deleted).toHaveBeenCalledWith("/");
       expect(navigate).toHaveBeenCalledWith("/api/shell?to=%2F");
 
-      // A second refusal inside the 30s cooldown window stays on PageExpired.
+      // A second refusal for the same {from, to} pair never reloads in a loop.
       await expect(tryAutoReloadOutdatedShell("0.1.0+new", navigate)).resolves.toBe(false);
       expect(navigate).toHaveBeenCalledTimes(1);
+
+      // A genuinely newer target build is allowed one fresh attempt.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => shellWithBuild("0.1.0+newer")),
+      );
+      await expect(tryAutoReloadOutdatedShell("0.1.0+newer", navigate)).resolves.toBe(true);
+      expect(navigate).toHaveBeenCalledTimes(2);
+    } finally {
+      setPageBuild(null);
+    }
+  });
+
+  it("blocks rolling-deploy A <-> B oscillation and honors beforeNavigate abort", async () => {
+    const navigate = vi.fn();
+    try {
+      // Tab A reloads onto B.
+      setPageBuild("0.1.0+A");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => shellWithBuild("0.1.0+B")),
+      );
+      await expect(tryAutoReloadCompatibleShell("0.1.0+B", navigate)).resolves.toBe(true);
+      expect(navigate).toHaveBeenCalledTimes(1);
+
+      // Tab now on B hits a stale Pod serving A: reverse direction is blocked.
+      setPageBuild("0.1.0+B");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => shellWithBuild("0.1.0+A")),
+      );
+      await expect(tryAutoReloadCompatibleShell("0.1.0+A", navigate)).resolves.toBe(false);
+      expect(navigate).toHaveBeenCalledTimes(1);
+
+      // If beforeNavigate returns false after fetch, no navigation occurs and the pair is not burned.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => shellWithBuild("0.1.0+C")),
+      );
+      await expect(
+        tryAutoReloadCompatibleShell("0.1.0+C", navigate, window, () => false),
+      ).resolves.toBe(false);
+      expect(navigate).toHaveBeenCalledTimes(1);
+      await expect(
+        tryAutoReloadCompatibleShell("0.1.0+C", navigate, window, () => true),
+      ).resolves.toBe(true);
+      expect(navigate).toHaveBeenCalledTimes(2);
     } finally {
       setPageBuild(null);
     }

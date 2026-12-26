@@ -3,7 +3,7 @@
 // the page. The shell owns the stores and the route; the session clears them
 // when the workspace ends and hands what it reads to the composition root.
 import type { StoreSetter } from "solid-js";
-import { createEffect, createSignal, untrack } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { ShellState } from "@/app/model/store";
 import { emptyShellState } from "@/app/model/store";
 import type { ChatState } from "@/pages/chat";
@@ -14,10 +14,11 @@ import type { Account, Commands } from "@/shared/api";
 import { ApiError, api } from "@/shared/api";
 import {
   clearPwaShellCache,
+  createClientUpdateController,
+  pageRelease,
   refusedSession,
   resetPwaShellAfterSignedOut,
   syncPwaSpaceName,
-  tryAutoReloadOutdatedShell,
 } from "@/shared/lib/browser";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
 
@@ -68,15 +69,29 @@ export function createSession(deps: SessionDeps) {
   // until it reloads, and no later connection error replaces this state.
   const [outdated, setOutdated] = createSignal<{ release: string | null } | null>(null);
   // The Space greeted with a newer compatible client release; the page keeps
-  // working and shows a quiet reload offer in the roster.
+  // working, offers a quiet reload control in the roster, and moves onto the
+  // newer shell at the first safe moment (hidden, navigating, or idle).
   const [updateAvailable, setUpdateAvailable] = createSignal<string | null>(null);
   let workspaceEntryDone = false;
+
+  const clientUpdates = createClientUpdateController({
+    holdsWorkInFlight: () => untrack(() => deps.chat.submitting),
+    hasUnsentDraft: () =>
+      untrack(
+        () =>
+          Object.values(deps.chat.drafts).some((text) => text.trim().length > 0) ||
+          Object.values(deps.chat.threadDrafts).some((text) => text.trim().length > 0),
+      ),
+    onShowExpired: (release) => setOutdated({ release }),
+  });
+  onCleanup(clientUpdates.install());
 
   async function boot() {
     setOffline(false);
     setReady(false);
     setOutdated(null);
     setUpdateAvailable(null);
+    clientUpdates.reset();
     try {
       const account = await api.me();
       if (deps.deviceRouteOwnsScreen()) {
@@ -163,6 +178,7 @@ export function createSession(deps: SessionDeps) {
     deps.resetRoute();
     setAuthMode("login");
     setUpdateAvailable(null);
+    clientUpdates.reset();
     void commands.close();
   }
 
@@ -170,16 +186,21 @@ export function createSession(deps: SessionDeps) {
   // the connection stops reconnecting once it hears it.
   commands.onUnauthorized = () => leave();
 
-  // The Space refused this build's protocol: show the recovery state and
-  // silently reload once when `/api/shell` serves the matching newer build.
+  // The Space refused this build's protocol: silently reload when safe and
+  // `/api/shell` already serves the matching newer build, otherwise show the
+  // recovery state and keep re-checking across a rolling deploy window.
   commands.onOutdated = (release) => {
-    setOutdated({ release });
-    void tryAutoReloadOutdatedShell(release);
+    if (pageRelease() === null) {
+      setOutdated({ release });
+      return;
+    }
+    void clientUpdates.noteRequired(release);
   };
 
   // The Space greeted with a different compatible release than the open page.
   commands.onUpdateAvailable = (release) => {
     setUpdateAvailable(release);
+    clientUpdates.noteAvailable(release);
   };
 
   // A command or subscription error that says the session is gone lands the
@@ -207,6 +228,7 @@ export function createSession(deps: SessionDeps) {
     leaveSession: leave,
     outdated,
     updateAvailable,
+    noteNavigated: () => clientUpdates.noteNavigated(),
     retryWorkspace,
   };
 }

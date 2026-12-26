@@ -24,10 +24,10 @@ const HANDOFF_KEY = "neha.shell-handoff";
 // a chunk that stays broken cannot reload the page forever.
 const PRELOAD_RELOAD_KEY = "neha.preload-reload";
 const PRELOAD_RELOAD_WINDOW_MS = 10_000;
-// The last automatic reload after a protocol version refusal (`unsupported_version`),
-// kept per tab so rolling mixed-version deployments never reload in a loop.
+// The last automatic reload from one build onto another, kept per tab so a
+// cached or bundled shell that lands back on the same build never reloads in a
+// loop for that target pair.
 const OUTDATED_RELOAD_KEY = "neha.outdated-reload";
-const OUTDATED_RELOAD_WINDOW_MS = 30_000;
 // The entry script a built shell carries; the worker uses the same shape, and a
 // maintenance page with a root element is not a client.
 const ENTRY_SCRIPT = /<script[^>]+src="[^"]*\/assets\/[^"]+\.(?:js|mjs)"/i;
@@ -193,23 +193,78 @@ function recordPreloadReload(target: Window, now: number): boolean {
   }
 }
 
-function canRecordOutdatedReload(target: Window, now: number): boolean {
+const MAX_ATTEMPTED_BUILD_PAIRS = 16;
+
+interface BuildPair {
+  from: string;
+  to: string;
+}
+
+function readAttemptedBuildPairs(target: Window): BuildPair[] {
   try {
     const raw = target.sessionStorage.getItem(OUTDATED_RELOAD_KEY);
-    const last = raw === null ? null : Number(raw);
-    return last === null || !Number.isFinite(last) || now - last >= OUTDATED_RELOAD_WINDOW_MS;
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    return list.filter(
+      (entry): entry is BuildPair =>
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as { from?: unknown }).from === "string" &&
+        typeof (entry as { to?: unknown }).to === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function hasAttemptedBuildPair(target: Window, from: string, to: string): boolean {
+  // Block both directions of any build pair already traversed in this tab so a
+  // rolling deploy (Pod A <-> Pod B) cannot ping-pong back and forth.
+  return readAttemptedBuildPairs(target).some(
+    (pair) => (pair.from === from && pair.to === to) || (pair.from === to && pair.to === from),
+  );
+}
+
+function recordBuildPairAttempt(target: Window, from: string, to: string): boolean {
+  try {
+    const existing = readAttemptedBuildPairs(target).filter(
+      (pair) => !(pair.from === from && pair.to === to),
+    );
+    existing.push({ from, to });
+    const bounded = existing.slice(-MAX_ATTEMPTED_BUILD_PAIRS);
+    target.sessionStorage.setItem(OUTDATED_RELOAD_KEY, JSON.stringify(bounded));
+    return true;
   } catch {
     return false;
   }
 }
 
-function recordOutdatedReload(target: Window, now: number): boolean {
-  try {
-    target.sessionStorage.setItem(OUTDATED_RELOAD_KEY, String(now));
-    return true;
-  } catch {
+async function tryAutoReloadToBuild(
+  expectedBuild: string | null,
+  navigate: (url: string) => void,
+  target: Window,
+  beforeNavigate?: () => boolean,
+): Promise<boolean> {
+  const currentBuild = pageRelease();
+  if (currentBuild === null) return false;
+  if (expectedBuild !== null && expectedBuild === currentBuild) return false;
+  if (expectedBuild !== null && hasAttemptedBuildPair(target, currentBuild, expectedBuild)) {
     return false;
   }
+  const html = await fetchCurrentShellHtml();
+  if (html === null) return false;
+  const fetchedBuild = extractShellBuild(html);
+  if (fetchedBuild === null || fetchedBuild === currentBuild) return false;
+  if (expectedBuild !== null && fetchedBuild !== expectedBuild) return false;
+  if (hasAttemptedBuildPair(target, currentBuild, fetchedBuild)) return false;
+  if (beforeNavigate && !beforeNavigate()) return false;
+  await forgetCachedShell();
+  if (beforeNavigate && !beforeNavigate()) return false;
+  if (!recordBuildPairAttempt(target, currentBuild, fetchedBuild)) return false;
+  saveHandoff(location.hash);
+  navigate(`${RECOVERY_PATH}?to=${encodeURIComponent(returnPath())}`);
+  return true;
 }
 
 /**
@@ -217,30 +272,32 @@ function recordOutdatedReload(target: Window, now: number): boolean {
  * version refusal, when `/api/shell` proves the Space serves a different build
  * matching what the WebSocket requested.
  *
- * Returns `false` (leaving `PageExpired` on screen for manual retry) when the
- * tab already attempted an automatic reload recently, when the Space is
- * unreachable, or during a rolling mixed-version window where HTTP and
- * WebSocket briefly disagree.
+ * Returns `false` (leaving `PageExpired` on screen for manual retry) when this
+ * tab already traversed this build pair, when the Space is unreachable, or
+ * during a rolling mixed-version window where HTTP and WebSocket briefly
+ * disagree.
  */
 export async function tryAutoReloadOutdatedShell(
   serverRelease: string | null,
   navigate: (url: string) => void = (url) => location.replace(url),
   target: Window = window,
+  beforeNavigate?: () => boolean,
 ): Promise<boolean> {
-  const currentBuild = pageRelease();
-  if (currentBuild === null) return false;
-  const now = Date.now();
-  if (!canRecordOutdatedReload(target, now)) return false;
-  const html = await fetchCurrentShellHtml();
-  if (html === null) return false;
-  const fetchedBuild = extractShellBuild(html);
-  if (fetchedBuild === null || fetchedBuild === currentBuild) return false;
-  if (serverRelease !== null && fetchedBuild !== serverRelease) return false;
-  if (!recordOutdatedReload(target, Date.now())) return false;
-  saveHandoff(location.hash);
-  await forgetCachedShell();
-  navigate(`${RECOVERY_PATH}?to=${encodeURIComponent(returnPath())}`);
-  return true;
+  return tryAutoReloadToBuild(serverRelease, navigate, target, beforeNavigate);
+}
+
+/**
+ * Automatically navigates to a newer compatible build at a safe moment when
+ * `/api/shell` confirms the Space serves a different build than this tab and
+ * this build pair has not already been traversed in this tab.
+ */
+export async function tryAutoReloadCompatibleShell(
+  targetRelease: string | null,
+  navigate: (url: string) => void = (url) => location.replace(url),
+  target: Window = window,
+  beforeNavigate?: () => boolean,
+): Promise<boolean> {
+  return tryAutoReloadToBuild(targetRelease, navigate, target, beforeNavigate);
 }
 
 /**

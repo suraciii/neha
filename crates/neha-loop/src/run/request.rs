@@ -150,10 +150,19 @@ where
     // reminder about the work it replaced must not ride along. Read here rather
     // than held in the config because the overflow and truncation retries
     // rebuild the projection and must carry them.
-    let failure_hint = match (failure.take_hint(), repeat.take_hint()) {
-        (Some(failure), Some(repeat)) => Some(format!("{failure}\n\n{repeat}")),
-        (failure, repeat) => failure.or(repeat),
+    let long_run_hint = if consumed_steers.is_empty() && !disable_tools {
+        long_run_checkpoint_hint(step, tools)
+    } else {
+        None
     };
+    let failure_hint = [failure.take_hint(), repeat.take_hint(), long_run_hint]
+        .into_iter()
+        .flatten()
+        .reduce(|mut combined, part| {
+            combined.push_str("\n\n");
+            combined.push_str(&part);
+            combined
+        });
     // A finished Subagent is data for the parent Bot, not a Message in the
     // Chat: it joins the request as a User turn and the reply records which
     // Subagent Runs it read.
@@ -609,6 +618,40 @@ pub(super) fn final_reply(content: Option<String>, usage: Usage, allow_silent: b
     }
 }
 
+/// Step milestones at which a long single-turn tool loop receives a calm,
+/// one-shot checkpoint hint so it considers summarizing progress or delegating
+/// heavy work to a background process instead of running unboundedly.
+const LONG_RUN_CHECKPOINT_FIRST: u32 = 60;
+const LONG_RUN_CHECKPOINT_SECOND: u32 = 120;
+
+/// Returns a one-shot checkpoint hint when a Run reaches a long consecutive
+/// step milestone without replying to the User.
+pub(super) fn long_run_checkpoint_hint(step: u32, tools: &[ToolSpec]) -> Option<String> {
+    if step != LONG_RUN_CHECKPOINT_FIRST && step != LONG_RUN_CHECKPOINT_SECOND {
+        return None;
+    }
+    let has_background = tools
+        .iter()
+        .any(|tool| tool.name == neha::tool::PROCESS_START);
+    if has_background {
+        Some(format!(
+            "This Run has reached step {step} without replying to the User. Before continuing, \
+             evaluate whether you should give the User a brief progress update or delegate \
+             long-running investigation, builds, or coding work to a background process / coding \
+             agent so a single transient Provider drop cannot lose accumulated work. \
+             This is a temporary runtime reminder for this turn only; do not save it to Memory \
+             or Skills."
+        ))
+    } else {
+        Some(format!(
+            "This Run has reached step {step} without replying to the User. Before continuing, \
+             evaluate whether you already have enough to deliver a concise progress update or \
+             final answer. This is a temporary runtime reminder for this turn only; do not save \
+             it to Memory or Skills."
+        ))
+    }
+}
+
 /// Builds the factual recovery hint appended when a reply is cut off before
 /// completing its tool call or producing reply text.
 fn truncation_retry_hint(wire_output: Option<u32>, tools: &[ToolSpec]) -> String {
@@ -786,5 +829,39 @@ fn failure_outcome(failure: &ModelFailure, usage: Usage) -> RunOutcome {
         succeeded: false,
         error_code: failure.error_code,
         error: Some(format!("I could not answer: {}", failure.detail)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(name: &str) -> ToolSpec {
+        ToolSpec {
+            name: name.to_owned(),
+            description: String::new(),
+            parameters: serde_json::json!({ "type": "object", "properties": {} }),
+        }
+    }
+
+    #[test]
+    fn long_run_checkpoint_hint_fires_only_at_milestones_and_adapts_to_background_tools() {
+        let with_bg = [tool(neha::tool::PROCESS_START)];
+        let without_bg = [tool(neha::tool::READ_FILE)];
+
+        assert_eq!(long_run_checkpoint_hint(1, &with_bg), None);
+        assert_eq!(long_run_checkpoint_hint(59, &with_bg), None);
+        assert_eq!(long_run_checkpoint_hint(61, &with_bg), None);
+        assert_eq!(long_run_checkpoint_hint(119, &with_bg), None);
+
+        let bg_60 = long_run_checkpoint_hint(60, &with_bg).expect("step 60 milestone");
+        assert!(bg_60.contains("reached step 60"));
+        assert!(bg_60.contains("background process"));
+        assert!(bg_60.contains("do not save it to Memory"));
+
+        let no_bg_120 = long_run_checkpoint_hint(120, &without_bg).expect("step 120 milestone");
+        assert!(no_bg_120.contains("reached step 120"));
+        assert!(!no_bg_120.contains("background process"));
+        assert!(no_bg_120.contains("do not save it to Memory"));
     }
 }

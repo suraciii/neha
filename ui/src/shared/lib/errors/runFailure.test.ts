@@ -5,6 +5,7 @@ import {
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
   failureLooksLikeQueueExhausted,
+  isTransientRunFailure,
   offlineFailureBelongsToComputer,
   quotaFailureKey,
   quotaFailureOf,
@@ -391,5 +392,24 @@ describe("offlineFailureBelongsToComputer", () => {
       },
     ]);
     expect(offlineFailureBelongsToComputer(legacy, "p1", "p1")).toBe(true);
+  });
+});
+
+describe("isTransientRunFailure", () => {
+  it("classifies transient provider faults and output-limit cuts as retryable", () => {
+    expect(isTransientRunFailure("provider_unavailable")).toBe(true);
+    expect(isTransientRunFailure("rate_limited")).toBe(true);
+    expect(isTransientRunFailure("stream_ended")).toBe(true);
+    expect(isTransientRunFailure("empty_reply")).toBe(true);
+    expect(isTransientRunFailure("truncated")).toBe(true);
+
+    expect(isTransientRunFailure("auth_failed")).toBe(false);
+    expect(isTransientRunFailure("request_rejected")).toBe(false);
+    expect(isTransientRunFailure("context_too_long")).toBe(false);
+    expect(isTransientRunFailure("filtered")).toBe(false);
+    expect(isTransientRunFailure("budget_exceeded")).toBe(false);
+    expect(isTransientRunFailure("quota_exceeded")).toBe(false);
+    expect(isTransientRunFailure(null)).toBe(false);
+    expect(isTransientRunFailure(undefined)).toBe(false);
   });
 });

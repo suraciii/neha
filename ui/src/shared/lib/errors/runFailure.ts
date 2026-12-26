@@ -69,9 +69,25 @@ const FAILURE_KEYS: Record<RunFailureCode, MessageKey> = {
   quota_exceeded: "chat.failure.quota_exceeded",
 };
 
+const TRANSIENT_FAILURE_CODES: ReadonlySet<RunFailureCode> = new Set([
+  "provider_unavailable",
+  "rate_limited",
+  "stream_ended",
+  "empty_reply",
+  "truncated",
+]);
+
 /** The copy key that explains one failure class in the reader's language. */
 export function failureKey(code: RunFailureCode): MessageKey {
   return FAILURE_KEYS[code];
+}
+
+/**
+ * Whether a Run failure class is a transient upstream fault (or an output-limit
+ * cut) that retrying or continuing can recover from without changing settings.
+ */
+export function isTransientRunFailure(code: RunFailureCode | null | undefined): boolean {
+  return code !== null && code !== undefined && TRANSIENT_FAILURE_CODES.has(code);
 }
 
 // Historical records carry only the English failure text the Space wrote.

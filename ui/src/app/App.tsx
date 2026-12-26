@@ -961,6 +961,30 @@ export default function App() {
     syncEntryRoute(setAuthSecret, setAuthMode);
   }
 
+  // Navigating between views or conversations after the workspace is ready is a
+  // safe moment to pick up a compatible client build the Space already serves.
+  let seenNavigationKey: string | null = null;
+  createEffect(
+    () =>
+      ready()
+        ? `${route.view()}|${chatState.activeChat?.id ?? ""}|${chatState.activeGroup?.id ?? ""}`
+        : null,
+    (key) => {
+      if (key === null) {
+        seenNavigationKey = null;
+        return;
+      }
+      if (seenNavigationKey === null) {
+        seenNavigationKey = key;
+        return;
+      }
+      if (seenNavigationKey !== key) {
+        seenNavigationKey = key;
+        session.noteNavigated();
+      }
+    },
+  );
+
   // A credential Card offers the entries the User already holds. The Settings
   // read is lazy, so a waiting request pulls the Vault in as soon as it
   // appears instead of waiting for Settings to open.

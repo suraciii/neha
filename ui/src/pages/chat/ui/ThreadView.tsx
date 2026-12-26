@@ -552,7 +552,7 @@ export default function ThreadView(props: ThreadViewProps) {
     // The dock owns the answer while a Question waits, and a Thread whose body
     // has never been read cannot promise that no Question is waiting. An App
     // Card must not post an ordinary reply the Space would record as an answer.
-    if (!threadReady() || questionWait()) return "failed";
+    if (sending() || !threadReady() || questionWait()) return "failed";
     const thread = props.thread;
     setSending(true);
     setSendError(null);
@@ -779,6 +779,7 @@ export default function ThreadView(props: ThreadViewProps) {
     activities: threadActivities(),
     status: summary()?.status ?? "idle",
     queue: null,
+    submitting: sending() || !threadReady() || questionWait(),
     busy: summary()?.status === "working" || summary()?.status === "waiting",
     canStop: false,
     activity: null,
