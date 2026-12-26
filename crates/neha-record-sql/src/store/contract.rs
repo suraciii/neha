@@ -10476,6 +10476,28 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
             .unwrap(),
         1
     );
+    // Disarming via update_background_process_watch with `None` for
+    // `watch_max_secs` must preserve the previously stored ceiling.
+    first
+        .store
+        .update_background_process_watch(computer, "ps-session".to_owned(), None, None, None)
+        .await
+        .unwrap();
+    let disarmed = first
+        .store
+        .background_process(computer, "ps-session".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            disarmed.watch_id,
+            disarmed.watch_idle_secs,
+            disarmed.watch_max_secs
+        ),
+        (None, None, Some(900)),
+        "explicit disarm preserves the existing watch_max_secs ceiling"
+    );
     assert_eq!(
         first
             .store

@@ -13,11 +13,15 @@ use std::sync::atomic::Ordering;
 use neha::computer::{Action, ComputerRuntime, Picture};
 use neha::id::Id;
 use neha::model::RunFailureCode;
-use neha::record::{ActionStatus as RecordedActionStatus, Author, Event, EventDraft, EventKind};
+use neha::record::{
+    ActionStatus as RecordedActionStatus, Author, Event, EventDraft, EventKind, RunOrigin,
+};
 use neha::surface::ProviderProtocol;
 use neha::vault::SecretString;
 use neha_loop::model::Message as LoopMessage;
-use neha_loop::{Continuation, LoopError, Resume, RunOutcome, RunRequest, Yield};
+use neha_loop::{
+    Continuation, LongRunCheckpoint, LoopError, Resume, RunOutcome, RunRequest, Yield,
+};
 use serde_json::{Value, json};
 
 use crate::error::BotError;
@@ -1909,6 +1913,14 @@ pub async fn execute_run<R: RunActionRuntime>(
         .read()
         .is_ok_and(|state| state.is_handoff_resume(pending.run));
     let allow_silent = pending.allow_silent;
+    let long_run_checkpoint = if pending.subagent.is_some() || pending.origin == RunOrigin::Subagent
+    {
+        LongRunCheckpoint::Subagent
+    } else if pending.origin == RunOrigin::Automation {
+        LongRunCheckpoint::NoBackground
+    } else {
+        LongRunCheckpoint::Interactive
+    };
     // A successful answer that raced a steer does not end the Run: the answer
     // is already a recorded step, so the next step replays it and reads the
     // Message. The loop repeats until a finish writes the Run's end or the
@@ -1937,6 +1949,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         .with_allow_empty(pending.chat.is_threaded())
         .with_reads_images(pending.model.reads_images)
         .with_native_web_search(pending.web_search.native_web_search)
+        .with_long_run_checkpoint(long_run_checkpoint)
         .with_continuation(continuation.take());
         if let Some(resume) = resume.take() {
             // A resumed step's calls come from the record; the loop continues

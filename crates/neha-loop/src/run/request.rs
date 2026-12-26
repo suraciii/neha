@@ -18,8 +18,8 @@ use super::projection::{
 use super::resume::PreparedStep;
 use super::{
     CompactionMode, FAILURE_STREAK_BREAKER, FAILURE_STREAK_THRESHOLD, FailureKind,
-    FailureSignature, FailureStreak, LoopError, REPEAT_STREAK_THRESHOLD, Recorder, RepeatKey,
-    RepeatStreak, RunOutcome, Runtime,
+    FailureSignature, FailureStreak, LongRunCheckpoint, LoopError, REPEAT_STREAK_THRESHOLD,
+    Recorder, RepeatKey, RepeatStreak, RunOutcome, Runtime,
 };
 
 /// The maximum automatic retries inside one Run when a reply is cut off at the
@@ -43,6 +43,8 @@ pub(super) struct RequestConfig<'a> {
     /// The vendor-native web tools this step enables, when the Space's web
     /// routing chose native search.
     pub(super) native_web_search: Option<NativeWebSearchSpec>,
+    /// How long-run step checkpoints frame their reminder for this Run.
+    pub(super) long_run_checkpoint: LongRunCheckpoint,
 }
 
 /// The run state one fresh Model request advances.
@@ -99,6 +101,7 @@ where
         reads_images,
         disable_tools,
         native_web_search,
+        long_run_checkpoint,
     } = config;
     let RequestState {
         messages,
@@ -151,7 +154,7 @@ where
     // than held in the config because the overflow and truncation retries
     // rebuild the projection and must carry them.
     let long_run_hint = if consumed_steers.is_empty() && !disable_tools {
-        long_run_checkpoint_hint(step, tools)
+        long_run_checkpoint_hint(step, tools, long_run_checkpoint)
     } else {
         None
     };
@@ -625,30 +628,41 @@ const LONG_RUN_CHECKPOINT_FIRST: u32 = 60;
 const LONG_RUN_CHECKPOINT_SECOND: u32 = 120;
 
 /// Returns a one-shot checkpoint hint when a Run reaches a long consecutive
-/// step milestone without replying to the User.
-pub(super) fn long_run_checkpoint_hint(step: u32, tools: &[ToolSpec]) -> Option<String> {
+/// step milestone without replying.
+pub(super) fn long_run_checkpoint_hint(
+    step: u32,
+    tools: &[ToolSpec],
+    long_run_checkpoint: LongRunCheckpoint,
+) -> Option<String> {
     if step != LONG_RUN_CHECKPOINT_FIRST && step != LONG_RUN_CHECKPOINT_SECOND {
         return None;
     }
-    let has_background = tools
-        .iter()
-        .any(|tool| tool.name == neha::tool::PROCESS_START);
-    if has_background {
-        Some(format!(
-            "This Run has reached step {step} without replying to the User. Before continuing, \
-             evaluate whether you should give the User a brief progress update or delegate \
-             long-running investigation, builds, or coding work to a background process / coding \
-             agent so a single transient Provider drop cannot lose accumulated work. \
-             This is a temporary runtime reminder for this turn only; do not save it to Memory \
-             or Skills."
-        ))
-    } else {
-        Some(format!(
+    match long_run_checkpoint {
+        LongRunCheckpoint::Subagent => Some(format!(
+            "This Subagent Run has reached step {step}. Before continuing, evaluate whether you \
+             already have enough to return a concise final answer to the parent Bot. This is a \
+             temporary runtime reminder for this turn only; do not save it to Memory or Skills."
+        )),
+        LongRunCheckpoint::Interactive
+            if tools
+                .iter()
+                .any(|tool| tool.name == neha::tool::PROCESS_START) =>
+        {
+            Some(format!(
+                "This Run has reached step {step} without replying to the User. Before \
+                 continuing, evaluate whether you should give the User a brief progress update or \
+                 delegate long-running investigation, builds, or coding work to a background \
+                 process / coding agent so a single transient Provider drop cannot lose \
+                 accumulated work. This is a temporary runtime reminder for this turn only; do \
+                 not save it to Memory or Skills."
+            ))
+        }
+        LongRunCheckpoint::Interactive | LongRunCheckpoint::NoBackground => Some(format!(
             "This Run has reached step {step} without replying to the User. Before continuing, \
              evaluate whether you already have enough to deliver a concise progress update or \
              final answer. This is a temporary runtime reminder for this turn only; do not save \
              it to Memory or Skills."
-        ))
+        )),
     }
 }
 
@@ -845,23 +859,54 @@ mod tests {
     }
 
     #[test]
-    fn long_run_checkpoint_hint_fires_only_at_milestones_and_adapts_to_background_tools() {
+    fn long_run_checkpoint_hint_fires_only_at_milestones_and_adapts_to_mode() {
         let with_bg = [tool(neha::tool::PROCESS_START)];
         let without_bg = [tool(neha::tool::READ_FILE)];
 
-        assert_eq!(long_run_checkpoint_hint(1, &with_bg), None);
-        assert_eq!(long_run_checkpoint_hint(59, &with_bg), None);
-        assert_eq!(long_run_checkpoint_hint(61, &with_bg), None);
-        assert_eq!(long_run_checkpoint_hint(119, &with_bg), None);
+        for mode in [
+            LongRunCheckpoint::Interactive,
+            LongRunCheckpoint::NoBackground,
+            LongRunCheckpoint::Subagent,
+        ] {
+            assert_eq!(long_run_checkpoint_hint(1, &with_bg, mode), None);
+            assert_eq!(long_run_checkpoint_hint(59, &with_bg, mode), None);
+            assert_eq!(long_run_checkpoint_hint(61, &with_bg, mode), None);
+            assert_eq!(long_run_checkpoint_hint(119, &with_bg, mode), None);
+        }
 
-        let bg_60 = long_run_checkpoint_hint(60, &with_bg).expect("step 60 milestone");
-        assert!(bg_60.contains("reached step 60"));
-        assert!(bg_60.contains("background process"));
-        assert!(bg_60.contains("do not save it to Memory"));
+        let interactive_bg = long_run_checkpoint_hint(60, &with_bg, LongRunCheckpoint::Interactive)
+            .expect("step 60 milestone");
+        assert!(interactive_bg.contains("reached step 60"));
+        assert!(interactive_bg.contains("background process"));
+        assert!(interactive_bg.contains("do not save it to Memory"));
 
-        let no_bg_120 = long_run_checkpoint_hint(120, &without_bg).expect("step 120 milestone");
-        assert!(no_bg_120.contains("reached step 120"));
-        assert!(!no_bg_120.contains("background process"));
-        assert!(no_bg_120.contains("do not save it to Memory"));
+        let interactive_no_bg =
+            long_run_checkpoint_hint(120, &without_bg, LongRunCheckpoint::Interactive)
+                .expect("step 120 milestone");
+        assert!(interactive_no_bg.contains("reached step 120"));
+        assert!(!interactive_no_bg.contains("background process"));
+        assert!(interactive_no_bg.contains("do not save it to Memory"));
+
+        // NoBackground suppresses background delegation advice even when
+        // `process_start` is in the tool table.
+        let no_bg_60 = long_run_checkpoint_hint(60, &with_bg, LongRunCheckpoint::NoBackground)
+            .expect("no-background step 60 milestone");
+        assert!(no_bg_60.contains("reached step 60"));
+        assert!(!no_bg_60.contains("background process"));
+        assert!(no_bg_60.contains("do not save it to Memory"));
+
+        // Subagent addresses the parent Bot rather than a User and never
+        // suggests background delegation.
+        let subagent_60 = long_run_checkpoint_hint(60, &with_bg, LongRunCheckpoint::Subagent)
+            .expect("subagent step 60 milestone");
+        assert_eq!(
+            subagent_60,
+            "This Subagent Run has reached step 60. Before continuing, evaluate whether you \
+             already have enough to return a concise final answer to the parent Bot. This is a \
+             temporary runtime reminder for this turn only; do not save it to Memory or Skills."
+        );
+        let subagent_120 = long_run_checkpoint_hint(120, &without_bg, LongRunCheckpoint::Subagent)
+            .expect("subagent step 120 milestone");
+        assert!(subagent_120.contains("This Subagent Run has reached step 120."));
     }
 }

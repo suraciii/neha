@@ -106,4 +106,63 @@ describe("FileLightbox progressive loading", () => {
       widthSpy.mockRestore();
     }
   });
+
+  it("remounts a fresh img when stepping from a cached slide and ignores stale events", () => {
+    const completeSpy = vi
+      .spyOn(HTMLImageElement.prototype, "complete", "get")
+      .mockImplementation(function (this: HTMLImageElement) {
+        return this.getAttribute("src") === "/api/files/cached-1?inline=1";
+      });
+    const widthSpy = vi
+      .spyOn(HTMLImageElement.prototype, "naturalWidth", "get")
+      .mockImplementation(function (this: HTMLImageElement) {
+        return this.getAttribute("src") === "/api/files/cached-1?inline=1" ? 1600 : 0;
+      });
+    try {
+      render(() => (
+        <FileLightbox
+          images={[
+            { id: "cached-1", name: "one.png" },
+            { id: "uncached-2", name: "two.png" },
+          ]}
+          index={0}
+          onClose={vi.fn()}
+        />
+      ));
+
+      const dialog = screen.getByRole("dialog");
+      const first = within(dialog).getByRole("img", { name: "one.png" });
+      expect(first.hasAttribute("data-loading")).toBe(false);
+      expect(previewImage(dialog)).toBeNull();
+
+      flush(() => fireEvent.keyDown(document, { key: "ArrowRight" }));
+
+      const second = within(dialog).getByRole("img", { name: "two.png" });
+      expect(second).not.toBe(first);
+      expect(dialog.querySelector("img")).toBe(second);
+      expect(second.getAttribute("src")).toBe("/api/files/uncached-2?inline=1");
+      expect(second.getAttribute("data-loading")).toBe("true");
+      expect(previewImage(dialog)?.getAttribute("src")).toBe(
+        "/api/files/uncached-2?inline=1&thumb=md",
+      );
+
+      // Late load or error events from Slide 1's unmounted img must be ignored.
+      flush(() => {
+        fireEvent.load(first);
+        fireEvent.error(first);
+      });
+      expect(within(dialog).getByRole("img", { name: "two.png" })).toBe(second);
+      expect(second.getAttribute("data-loading")).toBe("true");
+      expect(previewImage(dialog)?.getAttribute("src")).toBe(
+        "/api/files/uncached-2?inline=1&thumb=md",
+      );
+
+      flush(() => fireEvent.load(second));
+      expect(second.hasAttribute("data-loading")).toBe(false);
+      expect(previewImage(dialog)).toBeNull();
+    } finally {
+      completeSpy.mockRestore();
+      widthSpy.mockRestore();
+    }
+  });
 });

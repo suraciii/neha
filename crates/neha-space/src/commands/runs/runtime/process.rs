@@ -408,8 +408,8 @@ impl RedactingRuntime<'_> {
             } = &mut call
                 && *secs > 0
             {
-                let base_max = row
-                    .watch_max_secs
+                let base_max = watch_max_secs
+                    .or(row.watch_max_secs)
                     .unwrap_or(neha::computer::DEFAULT_WATCH_MAX_SECS);
                 *watch_max_secs = Some(neha_bot::run::process_wake::adaptive_watch_max_secs(
                     base_max,
@@ -1170,8 +1170,8 @@ impl RedactingRuntime<'_> {
         };
         let now = neha::time::Timestamp::now().as_microseconds() / 1_000;
         let watch_idle_secs = watch_idle_secs.filter(|secs| *secs > 0);
-        let watch_max_secs = watch_idle_secs
-            .map(|_| watch_max_secs.unwrap_or(neha_computer::local::DEFAULT_WATCH_MAX_SECS));
+        let watch_max_secs = watch_max_secs
+            .or_else(|| watch_idle_secs.map(|_| neha_computer::local::DEFAULT_WATCH_MAX_SECS));
         let label = sanitize_summary(
             label.as_deref().unwrap_or_default(),
             scrubber,
