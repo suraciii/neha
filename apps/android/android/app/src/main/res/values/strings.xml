@@ -47,14 +47,20 @@
     <string name="media_permission_camera_microphone">the camera and microphone</string>
     <string name="file_chooser_camera_permission_denied">Allow camera access to take a photo.</string>
 
-    <!-- UnifiedPush notifications -->
+    <!-- Space notifications (built-in Push Relay and UnifiedPush) -->
     <string name="push_channel_name">Space notifications</string>
     <string name="push_channel_description">Notifications from your connected Spaces.</string>
-    <string name="push_permission_denied">Allow notifications to enable UnifiedPush.</string>
+    <string name="push_permission_denied">Allow notifications to turn on notifications for this Space.</string>
     <string name="error_push_bundled_only">Notification settings are available only in the Neha app.</string>
     <string name="error_push_distributor_required">Choose an installed UnifiedPush distributor first.</string>
     <string name="error_push_signin_required">Sign in to this Space before enabling notifications.</string>
     <string name="error_push_unavailable">This Space could not enable notifications right now.</string>
+    <string name="error_push_builtin_unavailable">This Space cannot use built-in notifications.</string>
+    <string name="error_push_channel_limit">This account already has the maximum number of notification channels. Turn off notifications on another Space first.</string>
+    <string name="push_service_channel_name">Notification connection</string>
+    <string name="push_service_channel_description">Keeps notifications arriving in the background.</string>
+    <string name="push_service_notification_title">Neha notifications are on</string>
+    <string name="push_service_notification_text">Receiving notifications for your Spaces.</string>
 
     <!-- Deep links and shared addresses -->
     <string name="deeplink_open_title">Connect to this Space?</string>

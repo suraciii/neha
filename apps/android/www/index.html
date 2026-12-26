@@ -237,9 +237,28 @@
           </div>
           <div class="field-row" id="push-distributor-row" hidden>
             <label class="field-label" id="push-distributor-label" for="push-distributor">
-              UnifiedPush distributor
+              Notification method
             </label>
             <select class="select" id="push-distributor"></select>
+          </div>
+          <label class="group toggle-row" id="push-realtime-row" for="push-realtime" hidden>
+            <span class="row-copy">
+              <b id="push-realtime-label">Real-time notifications</b>
+              <small id="push-realtime-hint"></small>
+            </span>
+            <input
+              class="toggle"
+              id="push-realtime"
+              type="checkbox"
+              role="switch"
+              aria-checked="true"
+            />
+          </label>
+          <div class="push-battery" id="push-battery-row" hidden>
+            <p class="helper-text" id="push-battery-text"></p>
+            <button class="action plain" id="push-battery-settings" type="button">
+              Battery settings
+            </button>
           </div>
           <ul class="push-list" id="push-spaces"></ul>
           <p class="error-banner" id="push-note" role="alert" hidden></p>

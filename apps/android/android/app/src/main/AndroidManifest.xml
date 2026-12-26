@@ -52,6 +52,22 @@
             android:name=".UpdateInstallReceiver"
             android:exported="false" />
 
+        <!-- Built-in Push Relay stream: a low-priority foreground service while
+             real-time notifications are on. Never exported. -->
+        <service
+            android:name=".PushStreamService"
+            android:exported="false"
+            android:foregroundServiceType="remoteMessaging" />
+
+        <receiver
+            android:name=".PushBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".UnifiedPushReceiver"
             android:exported="true">
@@ -90,9 +106,16 @@
         android:name="android.hardware.microphone"
         android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Requested only when the User explicitly turns on UnifiedPush
-         notifications in the chooser on Android 13+, never on cold start. -->
+    <!-- Requested only when the User explicitly turns on notifications for a
+         Space in the chooser on Android 13+, never on cold start. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Built-in Push Relay delivery: one remoteMessaging foreground service
+         while real-time notifications are on, network-change reconnect, and
+         restore after boot. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- DownloadManager writes to public Downloads without this permission on
          Android 10 and later; older releases still ask at download time. -->

@@ -1,9 +1,6 @@
 package ai.neha.android;
 
-import android.Manifest;
 import android.app.BroadcastOptions;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
@@ -12,9 +9,6 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Build;
 import android.webkit.CookieManager;
-import androidx.core.app.NotificationCompat;
-import androidx.core.app.NotificationManagerCompat;
-import androidx.core.content.ContextCompat;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -35,18 +29,14 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Per-Space UnifiedPush registration, RFC 8291 decryption, and notification
- * delivery glue.
+ * Per-Space UnifiedPush registration and subscription lifecycle glue.
  *
  * <p>Cryptographic decryption, payload parsing, endpoint validation, and copy
- * rules live in {@link WebPushCrypto} and {@link PushPayload}. This class keeps
- * only Android's preferences, distributor discovery, HTTP calls, and
- * {@link NotificationManagerCompat} integration.
+ * rules live in {@link WebPushCrypto}, {@link PushPayload}, and
+ * {@link PushNotifications}. This class keeps only Android's preferences,
+ * distributor discovery, and HTTP subscription calls.
  */
 final class UnifiedPushManager {
-
-    static final String EXTRA_PUSH_ORIGIN = "ai.neha.android.extra.PUSH_ORIGIN";
-    static final String EXTRA_PUSH_PATH = "ai.neha.android.extra.PUSH_PATH";
 
     private static final String ACTION_DISTRIBUTOR_REGISTER =
         "org.unifiedpush.android.distributor.REGISTER";
@@ -58,7 +48,6 @@ final class UnifiedPushManager {
     private static final String PREFS_FILE = "neha.unifiedpush";
     private static final String KEY_RECORDS = "records";
     private static final String KEY_DEFAULT_DISTRIBUTOR = "default_distributor";
-    private static final String CHANNEL_ID = "neha_space_push";
 
     private static final int NETWORK_TIMEOUT_MS = 8000;
     private static final int MAX_RESPONSE_BYTES = 16 * 1024;
@@ -513,22 +502,14 @@ final class UnifiedPushManager {
             if (record == null || !record.enabled) return;
             matched = copyOf(record);
         }
-        if (matched.privateKey == null || matched.p256dh == null || matched.auth == null) return;
-        byte[] plaintext;
-        try {
-            plaintext = WebPushCrypto.decrypt(
-                ciphertext,
-                matched.privateKey,
-                matched.p256dh,
-                matched.auth
-            );
-        } catch (GeneralSecurityException rejected) {
-            // AEAD rejection drops tampered or locally spoofed broadcasts silently.
-            return;
-        }
-        PushPayload payload = PushPayload.parse(new String(plaintext, StandardCharsets.UTF_8));
-        if (payload == null) return;
-        showNotification(context, matched.origin, payload);
+        PushNotifications.deliver(
+            context,
+            matched.origin,
+            matched.privateKey,
+            matched.p256dh,
+            matched.auth,
+            ciphertext
+        );
     }
 
     static void onUnregistered(Context context, String token) {
@@ -559,71 +540,6 @@ final class UnifiedPushManager {
             saveRecords(context, records);
         }
         notifyChanged();
-    }
-
-    /**
-     * Shows one notification; tapping it starts {@link MainActivity} with the
-     * Space's origin, which opens the Space exactly as the user would. A
-     * direct Space reconnects there, in the foreground; this receiver never
-     * starts a bridge or touches a direct Space's credentials itself.
-     */
-    private static void showNotification(Context context, String spaceOrigin, PushPayload payload) {
-        if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED
-        ) {
-            return;
-        }
-        ensureChannel(context);
-
-        boolean chinese = isChineseLocale();
-        String title = payload.notificationTitle(chinese);
-        String body = payload.notificationBody(chinese);
-        String safePath = payload.url();
-        if (PushPayload.resolveTargetUrl(spaceOrigin, safePath) == null) {
-            safePath = "/";
-        }
-
-        int id = PushPayload.notificationId(spaceOrigin, payload.tag());
-        Intent launch = new Intent(context, MainActivity.class);
-        launch.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        launch.putExtra(EXTRA_PUSH_ORIGIN, spaceOrigin);
-        launch.putExtra(EXTRA_PUSH_PATH, safePath);
-
-        PendingIntent tapIntent = PendingIntent.getActivity(
-            context,
-            id,
-            launch,
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
-
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setContentIntent(tapIntent);
-
-        try {
-            NotificationManagerCompat.from(context).notify(id, builder.build());
-        } catch (SecurityException ignored) {
-            // Permission revoked between check and notify.
-        }
-    }
-
-    private static void ensureChannel(Context context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager == null) return;
-        NotificationChannel channel = new NotificationChannel(
-            CHANNEL_ID,
-            context.getString(R.string.push_channel_name),
-            NotificationManager.IMPORTANCE_DEFAULT
-        );
-        channel.setDescription(context.getString(R.string.push_channel_description));
-        manager.createNotificationChannel(channel);
     }
 
     private static void sendRegister(
@@ -780,7 +696,7 @@ final class UnifiedPushManager {
         }
     }
 
-    private static String authCookiesFor(String origin) {
+    static String authCookiesFor(String origin) {
         String all;
         try {
             all = CookieManager.getInstance().getCookie(origin);
@@ -954,8 +870,4 @@ final class UnifiedPushManager {
         return val.isEmpty() ? null : val;
     }
 
-    private static boolean isChineseLocale() {
-        Locale locale = Locale.getDefault();
-        return locale != null && "zh".equalsIgnoreCase(locale.getLanguage());
-    }
 }

@@ -2026,7 +2026,7 @@ const app = {
   "notify.androidInapp":
     "This in-app browser cannot receive notifications. Open this Space in your system browser to turn them on, or use the Android app.",
   "notify.androidWebview":
-    "Enable notifications for this Space from the Android app's Space chooser using UnifiedPush, or add this Space to your browser's Home Screen. Mute settings below still apply.",
+    "Enable notifications for this Space from the Android app's Space chooser: built-in notifications need no extra app, or choose an installed UnifiedPush distributor. You can also add this Space to your browser's Home Screen. Mute settings below still apply.",
   "notify.loading": "Checking notifications…",
   "notify.native.failed": "{name} could not finish.",
   "notify.native.finished": "{name} finished.",

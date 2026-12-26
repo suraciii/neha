@@ -1922,7 +1922,7 @@ const app: Record<AppKey, string> = {
   "notify.androidInapp":
     "当前内置浏览器不支持通知。请在系统浏览器中打开此 Space 后开启通知，或使用 Android 应用。",
   "notify.androidWebview":
-    "可在 Android 应用的 Space 选择器中通过 UnifiedPush 开启此 Space 的通知，或将这个 Space 添加到浏览器主屏幕。下方的静音设置仍然生效。",
+    "可在 Android 应用的 Space 选择器中开启此 Space 的通知：内置通知无需安装额外应用，也可选择已安装的 UnifiedPush 分发器；或将这个 Space 添加到浏览器主屏幕。下方的静音设置仍然生效。",
   "notify.loading": "正在检查通知…",
   "notify.native.failed": "{name} 没有完成。",
   "notify.native.finished": "{name} 已完成。",

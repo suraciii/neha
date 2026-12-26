@@ -1,0 +1,1068 @@
+package ai.neha.android;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.webkit.CookieManager;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * Per-Space built-in Push Relay transport.
+ *
+ * <p>The phone creates one capability channel on the Space's deployment relay,
+ * subscribes the Space to that channel's {@code push_url}, then receives
+ * encrypted aes128gcm payloads over one multiplexed SSE stream (or periodic
+ * WorkManager polls in battery-saving mode). Decryption and notification
+ * display are shared with UnifiedPush in {@link PushNotifications}; protocol
+ * parsing and batching live in {@link PushRelayProtocol}.
+ */
+final class BuiltInPushManager {
+
+    static final String STATUS_ACTIVE = "active";
+    static final String STATUS_REGISTERING = "registering";
+    static final String STATUS_FAILED = "failed";
+    static final String STATUS_SIGNIN = "signin_required";
+    static final String STATUS_RECONNECT = "reconnect_required";
+    static final String TRANSPORT_BUILTIN = "builtin";
+
+    private static final String PREFS_FILE = "neha.builtinpush";
+    private static final String KEY_RECORDS = "records";
+    private static final String KEY_REALTIME = "realtime";
+    private static final String KEY_TRANSPORT = "transport";
+    private static final int NETWORK_TIMEOUT_MS = 8000;
+    private static final int MAX_STATUS_BYTES = 16 * 1024;
+    private static final int MAX_JSON_BYTES = 8 * 1024 * 1024;
+    private static final Object LOCK = new Object();
+    private static final ConcurrentHashMap<String, Object> ORIGIN_LOCKS =
+        new ConcurrentHashMap<>();
+
+    private static volatile Runnable changeListener;
+
+    private BuiltInPushManager() {}
+
+    private static Object originLock(String origin) {
+        return ORIGIN_LOCKS.computeIfAbsent(origin, key -> new Object());
+    }
+
+    static final class SpacePushState {
+        final String origin;
+        final boolean enabled;
+        final String status;
+
+        SpacePushState(String origin, boolean enabled, String status) {
+            this.origin = origin;
+            this.enabled = enabled;
+            this.status = status;
+        }
+    }
+
+    /** One Space's built-in relay subscription and keys. */
+    static final class Record {
+        final String origin;
+        boolean enabled;
+        String status;
+        String relayUrl;
+        String channelId;
+        String streamToken;
+        String pushUrl;
+        String p256dh;
+        String privateKey;
+        String auth;
+        String sessionFingerprint;
+
+        Record(String origin) {
+            this.origin = origin;
+            this.status = "off";
+        }
+    }
+
+    /** A localizable failure carrying the state the record should remember. */
+    static final class PushFailure extends IllegalStateException {
+        final String nextStatus;
+
+        PushFailure(String message, String nextStatus) {
+            super(message);
+            this.nextStatus = nextStatus;
+        }
+    }
+
+    private static final class HttpResult {
+        final int status;
+        final String body;
+
+        HttpResult(int status, String body) {
+            this.status = status;
+            this.body = body;
+        }
+    }
+
+    static void setChangeListener(Runnable listener) {
+        changeListener = listener;
+    }
+
+    private static void notifyChanged() {
+        Runnable listener = changeListener;
+        if (listener != null) {
+            try {
+                listener.run();
+            } catch (RuntimeException ignored) {
+                // Listener may be detaching during activity teardown.
+            }
+        }
+    }
+
+    static boolean isAvailable(Context context, String origin) {
+        if (context == null) return false;
+        try {
+            return isAvailable(new SpaceStore(context).spaces(), origin);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    static boolean isAvailable(SpaceList spaces, String origin) {
+        if (spaces == null || origin == null) return false;
+        String saved = spaces.savedOrigin(origin);
+        if (saved == null || spaces.isDirect(saved)) return false;
+        // A loopback Local Space cannot receive an HTTPS relay advertisement;
+        // only a public HTTPS origin can hold a relay subscription.
+        return saved.startsWith("https://");
+    }
+
+    static boolean anyAvailable(Context context) {
+        if (context == null) return false;
+        SpaceList spaces = new SpaceStore(context).spaces();
+        for (String origin : spaces.origins()) {
+            if (isAvailable(spaces, origin)) return true;
+        }
+        return false;
+    }
+
+    static boolean isRealTime(Context context) {
+        synchronized (LOCK) {
+            return prefs(context).getBoolean(KEY_REALTIME, true);
+        }
+    }
+
+    static void setRealTime(Context context, boolean realtime) {
+        Context app = context.getApplicationContext();
+        synchronized (LOCK) {
+            prefs(app).edit().putBoolean(KEY_REALTIME, realtime).apply();
+        }
+        if (!realtime && hasStreamable(app)) {
+            PushPollWorker.schedulePeriodic(app);
+            PushPollWorker.scheduleOneTime(app);
+        }
+        syncBackground(app);
+        notifyChanged();
+    }
+
+    static String savedTransport(Context context) {
+        synchronized (LOCK) {
+            return prefs(context).getString(KEY_TRANSPORT, null);
+        }
+    }
+
+    static void setTransport(Context context, String transport) {
+        synchronized (LOCK) {
+            prefs(context).edit().putString(KEY_TRANSPORT, transport).apply();
+        }
+        notifyChanged();
+    }
+
+    static List<SpacePushState> statesForSpaces(Context context, List<String> origins) {
+        Map<String, Record> records;
+        synchronized (LOCK) {
+            records = loadRecords(context);
+        }
+        List<SpacePushState> result = new ArrayList<>(origins.size());
+        for (String origin : origins) {
+            Record record = records.get(origin);
+            if (record == null || !record.enabled) {
+                result.add(new SpacePushState(origin, false, "off"));
+            } else {
+                result.add(
+                    new SpacePushState(
+                        origin,
+                        true,
+                        record.status == null ? STATUS_REGISTERING : record.status
+                    )
+                );
+            }
+        }
+        return result;
+    }
+
+    static boolean hasRecord(Context context, String origin) {
+        if (context == null || origin == null) return false;
+        String normalized = normalizeOrigin(origin);
+        if (normalized == null) return false;
+        synchronized (LOCK) {
+            return loadRecords(context).containsKey(normalized);
+        }
+    }
+
+    /** Whether any enabled built-in record is currently streaming/pollable. */
+    static boolean hasStreamable(Context context) {
+        synchronized (LOCK) {
+            for (Record record : loadRecords(context).values()) {
+                if (isStreamable(record)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isStreamable(Record record) {
+        return record != null
+            && record.enabled
+            && STATUS_ACTIVE.equals(record.status)
+            && record.relayUrl != null
+            && record.channelId != null
+            && record.streamToken != null;
+    }
+
+    static List<PushRelayProtocol.StreamGroup> streamGroups(Context context) {
+        List<Record> records;
+        synchronized (LOCK) {
+            records = new ArrayList<>(loadRecords(context).values());
+        }
+        Collections.sort(
+            records,
+            Comparator.comparing(record -> record.origin)
+        );
+        List<PushRelayProtocol.ChannelBinding> bindings = new ArrayList<>();
+        for (Record record : records) {
+            if (!isStreamable(record)) continue;
+            bindings.add(
+                new PushRelayProtocol.ChannelBinding(
+                    record.origin,
+                    record.relayUrl,
+                    record.channelId,
+                    record.streamToken
+                )
+            );
+        }
+        return PushRelayProtocol.streamGroups(bindings);
+    }
+
+    /**
+     * Enables the built-in transport for one Space.
+     *
+     * <p>Runs network I/O and must be called off the main thread. Throws
+     * {@link PushFailure} (an {@link IllegalStateException}) with a localized
+     * message when the Space cannot use the built-in relay.
+     */
+    static void enable(Context context, String origin) {
+        enableInternal(context, origin, false);
+    }
+
+    private static void enableInternal(
+        Context context,
+        String origin,
+        boolean requireExisting
+    ) {
+        Context app = context.getApplicationContext();
+        String normalized = normalizeOrigin(origin);
+        if (normalized == null) {
+            throw new PushFailure(
+                app.getString(R.string.error_push_builtin_unavailable),
+                STATUS_FAILED
+            );
+        }
+        synchronized (originLock(normalized)) {
+            if (!isAvailable(app, normalized)) {
+                throw new PushFailure(
+                    app.getString(R.string.error_push_builtin_unavailable),
+                    STATUS_FAILED
+                );
+            }
+            Record previous;
+            synchronized (LOCK) {
+                Record saved = loadRecords(app).get(normalized);
+                if (requireExisting) {
+                    if (saved == null || !saved.enabled) return;
+                    if (STATUS_ACTIVE.equals(saved.status) && saved.channelId != null) {
+                        return;
+                    }
+                }
+                previous = saved == null ? null : copyOf(saved);
+            }
+            String cookies = UnifiedPushManager.authCookiesFor(normalized);
+            if (cookies == null) {
+                fail(
+                    app,
+                    normalized,
+                    previous,
+                    STATUS_SIGNIN,
+                    R.string.error_push_signin_required
+                );
+            }
+            HttpResult statusResp = httpGet(
+                normalized + "/api/push",
+                normalized,
+                cookies
+            );
+            if (statusResp.status == 401 || statusResp.status == 403) {
+                fail(
+                    app,
+                    normalized,
+                    previous,
+                    STATUS_SIGNIN,
+                    R.string.error_push_signin_required
+                );
+            }
+            if (statusResp.status < 200 || statusResp.status >= 300 || statusResp.body == null) {
+                fail(app, normalized, previous, STATUS_FAILED, R.string.error_push_unavailable);
+            }
+            PushRelayProtocol.PushStatus status = PushRelayProtocol.parsePushStatus(
+                statusResp.body
+            );
+            if (status == null || status.relayUrl == null) {
+                fail(
+                    app,
+                    normalized,
+                    previous,
+                    STATUS_FAILED,
+                    R.string.error_push_builtin_unavailable
+                );
+            }
+            String rootOrigin = expectedRootOrigin(app, normalized);
+            if (
+                rootOrigin == null
+                    || !status.relayUrl.equals(rootOrigin + "/api/push-relay")
+                    || !rootOrigin.equals(PushRelayProtocol.relayOrigin(status.relayUrl))
+            ) {
+                fail(
+                    app,
+                    normalized,
+                    previous,
+                    STATUS_FAILED,
+                    R.string.error_push_builtin_unavailable
+                );
+            }
+            WebPushCrypto.KeyMaterial keys;
+            try {
+                keys = WebPushCrypto.generateKeys();
+            } catch (GeneralSecurityException failed) {
+                fail(app, normalized, previous, STATUS_FAILED, R.string.error_push_unavailable);
+                return;
+            }
+            if (previous != null) {
+                // Free the Account's channel slot and drop the previous subscription
+                // before creating its replacement. Clear the dead channel fields so
+                // a later failure never looks like a still-valid subscription.
+                cleanupRemote(app, previous);
+                synchronized (LOCK) {
+                    Map<String, Record> records = loadRecords(app);
+                    Record current = records.get(normalized);
+                    if (
+                        current != null
+                            && previous.channelId != null
+                            && previous.channelId.equals(current.channelId)
+                    ) {
+                        current.relayUrl = null;
+                        current.channelId = null;
+                        current.streamToken = null;
+                        current.pushUrl = null;
+                        current.sessionFingerprint = null;
+                        saveRecords(app, records);
+                    }
+                }
+            }
+            String relayOrigin = PushRelayProtocol.relayOrigin(status.relayUrl);
+            String relayCookies = relayCookiesFor(normalized, rootOrigin);
+            HttpResult created = httpJson(
+                "POST",
+                status.relayUrl + "/channels",
+                relayOrigin,
+                relayCookies,
+                "{}"
+            );
+            if (created.status == 401 || created.status == 403) {
+                fail(
+                    app,
+                    normalized,
+                    previous,
+                    STATUS_SIGNIN,
+                    R.string.error_push_signin_required
+                );
+            }
+            if (created.status == 404) {
+                fail(
+                    app,
+                    normalized,
+                    previous,
+                    STATUS_FAILED,
+                    R.string.error_push_builtin_unavailable
+                );
+            }
+            if (created.status == 409) {
+                fail(
+                    app,
+                    normalized,
+                    previous,
+                    STATUS_FAILED,
+                    R.string.error_push_channel_limit
+                );
+            }
+            if (created.status < 200 || created.status >= 300 || created.body == null) {
+                fail(app, normalized, previous, STATUS_FAILED, R.string.error_push_unavailable);
+            }
+            PushRelayProtocol.CreatedChannel channel = PushRelayProtocol.parseCreatedChannel(
+                created.body
+            );
+            if (channel == null) {
+                fail(app, normalized, previous, STATUS_FAILED, R.string.error_push_unavailable);
+            }
+            if (!channel.pushUrl.equals(status.relayUrl + "/push/" + channel.channelId)) {
+                deleteChannel(status.relayUrl, relayOrigin, channel.channelId, channel.streamToken);
+                fail(app, normalized, previous, STATUS_FAILED, R.string.error_push_unavailable);
+            }
+            HttpResult subscribed = httpJson(
+                "POST",
+                normalized + "/api/push/subscriptions",
+                normalized,
+                cookies,
+                PushPayload.buildSubscribeBody(channel.pushUrl, keys.p256dh(), keys.auth())
+            );
+            if (subscribed.status == 401 || subscribed.status == 403) {
+                deleteChannel(status.relayUrl, relayOrigin, channel.channelId, channel.streamToken);
+                fail(app, normalized, previous, STATUS_SIGNIN, R.string.error_push_signin_required);
+            }
+            if (subscribed.status < 200 || subscribed.status >= 300) {
+                deleteChannel(status.relayUrl, relayOrigin, channel.channelId, channel.streamToken);
+                fail(app, normalized, previous, STATUS_FAILED, R.string.error_push_unavailable);
+            }
+            Record next = new Record(normalized);
+            next.enabled = true;
+            next.status = STATUS_ACTIVE;
+            next.relayUrl = status.relayUrl;
+            next.channelId = channel.channelId;
+            next.streamToken = channel.streamToken;
+            next.pushUrl = channel.pushUrl;
+            next.p256dh = keys.p256dh();
+            next.privateKey = keys.privateKey();
+            next.auth = keys.auth();
+            next.sessionFingerprint = WebPushCrypto.sha256Hex(cookies);
+            boolean abandoned = false;
+            synchronized (LOCK) {
+                Map<String, Record> records = loadRecords(app);
+                if (requireExisting) {
+                    Record current = records.get(normalized);
+                    if (current == null || !current.enabled) {
+                        // Disabled while a background sync was creating a channel.
+                        abandoned = true;
+                    }
+                }
+                if (!abandoned) {
+                    records.put(normalized, next);
+                    saveRecords(app, records);
+                }
+            }
+            if (abandoned) {
+                // Network cleanup runs outside the global records lock so a
+                // slow relay can never block main-thread readers.
+                deleteChannel(
+                    status.relayUrl,
+                    relayOrigin,
+                    channel.channelId,
+                    channel.streamToken
+                );
+                httpJson(
+                    "DELETE",
+                    normalized + "/api/push/subscriptions",
+                    normalized,
+                    cookies,
+                    PushPayload.buildUnsubscribeBody(channel.pushUrl)
+                );
+                return;
+            }
+            syncBackground(app);
+            notifyChanged();
+        }
+    }
+
+    private static void fail(
+        Context context,
+        String origin,
+        Record previous,
+        String nextStatus,
+        int messageRes
+    ) {
+        if (previous != null) {
+            synchronized (LOCK) {
+                Map<String, Record> records = loadRecords(context);
+                Record current = records.get(origin);
+                if (current != null) {
+                    current.enabled = true;
+                    current.status = nextStatus;
+                    saveRecords(context, records);
+                }
+            }
+            syncBackground(context);
+            notifyChanged();
+        }
+        throw new PushFailure(context.getString(messageRes), nextStatus);
+    }
+
+    static void disable(Context context, String origin) {
+        cleanupForForget(context, origin);
+    }
+
+    static void cleanupForForget(Context context, String origin) {
+        if (context == null || origin == null) return;
+        Context app = context.getApplicationContext();
+        String normalized = normalizeOrigin(origin);
+        if (normalized == null) return;
+        synchronized (originLock(normalized)) {
+            Record removed;
+            synchronized (LOCK) {
+                Map<String, Record> records = loadRecords(app);
+                removed = records.remove(normalized);
+                if (removed != null) saveRecords(app, records);
+            }
+            if (removed == null) return;
+            cleanupRemote(app, removed);
+            syncBackground(app);
+            notifyChanged();
+        }
+    }
+
+    private static void cleanupRemote(Context context, Record record) {
+        if (record == null) return;
+        if (record.pushUrl != null && !record.pushUrl.isEmpty()) {
+            String cookies = UnifiedPushManager.authCookiesFor(record.origin);
+            if (cookies != null) {
+                httpJson(
+                    "DELETE",
+                    record.origin + "/api/push/subscriptions",
+                    record.origin,
+                    cookies,
+                    PushPayload.buildUnsubscribeBody(record.pushUrl)
+                );
+            }
+        }
+        if (
+            record.relayUrl != null
+                && record.channelId != null
+                && record.streamToken != null
+        ) {
+            String relayOrigin = PushRelayProtocol.relayOrigin(record.relayUrl);
+            if (relayOrigin != null) {
+                deleteChannel(
+                    record.relayUrl,
+                    relayOrigin,
+                    record.channelId,
+                    record.streamToken
+                );
+            }
+        }
+    }
+
+    /** Deletes one channel with its stream token capability; no session cookie needed. */
+    static void deleteChannel(
+        String relayUrl,
+        String relayOrigin,
+        String channelId,
+        String streamToken
+    ) {
+        httpJson(
+            "DELETE",
+            relayUrl + "/channels/" + channelId,
+            relayOrigin,
+            null,
+            PushRelayProtocol.buildDeleteChannelBody(streamToken)
+        );
+    }
+
+    /**
+     * Silently re-subscribes when the Space's session cookie rotated, or
+     * recovers a record that a 401/410 marked for sign-in/reconnect.
+     */
+    static void syncSessionIfNeeded(Context context, String origin) {
+        if (context == null || origin == null) return;
+        Context app = context.getApplicationContext();
+        String normalized = normalizeOrigin(origin);
+        if (normalized == null) return;
+        Record snapshot;
+        synchronized (LOCK) {
+            Record record = loadRecords(app).get(normalized);
+            if (record == null || !record.enabled) return;
+            snapshot = copyOf(record);
+        }
+        boolean active = STATUS_ACTIVE.equals(snapshot.status);
+        if (
+            active
+                && (
+                    snapshot.pushUrl == null
+                        || snapshot.p256dh == null
+                        || snapshot.auth == null
+                )
+        ) {
+            return;
+        }
+        String cookies = UnifiedPushManager.authCookiesFor(normalized);
+        if (cookies == null) return;
+        String fingerprint = WebPushCrypto.sha256Hex(cookies);
+        if (active && fingerprint.equals(snapshot.sessionFingerprint)) {
+            return;
+        }
+        new Thread(
+            () -> {
+                if (!active) {
+                    // A failed, signed-out, or expired-channel record has no
+                    // usable subscription left; rebuild channel + subscription.
+                    try {
+                        enableInternal(app, normalized, true);
+                    } catch (PushFailure ignored) {
+                        // enableInternal() already persisted the next status.
+                    }
+                    return;
+                }
+                synchronized (originLock(normalized)) {
+                    Record current;
+                    synchronized (LOCK) {
+                        current = loadRecords(app).get(normalized);
+                        if (current == null || !current.enabled) return;
+                        if (
+                            STATUS_ACTIVE.equals(current.status)
+                                && fingerprint.equals(current.sessionFingerprint)
+                        ) {
+                            return;
+                        }
+                    }
+                    HttpResult response = httpJson(
+                        "POST",
+                        normalized + "/api/push/subscriptions",
+                        normalized,
+                        cookies,
+                        PushPayload.buildSubscribeBody(
+                            snapshot.pushUrl,
+                            snapshot.p256dh,
+                            snapshot.auth
+                        )
+                    );
+                    if (response.status >= 200 && response.status < 300) {
+                        boolean changed = false;
+                        synchronized (LOCK) {
+                            Map<String, Record> records = loadRecords(app);
+                            Record latest = records.get(normalized);
+                            if (
+                                latest != null
+                                    && latest.enabled
+                                    && snapshot.channelId != null
+                                    && snapshot.channelId.equals(latest.channelId)
+                            ) {
+                                latest.status = STATUS_ACTIVE;
+                                latest.sessionFingerprint = fingerprint;
+                                saveRecords(app, records);
+                                changed = true;
+                            }
+                        }
+                        if (changed) {
+                            syncBackground(app);
+                            notifyChanged();
+                        }
+                    } else if (response.status == 401 || response.status == 403) {
+                        boolean changed = false;
+                        synchronized (LOCK) {
+                            Map<String, Record> records = loadRecords(app);
+                            Record latest = records.get(normalized);
+                            if (
+                                latest != null
+                                    && latest.enabled
+                                    && snapshot.channelId != null
+                                    && snapshot.channelId.equals(latest.channelId)
+                            ) {
+                                latest.status = STATUS_SIGNIN;
+                                saveRecords(app, records);
+                                changed = true;
+                            }
+                        }
+                        if (changed) {
+                            syncBackground(app);
+                            notifyChanged();
+                        }
+                    }
+                }
+            },
+            "neha-builtin-push-sync"
+        ).start();
+    }
+
+    /** Starts or stops the foreground stream and WorkManager fallback to match prefs. */
+    static void syncBackground(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        boolean streamable = hasStreamable(app);
+        if (!streamable) {
+            PushStreamService.stop(app);
+            PushPollWorker.cancelAll(app);
+            return;
+        }
+        PushPollWorker.schedulePeriodic(app);
+        if (isRealTime(app)) {
+            PushStreamService.start(app);
+        } else {
+            PushStreamService.stop(app);
+        }
+    }
+
+    /** Restores background delivery when the chooser surfaces, without cancelling work. */
+    static void ensureBackground(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        if (!hasStreamable(app)) {
+            PushStreamService.stop(app);
+            return;
+        }
+        PushPollWorker.schedulePeriodic(app);
+        if (isRealTime(app)) {
+            PushStreamService.start(app);
+        } else {
+            PushStreamService.stop(app);
+        }
+    }
+
+    static void markGroupStatus(
+        Context context,
+        PushRelayProtocol.StreamGroup group,
+        String status
+    ) {
+        if (context == null || group == null || status == null) return;
+        Context app = context.getApplicationContext();
+        boolean changed = false;
+        synchronized (LOCK) {
+            Map<String, Record> records = loadRecords(app);
+            for (PushRelayProtocol.ChannelBinding binding : group.channels) {
+                Record record = records.get(binding.origin);
+                if (record == null || !record.enabled) continue;
+                if (!binding.channelId.equals(record.channelId)) continue;
+                if (status.equals(record.status)) continue;
+                record.status = status;
+                changed = true;
+            }
+            if (changed) saveRecords(app, records);
+        }
+        if (changed) {
+            syncBackground(app);
+            notifyChanged();
+        }
+    }
+
+    /** Decrypts and shows one relayed message; returns true when it was addressed to us. */
+    static boolean deliverMessage(
+        Context context,
+        PushRelayProtocol.RelayMessage message
+    ) {
+        if (context == null || message == null) return false;
+        Record matched = null;
+        synchronized (LOCK) {
+            for (Record record : loadRecords(context).values()) {
+                if (record.enabled && message.channelId.equals(record.channelId)) {
+                    matched = copyOf(record);
+                    break;
+                }
+            }
+        }
+        if (matched == null) return false;
+        PushNotifications.deliver(
+            context,
+            matched.origin,
+            matched.privateKey,
+            matched.p256dh,
+            matched.auth,
+            message.payload
+        );
+        return true;
+    }
+
+    /** One WorkManager poll pass: poll each relay group, show messages, and ACK. */
+    static void pollAll(Context context) {
+        Context app = context.getApplicationContext();
+        List<PushRelayProtocol.StreamGroup> groups = streamGroups(app);
+        for (PushRelayProtocol.StreamGroup group : groups) {
+            String relayOrigin = PushRelayProtocol.relayOrigin(group.relayUrl);
+            if (relayOrigin == null) continue;
+            HttpResult polled = httpJson(
+                "POST",
+                group.relayUrl + "/poll",
+                relayOrigin,
+                null,
+                PushRelayProtocol.buildPollBody(group.channels)
+            );
+            if (polled.status == 401 || polled.status == 403 || polled.status == 410) {
+                markGroupStatus(app, group, STATUS_RECONNECT);
+                continue;
+            }
+            if (polled.status == 404) {
+                markGroupStatus(app, group, STATUS_FAILED);
+                continue;
+            }
+            if (polled.status < 200 || polled.status >= 300 || polled.body == null) {
+                continue;
+            }
+            List<PushRelayProtocol.RelayMessage> messages =
+                PushRelayProtocol.parsePollResponse(polled.body);
+            if (messages == null || messages.isEmpty()) continue;
+            List<PushRelayProtocol.Ack> acks = new ArrayList<>();
+            for (PushRelayProtocol.RelayMessage message : messages) {
+                PushRelayProtocol.ChannelBinding binding = group.channel(message.channelId);
+                if (binding == null) continue;
+                if (!deliverMessage(app, message)) continue;
+                acks.add(
+                    new PushRelayProtocol.Ack(
+                        binding.channelId,
+                        binding.streamToken,
+                        message.id
+                    )
+                );
+            }
+            if (acks.isEmpty()) continue;
+            for (String body : PushRelayProtocol.buildAckBodies(acks)) {
+                HttpResult acked = httpJson(
+                    "POST",
+                    group.relayUrl + "/ack",
+                    relayOrigin,
+                    null,
+                    body
+                );
+                if (
+                    acked.status == 401
+                        || acked.status == 403
+                        || acked.status == 410
+                ) {
+                    markGroupStatus(app, group, STATUS_RECONNECT);
+                    break;
+                }
+            }
+        }
+    }
+
+    /** Restores background delivery after boot or an app update, never throwing. */
+    static void onBoot(Context context) {
+        Context app = context.getApplicationContext();
+        if (!hasStreamable(app)) return;
+        PushPollWorker.schedulePeriodic(app);
+        if (isRealTime(app)) {
+            PushStreamService.start(app);
+        } else {
+            PushPollWorker.scheduleOneTime(app);
+        }
+    }
+
+    private static String normalizeOrigin(String origin) {
+        if (origin == null) return null;
+        try {
+            return SpaceAddress.parse(origin).origin();
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    private static String expectedRootOrigin(Context context, String origin) {
+        SpaceList spaces = new SpaceStore(context).spaces();
+        SpaceBootstrap bootstrap = spaces.bootstrapOf(origin);
+        if (bootstrap == null) return origin;
+        if (bootstrap.isSubdomain()) {
+            return bootstrap.rootOrigin();
+        }
+        return origin;
+    }
+
+    private static String cookieString(String origin) {
+        try {
+            return CookieManager.getInstance().getCookie(origin);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static String relayCookiesFor(String spaceOrigin, String rootOrigin) {
+        String allSpace = cookieString(spaceOrigin);
+        if (spaceOrigin.equals(rootOrigin)) {
+            // SingleOrigin: the Host and Space share one origin; send its
+            // Space/Host cookies exactly like the Space API calls do.
+            return UnifiedPushManager.authCookiesFor(spaceOrigin);
+        }
+        // Subdomain: the Host prefers a Host Session cookie over a Space
+        // Session cookie, so send only the Space cookie to bind the relay
+        // channel to that Space for member-removal cascade. Fall back to a
+        // root Host Session when no Space cookie is present.
+        String space = SpaceBootstrap.spaceCookies(allSpace);
+        if (space != null) return space;
+        return SpaceBootstrap.hostCookies(cookieString(rootOrigin));
+    }
+
+    private static HttpResult httpGet(
+        String urlString,
+        String origin,
+        String cookieHeader
+    ) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlString).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(NETWORK_TIMEOUT_MS);
+            conn.setReadTimeout(NETWORK_TIMEOUT_MS);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Origin", origin);
+            if (cookieHeader != null) conn.setRequestProperty("Cookie", cookieHeader);
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 300) return new HttpResult(status, null);
+            try (InputStream in = conn.getInputStream()) {
+                return new HttpResult(status, readBounded(in, MAX_STATUS_BYTES));
+            }
+        } catch (IOException | RuntimeException ignored) {
+            return new HttpResult(-1, null);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static HttpResult httpJson(
+        String method,
+        String urlString,
+        String origin,
+        String cookieHeader,
+        String jsonBody
+    ) {
+        HttpURLConnection conn = null;
+        try {
+            byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
+            conn = (HttpURLConnection) new URL(urlString).openConnection();
+            conn.setRequestMethod(method);
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(NETWORK_TIMEOUT_MS);
+            conn.setReadTimeout(NETWORK_TIMEOUT_MS);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Origin", origin);
+            if (cookieHeader != null) conn.setRequestProperty("Cookie", cookieHeader);
+            conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(payload);
+            }
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 300) return new HttpResult(status, null);
+            try (InputStream in = conn.getInputStream()) {
+                return new HttpResult(status, readBounded(in, MAX_JSON_BYTES));
+            }
+        } catch (IOException | RuntimeException ignored) {
+            return new HttpResult(-1, null);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String readBounded(InputStream input, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int total = 0;
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            total += read;
+            if (total > maxBytes) return null;
+            out.write(buffer, 0, read);
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static Record copyOf(Record source) {
+        Record copy = new Record(source.origin);
+        copy.enabled = source.enabled;
+        copy.status = source.status;
+        copy.relayUrl = source.relayUrl;
+        copy.channelId = source.channelId;
+        copy.streamToken = source.streamToken;
+        copy.pushUrl = source.pushUrl;
+        copy.p256dh = source.p256dh;
+        copy.privateKey = source.privateKey;
+        copy.auth = source.auth;
+        copy.sessionFingerprint = source.sessionFingerprint;
+        return copy;
+    }
+
+    private static SharedPreferences prefs(Context context) {
+        return context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE);
+    }
+
+    private static Map<String, Record> loadRecords(Context context) {
+        Map<String, Record> result = new HashMap<>();
+        String raw = prefs(context).getString(KEY_RECORDS, null);
+        if (raw == null || raw.isEmpty()) return result;
+        try {
+            JSONObject root = new JSONObject(raw);
+            Iterator<String> keys = root.keys();
+            while (keys.hasNext()) {
+                String origin = keys.next();
+                JSONObject item = root.optJSONObject(origin);
+                if (item == null) continue;
+                Record record = new Record(origin);
+                record.enabled = item.optBoolean("enabled", false);
+                record.status = item.optString("status", "off");
+                record.relayUrl = optNonEmpty(item, "relayUrl");
+                record.channelId = optNonEmpty(item, "channelId");
+                record.streamToken = optNonEmpty(item, "streamToken");
+                record.pushUrl = optNonEmpty(item, "pushUrl");
+                record.p256dh = optNonEmpty(item, "p256dh");
+                record.privateKey = optNonEmpty(item, "privateKey");
+                record.auth = optNonEmpty(item, "auth");
+                record.sessionFingerprint = optNonEmpty(item, "sessionFingerprint");
+                result.put(origin, record);
+            }
+        } catch (JSONException ignored) {
+            return new HashMap<>();
+        }
+        return result;
+    }
+
+    private static void saveRecords(Context context, Map<String, Record> records) {
+        JSONObject root = new JSONObject();
+        try {
+            for (Map.Entry<String, Record> entry : records.entrySet()) {
+                Record r = entry.getValue();
+                JSONObject item = new JSONObject();
+                item.put("enabled", r.enabled);
+                item.put("status", r.status == null ? "off" : r.status);
+                if (r.relayUrl != null) item.put("relayUrl", r.relayUrl);
+                if (r.channelId != null) item.put("channelId", r.channelId);
+                if (r.streamToken != null) item.put("streamToken", r.streamToken);
+                if (r.pushUrl != null) item.put("pushUrl", r.pushUrl);
+                if (r.p256dh != null) item.put("p256dh", r.p256dh);
+                if (r.privateKey != null) item.put("privateKey", r.privateKey);
+                if (r.auth != null) item.put("auth", r.auth);
+                if (r.sessionFingerprint != null) {
+                    item.put("sessionFingerprint", r.sessionFingerprint);
+                }
+                root.put(entry.getKey(), item);
+            }
+        } catch (JSONException ignored) {
+            return;
+        }
+        prefs(context).edit().putString(KEY_RECORDS, root.toString()).apply();
+    }
+
+    private static String optNonEmpty(JSONObject obj, String key) {
+        String val = obj.optString(key, "");
+        return val.isEmpty() ? null : val;
+    }
+}

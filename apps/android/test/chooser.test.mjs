@@ -177,6 +177,9 @@ function openChooser(options = {}) {
     beta: [],
     push: [],
     distributor: [],
+    transport: [],
+    realtime: [],
+    battery: 0,
     sync: 0,
     scan: 0,
     checkUpdate: 0,
@@ -265,7 +268,7 @@ function openChooser(options = {}) {
       calls.push.push({
         origin: args.origin,
         enabled: args.enabled,
-        distributor: args.distributor,
+        transport: args.transport,
       });
       if (options.pushError) throw options.pushError;
       pushState = {
@@ -276,7 +279,11 @@ function openChooser(options = {}) {
                 ...space,
                 enabled: args.enabled,
                 status: args.enabled ? "active" : "off",
-                distributor: args.enabled ? args.distributor : null,
+                transport: args.enabled ? (args.transport ?? null) : null,
+                distributor:
+                  args.enabled && args.transport && args.transport !== "builtin"
+                    ? args.transport
+                    : null,
               }
             : space,
         ),
@@ -288,6 +295,29 @@ function openChooser(options = {}) {
       if (options.distributorError) throw options.distributorError;
       pushState = { ...pushState, defaultDistributor: distributor };
       return pushState;
+    },
+    setPushTransport: async ({ transport }) => {
+      calls.transport.push(transport);
+      if (options.transportError) throw options.transportError;
+      pushState = {
+        ...pushState,
+        transport,
+        defaultDistributor: transport === "builtin" ? pushState.defaultDistributor : transport,
+      };
+      return pushState;
+    },
+    setPushRealtime: async ({ enabled }) => {
+      calls.realtime.push(enabled);
+      if (options.realtimeError) throw options.realtimeError;
+      pushState = {
+        ...pushState,
+        builtIn: { ...(pushState.builtIn || {}), realtime: enabled },
+      };
+      return pushState;
+    },
+    openBatterySettings: async () => {
+      calls.battery += 1;
+      if (options.batteryError) throw options.batteryError;
     },
     addListener(event, listener) {
       listeners.set(event, listener);
@@ -1039,7 +1069,7 @@ test("a notification refusal reports inside its own panel and rolls the switch b
   assert.equal(restored.children[0].children[0].checked, false);
   assert.equal(restored.children[0].children[0].attributes["aria-checked"], "false");
   assert.deepEqual(chooser.calls.push, [
-    { origin: "https://studio.example.com", enabled: true, distributor: "io.heckel.ntfy" },
+    { origin: "https://studio.example.com", enabled: true, transport: "io.heckel.ntfy" },
   ]);
 });
 
@@ -1055,7 +1085,7 @@ test("a distributor change failure also reports inside the notification panel", 
       cached: false,
       receiveBeta: false,
     },
-    distributorError: new Error("That distributor refused the subscription."),
+    transportError: new Error("That distributor refused the subscription."),
     pushState: {
       distributors: [
         { pkg: "io.heckel.ntfy", label: "ntfy" },
@@ -1078,7 +1108,114 @@ test("a distributor change failure also reports inside the notification panel", 
   assert.equal(chooser.el("push-note").hidden, false);
   assert.match(chooser.el("push-note").textContent, /refused the subscription/);
   assert.equal(chooser.panel(), "notifications");
-  assert.deepEqual(chooser.calls.distributor, ["org.unifiedpush.distributor.nextpush"]);
+  assert.deepEqual(chooser.calls.transport, ["org.unifiedpush.distributor.nextpush"]);
+});
+
+test("built-in notifications are the default method without a distributor", async () => {
+  const chooser = openChooser({
+    state: TWO_SPACES,
+    pushState: {
+      distributors: [],
+      defaultDistributor: null,
+      transport: "builtin",
+      builtIn: { available: true, realtime: true, batteryOptimizationIgnored: false },
+      spaces: [
+        {
+          origin: "https://studio.example.com",
+          label: "studio.example.com",
+          enabled: false,
+          status: "off",
+          transport: null,
+          builtInAvailable: true,
+        },
+        {
+          origin: "https://home.example.com",
+          label: "Home",
+          enabled: false,
+          status: "off",
+          transport: null,
+          builtInAvailable: false,
+        },
+      ],
+    },
+  });
+  await settle();
+
+  chooser.el("settings-open").fire("click");
+  chooser.el("settings-notifications").fire("click");
+  assert.equal(chooser.el("push-guide").hidden, true);
+  assert.equal(chooser.el("push-distributor-row").hidden, false);
+  const select = chooser.el("push-distributor");
+  assert.equal(select.children.length, 1);
+  assert.equal(select.children[0].value, "builtin");
+  assert.equal(select.children[0].textContent, "Built-in notifications (recommended)");
+  assert.equal(select.value, "builtin");
+  assert.equal(chooser.el("push-realtime-row").hidden, false);
+  assert.equal(chooser.el("push-realtime").checked, true);
+  assert.match(chooser.el("push-realtime-hint").textContent, /ongoing notification/);
+  assert.equal(chooser.el("push-battery-row").hidden, false);
+  assert.match(chooser.el("push-battery-text").textContent, /battery/i);
+  assert.equal(chooser.el("push-battery-settings").textContent, "Battery settings");
+
+  const [studio, home] = chooser.el("push-spaces").children;
+  const studioToggle = studio.children[0].children[0];
+  const homeToggle = home.children[0].children[0];
+  assert.equal(studioToggle.disabled, false);
+  assert.equal(homeToggle.disabled, true);
+  assert.equal(home.children[1].textContent, "Not available for this Space");
+
+  studioToggle.checked = true;
+  studioToggle.fire("change");
+  await settle();
+  assert.deepEqual(chooser.calls.push, [
+    { origin: "https://studio.example.com", enabled: true, transport: "builtin" },
+  ]);
+
+  chooser.el("push-realtime").checked = false;
+  chooser.el("push-realtime").fire("change");
+  await settle();
+  assert.deepEqual(chooser.calls.realtime, [false]);
+  assert.equal(chooser.el("push-battery-row").hidden, true);
+
+  chooser.el("push-realtime").checked = true;
+  chooser.el("push-realtime").fire("change");
+  await settle();
+  chooser.el("push-battery-settings").fire("click");
+  await settle();
+  assert.equal(chooser.calls.battery, 1);
+});
+
+test("the Chinese built-in notification panel localizes its method, mode, and battery copy", async () => {
+  const chooser = openChooser({
+    locale: { language: "zh-CN", languages: ["zh-CN"] },
+    state: TWO_SPACES,
+    pushState: {
+      distributors: [],
+      defaultDistributor: null,
+      transport: "builtin",
+      builtIn: { available: true, realtime: true, batteryOptimizationIgnored: false },
+      spaces: [
+        {
+          origin: "https://studio.example.com",
+          label: "studio.example.com",
+          enabled: false,
+          status: "off",
+          transport: null,
+          builtInAvailable: true,
+        },
+      ],
+    },
+  });
+  await settle();
+
+  chooser.el("settings-open").fire("click");
+  chooser.el("settings-notifications").fire("click");
+  assert.equal(chooser.el("push-distributor-label").textContent, "通知方式");
+  assert.equal(chooser.el("push-distributor").children[0].textContent, "内置通知（推荐）");
+  assert.equal(chooser.el("push-realtime-label").textContent, "实时接收");
+  assert.match(chooser.el("push-realtime-hint").textContent, /常驻通知/);
+  assert.match(chooser.el("push-battery-text").textContent, /电池/);
+  assert.equal(chooser.el("push-battery-settings").textContent, "电池优化设置");
 });
 
 test("only the reported status decides whether an update check succeeded", async () => {

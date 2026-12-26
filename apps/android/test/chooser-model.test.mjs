@@ -16,6 +16,8 @@ const {
   sameSavedState,
   retypeableOrigin,
   hasPush,
+  selectedPushTransport,
+  pushSpaceAvailable,
   showNotifications,
   browserPushSpace,
   formattedSize,
@@ -200,16 +202,105 @@ test("retypeableOrigin allows plain HTTP(S) origins and blocks one-time secrets 
   }
 });
 
-test("hasPush requires both at least one distributor and at least one Space", () => {
+test("hasPush requires a saved Space plus either a distributor or built-in delivery", () => {
   assert.equal(
     hasPush({ distributors: [{ pkg: "io.heckel.ntfy" }], spaces: [{ origin: "https://a.test" }] }),
     true,
   );
+  assert.equal(
+    hasPush({
+      distributors: [],
+      builtIn: { available: true },
+      spaces: [{ origin: "https://a.test" }],
+    }),
+    true,
+  );
   assert.equal(hasPush({ distributors: [], spaces: [{ origin: "https://a.test" }] }), false);
+  assert.equal(
+    hasPush({
+      distributors: [],
+      builtIn: { available: false },
+      spaces: [{ origin: "http://127.0.0.1:7612" }],
+    }),
+    false,
+  );
   assert.equal(hasPush({ distributors: [{ pkg: "io.heckel.ntfy" }], spaces: [] }), false);
   assert.equal(hasPush({}), false);
   assert.equal(hasPush(null), false);
   assert.equal(hasPush(undefined), false);
+});
+
+test("selectedPushTransport prefers the saved choice and falls back safely", () => {
+  const distributors = [{ pkg: "io.heckel.ntfy" }];
+  const spaces = [{ origin: "https://a.test" }];
+  assert.equal(
+    selectedPushTransport({ distributors, builtIn: { available: true }, spaces }),
+    "io.heckel.ntfy",
+  );
+  assert.equal(
+    selectedPushTransport({
+      distributors: [],
+      builtIn: { available: true },
+      transport: "builtin",
+      spaces,
+    }),
+    "builtin",
+  );
+  assert.equal(
+    selectedPushTransport({
+      distributors,
+      builtIn: { available: false },
+      transport: "builtin",
+      spaces,
+    }),
+    "io.heckel.ntfy",
+  );
+  assert.equal(
+    selectedPushTransport({
+      distributors,
+      builtIn: { available: false },
+      transport: "missing.pkg",
+      spaces,
+    }),
+    "io.heckel.ntfy",
+  );
+  assert.equal(
+    selectedPushTransport({
+      distributors,
+      builtIn: { available: true },
+      transport: "builtin",
+      spaces,
+    }),
+    "builtin",
+  );
+  assert.equal(selectedPushTransport({ distributors: [], builtIn: {}, spaces }), null);
+});
+
+test("pushSpaceAvailable checks the selected transport and always allows turning off", () => {
+  assert.equal(
+    pushSpaceAvailable({ origin: "https://a.test", builtInAvailable: true }, "builtin"),
+    true,
+  );
+  assert.equal(
+    pushSpaceAvailable({ origin: "https://a.test", builtInAvailable: false }, "builtin"),
+    false,
+  );
+  assert.equal(
+    pushSpaceAvailable(
+      { origin: "https://a.test", builtInAvailable: false, enabled: true },
+      "builtin",
+    ),
+    true,
+  );
+  assert.equal(
+    pushSpaceAvailable(
+      { origin: "http://127.0.0.1:7612", builtInAvailable: false },
+      "io.heckel.ntfy",
+    ),
+    true,
+  );
+  assert.equal(pushSpaceAvailable({ origin: "https://a.test" }, null), false);
+  assert.equal(pushSpaceAvailable(null, "builtin"), false);
 });
 
 test("showNotifications follows saved Spaces so zero distributors still explains the feature", () => {
@@ -382,18 +473,28 @@ test("hasAvailableUpdate and describeUpdate cover every native update status and
   );
 });
 
-test("pushStatusLabel maps disabled, active, failed, and registering states", () => {
+test("pushStatusLabel maps disabled, active, failed, sign-in, reconnect, and registering states", () => {
   const copy = {
     pushOff: "Off",
     pushOn: "On",
     pushFailed: "Failed",
     pushRegistering: "Connecting…",
+    pushSigninRequired: "Sign in again",
+    pushReconnectRequired: "Reconnect needed",
   };
   assert.equal(pushStatusLabel({ enabled: false, status: "active" }, copy), "Off");
   assert.equal(pushStatusLabel({ enabled: false, status: "failed" }, copy), "Off");
   assert.equal(pushStatusLabel(null, copy), "Off");
   assert.equal(pushStatusLabel({ enabled: true, status: "active" }, copy), "On");
   assert.equal(pushStatusLabel({ enabled: true, status: "failed" }, copy), "Failed");
+  assert.equal(
+    pushStatusLabel({ enabled: true, status: "signin_required" }, copy),
+    "Sign in again",
+  );
+  assert.equal(
+    pushStatusLabel({ enabled: true, status: "reconnect_required" }, copy),
+    "Reconnect needed",
+  );
   assert.equal(pushStatusLabel({ enabled: true, status: "registering" }, copy), "Connecting…");
   assert.equal(pushStatusLabel({ enabled: true }, copy), "Connecting…");
 });

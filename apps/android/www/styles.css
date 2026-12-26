@@ -950,6 +950,18 @@ a.action:active {
   font-size: 13px;
 }
 
+.push-battery {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 16px;
+}
+
+.push-battery .helper-text {
+  margin: 0;
+}
+
 .push-guide {
   display: flex;
   flex-direction: column;

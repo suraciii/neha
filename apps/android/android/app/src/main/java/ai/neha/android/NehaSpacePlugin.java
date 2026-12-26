@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.webkit.CookieManager;
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
@@ -87,6 +89,11 @@ public class NehaSpacePlugin extends Plugin {
         registerUpdateListener();
         registerPushListener();
         registerAuthListener();
+        try {
+            BuiltInPushManager.ensureBackground(getContext());
+        } catch (RuntimeException ignored) {
+            // Restoring delivery must never block the chooser.
+        }
     }
 
     @Override
@@ -482,9 +489,10 @@ public class NehaSpacePlugin extends Plugin {
         call.setKeepAlive(true);
         new Thread(
             () -> {
-                // Clean up UnifiedPush subscriptions & distributor state BEFORE
-                // revoking the Space session cookie.
+                // Clean up both notification transports BEFORE revoking the
+                // Space session cookie.
                 UnifiedPushManager.cleanupForForget(getContext(), saved);
+                BuiltInPushManager.cleanupForForget(getContext(), saved);
                 boolean logoutConfirmed = signOut(saved, savedAddressMode);
                 MainActivity current = shell();
                 if (current == null) {
@@ -644,7 +652,83 @@ public class NehaSpacePlugin extends Plugin {
                     call.reject(getContext().getString(R.string.error_push_distributor_required));
                     return;
                 }
+                BuiltInPushManager.setTransport(getContext(), distributor);
                 call.resolve(buildPushState());
+            }
+        );
+    }
+
+    @PluginMethod
+    public void setPushTransport(PluginCall call) {
+        onBundledPage(
+            call,
+            R.string.error_push_bundled_only,
+            () -> {
+                String transport = call.getString("transport");
+                if (BuiltInPushManager.TRANSPORT_BUILTIN.equals(transport)) {
+                    BuiltInPushManager.setTransport(getContext(), transport);
+                    call.resolve(buildPushState());
+                    return;
+                }
+                if (
+                    transport == null
+                        || !UnifiedPushManager.setDefaultDistributor(getContext(), transport)
+                ) {
+                    call.reject(getContext().getString(R.string.error_push_distributor_required));
+                    return;
+                }
+                BuiltInPushManager.setTransport(getContext(), transport);
+                call.resolve(buildPushState());
+            }
+        );
+    }
+
+    @PluginMethod
+    public void setPushRealtime(PluginCall call) {
+        onBundledPage(
+            call,
+            R.string.error_push_bundled_only,
+            () -> {
+                Boolean enabled = call.getBoolean("enabled");
+                if (enabled == null) {
+                    call.reject(getContext().getString(R.string.error_push_bundled_only));
+                    return;
+                }
+                BuiltInPushManager.setRealTime(getContext(), enabled.booleanValue());
+                call.resolve(buildPushState());
+            }
+        );
+    }
+
+    @PluginMethod
+    public void openBatterySettings(PluginCall call) {
+        onBundledPage(
+            call,
+            R.string.error_push_bundled_only,
+            () -> {
+                MainActivity activity = shell();
+                if (activity == null) {
+                    call.reject(getContext().getString(R.string.error_shell_unavailable));
+                    return;
+                }
+                try {
+                    activity.startActivity(
+                        new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    );
+                    call.resolve();
+                } catch (RuntimeException failed) {
+                    try {
+                        activity.startActivity(
+                            new Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + getContext().getPackageName())
+                            )
+                        );
+                        call.resolve();
+                    } catch (RuntimeException second) {
+                        call.reject(getContext().getString(R.string.error_push_unavailable));
+                    }
+                }
             }
         );
     }
@@ -683,7 +767,13 @@ public class NehaSpacePlugin extends Plugin {
                     requestPermissionForAlias("notifications", call, "notificationPermissionResult");
                     return;
                 }
-                applyPushEnabled(call, origin, enabled.booleanValue(), call.getString("distributor"));
+                applyPushEnabled(
+                    call,
+                    origin,
+                    enabled.booleanValue(),
+                    call.getString("distributor"),
+                    call.getString("transport")
+                );
             }
         );
     }
@@ -714,31 +804,55 @@ public class NehaSpacePlugin extends Plugin {
             call.reject(getContext().getString(R.string.error_space_not_saved));
             return;
         }
-        applyPushEnabled(call, origin, true, call.getString("distributor"));
+        applyPushEnabled(
+            call,
+            origin,
+            true,
+            call.getString("distributor"),
+            call.getString("transport")
+        );
     }
 
     private void applyPushEnabled(
         PluginCall call,
         String origin,
         boolean enabled,
-        String distributor
+        String distributor,
+        String transport
     ) {
         call.setKeepAlive(true);
-        if (store.spaces().isDirect(origin)) {
+        Context context = getContext();
+        boolean direct = store.spaces().isDirect(origin);
+        String chosen = transport;
+        if (chosen == null || chosen.isEmpty()) chosen = distributor;
+        if (enabled && (chosen == null || chosen.isEmpty())) {
+            chosen = selectedTransport();
+        }
+        if (
+            enabled
+                && BuiltInPushManager.TRANSPORT_BUILTIN.equals(chosen)
+                && (direct || !BuiltInPushManager.isAvailable(context, origin))
+        ) {
+            call.setKeepAlive(false);
+            call.reject(context.getString(R.string.error_push_builtin_unavailable));
+            return;
+        }
+        final String chosenTransport = chosen;
+        if (direct) {
             MainActivity activity = shell();
             if (activity == null) {
                 call.setKeepAlive(false);
-                call.reject(getContext().getString(R.string.error_shell_unavailable));
+                call.reject(context.getString(R.string.error_shell_unavailable));
                 return;
             }
             runDirectPush(
                 activity,
                 origin,
-                transport -> {
+                directTransport -> {
                     if (enabled) {
-                        UnifiedPushManager.enable(getContext(), origin, distributor, transport);
+                        UnifiedPushManager.enable(context, origin, distributor, directTransport);
                     } else {
-                        UnifiedPushManager.cleanupForForget(getContext(), origin, transport);
+                        UnifiedPushManager.cleanupForForget(context, origin, directTransport);
                     }
                 },
                 error -> {
@@ -753,14 +867,23 @@ public class NehaSpacePlugin extends Plugin {
             () -> {
                 try {
                     if (enabled) {
-                        UnifiedPushManager.enable(getContext(), origin, distributor);
+                        if (BuiltInPushManager.TRANSPORT_BUILTIN.equals(chosenTransport)) {
+                            // One active transport per Space: clear any old
+                            // UnifiedPush registration before creating a relay channel.
+                            UnifiedPushManager.cleanupForForget(context, origin);
+                            BuiltInPushManager.enable(context, origin);
+                        } else {
+                            BuiltInPushManager.disable(context, origin);
+                            UnifiedPushManager.enable(context, origin, chosenTransport);
+                        }
                     } else {
-                        UnifiedPushManager.disable(getContext(), origin);
+                        UnifiedPushManager.disable(context, origin);
+                        BuiltInPushManager.disable(context, origin);
                     }
                     MainActivity current = shell();
                     if (current == null) {
                         call.setKeepAlive(false);
-                        call.reject(getContext().getString(R.string.error_shell_unavailable));
+                        call.reject(context.getString(R.string.error_shell_unavailable));
                         return;
                     }
                     current.runOnUiThread(() -> {
@@ -770,7 +893,7 @@ public class NehaSpacePlugin extends Plugin {
                 } catch (IllegalStateException refused) {
                     MainActivity current = shell();
                     String msg = refused.getMessage() == null
-                        ? getContext().getString(R.string.error_push_unavailable)
+                        ? context.getString(R.string.error_push_unavailable)
                         : refused.getMessage();
                     if (current != null) {
                         current.runOnUiThread(() -> {
@@ -841,9 +964,13 @@ public class NehaSpacePlugin extends Plugin {
     }
 
     private JSObject buildPushState() {
+        Context context = getContext();
+        SpaceList saved = store.spaces();
         java.util.List<UnifiedPushManager.Distributor> installed =
-            UnifiedPushManager.listDistributors(getContext());
-        String defaultDist = UnifiedPushManager.defaultDistributor(getContext(), installed);
+            UnifiedPushManager.listDistributors(context);
+        String defaultDist = UnifiedPushManager.defaultDistributor(context, installed);
+        boolean builtInAvailable = BuiltInPushManager.anyAvailable(context);
+        String transport = resolveSelectedTransport(context, installed, defaultDist, builtInAvailable);
         JSArray distributors = new JSArray();
         for (UnifiedPushManager.Distributor dist : installed) {
             JSObject entry = new JSObject();
@@ -851,23 +978,103 @@ public class NehaSpacePlugin extends Plugin {
             entry.put("label", dist.label);
             distributors.put(entry);
         }
-        java.util.List<UnifiedPushManager.SpacePushState> states =
-            UnifiedPushManager.statesForSpaces(getContext(), store.spaces().origins());
+        java.util.List<String> origins = saved.origins();
+        java.util.List<UnifiedPushManager.SpacePushState> upStates =
+            UnifiedPushManager.statesForSpaces(context, origins);
+        java.util.List<BuiltInPushManager.SpacePushState> builtInStates =
+            BuiltInPushManager.statesForSpaces(context, origins);
+        java.util.Map<String, UnifiedPushManager.SpacePushState> upByOrigin =
+            new java.util.HashMap<>();
+        for (UnifiedPushManager.SpacePushState item : upStates) {
+            upByOrigin.put(item.origin, item);
+        }
+        java.util.Map<String, BuiltInPushManager.SpacePushState> builtInByOrigin =
+            new java.util.HashMap<>();
+        for (BuiltInPushManager.SpacePushState item : builtInStates) {
+            builtInByOrigin.put(item.origin, item);
+        }
         JSArray spaces = new JSArray();
-        for (UnifiedPushManager.SpacePushState item : states) {
+        for (String origin : origins) {
+            UnifiedPushManager.SpacePushState up = upByOrigin.get(origin);
+            BuiltInPushManager.SpacePushState builtIn = builtInByOrigin.get(origin);
+            boolean builtInEnabled = builtIn != null && builtIn.enabled;
+            boolean upEnabled = !builtInEnabled && up != null && up.enabled;
             JSObject entry = new JSObject();
-            entry.put("origin", item.origin);
-            entry.put("label", label(item.origin, store.spaces()));
-            entry.put("enabled", item.enabled);
-            entry.put("status", item.status);
-            entry.put("distributor", item.distributor == null ? JSONObject.NULL : item.distributor);
+            entry.put("origin", origin);
+            entry.put("label", label(origin, saved));
+            entry.put("enabled", builtInEnabled || upEnabled);
+            entry.put("status", builtInEnabled ? builtIn.status : (upEnabled ? up.status : "off"));
+            String distributor = upEnabled ? up.distributor : null;
+            entry.put("distributor", distributor == null ? JSONObject.NULL : distributor);
+            entry.put(
+                "transport",
+                builtInEnabled
+                    ? BuiltInPushManager.TRANSPORT_BUILTIN
+                    : (upEnabled ? "unifiedpush" : JSONObject.NULL)
+            );
+            entry.put("builtInAvailable", BuiltInPushManager.isAvailable(saved, origin));
             spaces.put(entry);
         }
+        JSObject builtInInfo = new JSObject();
+        builtInInfo.put("available", builtInAvailable);
+        builtInInfo.put("realtime", BuiltInPushManager.isRealTime(context));
+        builtInInfo.put("batteryOptimizationIgnored", isIgnoringBatteryOptimizations(context));
         JSObject result = new JSObject();
         result.put("distributors", distributors);
         result.put("defaultDistributor", defaultDist == null ? JSONObject.NULL : defaultDist);
+        result.put("transport", transport == null ? JSONObject.NULL : transport);
+        result.put("builtIn", builtInInfo);
         result.put("spaces", spaces);
         return result;
+    }
+
+    private String resolveSelectedTransport(
+        Context context,
+        java.util.List<UnifiedPushManager.Distributor> installed,
+        String defaultDist,
+        boolean builtInAvailable
+    ) {
+        String savedTransport = BuiltInPushManager.savedTransport(context);
+        if (
+            BuiltInPushManager.TRANSPORT_BUILTIN.equals(savedTransport)
+                && (builtInAvailable || installed.isEmpty())
+        ) {
+            return BuiltInPushManager.TRANSPORT_BUILTIN;
+        }
+        if (savedTransport != null) {
+            for (UnifiedPushManager.Distributor dist : installed) {
+                if (dist.packageName.equals(savedTransport)) return savedTransport;
+            }
+        }
+        if (!installed.isEmpty() && defaultDist != null) return defaultDist;
+        return builtInAvailable || installed.isEmpty()
+            ? BuiltInPushManager.TRANSPORT_BUILTIN
+            : null;
+    }
+
+    private String selectedTransport() {
+        Context context = getContext();
+        java.util.List<UnifiedPushManager.Distributor> installed =
+            UnifiedPushManager.listDistributors(context);
+        String defaultDist = UnifiedPushManager.defaultDistributor(context, installed);
+        return resolveSelectedTransport(
+            context,
+            installed,
+            defaultDist,
+            BuiltInPushManager.anyAvailable(context)
+        );
+    }
+
+    private boolean isIgnoringBatteryOptimizations(Context context) {
+        try {
+            PowerManager manager = (PowerManager) context.getSystemService(
+                Context.POWER_SERVICE
+            );
+            return manager != null
+                && manager.isIgnoringBatteryOptimizations(context.getPackageName());
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private void registerPushListener() {
@@ -885,11 +1092,13 @@ public class NehaSpacePlugin extends Plugin {
             });
         };
         UnifiedPushManager.setChangeListener(pushListener);
+        BuiltInPushManager.setChangeListener(pushListener);
     }
 
     private void clearPushListener() {
         if (pushListener != null) {
             UnifiedPushManager.setChangeListener(null);
+            BuiltInPushManager.setChangeListener(null);
             pushListener = null;
         }
     }
