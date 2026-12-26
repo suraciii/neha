@@ -2609,11 +2609,15 @@ impl ComputerLinks {
         self.process_session_sweep_interval.subscribe()
     }
 
-    /// Returns a clone of the channel-lifecycle broadcast sender for test waits.
+    /// Returns a clone of the Computer view-change broadcast sender for test waits.
+    ///
+    /// This bus carries both channel connect/disconnect notifications and
+    /// view-only updates such as `ComputeMeter::on_disconnected` clearing
+    /// `awake_since`, matching what live clients subscribe to.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
-    pub fn channel_changes_sender_for_test(&self) -> tokio::sync::broadcast::Sender<Id> {
-        self.channel_changes.clone()
+    pub fn changes_sender_for_test(&self) -> tokio::sync::broadcast::Sender<Id> {
+        self.changes.clone()
     }
 
     /// Shortens Computer link, greeting, discovery, and sweep timeouts on this

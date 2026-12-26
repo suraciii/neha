@@ -228,6 +228,18 @@ async function until(check, message, timeoutMs = 4000) {
   assert.fail(`${message}${last === null ? "" : `: ${last.message}`}`);
 }
 
+/**
+ * Waits until `count` daemons have been spawned and the latest one has
+ * delivered its async `spawn` event, so a subsequent `close` exercises the
+ * post-start lifecycle instead of racing libuv's timer vs check phases.
+ */
+function waitSpawned(spawned, count, message) {
+  return until(
+    () => spawned.calls.length === count && Boolean(spawned.children[count - 1]?.spawned),
+    message,
+  );
+}
+
 function controllerState(main, key, property) {
   return main.ctx.computerControllers.get(key)?.[property];
 }
@@ -273,10 +285,10 @@ test("cold start keeps every paired Space online and switching stops none", asyn
 
   // The Local Space's own computer starts with its Space's login watcher.
   main.ctx.watchForLocalLogin(origin);
-  await until(() => spawned.calls.length === 1, "the Local Space watcher starts its computer");
+  await waitSpawned(spawned, 1, "the Local Space watcher starts its computer");
   // Every saved remote Space this computer was paired with starts on its own.
   main.ctx.startSavedComputerControllers();
-  await until(() => spawned.calls.length === 3, "every saved paired Space started its daemon");
+  await waitSpawned(spawned, 3, "every saved paired Space started its daemon");
   assert.equal(
     spawned.calls.some((call) => cliArgs(call)[1] === "pair"),
     false,
@@ -435,7 +447,7 @@ test("a saved Space without a pairing record is never started or paired", async 
   pair(main.home, STUDIO, "p-studio", path.join(main.home, "workspaces", "studio"));
 
   main.ctx.startSavedComputerControllers();
-  await until(() => spawned.calls.length === 1, "the paired Space started");
+  await waitSpawned(spawned, 1, "the paired Space started");
   await flush();
   assert.deepEqual(
     spawned.calls.map((call) => cliArgs(call)[3]),
@@ -519,7 +531,7 @@ test("a paired remote Space stops retrying after the Space rejects its credentia
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
 
   main.ctx.startSavedComputerControllers();
-  await until(() => spawned.calls.length === 1, "the paired remote Space started");
+  await waitSpawned(spawned, 1, "the paired remote Space started");
   await publishConnectFailure(spawned.children[0], "credential");
   assert.equal(controllerState(main, ACME, "credentialRejected"), true);
   const failed = acme.sent.find(
@@ -597,7 +609,7 @@ test("an explicit Add replaces a pairing record the Space has dropped", async (t
   // The saved pairing was refused by the Space (for example after a Remove
   // from another client), so its daemon stopped and waits for an explicit Add.
   main.ctx.startSavedComputerControllers();
-  await until(() => spawned.calls.length === 1, "the saved pairing started");
+  await waitSpawned(spawned, 1, "the saved pairing started");
   await publishConnectFailure(spawned.children[0], "credential");
   assert.equal(controllerState(main, ACME, "credentialRejected"), true);
   assert.deepEqual(pushedVisibility.at(-1), {
@@ -639,7 +651,7 @@ test("an explicit Add replaces a pairing record the Space has dropped", async (t
     workspace,
     "the repair keeps the Workspace already saved for this Space, not the new default",
   );
-  await until(() => spawned.calls.length === 2, "the repaired pairing starts its daemon");
+  await waitSpawned(spawned, 2, "the repaired pairing starts its daemon");
   assert.deepEqual(cliArgs(spawned.calls[1]), ["computer", "run", "--space", ACME]);
   await until(
     () => controllerState(main, ACME, "credentialRejected") === false,
@@ -679,7 +691,7 @@ test("Quit cleanup cancels a crash restart that has not fired yet", async (t) =>
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   main.ctx.startSavedComputerControllers();
-  await until(() => spawned.calls.length === 1, "the paired remote Space started");
+  await waitSpawned(spawned, 1, "the paired remote Space started");
 
   t.mock.timers.enable({ apis: ["setTimeout"] });
   try {
@@ -875,7 +887,7 @@ test("the sender chooses the Space, and the code is approved for that one only",
     assert.equal(token.length, 43);
     assert.equal(answer.includes(token), false, "the token never returns to a renderer");
   }
-  await until(() => spawned.calls.length === 2, "both approved daemons started");
+  await waitSpawned(spawned, 2, "both approved daemons started");
   assert.deepEqual(spawned.calls.map((call) => cliArgs(call)).sort(), [
     ["computer", "run", "--space", ACME],
     ["computer", "run", "--space", STUDIO],
@@ -1440,7 +1452,7 @@ test("an explicit retry reuses a saved pairing and only restarts the daemon", as
 
   // The automatic path starts the saved pairing: no ticket, no new pairing.
   main.ctx.watchForLocalLogin(origin);
-  await until(() => spawned.calls.length === 1, "the watcher starts the saved pairing");
+  await waitSpawned(spawned, 1, "the watcher starts the saved pairing");
   assert.equal(counts.tickets, 0);
   assert.equal(counts.pairs, 0);
 
@@ -1476,13 +1488,10 @@ test("a daemon that exits unexpectedly comes back on its own", async (t) => {
   registerIpc(main);
 
   main.ctx.watchForLocalLogin(origin);
-  await until(() => spawned.calls.length === 1, "the saved pairing started");
+  await waitSpawned(spawned, 1, "the saved pairing started");
   await until(() => controllerState(main, "local", "watcher") === undefined, "the watcher ended");
   spawned.children[0].emit("close", 1, null);
-  await until(
-    () => spawned.calls.length === 2,
-    "the crashed daemon is restarted by the bounded backoff",
-  );
+  await waitSpawned(spawned, 2, "the crashed daemon is restarted by the bounded backoff");
   assert.equal(controllerState(main, "local", "restartAttempt"), 1);
   assert.equal(
     local.sent.some(
@@ -1554,7 +1563,7 @@ test("a rejected credential waits for the User to repair the pairing", async (t)
   registerIpc(main);
 
   main.ctx.watchForLocalLogin(origin);
-  await until(() => spawned.calls.length === 1, "the saved pairing started");
+  await waitSpawned(spawned, 1, "the saved pairing started");
   await publishConnectFailure(spawned.children[0], "credential");
   assert.equal(controllerState(main, "local", "credentialRejected"), true);
   const failed = local.sent.find(
@@ -1747,7 +1756,7 @@ test("a driver-install restart starts a new daemon, while a deliberate stop does
   main.ctx.restartControllerDaemon(main.ctx.computerController(ACME));
   assert.equal(controllerState(main, ACME, "restartRequested"), true);
   spawned.children[0].emit("close", 0, null);
-  await until(() => spawned.calls.length === 2, "the daemon restarts after the old one closes");
+  await waitSpawned(spawned, 2, "the daemon restarts after the old one closes");
   assert.equal(controllerState(main, ACME, "daemon"), spawned.children[1]);
 
   // Quit, update, and Remove stop the daemon through this path; its exit is
@@ -1853,7 +1862,7 @@ test("a failed daemon start keeps the approved pairing and retries the same Comp
   assert.equal(saved[0].token, pairRequests[0].token, "the same credential stays saved");
   assert.equal(main.ctx.model.remotes[0].localComputer === true, true);
 
-  await until(() => spawned.calls.length === 2, "the same daemon is retried automatically");
+  await waitSpawned(spawned, 2, "the same daemon is retried automatically");
   assert.deepEqual(cliArgs(spawned.calls[1]), ["computer", "run", "--space", ACME]);
   assert.equal(pairRequests.length, 1, "the retry reuses the saved pairing");
   assert.equal(controllerState(main, ACME, "status"), "Offline");
@@ -1995,7 +2004,7 @@ test("a repair that cannot save the Space rolls back before the commit point", a
 
   // Reject the saved pairing first.
   main.ctx.startSavedComputerControllers();
-  await until(() => spawned.calls.length === 1, "the saved pairing started");
+  await waitSpawned(spawned, 1, "the saved pairing started");
   await publishConnectFailure(spawned.children[0], "credential");
   spawned.children[0].emit("close", 1, null);
   assert.equal(controllerState(main, ACME, "credentialRejected"), true);
@@ -2093,7 +2102,7 @@ test("a completed driver install restarts the running daemon", {
     "the driver install requests a restart",
   );
   spawned.children[0].emit("close", 0, null);
-  await until(() => spawned.calls.length === 2, "the installed driver restarts the daemon");
+  await waitSpawned(spawned, 2, "the installed driver restarts the daemon");
   assert.equal(controllerState(main, ACME, "driverState"), "installed");
 });
 
@@ -2245,7 +2254,7 @@ test("a deferred restart waits while the screen is watched or controlled", async
   );
   assert.equal(controllerState(main, ACME, "pendingRestart"), false);
   spawned.children[0].emit("close", 0, null);
-  await until(() => spawned.calls.length === 2, "the watched Space's daemon restarts");
+  await waitSpawned(spawned, 2, "the watched Space's daemon restarts");
 
   await publish(spawned.children[1], "computer.connected");
   await publish(spawned.children[1], "computer.control.changed", {
@@ -2265,7 +2274,7 @@ test("a deferred restart waits while the screen is watched or controlled", async
     "returning online flushes the restart after control ends",
   );
   spawned.children[1].emit("close", 0, null);
-  await until(() => spawned.calls.length === 3, "the controlled Space's daemon restarts");
+  await waitSpawned(spawned, 3, "the controlled Space's daemon restarts");
 });
 
 test("stopping or rejecting a controller clears a deferred restart", async (t) => {
@@ -2290,7 +2299,7 @@ test("stopping or rejecting a controller clears a deferred restart", async (t) =
   assert.equal(controllerState(main, ACME, "activity"), undefined);
 
   run(main, ACME);
-  await until(() => spawned.calls.length === 2, "a new daemon starts");
+  await waitSpawned(spawned, 2, "a new daemon starts");
   await publish(spawned.children[1], "computer.connected");
   await publishAction(spawned.children[1], computerId("p-acme"), "running", "started");
   defer();
@@ -2317,7 +2326,7 @@ test("a new daemon clears a dormant deferred restart", async (t) => {
   assert.equal(controllerState(main, ACME, "pendingRestart"), true);
 
   spawned.children[0].emit("close", 0, null);
-  await until(() => spawned.calls.length === 2, "the crashed daemon comes back on its own backoff");
+  await waitSpawned(spawned, 2, "the crashed daemon comes back on its own backoff");
   await until(
     () => controllerState(main, ACME, "pendingRestart") === false,
     "the new daemon advertises the new environment and clears the pending restart",
@@ -2403,10 +2412,7 @@ test("a cancelled Action's pending restart lets the next Action start first", as
     "the restart waits for the next Action to finish",
   );
   spawned.children[0].emit("close", 0, null);
-  await until(
-    () => spawned.calls.length === 2,
-    "the daemon restarts after the new Action finishes",
-  );
+  await waitSpawned(spawned, 2, "the daemon restarts after the new Action finishes");
 });
 
 test("an Online report does not bypass a cancelled Action's idle restart window", async (t) => {
@@ -2459,7 +2465,7 @@ test("an Online report does not bypass a cancelled Action's idle restart window"
   assert.equal(controllerState(main, ACME, "pendingRestart"), false);
   assert.equal(controllerState(main, ACME, "idleRestartTimer"), undefined);
   spawned.children[0].emit("close", 0, null);
-  await until(() => spawned.calls.length === 2, "the replacement daemon starts");
+  await waitSpawned(spawned, 2, "the replacement daemon starts");
 });
 
 test("a newly paired daemon that exits before connecting emits failed and later recovers on connected", async (t) => {
@@ -2493,7 +2499,7 @@ test("a newly paired daemon that exits before connecting emits failed and later 
     sender: acme.webContents,
   });
   assert.equal(result.ok, true, JSON.stringify(result));
-  await until(() => spawned.calls.length === 1, "pairing started the first daemon");
+  await waitSpawned(spawned, 1, "pairing started the first daemon");
 
   const states = () =>
     acme.sent
@@ -2515,7 +2521,7 @@ test("a newly paired daemon that exits before connecting emits failed and later 
   );
 
   // The bounded background restart brings the daemon up and connects.
-  await until(() => spawned.calls.length === 2, "the failed daemon restarted in the background");
+  await waitSpawned(spawned, 2, "the failed daemon restarted in the background");
   await publish(spawned.children[1], "computer.connected");
   await until(() => states().includes("connected"), "subsequent connect emitted to the Space view");
 });
