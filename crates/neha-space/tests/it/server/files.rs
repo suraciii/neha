@@ -2172,6 +2172,7 @@ fn s3_uploads_and_downloads_always_stream_through_the_space() {
             .tls_certs_only(std::iter::empty())
             .build()
             .unwrap();
+        let heads_before_full = store.head_attempts();
         let direct = no_redirect
             .get(format!("{}/api/files/{file}", running.url()))
             .bearer_auth(&token)
@@ -2190,7 +2191,13 @@ fn s3_uploads_and_downloads_always_stream_through_the_space() {
             "attachment; filename*=UTF-8''notes.txt"
         );
         assert_eq!(direct.bytes().await.unwrap().as_ref(), payload.as_slice());
+        assert_eq!(
+            store.head_attempts() - heads_before_full,
+            1,
+            "a full File download sends one HEAD before streaming"
+        );
 
+        let heads_before_range = store.head_attempts();
         let ranged = no_redirect
             .get(format!("{}/api/files/{file}", running.url()))
             .bearer_auth(&token)
@@ -2205,6 +2212,11 @@ fn s3_uploads_and_downloads_always_stream_through_the_space() {
             format!("bytes 0-3/{}", payload.len())
         );
         assert_eq!(ranged.bytes().await.unwrap().as_ref(), b"read");
+        assert_eq!(
+            store.head_attempts() - heads_before_range,
+            1,
+            "a ranged File download sends one HEAD before streaming"
+        );
 
         let uploaded_png: Value = upload(
             &running,
