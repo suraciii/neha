@@ -15,7 +15,7 @@
 //! when that Space is deleted, restored, or purged.
 
 use neha::id::Id;
-use neha_sql::db::{DbExec, LockKey};
+use neha_sql::db::DbExec;
 
 use super::sessions::sqlite_table_exists;
 use super::{HostError, HostStore, hash_token, random_token};
@@ -122,6 +122,22 @@ pub enum PushRelayDelete {
     NotFound,
 }
 
+/// The outcome of creating one Push Relay channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CreatePushRelayChannel {
+    /// The channel was created; `stream_token` is returned once and never persisted.
+    Created {
+        /// The public channel identifier.
+        channel_id: String,
+        /// The plaintext stream token.
+        stream_token: String,
+    },
+    /// The Account already holds the maximum number of active channels.
+    QuotaExceeded,
+    /// The Account, Session, Space, or Space Membership is no longer active.
+    Unauthorized,
+}
+
 /// The state of one channel by identifier, before token authentication.
 #[derive(Clone, Debug)]
 pub enum PushRelayChannelStatus {
@@ -178,74 +194,122 @@ fn message_from_row(row: &neha_sql::db::DbRow) -> Result<PushRelayMessage, HostE
 
 impl HostStore {
     /// Creates one Push Relay channel for an Account, enforcing the
-    /// per-Account bound inside the write transaction.
+    /// per-Account bound and re-verifying Account, Session, Space, and
+    /// Membership liveness inside the write transaction.
     ///
-    /// Returns the channel identifier and the plaintext stream token. The
-    /// token is never persisted; only its SHA-256 digest is stored.
+    /// Returns the channel identifier and the plaintext stream token on
+    /// success. The token is never persisted; only its SHA-256 digest is
+    /// stored.
     pub async fn create_push_relay_channel(
         &self,
         account: Id,
         host_session_id: Option<Id>,
         space_id: Option<Id>,
         now: i64,
-    ) -> Result<Option<(String, String)>, HostError> {
+    ) -> Result<CreatePushRelayChannel, HostError> {
         let channel_id = random_token();
         let stream_token = random_token();
         let token_hash = hash_token(&stream_token);
         let mut tx = self.begin_write().await?;
-        let created = {
+        let outcome = {
             let mut exec = tx.exec();
-            exec.lock(LockKey::PushRelay).await?;
-            if sqlite_table_exists(&mut exec, "push_relay_channels").await? {
-                let mut lock_account = exec.sql();
-                lock_account
-                    .push("SELECT id FROM host_accounts WHERE id = ")
+            let mut lock_account = exec.sql();
+            lock_account
+                .push("SELECT 1 FROM host_accounts WHERE id = ")
+                .bind(account)
+                .push(" AND status = 'active'")
+                .for_update();
+            let account_active = exec.fetch_optional(lock_account).await?.is_some();
+
+            let session_active = if !account_active {
+                false
+            } else if let Some(session_id) = host_session_id {
+                let mut lock_session = exec.sql();
+                lock_session
+                    .push("SELECT 1 FROM host_sessions WHERE id = ")
+                    .bind(session_id)
+                    .push(" AND account_id = ")
                     .bind(account)
                     .for_update();
-                exec.fetch_optional(lock_account).await?;
-            }
-            let mut count = exec.sql();
-            count
-                .push("SELECT COUNT(*) FROM push_relay_channels WHERE account_id = ")
-                .bind(account)
-                .push(" AND last_seen > ")
-                .bind(now.saturating_sub(CHANNEL_INACTIVE_NANOS));
-            let active = exec.fetch_i64(count).await?;
-            if usize::try_from(active).unwrap_or(usize::MAX) >= MAX_CHANNELS_PER_ACCOUNT {
-                false
+                exec.fetch_optional(lock_session).await?.is_some()
             } else {
-                let mut insert = exec.sql();
-                insert
-                    .push(
-                        "INSERT INTO push_relay_channels \
-                         (id, account_id, host_session_id, space_id, stream_token_hash, \
-                          created_at, last_seen) VALUES (",
-                    )
-                    .bind(channel_id.as_str())
-                    .push(", ")
-                    .bind(account)
-                    .push(", ")
-                    .bind(host_session_id)
-                    .push(", ")
-                    .bind(space_id)
-                    .push(", ")
-                    .bind(&token_hash)
-                    .push(", ")
-                    .bind(now)
-                    .push(", ")
-                    .bind(now)
-                    .push(")");
-                exec.execute(insert).await?;
                 true
+            };
+
+            let space_active = if !session_active {
+                false
+            } else if let Some(space) = space_id {
+                let mut lock_space = exec.sql();
+                lock_space
+                    .push("SELECT 1 FROM host_spaces WHERE id = ")
+                    .bind(space)
+                    .push(" AND status = 'active' AND deleted_at IS NULL")
+                    .for_update();
+                if exec.fetch_optional(lock_space).await?.is_none() {
+                    false
+                } else {
+                    let mut lock_member = exec.sql();
+                    lock_member
+                        .push("SELECT 1 FROM space_members WHERE space_id = ")
+                        .bind(space)
+                        .push(" AND account_id = ")
+                        .bind(account)
+                        .push(" AND left_at IS NULL")
+                        .for_update();
+                    exec.fetch_optional(lock_member).await?.is_some()
+                }
+            } else {
+                true
+            };
+
+            if !space_active {
+                CreatePushRelayChannel::Unauthorized
+            } else {
+                let mut count = exec.sql();
+                count
+                    .push("SELECT COUNT(*) FROM push_relay_channels WHERE account_id = ")
+                    .bind(account)
+                    .push(" AND last_seen > ")
+                    .bind(now.saturating_sub(CHANNEL_INACTIVE_NANOS));
+                let active = exec.fetch_i64(count).await?;
+                if usize::try_from(active).unwrap_or(usize::MAX) >= MAX_CHANNELS_PER_ACCOUNT {
+                    CreatePushRelayChannel::QuotaExceeded
+                } else {
+                    let mut insert = exec.sql();
+                    insert
+                        .push(
+                            "INSERT INTO push_relay_channels \
+                             (id, account_id, host_session_id, space_id, stream_token_hash, \
+                              created_at, last_seen) VALUES (",
+                        )
+                        .bind(channel_id.as_str())
+                        .push(", ")
+                        .bind(account)
+                        .push(", ")
+                        .bind(host_session_id)
+                        .push(", ")
+                        .bind(space_id)
+                        .push(", ")
+                        .bind(&token_hash)
+                        .push(", ")
+                        .bind(now)
+                        .push(", ")
+                        .bind(now)
+                        .push(")");
+                    exec.execute(insert).await?;
+                    CreatePushRelayChannel::Created {
+                        channel_id,
+                        stream_token,
+                    }
+                }
             }
         };
-        if created {
+        if matches!(outcome, CreatePushRelayChannel::Created { .. }) {
             tx.commit().await?;
-            Ok(Some((channel_id, stream_token)))
         } else {
             let _ = tx.rollback().await;
-            Ok(None)
         }
+        Ok(outcome)
     }
 
     /// Resolves one channel by identifier and stream token.
@@ -425,7 +489,7 @@ impl HostStore {
         if payload.len() > MAX_PUSH_BODY_BYTES {
             return Err(HostError::Invalid("the push body is too large".to_owned()));
         }
-        if !(0..=i64::try_from(MAX_PUSH_TTL_SECS).unwrap_or(i64::MAX)).contains(&ttl) {
+        if !(1..=i64::try_from(MAX_PUSH_TTL_SECS).unwrap_or(i64::MAX)).contains(&ttl) {
             return Err(HostError::Invalid("the TTL is out of range".to_owned()));
         }
         let channel_expires_at = now.saturating_add(ttl.saturating_mul(1_000_000));
@@ -533,22 +597,25 @@ impl HostStore {
         Ok(messages)
     }
 
-    /// Refreshes the activity stamp of the named live channels.
+    /// Refreshes the activity stamp of the named live channels and returns how
+    /// many channels were updated.
     ///
-    /// A channel already past the inactivity window is not revived by a late
-    /// touch; it keeps answering `410 Gone` until maintenance collects it.
+    /// A channel already past the inactivity window or deleted is not revived
+    /// by a late touch; it keeps answering `410 Gone` until maintenance
+    /// collects it.
     pub async fn touch_push_relay_channels(
         &self,
         channels: &[String],
         now: i64,
-    ) -> Result<(), HostError> {
+    ) -> Result<usize, HostError> {
         if channels.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let cutoff = now.saturating_sub(CHANNEL_INACTIVE_NANOS);
         let mut tx = self.begin_write().await?;
-        {
+        let updated = {
             let mut exec = tx.exec();
+            let mut updated = 0_usize;
             for channel in channels {
                 let mut q = exec.sql();
                 q.push("UPDATE push_relay_channels SET last_seen = ")
@@ -557,11 +624,41 @@ impl HostStore {
                     .bind(channel)
                     .push(" AND last_seen > ")
                     .bind(cutoff);
-                exec.execute(q).await?;
+                updated += usize::try_from(exec.execute(q).await?).unwrap_or(usize::MAX);
             }
-        }
+            updated
+        };
         tx.commit().await?;
-        Ok(())
+        Ok(updated)
+    }
+
+    /// Deletes the acknowledged messages across one or more channels in a single
+    /// write transaction, returning how many rows were removed.
+    pub async fn ack_push_relay_batch(
+        &self,
+        items: &[(String, Vec<String>)],
+    ) -> Result<usize, HostError> {
+        if items.iter().all(|(_, ids)| ids.is_empty()) {
+            return Ok(0);
+        }
+        let mut tx = self.begin_write().await?;
+        let removed = {
+            let mut exec = tx.exec();
+            let mut removed = 0_usize;
+            for (channel_id, message_ids) in items {
+                for id in message_ids {
+                    let mut q = exec.sql();
+                    q.push("DELETE FROM push_relay_messages WHERE id = ")
+                        .bind(id.as_str())
+                        .push(" AND channel_id = ")
+                        .bind(channel_id.as_str());
+                    removed += usize::try_from(exec.execute(q).await?).unwrap_or(usize::MAX);
+                }
+            }
+            removed
+        };
+        tx.commit().await?;
+        Ok(removed)
     }
 
     /// Deletes the acknowledged messages of one channel, returning how many
@@ -574,22 +671,8 @@ impl HostStore {
         if message_ids.is_empty() {
             return Ok(0);
         }
-        let mut tx = self.begin_write().await?;
-        let removed = {
-            let mut exec = tx.exec();
-            let mut removed = 0_usize;
-            for id in message_ids {
-                let mut q = exec.sql();
-                q.push("DELETE FROM push_relay_messages WHERE id = ")
-                    .bind(id)
-                    .push(" AND channel_id = ")
-                    .bind(channel_id);
-                removed += usize::try_from(exec.execute(q).await?).unwrap_or(usize::MAX);
-            }
-            removed
-        };
-        tx.commit().await?;
-        Ok(removed)
+        self.ack_push_relay_batch(&[(channel_id.to_owned(), message_ids.to_vec())])
+            .await
     }
 
     /// Collects Push Relay channels idle past the window, expired messages,

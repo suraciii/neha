@@ -1279,13 +1279,40 @@ impl DeploymentRuntime {
     }
 }
 
-/// Runs one Push Relay maintenance pass and logs a transient failure.
+/// Runs one leased Push Relay maintenance pass and logs a transient failure.
 async fn maintain_push_relay(hosting: &DeploymentRuntime) {
-    if let Err(error) = hosting
-        .cp
-        .store
-        .maintain_push_relay(neha_host::control_plane::push_relay::relay_now())
-        .await
+    let lease = match background_step("push relay maintenance lock", async {
+        hosting
+            .cp
+            .store
+            .try_maintenance_lock()
+            .await
+            .map_err(HostingError::from)
+    })
+    .await
+    {
+        Ok(Some(lease)) => lease,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.push_relay.maintenance_failed",
+                error = %error,
+                "Push Relay maintenance lock acquisition will be retried"
+            );
+            return;
+        }
+    };
+    let _lease = lease;
+    if let Err(error) = background_step("push relay maintenance", async {
+        hosting
+            .cp
+            .store
+            .maintain_push_relay(neha_host::control_plane::push_relay::relay_now())
+            .await
+            .map_err(HostingError::from)
+    })
+    .await
     {
         tracing::warn!(
             target: "neha::hosting",
@@ -2836,7 +2863,23 @@ impl DeploymentRuntime {
             let mut relay_stop = self.cp.shutdown_receiver();
             Some(tokio::spawn(async move {
                 let _fatal = relay_guard;
-                let mut listener: Option<push_relay::PushRelayListener> = None;
+                let has_pg_listener = relay_hosting.upgrade().is_some_and(|hosting| {
+                    push_relay::PushRelayListener::supported(&hosting.cp.store)
+                });
+                let mut listener: Option<push_relay::PushRelayListener> = if has_pg_listener {
+                    match relay_hosting.upgrade() {
+                        Some(hosting) => {
+                            push_relay::PushRelayListener::connect(&hosting.cp.store).await
+                        }
+                        None => return,
+                    }
+                } else {
+                    None
+                };
+                let mut backoff = push_relay::PushRelayBackoff::new();
+                let mut connected_at = listener.as_ref().map(|_| tokio::time::Instant::now());
+                let mut reconnect_at = (has_pg_listener && listener.is_none())
+                    .then(|| tokio::time::Instant::now() + backoff.next_delay());
                 // The first tick fires at once, so maintenance starts at boot
                 // instead of waiting one interval.
                 let mut tick = tokio::time::interval(push_relay::PUSH_RELAY_TICK);
@@ -2848,35 +2891,81 @@ impl DeploymentRuntime {
                     let Some(hosting) = relay_hosting.upgrade() else {
                         break;
                     };
-                    if listener.is_none() {
-                        listener = push_relay::PushRelayListener::connect(&hosting.cp.store).await;
-                    }
                     if let Some(active) = listener.as_mut() {
-                        let received = tokio::select! {
+                        let event = tokio::select! {
                             biased;
                             changed = relay_stop.changed() => {
                                 let _ = changed;
-                                false
+                                break;
                             }
-                            received = active.recv() => received,
+                            payload = active.recv() => Some(payload),
+                            _ = tick.tick() => {
+                                if connected_at.is_some_and(|at| at.elapsed() >= push_relay::PushRelayBackoff::INITIAL) {
+                                    backoff.mark_healthy();
+                                }
+                                maintain_push_relay(&hosting).await;
+                                None
+                            }
+                        };
+                        if let Some(payload) = event {
+                            match payload {
+                                Some(channel_id) => {
+                                    backoff.mark_healthy();
+                                    if channel_id.is_empty() {
+                                        hosting.cp.push_relay.wake_all();
+                                    } else {
+                                        hosting.cp.push_relay.wake_channel(&channel_id);
+                                    }
+                                }
+                                None if !active.is_connected() => {
+                                    // Dropped connection: enter the None branch so
+                                    // reconnect waits behind capped exponential backoff.
+                                    listener = None;
+                                    connected_at = None;
+                                    reconnect_at =
+                                        Some(tokio::time::Instant::now() + backoff.next_delay());
+                                }
+                                None => {}
+                            }
+                        }
+                    } else if has_pg_listener {
+                        let deadline = *reconnect_at.get_or_insert_with(|| {
+                            tokio::time::Instant::now() + backoff.next_delay()
+                        });
+                        let should_reconnect = tokio::select! {
+                            biased;
+                            changed = relay_stop.changed() => {
+                                let _ = changed;
+                                break;
+                            }
+                            _ = tokio::time::sleep_until(deadline) => true,
                             _ = tick.tick() => {
                                 maintain_push_relay(&hosting).await;
                                 false
                             }
                         };
-                        if received {
-                            hosting.cp.push_relay.wake_all();
-                        } else if !active.is_connected() {
-                            // A dropped connection retries on the next tick;
-                            // every open SSE stream still rechecks its backlog
-                            // on its own interval.
-                            listener = None;
+                        if should_reconnect {
+                            listener =
+                                push_relay::PushRelayListener::connect(&hosting.cp.store).await;
+                            if listener.is_some() {
+                                // Do not reset backoff on connect() alone; wait
+                                // for a notification or a sustained tick so a
+                                // connect-then-immediate-drop loop still backs off.
+                                connected_at = Some(tokio::time::Instant::now());
+                                reconnect_at = None;
+                                // Self-heal any notifications missed while disconnected.
+                                hosting.cp.push_relay.wake_all();
+                            } else {
+                                reconnect_at =
+                                    Some(tokio::time::Instant::now() + backoff.next_delay());
+                            }
                         }
                     } else {
                         tokio::select! {
                             biased;
                             changed = relay_stop.changed() => {
                                 let _ = changed;
+                                break;
                             }
                             _ = tick.tick() => {
                                 maintain_push_relay(&hosting).await;

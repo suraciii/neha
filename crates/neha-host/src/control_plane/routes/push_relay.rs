@@ -36,12 +36,12 @@ use tokio::sync::mpsc;
 use super::error::HostApiError;
 use super::{require_origin, store};
 use crate::control_plane::push_relay::{
-    ChannelCredential, parse_channel_credentials, push_url, relay_now,
+    ChannelCredential, StreamLimitError, WakeSignal, parse_channel_credentials, push_url, relay_now,
 };
 use crate::store::push_relay::{
-    MAX_ACK_IDS, MAX_CREDENTIAL_BODY_BYTES, MAX_MESSAGES_PER_CHANNEL, MAX_PUSH_BODY_BYTES,
-    MAX_STREAM_CHANNELS, PushAccepted, PushRelayChannelStatus, PushRelayDelete, PushRelayMessage,
-    valid_channel_id,
+    CreatePushRelayChannel, MAX_ACK_IDS, MAX_CREDENTIAL_BODY_BYTES, MAX_MESSAGES_PER_CHANNEL,
+    MAX_PUSH_BODY_BYTES, MAX_STREAM_CHANNELS, PushAccepted, PushRelayChannelStatus,
+    PushRelayDelete, PushRelayMessage, valid_channel_id,
 };
 
 /// The Push Relay routes, merged into the Control Plane router.
@@ -80,6 +80,26 @@ struct ChannelCaller {
     space_id: Option<Id>,
 }
 
+/// Extracts at most one valid UTF-8 `Authorization` header value.
+///
+/// Rejects duplicate `Authorization` headers or non-UTF-8 values with `401`
+/// so conflicting headers can never bypass credential checks.
+fn single_authorization(headers: &HeaderMap) -> Result<Option<&str>, HostApiError> {
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(HostApiError::unauthorized(
+            "the Authorization header is not valid",
+        ));
+    }
+    let header = first
+        .to_str()
+        .map_err(|_| HostApiError::unauthorized("the Authorization header is not valid"))?;
+    Ok(Some(header))
+}
+
 /// Authenticates a Host or Space Session for channel creation and deletion.
 ///
 /// Native clients send one Host Session to both planes as a bearer token or
@@ -92,9 +112,9 @@ async fn authenticate_caller(
     hosting: &crate::control_plane::ControlPlane,
     headers: &HeaderMap,
 ) -> Result<ChannelCaller, HostApiError> {
-    // An explicit Authorization header is authoritative: a malformed scheme
-    // or an invalid token never falls back to a cookie.
-    if headers.contains_key(AUTHORIZATION) {
+    // An explicit Authorization header is authoritative: a malformed scheme,
+    // duplicate header, or invalid token never falls back to a cookie.
+    if single_authorization(headers)?.is_some() {
         let token = match neha_net::credentials::request_credential(headers) {
             Ok(Some(token)) => token,
             Ok(None) => {
@@ -112,9 +132,26 @@ async fn authenticate_caller(
             .await?
             .ok_or_else(|| HostApiError::unauthorized("sign in to the deployment first"));
     }
-    // Prefer a Space credential when both cookies are present, so the channel
-    // records its Space for member-removal cascade.
-    if let Some(cookies) = headers.get(COOKIE).and_then(|value| value.to_str().ok()) {
+    let Some(origin) = hosting.request_origin(headers) else {
+        return Err(HostApiError::unauthorized(
+            "sign in to the deployment first",
+        ));
+    };
+    let host_cookie_name = origin.cookie_name.as_str();
+    let space_prefix = if origin.secure {
+        "__Host-neha_space_"
+    } else {
+        "neha_space_"
+    };
+    // Scan all Cookie headers once in memory with zero DB queries in the loop,
+    // capturing at most one Host cookie and one Space cookie for this origin's
+    // exact security prefix (`__Host-` on HTTPS).
+    let mut host_cookie: Option<&str> = None;
+    let mut space_cookie: Option<(Id, &str)> = None;
+    for header in headers.get_all(COOKIE) {
+        let Ok(cookies) = header.to_str() else {
+            continue;
+        };
         for cookie in cookies.split(';') {
             let Some((name, value)) = cookie.trim().split_once('=') else {
                 continue;
@@ -123,34 +160,43 @@ async fn authenticate_caller(
             if value.is_empty() {
                 continue;
             }
-            let Some(space) = space_cookie_id(name) else {
-                continue;
-            };
-            let hash = store::hash_token(value);
-            if let Some(resolved) = hosting
-                .store
-                .resolve_space_session_full(space, &hash)
-                .await
-                .map_err(HostApiError::from)?
+            if host_cookie.is_none() && name == host_cookie_name {
+                host_cookie = Some(value);
+            } else if space_cookie.is_none()
+                && let Some(space) = name
+                    .strip_prefix(space_prefix)
+                    .and_then(|suffix| suffix.parse().ok())
             {
-                return Ok(ChannelCaller {
-                    account_id: resolved.account.id,
-                    host_session_id: Some(resolved.session.id),
-                    space_id: Some(space),
-                });
+                space_cookie = Some((space, value));
+            }
+            if host_cookie.is_some() && space_cookie.is_some() {
+                break;
             }
         }
-        for cookie in cookies.split(';') {
-            let Some((name, value)) = cookie.trim().split_once('=') else {
-                continue;
-            };
-            let value = value.trim();
-            if value.is_empty() || (name != "neha_host" && name != "__Host-neha_host") {
-                continue;
-            }
-            if let Some(caller) = authenticate_host_token(hosting, value).await? {
-                return Ok(caller);
-            }
+        if host_cookie.is_some() && space_cookie.is_some() {
+            break;
+        }
+    }
+    // Authenticate the Host cookie first so a tossed Space cookie cannot
+    // override or shadow a valid Host Session, and cap lookups to at most 2.
+    if let Some(value) = host_cookie
+        && let Some(caller) = authenticate_host_token(hosting, value).await?
+    {
+        return Ok(caller);
+    }
+    if let Some((space, value)) = space_cookie {
+        let hash = store::hash_token(value);
+        if let Some(resolved) = hosting
+            .store
+            .resolve_space_session_full(space, &hash)
+            .await
+            .map_err(HostApiError::from)?
+        {
+            return Ok(ChannelCaller {
+                account_id: resolved.account.id,
+                host_session_id: Some(resolved.session.id),
+                space_id: Some(space),
+            });
         }
     }
     Err(HostApiError::unauthorized(
@@ -174,14 +220,6 @@ async fn authenticate_host_token(
             host_session_id: Some(session.id),
             space_id: None,
         }))
-}
-
-/// Returns the Space identifier embedded in a Space Session cookie name.
-fn space_cookie_id(name: &str) -> Option<Id> {
-    let suffix = name
-        .strip_prefix("__Host-neha_space_")
-        .or_else(|| name.strip_prefix("neha_space_"))?;
-    suffix.parse().ok()
 }
 
 /// Reads a bounded request body, answering `413` when the bound is exceeded.
@@ -228,15 +266,26 @@ async fn create_channel(
             .map_err(HostApiError::from)?,
         None => None,
     };
-    let Some((channel_id, stream_token)) = hosting
+    let (channel_id, stream_token) = match hosting
         .store
         .create_push_relay_channel(caller.account_id, caller.host_session_id, space_id, now)
         .await
         .map_err(HostApiError::from)?
-    else {
-        return Err(HostApiError::conflict(
-            "this Account already has the maximum number of Push Relay channels",
-        ));
+    {
+        CreatePushRelayChannel::Created {
+            channel_id,
+            stream_token,
+        } => (channel_id, stream_token),
+        CreatePushRelayChannel::QuotaExceeded => {
+            return Err(HostApiError::conflict(
+                "this Account already has the maximum number of Push Relay channels",
+            ));
+        }
+        CreatePushRelayChannel::Unauthorized => {
+            return Err(HostApiError::unauthorized(
+                "sign in to the deployment first",
+            ));
+        }
     };
     let relay_url = hosting
         .push_relay
@@ -277,7 +326,7 @@ async fn delete_channel(
     // cookie deletes a channel its Account owns. An explicit Authorization
     // header is authoritative and never silently retried as a Session
     // credential.
-    let mut token = if headers.contains_key(AUTHORIZATION) {
+    let mut token = if single_authorization(&headers)?.is_some() {
         match neha_net::credentials::request_credential(&headers) {
             Ok(Some(token)) => Some(token.to_owned()),
             Ok(None) => {
@@ -315,7 +364,10 @@ async fn delete_channel(
             .await
             .map_err(HostApiError::from)?
         {
-            PushRelayDelete::Deleted => Ok(StatusCode::NO_CONTENT.into_response()),
+            PushRelayDelete::Deleted => {
+                hosting.push_relay.wake_channel_revoked(&channel_id);
+                Ok(StatusCode::NO_CONTENT.into_response())
+            }
             PushRelayDelete::NotFound => Err(HostApiError::not_found("no such Push Relay channel")),
         };
     }
@@ -326,7 +378,10 @@ async fn delete_channel(
         .await
         .map_err(HostApiError::from)?
     {
-        PushRelayDelete::Deleted => Ok(StatusCode::NO_CONTENT.into_response()),
+        PushRelayDelete::Deleted => {
+            hosting.push_relay.wake_channel_revoked(&channel_id);
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
         PushRelayDelete::NotFound => Err(HostApiError::not_found("no such Push Relay channel")),
     }
 }
@@ -360,8 +415,13 @@ async fn accept_push(
     let ttl = ttl
         .parse::<u64>()
         .ok()
-        .filter(|ttl| *ttl <= crate::store::push_relay::MAX_PUSH_TTL_SECS)
-        .ok_or_else(|| HostApiError::invalid("the TTL must be between 0 and 86400 seconds"))?;
+        .filter(|ttl| (1..=crate::store::push_relay::MAX_PUSH_TTL_SECS).contains(ttl))
+        .ok_or_else(|| HostApiError::invalid("the TTL must be between 1 and 86400 seconds"))?;
+    if hosting.push_relay.is_push_rate_limited(&channel_id) {
+        return Err(HostApiError::rate_limited(
+            "this Push Relay channel is receiving pushes too quickly",
+        ));
+    }
     let payload = bounded_body(body, MAX_PUSH_BODY_BYTES, "the push body exceeds 16 KiB").await?;
     if payload.is_empty() {
         return Err(HostApiError::invalid("the push body is empty"));
@@ -401,7 +461,7 @@ async fn accept_push(
         .map_err(HostApiError::from)?
     {
         PushAccepted::Stored { .. } => {
-            hosting.push_relay.wake_all();
+            hosting.push_relay.wake_channel(&channel_id);
             if let Err(error) = hosting.store.notify_push_relay(&channel_id).await {
                 tracing::warn!(
                     target: "neha::push_relay",
@@ -450,9 +510,7 @@ async fn authenticate_channels(
     body: &[u8],
     headers: &HeaderMap,
 ) -> Result<Vec<ChannelCredential>, HostApiError> {
-    let authorization = headers
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok());
+    let authorization = single_authorization(headers)?;
     let credentials = parse_channel_credentials((!body.is_empty()).then_some(body), authorization)
         .map_err(HostApiError::invalid)?;
     if credentials.is_empty() || credentials.len() > MAX_STREAM_CHANNELS {
@@ -585,10 +643,7 @@ async fn ack(
             "provide between one and sixteen channels",
         ));
     }
-    let header_credentials = match headers
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-    {
+    let header_credentials = match single_authorization(&headers)? {
         Some(header) => {
             Some(parse_channel_credentials(None, Some(header)).map_err(HostApiError::invalid)?)
         }
@@ -597,22 +652,30 @@ async fn ack(
     let mut header_map: HashMap<String, String> = HashMap::new();
     if let Some(credentials) = &header_credentials {
         for credential in credentials {
-            header_map.insert(
-                credential.channel_id.clone(),
-                credential.stream_token.clone(),
-            );
+            if header_map
+                .insert(
+                    credential.channel_id.clone(),
+                    credential.stream_token.clone(),
+                )
+                .is_some()
+            {
+                return Err(HostApiError::invalid("duplicate channel credentials"));
+            }
         }
     }
-    let now = relay_now();
-    let mut removed = 0_usize;
+    // Pass 1: validate every item before touching the database. When an
+    // Authorization header is present it is authoritative and never falls back
+    // to body tokens.
+    let mut validated: Vec<(String, String, Vec<String>)> = Vec::with_capacity(items.len());
     let mut seen = HashSet::new();
     for item in items {
         let channel_id = item
             .channel_id
             .or_else(|| {
-                (header_map.len() == 1)
-                    .then(|| header_map.keys().next().cloned())
-                    .flatten()
+                header_credentials
+                    .as_ref()
+                    .filter(|_| header_map.len() == 1)
+                    .and_then(|_| header_map.keys().next().cloned())
             })
             .ok_or_else(|| HostApiError::invalid("channel_id is required"))?;
         if !valid_channel_id(&channel_id) {
@@ -621,16 +684,26 @@ async fn ack(
         if !seen.insert(channel_id.clone()) {
             return Err(HostApiError::invalid("duplicate channel credentials"));
         }
-        let stream_token = item
-            .stream_token
-            .or_else(|| header_map.get(&channel_id).cloned())
-            .ok_or_else(|| HostApiError::invalid("stream_token is required"))?;
+        let stream_token = if header_credentials.is_some() {
+            header_map.get(&channel_id).cloned().ok_or_else(|| {
+                HostApiError::unauthorized("the Push Relay channel credentials are not valid")
+            })?
+        } else {
+            item.stream_token
+                .ok_or_else(|| HostApiError::invalid("stream_token is required"))?
+        };
         if stream_token.is_empty() {
             return Err(HostApiError::invalid("stream_token is required"));
         }
         if item.message_ids.len() > MAX_ACK_IDS {
             return Err(HostApiError::invalid("too many acknowledged messages"));
         }
+        validated.push((channel_id, stream_token, item.message_ids));
+    }
+    // Pass 2: authenticate every channel before deleting anything.
+    let now = relay_now();
+    let mut batch: Vec<(String, Vec<String>)> = Vec::with_capacity(validated.len());
+    for (channel_id, stream_token, message_ids) in validated {
         let auth = hosting
             .store
             .authenticate_push_relay_channel(&channel_id, &stream_token, now)
@@ -641,15 +714,16 @@ async fn ack(
                 "the Push Relay channel credentials are not valid",
             ));
         }
-        if item.message_ids.is_empty() {
-            continue;
+        if !message_ids.is_empty() {
+            batch.push((channel_id, message_ids));
         }
-        removed += hosting
-            .store
-            .ack_push_relay_messages(&channel_id, &item.message_ids)
-            .await
-            .map_err(HostApiError::from)?;
     }
+    // Pass 3: delete all acknowledged messages in one write transaction.
+    let removed = hosting
+        .store
+        .ack_push_relay_batch(&batch)
+        .await
+        .map_err(HostApiError::from)?;
     Ok(Json(serde_json::json!({ "acknowledged": removed })))
 }
 
@@ -671,32 +745,114 @@ async fn stream(
         .iter()
         .map(|credential| credential.channel_id.clone())
         .collect();
+    let stream_guard = hosting
+        .push_relay
+        .try_acquire_stream(channel_ids.clone())
+        .map_err(|error| match error {
+            StreamLimitError::PerChannelLimit => HostApiError::rate_limited(
+                "this Push Relay channel already has the maximum number of open streams",
+            ),
+            StreamLimitError::HostLimit | StreamLimitError::ShuttingDown => {
+                HostApiError::service_unavailable(
+                    "the Push Relay cannot accept another stream right now",
+                )
+            }
+        })?;
     let now = relay_now();
-    hosting
+    let updated = hosting
         .store
         .touch_push_relay_channels(&channel_ids, now)
         .await
         .map_err(HostApiError::from)?;
-    hosting.push_relay.stream_started();
+    if updated < channel_ids.len() {
+        return Err(HostApiError::unauthorized(
+            "the Push Relay channel credentials are not valid",
+        ));
+    }
     let keepalive = hosting.push_relay.keepalive_interval();
     let poll_interval = hosting.push_relay.poll_interval();
+    let touch_interval = hosting.push_relay.touch_interval();
     let (sender, receiver) = mpsc::channel::<Result<Event, Infallible>>(64);
     let control_plane = Arc::clone(&hosting);
+    let channel_set: HashSet<String> = channel_ids.iter().cloned().collect();
     tokio::spawn(async move {
+        let _stream_guard = stream_guard;
         let mut wake = control_plane.push_relay.subscribe_wake();
+        let mut shutdown_rx = control_plane.push_relay.subscribe_shutdown();
         let mut delivered: HashSet<String> = HashSet::new();
         let mut last_touch = Instant::now();
-        loop {
-            if control_plane.is_shutting_down() {
-                break;
+        let mut force_touch = false;
+        let mut poll_tick = tokio::time::interval(poll_interval);
+        poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        poll_tick.tick().await;
+        let mut send_shutdown_comment = false;
+        'stream: loop {
+            if control_plane.is_shutting_down()
+                || *shutdown_rx.borrow_and_update()
+                || !control_plane.push_relay.enabled()
+            {
+                send_shutdown_comment = true;
+                break 'stream;
             }
             let now = relay_now();
-            let messages = match control_plane
+            if force_touch || last_touch.elapsed() >= touch_interval {
+                match control_plane
+                    .store
+                    .touch_push_relay_channels(&channel_ids, now)
+                    .await
+                {
+                    Ok(updated) if updated < channel_ids.len() => break 'stream,
+                    Ok(_) => {
+                        force_touch = false;
+                        last_touch = Instant::now();
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::push_relay",
+                            event = "push_relay.stream_touch_failed",
+                            error = %error,
+                            "a Push Relay stream could not refresh channel activity"
+                        );
+                    }
+                }
+            }
+            match control_plane
                 .store
                 .push_relay_messages_for_channels(&channel_ids, now, MAX_MESSAGES_PER_CHANNEL)
                 .await
             {
-                Ok(messages) => messages,
+                Ok(messages) => {
+                    let fetched: HashSet<&str> =
+                        messages.iter().map(|message| message.id.as_str()).collect();
+                    for message in &messages {
+                        if !delivered.insert(message.id.clone()) {
+                            continue;
+                        }
+                        let data = match serde_json::to_string(&MessageBody::from(message)) {
+                            Ok(data) => data,
+                            Err(_) => continue,
+                        };
+                        let event = Event::default()
+                            .id(message.id.clone())
+                            .event("message")
+                            .data(data);
+                        tokio::select! {
+                            biased;
+                            _ = shutdown_rx.changed() => {
+                                send_shutdown_comment = true;
+                                break 'stream;
+                            }
+                            result = sender.send(Ok(event)) => {
+                                if result.is_err() {
+                                    break 'stream;
+                                }
+                            }
+                        }
+                    }
+                    // Only a message still in the backlog can be re-fetched, so drop
+                    // every remembered id that has since been acked or expired.
+                    delivered.retain(|id| fetched.contains(id.as_str()));
+                }
                 Err(error) => {
                     tracing::warn!(
                         target: "neha::push_relay",
@@ -704,49 +860,56 @@ async fn stream(
                         error = %error,
                         "a Push Relay stream could not read its backlog"
                     );
-                    Vec::new()
-                }
-            };
-            if last_touch.elapsed() >= std::time::Duration::from_secs(30) {
-                let _ = control_plane
-                    .store
-                    .touch_push_relay_channels(&channel_ids, now)
-                    .await;
-                last_touch = Instant::now();
-            }
-            let fetched: HashSet<&str> =
-                messages.iter().map(|message| message.id.as_str()).collect();
-            for message in &messages {
-                if !delivered.insert(message.id.clone()) {
-                    continue;
-                }
-                let data = match serde_json::to_string(&MessageBody::from(message)) {
-                    Ok(data) => data,
-                    Err(_) => continue,
-                };
-                let event = Event::default()
-                    .id(message.id.clone())
-                    .event("message")
-                    .data(data);
-                if sender.send(Ok(event)).await.is_err() {
-                    drop(sender);
-                    control_plane.push_relay.stream_finished();
-                    return;
                 }
             }
-            // Only a message still in the backlog can be re-fetched, so drop
-            // every remembered id that has since been acked or expired.
-            delivered.retain(|id| fetched.contains(id.as_str()));
-            tokio::select! {
-                biased;
-                _ = sender.closed() => break,
-                _ = wake.recv() => {}
-                _ = tokio::time::sleep(poll_interval) => {}
+            loop {
+                if control_plane.is_shutting_down()
+                    || *shutdown_rx.borrow_and_update()
+                    || !control_plane.push_relay.enabled()
+                {
+                    send_shutdown_comment = true;
+                    break 'stream;
+                }
+                tokio::select! {
+                    biased;
+                    _ = sender.closed() => break 'stream,
+                    _ = shutdown_rx.changed() => {
+                        send_shutdown_comment = true;
+                        break 'stream;
+                    }
+                    result = wake.recv() => {
+                        if control_plane.is_shutting_down()
+                            || *shutdown_rx.borrow_and_update()
+                            || !control_plane.push_relay.enabled()
+                        {
+                            send_shutdown_comment = true;
+                            break 'stream;
+                        }
+                        match result {
+                            Ok(WakeSignal::All) => break,
+                            Ok(WakeSignal::Push(id)) if channel_set.contains(id.as_ref()) => break,
+                            Ok(WakeSignal::Revoked(id)) if channel_set.contains(id.as_ref()) => {
+                                force_touch = true;
+                                break;
+                            }
+                            Ok(WakeSignal::Push(_) | WakeSignal::Revoked(_)) => {}
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                force_touch = true;
+                                break;
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                send_shutdown_comment = true;
+                                break 'stream;
+                            }
+                        }
+                    }
+                    _ = poll_tick.tick() => break,
+                }
             }
         }
-        let _ = sender.send(Ok(Event::default().comment("shutdown"))).await;
-        drop(sender);
-        control_plane.push_relay.stream_finished();
+        if send_shutdown_comment {
+            let _ = sender.try_send(Ok(Event::default().comment("shutdown")));
+        }
     });
     let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
         receiver.recv().await.map(|item| (item, receiver))

@@ -881,6 +881,428 @@ async fn push_relay_space_session_channel_cascades_on_space_delete() {
     fixture._running.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn push_relay_stream_caps_targeted_wake_revocation_and_cache_headers() {
+    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Standalone, true).await;
+    let cookie = fixture.set_up(true).await;
+    let relay = &fixture._running.hosting.cp.push_relay;
+    relay.set_stream_limits(1, 2);
+    relay.set_stream_timings(Duration::from_secs(60), Duration::from_secs(60));
+    relay.set_touch_interval(Duration::from_secs(60));
+
+    // Non-SSE Push Relay routes carry Cache-Control: no-store.
+    let created_response = fixture
+        .post("/api/push-relay/channels", Some(&cookie), json!({}))
+        .await;
+    assert_eq!(created_response.status(), StatusCode::CREATED);
+    assert_eq!(
+        created_response
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let chan_a: Value = created_response.json().await.unwrap();
+    let chan_a_id = chan_a["channel_id"].as_str().unwrap().to_owned();
+    let chan_a_token = chan_a["stream_token"].as_str().unwrap().to_owned();
+
+    let chan_b = create_channel(&fixture, &cookie).await;
+    let chan_b_id = chan_b["channel_id"].as_str().unwrap().to_owned();
+    let chan_b_token = chan_b["stream_token"].as_str().unwrap().to_owned();
+
+    let chan_c = create_channel(&fixture, &cookie).await;
+    let chan_c_id = chan_c["channel_id"].as_str().unwrap().to_owned();
+    let chan_c_token = chan_c["stream_token"].as_str().unwrap().to_owned();
+
+    let open_stream = |id: String, token: String| {
+        fixture
+            .client
+            .post(format!("{}/api/push-relay/stream", fixture.base))
+            .header(reqwest::header::HOST, &fixture.authority)
+            .header(reqwest::header::ORIGIN, &fixture.origin)
+            .json(&json!({"channels": [{"channel_id": id, "stream_token": token}]}))
+            .send()
+    };
+
+    // Stream 1 on chan_a succeeds and keeps Cache-Control: no-cache.
+    let mut stream_a = open_stream(chan_a_id.clone(), chan_a_token.clone())
+        .await
+        .unwrap();
+    assert_eq!(stream_a.status(), StatusCode::OK);
+    assert_eq!(
+        stream_a
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-cache")
+    );
+    assert_eq!(relay.active_streams(), 1);
+
+    // Second stream on chan_a hits the per-channel cap (429 + no-store).
+    let per_channel_capped = open_stream(chan_a_id.clone(), chan_a_token.clone())
+        .await
+        .unwrap();
+    assert_eq!(per_channel_capped.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        per_channel_capped
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(relay.active_streams(), 1);
+
+    // Stream 2 on chan_b fills the per-Host cap.
+    let mut stream_b = open_stream(chan_b_id.clone(), chan_b_token.clone())
+        .await
+        .unwrap();
+    assert_eq!(stream_b.status(), StatusCode::OK);
+    assert_eq!(relay.active_streams(), 2);
+
+    // Stream 3 on chan_c hits the per-Host cap (503 + no-store).
+    let host_capped = open_stream(chan_c_id.clone(), chan_c_token.clone())
+        .await
+        .unwrap();
+    assert_eq!(host_capped.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        host_capped
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(relay.active_streams(), 2);
+
+    // Targeted wakeup delivers chan_b immediately even with a 60s poll interval.
+    let accepted = push_ciphertext(&fixture, &chan_b_id, &[42_u8; 24], "60").await;
+    assert_eq!(accepted.status(), StatusCode::CREATED);
+    let mut buffer_b = String::new();
+    let (event, data) = next_sse_event(&mut stream_b, &mut buffer_b)
+        .await
+        .expect("targeted wake delivers chan_b");
+    assert_eq!(event, "message");
+    assert_eq!(data["channel_id"], json!(chan_b_id));
+
+    // Deleting chan_a wakes and closes stream_a immediately via
+    // WakeSignal::Revoked even though touch_interval is 60s, and releases its
+    // RAII slot.
+    let deleted = fixture
+        .delete(&format!("/api/push-relay/channels/{chan_a_id}"), &cookie)
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let mut closed = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(100), stream_a.chunk()).await {
+            Ok(Ok(Some(_))) => continue,
+            Ok(Ok(None)) | Ok(Err(_)) => {
+                closed = true;
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+    assert!(closed, "deleting a channel closes its open SSE stream");
+    for _ in 0..100 {
+        if relay.active_streams() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(relay.active_streams(), 1);
+
+    // Runtime disable closes remaining open streams promptly.
+    relay.set_enabled(false);
+    let mut closed_b = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(100), stream_b.chunk()).await {
+            Ok(Ok(Some(_))) => continue,
+            Ok(Ok(None)) | Ok(Err(_)) => {
+                closed_b = true;
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+    assert!(closed_b, "disabling the relay closes open SSE streams");
+    for _ in 0..100 {
+        if relay.active_streams() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(relay.active_streams(), 0);
+
+    // Re-enabling after shutdown refuses new streams with 503.
+    relay.set_enabled(true);
+    fixture._running.hosting.cp.begin_shutdown();
+    let shutting_down = open_stream(chan_c_id, chan_c_token).await.unwrap();
+    assert_eq!(shutting_down.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_relay_enforces_https_host_cookies_and_host_over_space_precedence() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "CookieSpace").await;
+    let space_id = space["id"].as_str().unwrap().to_owned();
+    let address = space["address"].as_str().unwrap().to_owned();
+    let (_host, space_cookie) = fixture.enter_space(&root_cookie, &space_id, &address).await;
+
+    // On an HTTPS origin, non-__Host- cookies (e.g. tossed from an HTTP
+    // subdomain) are rejected for both Host and Space cookies.
+    let plain_host = root_cookie
+        .strip_prefix("__Host-")
+        .expect("HTTPS fixture issues __Host-neha_host");
+    let plain_host_res = fixture
+        .post(
+            "/api/push-relay/channels",
+            DOMAIN,
+            Some(plain_host),
+            json!({}),
+        )
+        .await;
+    assert_eq!(plain_host_res.status(), StatusCode::UNAUTHORIZED);
+
+    let plain_space = space_cookie
+        .strip_prefix("__Host-")
+        .expect("HTTPS fixture issues __Host-neha_space_*");
+    let plain_space_res = fixture
+        .post(
+            "/api/push-relay/channels",
+            DOMAIN,
+            Some(plain_space),
+            json!({}),
+        )
+        .await;
+    assert_eq!(plain_space_res.status(), StatusCode::UNAUTHORIZED);
+
+    // When both a valid __Host-neha_host cookie and a Space cookie are sent,
+    // the Host cookie takes precedence (so a tossed Space cookie cannot hijack
+    // channel ownership or bind the channel to an attacker's Space).
+    let combined = format!("{space_cookie}; {root_cookie}");
+    let created = fixture
+        .post(
+            "/api/push-relay/channels",
+            DOMAIN,
+            Some(&combined),
+            json!({}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert_eq!(
+        created
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let (account, _) = fixture.root_account(&root_cookie).await.unwrap();
+    let rows = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .list_push_relay_channels(
+            account.id,
+            neha_host::control_plane::push_relay::relay_now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].space_id, None,
+        "Host cookie took precedence over the Space cookie"
+    );
+
+    fixture._running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_relay_ack_is_atomic_with_strict_authorization_and_rejects_zero_ttl() {
+    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Standalone, true).await;
+    let cookie = fixture.set_up(true).await;
+    let chan_a = create_channel(&fixture, &cookie).await;
+    let chan_a_id = chan_a["channel_id"].as_str().unwrap().to_owned();
+    let chan_a_token = chan_a["stream_token"].as_str().unwrap().to_owned();
+    let chan_b = create_channel(&fixture, &cookie).await;
+    let chan_b_id = chan_b["channel_id"].as_str().unwrap().to_owned();
+    let chan_b_token = chan_b["stream_token"].as_str().unwrap().to_owned();
+
+    // TTL: 0 is rejected cleanly with 400 and Cache-Control: no-store.
+    let zero_ttl = push_ciphertext(&fixture, &chan_a_id, &[1_u8; 32], "0").await;
+    assert_eq!(zero_ttl.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        zero_ttl
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+
+    assert_eq!(
+        push_ciphertext(&fixture, &chan_a_id, &[2_u8; 32], "60")
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        push_ciphertext(&fixture, &chan_b_id, &[3_u8; 32], "60")
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    let poll_res = fixture
+        .post(
+            "/api/push-relay/poll",
+            None,
+            json!({"channels": [
+                {"channel_id": chan_a_id, "stream_token": chan_a_token},
+                {"channel_id": chan_b_id, "stream_token": chan_b_token}
+            ]}),
+        )
+        .await;
+    assert_eq!(poll_res.status(), StatusCode::OK);
+    assert_eq!(
+        poll_res
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let polled: Value = poll_res.json().await.unwrap();
+    let messages = polled["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    let msg_a = messages
+        .iter()
+        .find(|m| m["channel_id"] == json!(chan_a_id))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let msg_b = messages
+        .iter()
+        .find(|m| m["channel_id"] == json!(chan_b_id))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Atomic ack: invalid credentials on item 2 must NOT delete item 1.
+    let partial_ack = fixture
+        .post(
+            "/api/push-relay/ack",
+            None,
+            json!({"channels": [
+                {"channel_id": chan_a_id, "stream_token": chan_a_token, "message_ids": [msg_a]},
+                {"channel_id": chan_b_id, "stream_token": "wrong-token", "message_ids": [msg_b]}
+            ]}),
+        )
+        .await;
+    assert_eq!(partial_ack.status(), StatusCode::UNAUTHORIZED);
+
+    // Authorization header is authoritative over body stream_token.
+    let header_override = fixture
+        .client
+        .post(format!("{}/api/push-relay/ack", fixture.base))
+        .header(reqwest::header::HOST, &fixture.authority)
+        .header(reqwest::header::ORIGIN, &fixture.origin)
+        .header(
+            reqwest::header::AUTHORIZATION,
+            format!("Bearer {chan_a_id}:wrong-header-token"),
+        )
+        .json(&json!({"channels": [
+            {"channel_id": chan_a_id, "stream_token": chan_a_token, "message_ids": [msg_a]}
+        ]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(header_override.status(), StatusCode::UNAUTHORIZED);
+
+    // Duplicate Authorization headers are rejected with 401 on poll and ack.
+    let multi_auth_poll = fixture
+        .client
+        .post(format!("{}/api/push-relay/poll", fixture.base))
+        .header(reqwest::header::HOST, &fixture.authority)
+        .header(reqwest::header::ORIGIN, &fixture.origin)
+        .header(
+            reqwest::header::AUTHORIZATION,
+            format!("Bearer {chan_a_id}:{chan_a_token}"),
+        )
+        .header(
+            reqwest::header::AUTHORIZATION,
+            format!("Bearer {chan_b_id}:{chan_b_token}"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(multi_auth_poll.status(), StatusCode::UNAUTHORIZED);
+
+    let multi_auth_ack = fixture
+        .client
+        .post(format!("{}/api/push-relay/ack", fixture.base))
+        .header(reqwest::header::HOST, &fixture.authority)
+        .header(reqwest::header::ORIGIN, &fixture.origin)
+        .header(
+            reqwest::header::AUTHORIZATION,
+            format!("Bearer {chan_a_id}:{chan_a_token}"),
+        )
+        .header(
+            reqwest::header::AUTHORIZATION,
+            format!("Bearer {chan_b_id}:{chan_b_token}"),
+        )
+        .json(&json!({"channels": [
+            {"channel_id": chan_a_id, "message_ids": [msg_a]}
+        ]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(multi_auth_ack.status(), StatusCode::UNAUTHORIZED);
+
+    // Both messages remain intact after all rejected acks.
+    let after_rejected: Value = fixture
+        .post(
+            "/api/push-relay/poll",
+            None,
+            json!({"channels": [
+                {"channel_id": chan_a_id, "stream_token": chan_a_token},
+                {"channel_id": chan_b_id, "stream_token": chan_b_token}
+            ]}),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after_rejected["messages"].as_array().unwrap().len(), 2);
+
+    // Valid multi-channel ack removes both atomically and carries no-store.
+    let valid_ack = fixture
+        .post(
+            "/api/push-relay/ack",
+            None,
+            json!({"channels": [
+                {"channel_id": chan_a_id, "stream_token": chan_a_token, "message_ids": [msg_a]},
+                {"channel_id": chan_b_id, "stream_token": chan_b_token, "message_ids": [msg_b]}
+            ]}),
+        )
+        .await;
+    assert_eq!(valid_ack.status(), StatusCode::OK);
+    assert_eq!(
+        valid_ack
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let valid_ack_body: Value = valid_ack.json().await.unwrap();
+    assert_eq!(valid_ack_body["acknowledged"], json!(2));
+
+    fixture.shutdown().await;
+}
+
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_push_relay_wakes_a_stream_on_another_host_pod() {

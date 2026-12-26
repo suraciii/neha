@@ -886,19 +886,24 @@ pub async fn push_relay_contract(store: &HostStore) {
     let now = neha::time::Timestamp::now().as_microseconds();
     let mut channels = Vec::new();
     for _ in 0..5 {
-        let (channel_id, stream_token) = store
+        let super::push_relay::CreatePushRelayChannel::Created {
+            channel_id,
+            stream_token,
+        } = store
             .create_push_relay_channel(account.id, Some(session.id), None, now)
             .await
             .expect("create channel")
-            .expect("below the per-Account quota");
+        else {
+            panic!("expected channel creation below the per-Account quota");
+        };
         channels.push((channel_id, stream_token));
     }
-    assert!(
+    assert_eq!(
         store
             .create_push_relay_channel(account.id, Some(session.id), None, now)
             .await
-            .expect("sixth create")
-            .is_none(),
+            .expect("sixth create"),
+        super::push_relay::CreatePushRelayChannel::QuotaExceeded,
         "a sixth active channel is refused"
     );
 
@@ -924,6 +929,15 @@ pub async fn push_relay_contract(store: &HostStore) {
             .expect("valid token")
             .account_id,
         account.id
+    );
+
+    // TTL 0 is rejected at the store boundary so no dead row can be inserted.
+    assert!(
+        store
+            .enqueue_push_relay_message(&channel_id, b"zero-ttl", "aes128gcm", 0, now)
+            .await
+            .is_err(),
+        "TTL 0 is refused"
     );
 
     // Fifty-one pushes retain exactly the newest fifty.
@@ -1014,7 +1028,9 @@ pub async fn push_relay_contract(store: &HostStore) {
         super::push_relay::PushRelayChannelStatus::Missing
     ));
 
-    // Revoking the Host Session cascades every remaining channel it created.
+    // Revoking the Host Session cascades every remaining channel it created,
+    // and attempting to create a channel with a revoked Session or disabled
+    // Account is rejected atomically inside the write transaction.
     store.revoke_session(session.id).await.expect("revoke");
     for (channel_id, _) in &channels {
         assert!(
@@ -1025,6 +1041,26 @@ pub async fn push_relay_contract(store: &HostStore) {
                 .is_missing()
         );
     }
+    assert_eq!(
+        store
+            .create_push_relay_channel(account.id, Some(session.id), None, now)
+            .await
+            .expect("create with revoked session"),
+        super::push_relay::CreatePushRelayChannel::Unauthorized,
+        "a revoked Host Session cannot create a channel"
+    );
+    store
+        .disable_account(account.id)
+        .await
+        .expect("disable account");
+    assert_eq!(
+        store
+            .create_push_relay_channel(account.id, None, None, now)
+            .await
+            .expect("create for disabled account"),
+        super::push_relay::CreatePushRelayChannel::Unauthorized,
+        "a disabled Account cannot create a channel"
+    );
 
     // A Space Session channel records its Space, and leaving the Space,
     // deleting it, or ending that Space Session cascades the channel.
@@ -1072,11 +1108,24 @@ pub async fn push_relay_contract(store: &HostStore) {
             .await
             .expect("the Membership")
     );
-    let (leave_id, _) = store
+    let super::push_relay::CreatePushRelayChannel::Created {
+        channel_id: leave_id,
+        ..
+    } = store
         .create_push_relay_channel(member.id, Some(member_session.id), Some(space_id), now)
         .await
         .expect("create leave channel")
-        .expect("below the quota");
+    else {
+        panic!("expected leave channel creation below the quota");
+    };
+    assert_eq!(
+        store
+            .touch_push_relay_channels(&[leave_id.clone(), "missing-channel-id".to_owned()], now)
+            .await
+            .expect("touch count"),
+        1,
+        "touch returns the exact number of live channels updated"
+    );
     store
         .remove_space_member(space_id, member.id)
         .await
@@ -1089,12 +1138,25 @@ pub async fn push_relay_contract(store: &HostStore) {
             .is_missing(),
         "leaving a Space deletes the channels registered from it"
     );
+    assert_eq!(
+        store
+            .create_push_relay_channel(member.id, Some(member_session.id), Some(space_id), now)
+            .await
+            .expect("create after leaving space"),
+        super::push_relay::CreatePushRelayChannel::Unauthorized,
+        "a departed Space Member cannot create a Space-bound channel"
+    );
 
-    let (delete_id, _) = store
+    let super::push_relay::CreatePushRelayChannel::Created {
+        channel_id: delete_id,
+        ..
+    } = store
         .create_push_relay_channel(owner.id, None, Some(space_id), now)
         .await
         .expect("create delete channel")
-        .expect("below the quota");
+    else {
+        panic!("expected delete channel creation below the quota");
+    };
     store
         .delete_space(space_id, owner.id, "Relay Space", now)
         .await

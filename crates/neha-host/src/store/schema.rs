@@ -1621,11 +1621,16 @@ mod tests {
                 .create_session(account.id, "browser", "Test", &session_token)
                 .await
                 .expect("session");
-            let (channel_id, stream_token) = upgraded
+            let super::super::push_relay::CreatePushRelayChannel::Created {
+                channel_id,
+                stream_token,
+            } = upgraded
                 .create_push_relay_channel(account.id, Some(session.id), None, 100)
                 .await
                 .expect("create channel")
-                .expect("below the quota");
+            else {
+                panic!("expected channel creation below quota");
+            };
             assert_eq!(
                 upgraded
                     .authenticate_push_relay_channel(&channel_id, &stream_token, 100)
