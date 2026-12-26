@@ -500,20 +500,42 @@ describe("retained Chat rows", () => {
 });
 
 describe("the roster's row action", () => {
-  it("keeps the … action visible on a phone and quiet on a wide viewport", () => {
+  it("hides the … action on a phone, opens the sheet on a long press, and keeps it quiet on a wide viewport", async () => {
     const phone = render(() => <Roster {...base} bots={[space.bot]} chats={[space.chat]} mobile />);
     const phoneRow = phone.container.querySelector<HTMLButtonElement>(
       `[data-bot-row="${space.bot.id}"]`,
     );
-    const phoneAction =
-      phoneRow?.parentElement?.querySelector<HTMLButtonElement>(".roster__row-more");
-    expect(phoneAction?.classList.contains("roster__row-more--always")).toBe(true);
-    expect(phoneAction?.getAttribute("aria-label")).toBe("Actions for Scout");
+    expect(phoneRow?.parentElement?.querySelector("button[data-bot-menu]")).toBeNull();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const press = new MouseEvent("pointerdown", { bubbles: true, clientX: 20, clientY: 20 });
+      Object.defineProperties(press, {
+        pointerId: { value: 1 },
+        pointerType: { value: "touch" },
+        isPrimary: { value: true },
+      });
+      if (!phoneRow) throw new Error("no phone row");
+      fireEvent(phoneRow, press);
+      vi.advanceTimersByTime(500);
+      for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+      flush();
+      const sheet = phone.baseElement.querySelector<HTMLElement>(
+        `[data-bot-menu-panel="${space.bot.id}"]`,
+      );
+      expect(sheet?.classList.contains("roster-sheet")).toBe(true);
+      expect(sheet?.querySelector('[role="presentation"]')?.textContent).toContain("Scout");
+      expect(sheet?.querySelector('[role="menuitem"]')?.textContent).toContain("Bot settings");
+    } finally {
+      vi.useRealTimers();
+    }
+    phone.unmount();
 
     // The wide viewport reveals the same action on hover or keyboard focus, so
     // it carries no phone-only class there.
     const wide = render(() => <Roster {...base} bots={[space.bot]} chats={[space.chat]} />);
-    const wideAction = wide.container.querySelector<HTMLElement>(".roster__item .roster__row-more");
+    const wideAction = wide.container.querySelector<HTMLElement>("button[data-bot-menu]");
+    expect(wideAction).toBeTruthy();
     expect(wideAction?.classList.contains("roster__row-more--always")).toBe(false);
   });
 
@@ -540,6 +562,234 @@ describe("the roster's row action", () => {
     if (!head) throw new Error("no account menu head");
     flush(() => fireEvent.focusOut(head, { relatedTarget: null }));
     expect(view.baseElement.querySelector(".action-menu")).toBeTruthy();
+  });
+});
+
+describe("the phone roster rows", () => {
+  const primary = () => ({ ...space.bot, primary: true });
+  const previews = {
+    [space.chat.id]: { text: "Latest reply", file: false, at: "2026-01-01T09:30:00.000Z" },
+  };
+
+  function avatarHasDot(row: ParentNode): boolean {
+    const avatar = row.querySelector("[data-avatar-engine]");
+    return [...(avatar?.querySelectorAll("span") ?? [])].some((span) =>
+      span.classList.contains("bav__dot"),
+    );
+  }
+
+  function timeSpans(row: ParentNode): Element[] {
+    return [...row.querySelectorAll("span")].filter((span) =>
+      span.classList.contains("roster__time"),
+    );
+  }
+
+  it("keeps a resting Primary Bot's preview screen-reader-only and reveals one active line", () => {
+    const idle = render(() => (
+      <Roster {...base} bots={[primary()]} chats={[space.chat]} previews={previews} mobile />
+    ));
+    const idleRow = idle.container.querySelector<HTMLButtonElement>('[data-bot-row="b1"]');
+    if (!idleRow) throw new Error("no Primary row");
+    expect(idleRow.classList.contains("roster__row--primary")).toBe(true);
+    expect(within(idleRow).getByText("Latest reply").classList.contains("sr-only")).toBe(true);
+    expect(idleRow.querySelector("[data-roster-state]")).toBeNull();
+    expect(avatarHasDot(idleRow)).toBe(false);
+    idle.unmount();
+
+    const unread = render(() => (
+      <Roster
+        {...base}
+        bots={[primary()]}
+        chats={[space.chat]}
+        previews={previews}
+        unread={{ h1: true }}
+        mobile
+      />
+    ));
+    const unreadRow = unread.container.querySelector<HTMLButtonElement>('[data-bot-row="b1"]');
+    if (!unreadRow) throw new Error("no unread Primary row");
+    expect(unreadRow.classList.contains("is-unread")).toBe(true);
+    expect(within(unreadRow).getByText("Latest reply").classList.contains("sr-only")).toBe(false);
+    expect(unreadRow.querySelector("[data-roster-state]")).toBeNull();
+    expect(unreadRow.querySelector("[data-avatar-engine]")?.classList.contains("bav--unread")).toBe(
+      true,
+    );
+    expect(avatarHasDot(unreadRow)).toBe(true);
+    unread.unmount();
+
+    const waiting = render(() => (
+      <Roster
+        {...base}
+        bots={[primary()]}
+        chats={[space.chat]}
+        previews={previews}
+        statuses={{ h1: "waiting" }}
+        mobile
+      />
+    ));
+    const waitingRow = waiting.container.querySelector<HTMLButtonElement>('[data-bot-row="b1"]');
+    if (!waitingRow) throw new Error("no waiting Primary row");
+    const waitingState = waitingRow.querySelector("[data-roster-state]");
+    expect(waitingState?.textContent).toContain("Waiting");
+    expect(waitingState?.classList.contains("sr-only")).toBe(false);
+    expect(within(waitingRow).queryByText("Latest reply")).toBeNull();
+    expect(avatarHasDot(waitingRow)).toBe(true);
+    waiting.unmount();
+
+    const working = render(() => (
+      <Roster
+        {...base}
+        bots={[primary()]}
+        chats={[space.chat]}
+        previews={previews}
+        statuses={{ h1: "working" }}
+        mobile
+      />
+    ));
+    const workingRow = working.container.querySelector<HTMLButtonElement>('[data-bot-row="b1"]');
+    if (!workingRow) throw new Error("no working Primary row");
+    const workingState = workingRow.querySelector("[data-roster-state]");
+    expect(workingState?.textContent).toBe("Working");
+    expect(workingState?.classList.contains("roster__state--working")).toBe(true);
+    expect(workingState?.classList.contains("sr-only")).toBe(false);
+    expect(within(workingRow).queryByText("Latest reply")).toBeNull();
+    working.unmount();
+  });
+
+  it("moves an ordinary Bot's status dot to the trailing column on a phone and keeps the avatar dot on desktop", () => {
+    const phone = render(() => (
+      <Roster
+        {...base}
+        bots={[space.bot]}
+        chats={[space.chat]}
+        previews={previews}
+        unread={{ h1: true }}
+        mobile
+      />
+    ));
+    const phoneRow = phone.container.querySelector<HTMLButtonElement>('[data-bot-row="b1"]');
+    if (!phoneRow) throw new Error("no phone Bot row");
+    const phoneTrail = phoneRow.querySelector("[data-roster-trail]");
+    const phoneTimes = timeSpans(phoneRow);
+    expect(phoneTimes).toHaveLength(1);
+    expect(phoneTrail?.contains(phoneTimes[0] ?? null)).toBe(true);
+    const phoneDot = phoneTrail?.querySelector("[data-roster-dot]");
+    expect(phoneDot?.classList.contains("roster__dot--trail")).toBe(true);
+    expect(phoneDot?.classList.contains("roster__dot--unread")).toBe(true);
+    expect(phoneRow.querySelectorAll("[data-roster-dot]")).toHaveLength(1);
+    expect(avatarHasDot(phoneRow)).toBe(false);
+    phone.unmount();
+
+    const waiting = render(() => (
+      <Roster
+        {...base}
+        bots={[space.bot]}
+        chats={[space.chat]}
+        previews={previews}
+        statuses={{ h1: "waiting" }}
+        mobile
+      />
+    ));
+    const waitingRow = waiting.container.querySelector<HTMLButtonElement>('[data-bot-row="b1"]');
+    const waitingDot = waitingRow?.querySelector("[data-roster-trail] [data-roster-dot]");
+    expect(waitingDot?.classList.contains("roster__dot--waiting")).toBe(true);
+    waiting.unmount();
+
+    const wide = render(() => (
+      <Roster
+        {...base}
+        bots={[space.bot]}
+        chats={[space.chat]}
+        previews={previews}
+        unread={{ h1: true }}
+      />
+    ));
+    const wideRow = wide.container.querySelector<HTMLButtonElement>('[data-bot-row="b1"]');
+    if (!wideRow) throw new Error("no wide Bot row");
+    expect(wideRow.querySelector("[data-roster-trail]")).toBeNull();
+    expect(wideRow.querySelectorAll("[data-roster-dot]")).toHaveLength(0);
+    expect(avatarHasDot(wideRow)).toBe(true);
+    expect(timeSpans(wideRow)).toHaveLength(1);
+    expect(timeSpans(wideRow)[0]?.textContent).toBeTruthy();
+    wide.unmount();
+  });
+
+  it("moves a Group row's status dot to the trailing column on a phone", () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const groupPreviews = {
+      g1: { text: "Hello", file: false, at: "2026-01-01T09:30:00.000Z" },
+    };
+    const phone = render(() => (
+      <Roster {...base} groups={[group]} previews={groupPreviews} unread={{ g1: true }} mobile />
+    ));
+    const phoneRow = phone.container.querySelector<HTMLButtonElement>('[data-group-row="g1"]');
+    const phoneTrail = phoneRow?.querySelector("[data-roster-trail]");
+    expect(timeSpans(phoneRow ?? document.createElement("div"))).toHaveLength(1);
+    expect(
+      phoneTrail?.contains(timeSpans(phoneRow ?? document.createElement("div"))[0] ?? null),
+    ).toBe(true);
+    const phoneDots = [...(phoneRow?.querySelectorAll("[data-roster-dot]") ?? [])];
+    expect(phoneDots).toHaveLength(1);
+    expect(phoneDots[0]?.classList.contains("roster__dot--trail")).toBe(true);
+    expect(phoneDots[0]?.classList.contains("roster__dot--unread")).toBe(true);
+    expect(phoneTrail?.contains(phoneDots[0] ?? null)).toBe(true);
+    phone.unmount();
+
+    const wide = render(() => (
+      <Roster {...base} groups={[group]} previews={groupPreviews} unread={{ g1: true }} />
+    ));
+    const wideRow = wide.container.querySelector<HTMLButtonElement>('[data-group-row="g1"]');
+    const wideDots = [...(wideRow?.querySelectorAll("[data-roster-dot]") ?? [])];
+    expect(wideDots).toHaveLength(1);
+    expect(wideDots[0]?.classList.contains("roster__dot--trail")).toBe(false);
+    expect(wideDots[0]?.parentElement?.classList.contains("roster__avatar")).toBe(true);
+    expect(wideRow?.querySelector("[data-roster-trail]")).toBeNull();
+    expect(timeSpans(wideRow ?? document.createElement("div"))).toHaveLength(1);
+    wide.unmount();
+  });
+
+  it("shows a cleaned draft under the name and lets Waiting outrank it", () => {
+    const drafts = { [space.chat.id]: "**Ship** the report\nnext" };
+    const wide = render(() => (
+      <Roster {...base} bots={[space.bot]} chats={[space.chat]} drafts={drafts} />
+    ));
+    const wideRow = wide.container.querySelector<HTMLButtonElement>('[data-bot-row="b1"]');
+    expect(wideRow?.querySelector("[data-roster-draft]")?.textContent).toBe("Draft: ");
+    expect(wideRow?.textContent).toContain("Draft: Ship the report next");
+    wide.unmount();
+
+    flush(() => setLocale("zh-CN"));
+    const phone = render(() => (
+      <Roster {...base} bots={[space.bot]} chats={[space.chat]} drafts={drafts} mobile />
+    ));
+    const phoneRow = phone.container.querySelector<HTMLButtonElement>('[data-bot-row="b1"]');
+    expect(phoneRow?.querySelector("[data-roster-draft]")?.textContent).toBe("草稿：");
+    expect(phoneRow?.textContent).toContain("草稿：Ship the report next");
+    phone.unmount();
+    flush(() => setLocale("en-US"));
+
+    const waiting = render(() => (
+      <Roster
+        {...base}
+        bots={[space.bot]}
+        chats={[space.chat]}
+        drafts={drafts}
+        statuses={{ h1: "waiting" }}
+        mobile
+      />
+    ));
+    const waitingRow = waiting.container.querySelector<HTMLButtonElement>('[data-bot-row="b1"]');
+    expect(waitingRow?.querySelector("[data-roster-state]")).toBeTruthy();
+    expect(waitingRow?.querySelector("[data-roster-draft]")).toBeNull();
+    waiting.unmount();
   });
 });
 

@@ -43,6 +43,10 @@ interface GroupRowProps {
   unread: boolean;
   waitingOn: string | null | undefined;
   collapsed?: boolean;
+  // A phone moves the row's time and status dot to the trailing column.
+  mobile?: boolean;
+  // Unfinished composer text, shown under Waiting in the preview priority.
+  draft?: string;
   onOpen: () => void;
   // The roster's row interactions: click, right-click, keyboard menu key, and
   // touch long press. A caller that hands none keeps the plain row.
@@ -102,6 +106,7 @@ export function GroupRow(props: GroupRowProps) {
       count,
     });
   };
+  const draft = () => props.draft?.trim() ?? "";
   const preview = () => {
     const relevant = props.unread ? props.relevantPreview : undefined;
     if (relevant) {
@@ -180,8 +185,14 @@ export function GroupRow(props: GroupRowProps) {
       >
         <span class="roster__avatar">
           <MemberPictures group={props.group} bots={props.bots} users={props.users} />
-          <Show when={dotKind()}>
-            {(kind) => <span class={`roster__dot roster__dot--${kind()}`} aria-hidden="true" />}
+          <Show when={!props.mobile && dotKind()}>
+            {(kind) => (
+              <span
+                class={`roster__dot roster__dot--${kind()}`}
+                data-roster-dot={kind()}
+                aria-hidden="true"
+              />
+            )}
           </Show>
         </span>
         <span class="roster__text">
@@ -198,26 +209,75 @@ export function GroupRow(props: GroupRowProps) {
             <Show when={!props.soloLocal && props.group.everyone}>
               <Badge class="roster__badge">{t("group.public")}</Badge>
             </Show>
-            <Show when={time()}>{(at) => <span class="roster__time">{at()}</span>}</Show>
+            <Show when={!props.mobile}>
+              <Show when={time()}>{(at) => <span class="roster__time">{at()}</span>}</Show>
+            </Show>
           </span>
           <Show
-            when={statusState() !== null}
+            when={statusState() === "waiting"}
             fallback={
-              backgroundLabel() ? (
-                <span class="roster__preview">{backgroundLabel()}</span>
-              ) : (
-                <span class="roster__preview">
-                  <Show when={props.unread && props.hasMention}>
-                    <span class="roster__mention">@</span>
+              <Show
+                when={statusState() !== "waiting" && draft() !== ""}
+                fallback={
+                  <Show
+                    when={statusState() === "working"}
+                    fallback={
+                      <Show
+                        when={statusState() === null}
+                        fallback={<span class="roster__preview">{backgroundLabel()}</span>}
+                      >
+                        <Show
+                          when={backgroundLabel()}
+                          fallback={
+                            <span class="roster__preview">
+                              <Show when={props.unread && props.hasMention}>
+                                <span class="roster__mention">@</span>
+                              </Show>
+                              {preview()}
+                            </span>
+                          }
+                        >
+                          {(label) => <span class="roster__preview">{label()}</span>}
+                        </Show>
+                      </Show>
+                    }
+                  >
+                    <span class="roster__state roster__state--working" data-roster-state="working">
+                      {stateLabel()}
+                    </span>
                   </Show>
-                  {preview()}
+                }
+              >
+                <span class="roster__preview">
+                  <span class="roster__draft-prefix" data-roster-draft>
+                    {t("roster.draftPrefix")}
+                  </span>
+                  {draft()}
                 </span>
-              )
+              </Show>
             }
           >
-            <span class={`roster__state roster__state--${statusState()}`}>{stateLabel()}</span>
+            <span class="roster__state roster__state--waiting" data-roster-state="waiting">
+              {stateLabel()}
+            </span>
           </Show>
         </span>
+        <Show when={props.mobile}>
+          <Show when={time() || dotKind()}>
+            <span class="roster__trail" data-roster-trail>
+              <Show when={time()}>{(at) => <span class="roster__time">{at()}</span>}</Show>
+              <Show when={dotKind()}>
+                {(kind) => (
+                  <span
+                    class={`roster__dot roster__dot--trail roster__dot--${kind()}`}
+                    data-roster-dot={kind()}
+                    aria-hidden="true"
+                  />
+                )}
+              </Show>
+            </span>
+          </Show>
+        </Show>
       </button>
       <TooltipPopover
         anchor={rowEl()}

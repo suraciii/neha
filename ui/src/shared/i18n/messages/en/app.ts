@@ -2429,6 +2429,7 @@ const app = {
   "roster.billing": "Credits",
   "roster.invitations": "Invitations",
   "roster.yourSpaces": "Your Spaces",
+  "roster.draftPrefix": "Draft: ",
   "roster.accountFor": "Account menu for {name}",
   "roster.app": "Sent an app",
   "roster.empty.text": "A Bot appears here once one is created.",

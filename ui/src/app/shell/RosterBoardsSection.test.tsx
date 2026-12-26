@@ -111,4 +111,36 @@ describe("RosterBoardsSection", () => {
       "Interview notes and findings",
     );
   });
+
+  it("keeps a phone Board's active subline, moves its dot to the trailing column, and drops its row action", () => {
+    const active = {
+      ...board("board1", "Launch Board"),
+      description: "Launch the new release",
+    };
+    const other = {
+      ...board("board2", "Research Board"),
+      description: "Interview notes and findings",
+    };
+    const view = render(() => (
+      <RosterBoardsSection
+        boards={[active, other]}
+        unread={{ board2: true }}
+        activeBoardId="board1"
+        mobile
+        showArchived={false}
+        onShowArchived={() => {}}
+        onOpenMenu={() => {}}
+      />
+    ));
+
+    const activeRow = view.container.querySelector<HTMLElement>('[data-board-row="board1"]');
+    const otherRow = view.container.querySelector<HTMLElement>('[data-board-row="board2"]');
+    expect(activeRow?.textContent).toContain("Launch the new release");
+    expect(activeRow?.parentElement?.querySelector("[data-board-menu]")).toBeNull();
+    expect(activeRow?.querySelector("svg")?.classList.contains("icon--md")).toBe(true);
+    const dot = otherRow?.querySelector("[data-roster-dot]");
+    expect(dot?.classList.contains("roster__dot--trail")).toBe(true);
+    expect(dot?.classList.contains("roster__dot--unread")).toBe(true);
+    expect(dot?.parentElement?.classList.contains("roster__trail")).toBe(true);
+  });
 });

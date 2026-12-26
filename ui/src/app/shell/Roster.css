@@ -328,21 +328,6 @@
     background: var(--ink-hover);
   }
 
-  /* A phone keeps one visible quiet row action: the long press and the context
-   * menu are not discoverable on a touch screen, and the time stays in place
-   * rather than being covered by the button. */
-
-  .roster__row-more--always {
-    right: 6px;
-    color: var(--ink-3);
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .roster__item:not(.roster__item--primary):has(> .roster__row-more--always) > .roster__row {
-    padding-inline-end: 56px;
-  }
-
   :where(html:not([data-touch]))
     :is(.spacechip, .roster__row, .roster__apps, .roster__account):is(:hover, :active),
   :is(.spacechip, .roster__row, .roster__apps, .roster__account)[data-touch-press] {
@@ -629,6 +614,11 @@
 
   .roster__preview {
     color: var(--ink-3);
+  }
+
+  .roster__draft-prefix {
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .roster__row.is-unread .roster__name {
@@ -1030,10 +1020,22 @@
   @media (max-width: 900px) {
     /* The roster is the phone's home surface. */
     .roster__head {
-      padding: var(--sp-1) var(--sp-3) var(--sp-2);
+      min-height: var(--h-head-page);
+      padding: var(--sp-1) var(--gutter-page);
+      gap: var(--sp-2);
     }
     .spacechip {
       height: var(--h-ctl-lg);
+    }
+    .roster__head .spacechip {
+      padding-inline-start: 0;
+    }
+    .roster__head .spacechip__label {
+      font-size: var(--text-title);
+      font-weight: 600;
+    }
+    .roster__new-wrap {
+      margin-inline-end: -6px;
     }
     .spacejoin__input {
       min-height: var(--h-ctl-lg);
@@ -1054,6 +1056,8 @@
     .roster__inbox {
       border-color: transparent;
       background: transparent;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
     }
     .roster__apps-mark {
       width: 18px;
@@ -1065,12 +1069,17 @@
       gap: var(--sp-1);
       width: auto;
       min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
-      padding-inline: var(--sp-2);
+      padding-inline: 10px;
+      border-radius: var(--r-pill);
+      color: var(--ink-2);
+      font-size: var(--text-md);
+      font-weight: 500;
     }
     .roster__apps-label {
       display: inline;
-      font-size: var(--text-sm);
+      font-size: var(--text-md);
       font-weight: 500;
       line-height: var(--lh-tight);
       white-space: nowrap;
@@ -1078,6 +1087,15 @@
     .roster__account {
       width: fit-content;
       max-width: 100%;
+      min-height: var(--h-ctl-lg);
+      padding-inline: 0;
+      color: var(--ink-2);
+      font-size: var(--text-md);
+      font-weight: 500;
+    }
+    .roster__account .avatar {
+      width: 28px;
+      height: 28px;
     }
     .roster__account .icon {
       margin-inline-start: 0;
@@ -1094,17 +1112,33 @@
 
     .roster {
       border-right: 0;
-      background: var(--raised);
+      background: var(--bg);
     }
     .roster__list {
       gap: 2px;
-      padding: 0 12px var(--sp-2);
+      padding: var(--sp-1) var(--sp-2) var(--sp-4);
     }
-    .roster__row {
-      gap: 12px;
-      min-height: 56px;
-      padding: 8px 12px;
+    .roster__groups-head,
+    .roster__boards-head {
+      margin: var(--sp-5) var(--sp-2) var(--sp-1);
+    }
+    .roster__group-heading {
+      margin: 0;
+    }
+    .roster__row:not(.roster__row--primary) {
+      display: grid;
+      grid-template-columns: 44px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: var(--sp-3);
+      min-height: 64px;
+      padding: 10px var(--sp-2);
       border-radius: var(--r-lg);
+    }
+    .roster__row.is-active {
+      background: transparent;
+    }
+    :is(.spacechip, .roster__row, .roster__apps, .roster__account)[data-touch-press] {
+      background: var(--ink-hover-soft);
     }
     .roster__name {
       font-size: var(--text-lg);
@@ -1113,6 +1147,7 @@
     .roster__time {
       color: var(--ink-time);
       line-height: 20px;
+      white-space: nowrap;
     }
     .roster__preview,
     .roster__row:not(.roster__row--primary) .roster__state {
@@ -1121,72 +1156,181 @@
       line-height: 21px;
     }
     .roster__row:not(.roster__row--primary) .roster__avatar > .bav {
-      --bav-size: 38px;
+      --bav-size: 44px;
+      --bav-ground: var(--bg);
     }
     .roster__row:not(.roster__row--primary) .member-pictures {
-      width: 38px;
-      height: 38px;
+      --mp-size: 44px;
+      --mp-ground: var(--bg);
     }
-    .roster__board-avatar {
-      width: 38px;
-      height: 38px;
-    }
-    .roster__row-more .icon {
-      width: 18px;
-      height: 18px;
-    }
-    /* Keep the menu in flow. Mirror its touch width on the left so that
-       both the picture and the name stay on the roster's centre line. */
-    .roster__item--primary {
-      display: flex;
-      width: 144px;
-      border-radius: var(--r-card-phone);
+    .roster__row .roster__board-avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: var(--r-lg);
       background: var(--accent-wash);
+      color: var(--ink-3);
     }
-    .roster__item--primary:has(> .roster__row.is-active) {
-      background: var(--accent-soft);
-    }
-    .roster__row--primary {
-      flex: 1;
-      min-width: 0;
-      gap: var(--sp-1);
-      padding-inline: var(--h-ctl-md) 0;
-    }
-    .roster__row--primary.is-active {
-      background: transparent;
-    }
-    .roster__item--primary .roster__row .bav {
-      --bav-ground: var(--accent-wash);
-      --bav-size: 52px;
-    }
-    .roster__row--primary .roster__name {
-      font-size: var(--text-title);
-      line-height: 23px;
-    }
-    .roster__item--primary > .roster__row-more {
-      position: static;
-      margin-top: var(--sp-2);
-    }
-    /* The row's picture stands on the white ground now, not the sidebar grey. */
     .roster__row .bav {
-      --bav-ground: var(--raised);
+      --bav-ground: var(--bg);
+      --dot-cutout: var(--bg);
     }
     .roster__row.is-active .bav {
-      --dot-cutout: var(--accent-soft);
+      --dot-cutout: var(--bg);
     }
     .roster__row .member-pictures {
-      --mp-ground: var(--raised);
+      --mp-ground: var(--bg);
     }
     .roster__row.is-active .member-pictures {
-      --mp-ground: var(--accent-soft);
+      --mp-ground: var(--bg);
+    }
+    /* The Primary Bot is a quiet, frameless portrait centred above the list. */
+    .roster__item--primary {
+      width: auto;
+      max-width: 280px;
+      margin: var(--sp-2) auto var(--sp-3);
+      border-radius: var(--r-card-phone);
+      background: transparent;
+    }
+    .roster__row--primary {
+      width: auto;
+      min-width: 148px;
+      min-height: 0;
+      padding: var(--sp-2) var(--sp-3);
+      gap: 0;
+      border-radius: var(--r-card-phone);
+    }
+    .roster__row--primary[data-touch-press] {
+      background: transparent;
+      transform: scale(0.97);
+    }
+    .roster__item--primary .roster__row .bav {
+      --bav-size: 76px;
+      --bav-dot: 10px;
+      --bav-ground: var(--bg);
+      --dot-cutout: var(--bg);
+    }
+    .roster__item--primary .bav__dot {
+      top: auto;
+      right: 2px;
+      bottom: 2px;
+    }
+    .roster__row--primary .roster__name {
+      margin-top: 6px;
+      font-size: var(--text-title);
+      font-weight: 600;
+      line-height: 1.25;
+    }
+    .roster__row--primary .roster__state,
+    .roster__row--primary .roster__preview:not(.sr-only) {
+      margin-top: 2px;
+      max-width: 268px;
+      font-size: var(--text-sm);
+      line-height: 1.4;
+      text-align: center;
+    }
+    .roster__row--primary .roster__preview:not(.sr-only) {
+      color: var(--ink-2);
+    }
+    .roster__trail {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      justify-content: space-between;
+      align-self: stretch;
+      padding-block: 2px;
+      flex: none;
+    }
+    .roster__trail .roster__time {
+      margin-left: 0;
+    }
+    .roster__dot--trail {
+      position: static;
+      top: auto;
+      right: auto;
+      width: 8px;
+      height: 8px;
+      margin-top: auto;
+      border: 0;
+      flex: none;
+    }
+    .roster__state--working::before {
+      content: "";
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      margin-inline-end: 6px;
+      border-radius: 50%;
+      background: var(--success);
+      vertical-align: middle;
+      animation: roster-pulse var(--dur-pulse) var(--ease-soft) infinite;
     }
     /* .app already owns --safe-bottom; keep only the footer's own padding. */
     .roster__update {
       padding-inline: var(--sp-3);
     }
     .roster__foot {
+      min-height: var(--h-head-page);
+      padding: var(--sp-1) var(--gutter-page) var(--sp-2);
       border-top: 1px solid var(--line-soft);
-      padding-bottom: var(--sp-2);
+      background: var(--bg);
+    }
+    .popover.roster-sheet {
+      left: var(--sp-3) !important;
+      right: var(--sp-3);
+      top: auto !important;
+      bottom: calc(var(--sp-3) + var(--safe-bottom)) !important;
+      width: auto;
+      max-width: none !important;
+      border-radius: var(--r-card-phone);
+      padding: var(--sp-2);
+    }
+    .roster-sheet__head {
+      display: flex;
+      align-items: center;
+      gap: var(--sp-2);
+      padding: var(--sp-2) var(--sp-3) var(--sp-3);
+      margin-bottom: var(--sp-1);
+      border-bottom: 1px solid var(--card-line);
+      font-size: var(--text-md);
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .roster-sheet__head .bav {
+      --bav-size: 24px;
+    }
+    .roster-sheet__head .member-pictures {
+      --mp-size: 24px;
+    }
+    .roster-sheet__name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .popover.roster-sheet .action-menu__item {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
+  @keyframes roster-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  @media (max-width: 900px) and (prefers-reduced-motion: reduce) {
+    .roster__row--primary[data-touch-press] {
+      transform: none;
+      opacity: 0.85;
+    }
+
+    .roster__state--working::before {
+      animation: none;
     }
   }
 
@@ -1214,12 +1358,6 @@
      two never share a pixel. Waiting requests stay in the sheet, not here. */
   .roster__board-item:has(> .roster__row-more) .roster__row {
     padding-inline-end: 40px;
-  }
-
-  @media (max-width: 900px) {
-    .roster__board-item:has(> .roster__row-more) .roster__row {
-      padding-inline-end: 48px;
-    }
   }
 }
 

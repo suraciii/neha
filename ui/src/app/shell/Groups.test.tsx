@@ -73,6 +73,47 @@ describe("GroupRow", () => {
       'It quoted "has no configured price" in passing.',
     );
   });
+
+  it("shows a phone draft under the name and lets a waiting Group keep its state", () => {
+    const drafted = render(() => (
+      <GroupRow
+        group={group}
+        account={account}
+        bots={[]}
+        users={[]}
+        active={false}
+        status="idle"
+        unread={false}
+        waitingOn={undefined}
+        mobile
+        draft="Ship the report"
+        onOpen={() => undefined}
+      />
+    ));
+    expect(drafted.container.querySelector("[data-roster-draft]")?.textContent).toBe("Draft: ");
+    expect(drafted.container.textContent).toContain("Draft: Ship the report");
+    drafted.unmount();
+
+    const waiting = render(() => (
+      <GroupRow
+        group={group}
+        account={account}
+        bots={[]}
+        users={[]}
+        active={false}
+        status="waiting"
+        unread={false}
+        waitingOn={account.id}
+        mobile
+        draft="Ship the report"
+        onOpen={() => undefined}
+      />
+    ));
+    expect(waiting.container.querySelector("[data-roster-state]")?.textContent).toBe(
+      "Waiting for you",
+    );
+    expect(waiting.container.textContent).not.toContain("Draft: Ship the report");
+  });
 });
 
 describe("NewGroupSheet", () => {

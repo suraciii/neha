@@ -2308,6 +2308,7 @@ const app: Record<AppKey, string> = {
   "roster.billing": "积分",
   "roster.invitations": "邀请",
   "roster.yourSpaces": "你的 Space",
+  "roster.draftPrefix": "草稿：",
   "roster.accountFor": "{name} 的账号",
   "roster.app": "已发送应用",
   "roster.empty.text": "创建 Bot 后，它会出现在这里。",

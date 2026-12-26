@@ -115,24 +115,29 @@ describe("the Bot row menu", () => {
 
     setViewWidth(390);
     await drain();
-    // A phone keeps the action visible rather than hiding it behind a long
-    // press, and it still opens the row's menu.
-    const phoneMore = rosterRow(view, "Quill").parentElement?.querySelector<HTMLButtonElement>(
-      ".roster__row-more",
-    );
-    if (!phoneMore) throw new Error("no phone row action");
-    expect(phoneMore.classList.contains("roster__row-more--always")).toBe(true);
-    expect(phoneMore.getAttribute("aria-label")).toBe("Actions for Quill");
-    flush(() => fireEvent.click(phoneMore));
-    await waitFor(() =>
-      expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy(),
-    );
-    expect(menuItems(view).map((item) => item.textContent?.trim())).toContain("Delete Quill");
-    expect(menuItems(view).map((item) => item.textContent?.trim())).not.toContain(
-      "Set as Primary Bot",
-    );
-    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
+    // A phone drops the persistent action and opens the same row menu as a
+    // bottom sheet on a long press.
+    const phoneRow = rosterRow(view, "Quill");
+    expect(phoneRow.parentElement?.querySelector("button[data-bot-menu]")).toBeNull();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent(phoneRow, touchPointer("pointerdown"));
+      vi.advanceTimersByTime(500);
+      await drain();
+      const panel = element<HTMLElement>(view, "[data-bot-menu-panel]");
+      expect(panel.classList.contains("roster-sheet")).toBe(true);
+      expect(panel.querySelector('[role="presentation"]')?.textContent).toContain("Quill");
+      expect(menuItems(view).map((item) => item.textContent?.trim())).toContain("Delete Quill");
+      expect(menuItems(view).map((item) => item.textContent?.trim())).not.toContain(
+        "Set as Primary Bot",
+      );
+      flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+      await drain();
+      expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull();
+      expect(document.activeElement).toBe(phoneRow);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens a pointer-placed menu above a low pointer", async () => {

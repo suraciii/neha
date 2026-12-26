@@ -1823,6 +1823,7 @@ export default function App() {
                           activeChat={chatState.activeChat}
                           activeGroup={chatState.activeGroup}
                           previews={chatState.previews}
+                          drafts={chatState.drafts}
                           statuses={chatStates()}
                           progress={chatProgress()}
                           groupStatuses={groupStates()}
