@@ -692,6 +692,14 @@
     flex: none;
   }
 
+  .roster__get-apps {
+    flex: none;
+    width: var(--h-composer);
+    height: var(--h-composer);
+    border-radius: var(--r-md);
+    color: var(--ink-2);
+  }
+
   .roster__apps {
     display: grid;
     place-items: center;
@@ -1216,6 +1224,10 @@
   /* The folded roster keeps every entry reachable as an avatar. Text stays in
      the accessibility tree through the same row; only its painted box folds. */
   @media (width > 900px) {
+    .roster--collapsed > .connect-hint {
+      display: none;
+    }
+
     .roster--collapsed .roster__head {
       display: grid;
       grid-template-columns: repeat(2, 36px);
@@ -1399,6 +1411,7 @@
       height: 32px;
     }
 
+    .roster--collapsed .roster__get-apps,
     .roster--collapsed .roster__apps {
       width: 44px;
       height: var(--h-composer);

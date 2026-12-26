@@ -14,6 +14,7 @@ export type { GetAppsDialogProps } from "./GetAppsDialog";
 export { GetAppsDialog } from "./LazyGetAppsDialog";
 export {
   type AppDownloadState,
+  androidOpenHref,
   appDownloadStateFrom,
   type ClientDownloadSource,
   type ClientDownloadsView,

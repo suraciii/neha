@@ -134,6 +134,36 @@ describe("the Android browser block's install path", () => {
       screen.getByRole("link", { name: "Download the Android app" }).getAttribute("href"),
     ).toBe(APK);
   });
+
+  it("offers one-tap Open in Android app on HTTPS system browser, never in-app or when disabled", () => {
+    renderDialog({
+      location: {
+        ...HTTPS,
+        href: "https://neha.example.com/c/h1",
+      },
+    });
+    expect(screen.getByRole("link", { name: "Open in Android app" }).getAttribute("href")).toBe(
+      `neha://open?url=${encodeURIComponent("https://neha.example.com/c/h1")}`,
+    );
+    cleanup();
+
+    renderDialog({
+      env: clientEnvironmentFrom({
+        userAgent: `${ANDROID_UA} MicroMessenger/8.0.50`,
+        navigatorPlatform: "Linux armv8l",
+        maxTouchPoints: 5,
+        standalone: false,
+        desktopShell: false,
+      }),
+    });
+    expect(screen.queryByRole("link", { name: "Open in Android app" })).toBeNull();
+    cleanup();
+
+    renderDialog({
+      downloads: { downloads: null, disabled: true },
+    });
+    expect(screen.queryByRole("link", { name: "Open in Android app" })).toBeNull();
+  });
 });
 
 describe("the dialog's quick jumps", () => {

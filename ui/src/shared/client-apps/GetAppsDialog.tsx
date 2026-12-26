@@ -456,6 +456,15 @@ function AndroidGuide(props: {
               </div>
             )}
           </Show>
+          <Show when={props.guide.connectability.androidOpenTarget}>
+            {(target) => (
+              <div class="get-apps__handoff">
+                <Button href={target()} variant="soft" size="sm" icon="arrow-up-right">
+                  {t("clientApps.android.openInstalled")}
+                </Button>
+              </div>
+            )}
+          </Show>
           <Show when={props.guide.connectability.browserInstall === "available"}>
             <div class="get-apps__path">
               <p class="get-apps__text">{t("clientApps.browser.addHint")}</p>

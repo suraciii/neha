@@ -52,7 +52,7 @@ export interface AppGuideInput {
   env: ClientEnvironment;
   deployment: AppDeploymentFacts;
   downloads: AppDownloadState;
-  location: { origin: string; protocol: string; hostname: string };
+  location: { origin: string; protocol: string; hostname: string; href?: string };
   /** Platform explicitly picked by the reader (for example from the login icon row). */
   initialPlatform?: LoginPlatform;
 }

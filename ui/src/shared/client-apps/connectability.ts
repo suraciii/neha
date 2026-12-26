@@ -8,6 +8,7 @@
 
 import {
   type AppDownloadState,
+  androidOpenHref,
   effectiveClientDownloads,
   httpsOrigin,
   isLoopbackHostname,
@@ -35,7 +36,7 @@ export type BrowserInstall = "available" | "already-installed" | "needs-https" |
 export interface AppConnectabilityInput {
   deployment: AppDeploymentFacts;
   downloads: AppDownloadState;
-  location: { origin: string; protocol: string; hostname: string };
+  location: { origin: string; protocol: string; hostname: string; href?: string };
   standalone: boolean;
   /** True inside a third-party in-app browser, which cannot add a Home Screen app. */
   inAppBrowser?: boolean;
@@ -48,6 +49,8 @@ export interface AppConnectability {
   desktopBlocker: DesktopBlocker | null;
   /** The address the Android download QR encodes; null means no QR. */
   androidQrTarget: string | null;
+  /** The `neha://open?url=...` handoff the Android app answers; null when unreachable or native clients are off. */
+  androidOpenTarget: string | null;
   /** How the Android app joins this Deployment after it is installed. */
   androidPairing: AndroidPairing;
   /** Whether the browser itself can be installed as an app from this page. */
@@ -79,6 +82,7 @@ export function resolveAppConnectability(input: AppConnectabilityInput): AppConn
       desktopTargetOrigin: null,
       desktopBlocker: null,
       androidQrTarget: null,
+      androidOpenTarget: null,
       androidPairing: "unavailable",
       browserInstall,
     };
@@ -97,6 +101,15 @@ export function resolveAppConnectability(input: AppConnectabilityInput): AppConn
     reachable || (local && direct)
       ? phoneReachableUrl(view?.android_qr_url, view?.android_apk)
       : null;
+
+  const androidOpenTarget =
+    input.inAppBrowser === true
+      ? null
+      : https
+        ? androidOpenHref(location.href ?? location.origin)
+        : secureOrigin !== null
+          ? androidOpenHref(secureOrigin)
+          : null;
 
   let androidPairing: AndroidPairing;
   if (!reachable && !(local && direct)) {
@@ -133,6 +146,7 @@ export function resolveAppConnectability(input: AppConnectabilityInput): AppConn
     desktopTargetOrigin,
     desktopBlocker,
     androidQrTarget,
+    androidOpenTarget,
     androidPairing,
     browserInstall,
   };

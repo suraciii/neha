@@ -36,10 +36,22 @@ import type {
   User,
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
+import {
+  type AppGuide,
+  appDownloadStateFrom,
+  GetAppsDialog,
+  getAppsEntry,
+  resolveAppGuide,
+} from "@/shared/client-apps";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
-import { resetAndReloadApp } from "@/shared/lib/browser";
+import {
+  currentClientEnvironment,
+  resetAndReloadApp,
+  wasAppInstalled,
+  watchAppInstalled,
+} from "@/shared/lib/browser";
 import { computerUpdateBlocksConnection } from "@/shared/lib/computers";
 import {
   type AttentionGroups,
@@ -286,6 +298,54 @@ export default function Roster(props: RosterProps) {
   // on a phone leaves the soft keyboard closed until the User taps a field.
   const [naming, setNaming] = createSignal<"menu" | "shortcut" | null>(null);
   const [newGroupOpen, setNewGroupOpen] = createSignal(false);
+  // Single Get the app dialog shared by the desktop footer icon and the
+  // account menu item so the modal never mounts twice.
+  const [appsOpen, setAppsOpen] = createSignal(false);
+  const [appInstalled, setAppInstalled] = createSignal(wasAppInstalled());
+  onCleanup(watchAppInstalled(() => setAppInstalled(wasAppInstalled())));
+  const clientEnv = currentClientEnvironment();
+  const pageLocation = () => ({
+    origin: window.location.origin,
+    protocol: window.location.protocol,
+    hostname: window.location.hostname,
+    href: window.location.href,
+  });
+  const appDownloads = createMemo(() => appDownloadStateFrom(props.deployment));
+  const appGuide = createMemo<AppGuide | null>(() => {
+    const deployment = props.deployment;
+    return deployment === null || deployment === undefined
+      ? null
+      : resolveAppGuide({
+          env: clientEnv,
+          deployment,
+          downloads: appDownloads(),
+          location: pageLocation(),
+        });
+  });
+  const appEntry = createMemo(() => {
+    const guide = appGuide();
+    return guide === null ? null : getAppsEntry(clientEnv, guide);
+  });
+  // Ambient desktop-browser footer trigger: stays quiet on phones, inside the
+  // Desktop or Android shell, and once the page is already installed as a PWA.
+  const footerAppEntry = createMemo(() =>
+    !props.mobile &&
+    !clientEnv.inNehaDesktopApp &&
+    !clientEnv.inNehaAndroidApp &&
+    !clientEnv.standalone &&
+    !appInstalled()
+      ? appEntry()
+      : null,
+  );
+  // A quick jump closes the Get the app dialog before opening Settings so no
+  // modal stacks over the destination pane.
+  const jumpFromApps = (action?: () => void) =>
+    action === undefined
+      ? undefined
+      : () => {
+          setAppsOpen(false);
+          action();
+        };
   let newButton: HTMLButtonElement | undefined;
   // The Primary Bot's preview, shown while its Chat is not the one on screen.
   // It is a read-only look at the Chat's latest Message: opening it neither
@@ -2072,9 +2132,20 @@ export default function Roster(props: RosterProps) {
           onOpenNotifications={props.onOpenNotifications}
           onOpenConnect={props.onOpenConnect}
           onOpenRemoteAccess={props.onOpenRemoteAccess}
+          onOpenGetApps={() => setAppsOpen(true)}
           onSignOut={props.onSignOut}
           onOpenChange={noteResidentMenu}
         />
+        <Show when={footerAppEntry()}>
+          {(entry) => (
+            <IconButton
+              icon={entry().icon}
+              label={t(entry().label)}
+              class="roster__get-apps"
+              onClick={() => setAppsOpen(true)}
+            />
+          )}
+        </Show>
         <RosterAppsMenu
           boardsOpen={props.boardsOpen === true}
           allTasksOpen={props.allTasksOpen === true}
@@ -2087,6 +2158,22 @@ export default function Roster(props: RosterProps) {
           onOpenChange={noteResidentMenu}
         />
       </footer>
+      <Show when={appsOpen() ? props.deployment : null}>
+        {(deployment) => (
+          <Loading fallback={null}>
+            <GetAppsDialog
+              deployment={deployment()}
+              downloads={appDownloads()}
+              location={pageLocation()}
+              env={clientEnv}
+              onOpenNotifications={jumpFromApps(props.onOpenNotifications)}
+              onOpenConnect={jumpFromApps(props.onOpenConnect)}
+              onOpenRemoteAccess={jumpFromApps(props.onOpenRemoteAccess)}
+              onClose={() => setAppsOpen(false)}
+            />
+          </Loading>
+        )}
+      </Show>
       <Show when={newGroupOpen()}>
         <NewGroupSheet
           account={props.account}

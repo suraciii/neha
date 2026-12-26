@@ -48,6 +48,7 @@ describe("Hosted Deployments", () => {
       desktopTargetOrigin: "https://neha.example.com",
       desktopBlocker: null,
       androidQrTarget: "https://neha.example.com/downloads/android",
+      androidOpenTarget: `neha://open?url=${encodeURIComponent("https://neha.example.com")}`,
       androidPairing: "connect",
       browserInstall: "available",
     });
@@ -177,6 +178,7 @@ describe("Local Spaces", () => {
       desktopTargetOrigin: null,
       desktopBlocker: "local-loopback",
       androidQrTarget: null,
+      androidOpenTarget: null,
       androidPairing: "unavailable",
       browserInstall: "needs-https",
     });
@@ -198,6 +200,7 @@ describe("Local Spaces", () => {
       desktopTargetOrigin: null,
       desktopBlocker: "plain-http-lan",
       androidQrTarget: null,
+      androidOpenTarget: null,
       androidPairing: "unavailable",
       browserInstall: "needs-https",
     });
@@ -222,6 +225,9 @@ describe("Local Spaces", () => {
     expect(direct.desktopTargetOrigin).toBe("https://home.example.com");
     expect(direct.desktopBlocker).toBeNull();
     expect(direct.androidQrTarget).toBe("https://home.example.com/downloads/android");
+    expect(direct.androidOpenTarget).toBe(
+      `neha://open?url=${encodeURIComponent("https://home.example.com")}`,
+    );
     expect(direct.androidPairing).toBe("direct-access");
 
     const connect = resolveAppConnectability({
@@ -271,6 +277,7 @@ describe("plain HTTP Hosted and the PWA switch", () => {
       desktopTargetOrigin: null,
       desktopBlocker: "plain-http-lan",
       androidQrTarget: null,
+      androidOpenTarget: null,
       androidPairing: "unavailable",
       browserInstall: "needs-https",
     });
@@ -294,6 +301,7 @@ describe("plain HTTP Hosted and the PWA switch", () => {
       desktopTargetOrigin: null,
       desktopBlocker: null,
       androidQrTarget: null,
+      androidOpenTarget: null,
       androidPairing: "unavailable",
       browserInstall: "available",
     });
@@ -319,8 +327,31 @@ describe("plain HTTP Hosted and the PWA switch", () => {
     expect(
       resolveAppConnectability({ ...base, standalone: false, inAppBrowser: true }).browserInstall,
     ).toBe("unsupported");
+    expect(
+      resolveAppConnectability({ ...base, standalone: false, inAppBrowser: true })
+        .androidOpenTarget,
+    ).toBeNull();
     expect(resolveAppConnectability({ ...base, standalone: false }).browserInstall).toBe(
       "available",
+    );
+  });
+
+  it("preserves the current HTTPS Space route in androidOpenTarget when href is provided", () => {
+    const answer = resolveAppConnectability({
+      deployment: {
+        deployment_mode: "cluster",
+        address_mode: "subdomain",
+        root_origin: "https://neha.example.com",
+      },
+      downloads: downloads(HOSTED),
+      location: {
+        ...at("https://alice.neha.example.com"),
+        href: "https://alice.neha.example.com/c/h1#frag",
+      },
+      standalone: false,
+    });
+    expect(answer.androidOpenTarget).toBe(
+      `neha://open?url=${encodeURIComponent("https://alice.neha.example.com/c/h1")}`,
     );
   });
 });

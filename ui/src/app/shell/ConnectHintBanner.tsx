@@ -30,6 +30,8 @@ export default function ConnectHintBanner(props: {
   deployment?: DeploymentConfig | null;
   // The installers the server offers, or the Operator's off switch.
   downloads?: AppDownloadState;
+  // Optional page address override for tests; defaults to window.location.
+  location?: { origin: string; protocol: string; hostname: string; href?: string };
 }) {
   const [appsOpen, setAppsOpen] = createSignal(false);
   const [offered, setOffered] = createSignal(canInstallFromPrompt());
@@ -47,11 +49,13 @@ export default function ConnectHintBanner(props: {
     return "other";
   };
 
-  const pageLocation = {
-    origin: window.location.origin,
-    protocol: window.location.protocol,
-    hostname: window.location.hostname,
-  };
+  const pageLocation = () =>
+    props.location ?? {
+      origin: window.location.origin,
+      protocol: window.location.protocol,
+      hostname: window.location.hostname,
+      href: window.location.href,
+    };
   // The installers to offer, once the page knows both its Deployment and the
   // server's plan; the dialog is the same one the account menu opens.
   const apps = createMemo(() => {
@@ -64,8 +68,9 @@ export default function ConnectHintBanner(props: {
       ? { deployment, downloads }
       : null;
   });
-  // The one Android address a phone can reach, by the rule the dialog applies.
-  const androidHref = createMemo(() => {
+  // Reachability for the Android system browser: both the APK download and the
+  // one-tap `neha://open?url=...` handoff follow the same rules as the dialog.
+  const androidConnectability = createMemo(() => {
     if (variant() !== "android-browser") return null;
     const known = apps();
     return known === null
@@ -73,11 +78,13 @@ export default function ConnectHintBanner(props: {
       : resolveAppConnectability({
           deployment: known.deployment,
           downloads: known.downloads,
-          location: pageLocation,
+          location: pageLocation(),
           standalone: clientEnv.standalone,
           inAppBrowser: clientEnv.inAppBrowser,
-        }).androidQrTarget;
+        });
   });
+  const androidHref = () => androidConnectability()?.androidQrTarget ?? null;
+  const androidOpenTarget = () => androidConnectability()?.androidOpenTarget ?? null;
 
   const headline = () => {
     switch (variant()) {
@@ -124,7 +131,8 @@ export default function ConnectHintBanner(props: {
     }
     return current === "android-browser" && !offered();
   };
-  const hasActions = () => showAndroidPrompt() || showSteps() || androidHref() !== null;
+  const hasActions = () =>
+    showAndroidPrompt() || showSteps() || androidHref() !== null || androidOpenTarget() !== null;
 
   return (
     <div class="connect-hint" role="status">
@@ -154,6 +162,13 @@ export default function ConnectHintBanner(props: {
               {t("clientApps.ios.viewSteps")}
             </Button>
           </Show>
+          <Show when={androidOpenTarget()}>
+            {(href) => (
+              <Button variant="link" size="sm" href={href()} icon="arrow-up-right">
+                {t("clientApps.android.openInstalled")}
+              </Button>
+            )}
+          </Show>
           <Show when={androidHref()}>
             {(href) => (
               <Button variant="link" size="sm" href={href()} icon="platform-android">
@@ -169,7 +184,7 @@ export default function ConnectHintBanner(props: {
             <GetAppsDialog
               deployment={known().deployment}
               downloads={known().downloads}
-              location={pageLocation}
+              location={pageLocation()}
               env={clientEnv}
               onClose={() => setAppsOpen(false)}
             />
