@@ -1,4 +1,4 @@
-import type { Bot, Group, TaskState, TaskView } from "@/shared/api";
+import type { Bot, Group, Message, TaskState, TaskView } from "@/shared/api";
 
 export const TASK_STATES: TaskState[] = [
   "draft",
@@ -184,4 +184,40 @@ export function taskResultId(result: unknown, field: "task" | "message"): string
   if (result === null || typeof result !== "object") return null;
   const value = (result as Record<string, unknown>)[field];
   return typeof value === "string" ? value : null;
+}
+
+// Strips @mention handles from a Message line and clips safely by Unicode
+// code points so bare "@Bot" prompts never become unreadable Task titles.
+export function cleanTaskTitleText(raw: string): string {
+  for (const rawLine of raw.split("\n")) {
+    const stripped = rawLine
+      .replace(/(?:^|\s)@[^\s@]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (stripped !== "") return [...stripped].slice(0, 80).join("");
+  }
+  return "";
+}
+
+// Infers a readable short title for a Group Thread being attached as a Task:
+// root message first, then early User replies when the root was only an
+// @mention or blank attachment, and finally the attachment fallback if files exist.
+export function inferThreadTaskTitle(
+  root: Pick<Message, "text" | "file" | "files"> | undefined,
+  threadMessages: readonly Pick<Message, "author" | "text" | "file" | "files">[] = [],
+  attachmentFallback = "",
+): string {
+  if (root) {
+    const fromRoot = cleanTaskTitleText(root.text);
+    if (fromRoot !== "") return fromRoot;
+  }
+  for (const reply of threadMessages) {
+    if (reply.author.kind !== "user") continue;
+    const fromReply = cleanTaskTitleText(reply.text);
+    if (fromReply !== "") return fromReply;
+  }
+  const hasFiles =
+    (root !== undefined && ((root.files?.length ?? 0) > 0 || Boolean(root.file))) ||
+    threadMessages.some((message) => (message.files?.length ?? 0) > 0 || Boolean(message.file));
+  return hasFiles ? attachmentFallback : "";
 }

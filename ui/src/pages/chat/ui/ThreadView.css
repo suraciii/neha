@@ -27,6 +27,10 @@
     align-items: center;
   }
 
+  .thread-view__track {
+    flex: 0 0 auto;
+  }
+
   .thread-view__task-bar {
     display: flex;
     flex-wrap: wrap;

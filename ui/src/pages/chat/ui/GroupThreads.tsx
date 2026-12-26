@@ -1,7 +1,8 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { Author, Bot, Group, ThreadSummary, User } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import type { Author, Bot, Group, TaskView, ThreadSummary, User } from "@/shared/api";
+import { type MessageKey, t } from "@/shared/i18n";
 import { plainPreview } from "@/shared/lib/format";
+import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import FilterChip from "@/shared/ui/FilterChip";
 import IconButton from "@/shared/ui/IconButton";
@@ -13,6 +14,7 @@ interface GroupThreadsProps {
   users: User[];
   bots: Bot[];
   threads: ThreadSummary[];
+  tasks?: TaskView[];
   // Whether these Threads came from a successful read. Only a read answer can
   // make an empty list mean "no Threads"; a failure keeps its own state.
   loaded: boolean;
@@ -47,6 +49,15 @@ export default function GroupThreads(props: GroupThreadsProps) {
       ? (props.bots.find((bot) => bot.id === author.id)?.name ?? t("group.member"))
       : (props.users.find((user) => user.id === author.id)?.display_name ?? t("group.member"));
 
+  const boundTaskByThread = createMemo(() => {
+    const map = new Map<string, TaskView>();
+    for (const task of props.tasks ?? []) {
+      if (task.state === "canceled") continue;
+      map.set(task.thread, task);
+      map.set(task.root_message, task);
+    }
+    return map;
+  });
   const matching = createMemo(() => {
     const active = filter();
     if (active === "all") return props.threads;
@@ -133,37 +144,58 @@ export default function GroupThreads(props: GroupThreadsProps) {
         <Show when={matching().length > 0}>
           <ul class="group-threads__list">
             <For each={matching()}>
-              {(summary) => (
-                <li>
-                  <button
-                    class="group-threads__row"
-                    type="button"
-                    aria-label={t("group.threads.openRow", {
-                      preview: plainPreview(summary.thread.preview),
-                    })}
-                    onClick={() => props.onOpen(summary.thread.id)}
-                  >
-                    <span class="group-threads__preview">
-                      {plainPreview(summary.thread.preview)}
-                    </span>
-                    <Show when={summary.thread.latest}>
-                      {(latest) => (
-                        <span class="group-threads__latest">
-                          <span class="group-threads__latest-author">
-                            {authorName(latest().author)}
+              {(summary) => {
+                const bound = () => boundTaskByThread().get(summary.thread.id) ?? null;
+                const rowLabel = () =>
+                  bound()?.title?.trim() || plainPreview(summary.thread.preview);
+                return (
+                  <li>
+                    <button
+                      class="group-threads__row"
+                      type="button"
+                      aria-label={t("group.threads.openRow", {
+                        preview: rowLabel(),
+                      })}
+                      onClick={() => props.onOpen(summary.thread.id)}
+                    >
+                      <span class="group-threads__title-row">
+                        <span class="group-threads__preview">{rowLabel()}</span>
+                        <Show when={bound()}>
+                          {(task) => (
+                            <Badge
+                              tone={
+                                task().state === "failed" || task().state === "blocked"
+                                  ? "danger"
+                                  : task().state === "completed"
+                                    ? "success"
+                                    : undefined
+                              }
+                              class="group-threads__task-badge"
+                            >
+                              {t(`task.state.${task().state}` as MessageKey)}
+                            </Badge>
+                          )}
+                        </Show>
+                      </span>
+                      <Show when={summary.thread.latest}>
+                        {(latest) => (
+                          <span class="group-threads__latest">
+                            <span class="group-threads__latest-author">
+                              {authorName(latest().author)}
+                            </span>
+                            <span>{plainPreview(latest().preview)}</span>
                           </span>
-                          <span>{plainPreview(latest().preview)}</span>
-                        </span>
-                      )}
-                    </Show>
-                    <span class="group-threads__meta">
-                      <span>{replyLabel(summary.thread.reply_count)}</span>
-                      <span>{statusLabel(summary.status)}</span>
-                      <span>{participantsLabel(summary.thread.participants.length)}</span>
-                    </span>
-                  </button>
-                </li>
-              )}
+                        )}
+                      </Show>
+                      <span class="group-threads__meta">
+                        <span>{replyLabel(summary.thread.reply_count)}</span>
+                        <span>{statusLabel(summary.status)}</span>
+                        <span>{participantsLabel(summary.thread.participants.length)}</span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              }}
             </For>
           </ul>
         </Show>

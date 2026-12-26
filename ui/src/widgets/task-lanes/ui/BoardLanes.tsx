@@ -89,6 +89,7 @@ interface BoardTaskLanesProps {
   commands?: Commands;
   permissionsOf?: (task: TaskView) => TaskPermissions | null;
   onEdit?: (task: TaskView) => void;
+  onSetReady?: (task: TaskView) => void;
   // Runs after a quick action wrote, so the Board or overview rereads its Tasks.
   onTaskChanged?: (task: TaskView) => void;
   // Show the source jump when the Task's Board or Group can be resolved.
@@ -1274,6 +1275,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             onClose={closeCardMenu}
             onOpen={props.onOpen}
             onEdit={props.onEdit}
+            onSetReady={props.onSetReady}
             onChanged={(changed) => {
               setActionError(null);
               props.onTaskChanged?.(changed);

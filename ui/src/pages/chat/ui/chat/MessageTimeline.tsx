@@ -258,7 +258,7 @@ type MessageTimelineProps = Pick<
   titles?: Record<string, string>;
   onPromoteTask?: (root: Message) => void;
   canTrackFromChat?: boolean;
-  onEditTask?: (task: TaskView) => void;
+  onEditTask?: (task: TaskView, options?: { thenSetReady?: boolean }) => void;
   onTaskChanged?: () => void;
   threadDrafts?: Record<string, string>;
   activeThread?: string | null;
@@ -2634,7 +2634,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           tasks={props.tasks ?? []}
                           titles={props.titles}
                           commands={props.commands}
-                          onEdit={(changed) => props.onEditTask?.(changed)}
+                          onEdit={(changed, options) => props.onEditTask?.(changed, options)}
                           onChanged={() => props.onTaskChanged?.()}
                           onOpen={
                             props.onOpenThread

@@ -1137,6 +1137,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
     .await
     .unwrap();
     assert!(queued.is_empty(), "default Draft attach does not schedule");
+    assert_eq!(attached.get("will_claim_after_turn"), None);
     let attached_view = scope.task(&attached["task"]).await;
     assert_eq!(attached_view.root_message, existing_root);
     assert_eq!(attached_view.thread, existing_root);
@@ -1157,7 +1158,8 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
     assert_eq!(repeat["task"], attached["task"]);
     assert_eq!(repeat["existing"], json!(true));
 
-    // 4b. Bot set_state_from_bot moves a Draft Task to Ready (scheduling it),
+    // 4b. Bot set_state_from_bot moves a Draft Task to Ready (signaling
+    //     will_claim_after_turn while the current Run holds the Thread lane),
     //     and a claiming Run can step its own Claimed Task back to Draft.
     let (bot_ready, bot_ready_queued) = crate::commands::set_state_from_bot(
         scope.write(),
@@ -1171,14 +1173,158 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
     .unwrap();
     assert_eq!(bot_ready["state"], json!("ready"));
     assert_eq!(bot_ready["title"], json!("Caching rollout"));
+    assert_eq!(bot_ready["will_claim_after_turn"], json!(true));
+    assert!(
+        bot_ready["handoff_note"]
+            .as_str()
+            .is_some_and(|note| note.contains("end your turn")),
+        "self-ready on the active Thread should tell the Bot to end its turn: {bot_ready}"
+    );
     let claimed_attached = scope.task(&attached["task"]).await;
-    // `scout` is already running `run_id`, so when max_concurrent_runs_per_bot
-    // allows it `scout` claims the Task; either way it is Ready or Claimed.
     assert!(matches!(
         claimed_attached.state,
         neha::record::TaskState::Ready | neha::record::TaskState::Claimed
     ));
     let _ = bot_ready_queued;
+
+    // 4c. Direct attach_from_bot(state="ready") on an untracked Group Thread
+    //     also signals will_claim_after_turn when the Bot owns the Thread lane.
+    let direct_ready_root = Id::new();
+    let direct_ready_run = Id::new();
+    scope
+        .space
+        .record(
+            Id::new(),
+            "seed-group-thread-for-direct-ready-attach",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(scope.owner.id),
+                    json!({
+                        "message": direct_ready_root,
+                        "chat": scope.group,
+                        "text": "Ship the login fix",
+                        "mentions": [scope.scout],
+                        "all_bots": false,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(scope.scout),
+                    json!({
+                        "run": direct_ready_run,
+                        "chat": scope.group,
+                        "bot": scope.scout,
+                        "message": direct_ready_root,
+                        "command": Id::new(),
+                    }),
+                )
+                .acting(scope.owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let (direct_ready, _) = crate::commands::attach_from_bot(
+        scope.write(),
+        scope.board_run(direct_ready_run),
+        scope.group,
+        Some("Ship login fix".to_owned()),
+        Some(neha::record::TaskState::Ready),
+        Vec::new(),
+        Vec::new(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(direct_ready["state"], json!("ready"));
+    assert_eq!(direct_ready["will_claim_after_turn"], json!(true));
+    assert!(direct_ready["handoff_note"].as_str().is_some());
+
+    // 4d. Negative handoff cases: moving a Task in a *different* Thread to Ready
+    //     or attaching a Ready Task assigned to *another* Bot does not set
+    //     will_claim_after_turn.
+    let other_thread_draft = scope
+        .user(CommandCall::TaskCreate {
+            group: scope.group,
+            text: "Separate thread draft".to_owned(),
+            title: Some("Separate draft".to_owned()),
+            state: Some(neha::record::TaskState::Draft),
+            start_run: None,
+            assignee: Some(scope.scout),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
+        })
+        .await
+        .unwrap();
+    let other_thread_task = scope.task(&other_thread_draft["task"]).await;
+    let (cross_thread_ready, _) = crate::commands::set_state_from_bot(
+        scope.write(),
+        scope.board_run(direct_ready_run),
+        scope.group,
+        other_thread_task.task,
+        neha::record::TaskState::Ready,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cross_thread_ready["state"], json!("ready"));
+    assert_eq!(cross_thread_ready.get("will_claim_after_turn"), None);
+
+    let handoff_root = Id::new();
+    let handoff_run = Id::new();
+    scope
+        .space
+        .record(
+            Id::new(),
+            "seed-group-thread-for-other-bot-attach",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(scope.owner.id),
+                    json!({
+                        "message": handoff_root,
+                        "chat": scope.group,
+                        "text": "Pass to Quill",
+                        "mentions": [scope.scout],
+                        "all_bots": false,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(scope.scout),
+                    json!({
+                        "run": handoff_run,
+                        "chat": scope.group,
+                        "bot": scope.scout,
+                        "message": handoff_root,
+                        "command": Id::new(),
+                    }),
+                )
+                .acting(scope.owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let (other_bot_ready, other_bot_queued) = crate::commands::attach_from_bot(
+        scope.write(),
+        scope.board_run(handoff_run),
+        scope.group,
+        Some("Helper work".to_owned()),
+        Some(neha::record::TaskState::Ready),
+        Vec::new(),
+        Vec::new(),
+        Some(scope.helper),
+    )
+    .await
+    .unwrap();
+    assert_eq!(other_bot_ready["state"], json!("ready"));
+    assert_eq!(other_bot_ready.get("will_claim_after_turn"), None);
+    assert!(
+        other_bot_queued.contains(&scope.helper),
+        "assigning to idle Helper should queue Helper immediately: {other_bot_queued:?}"
+    );
     if let Some(claiming_run) = claimed_attached.active_run {
         let (back_draft, _) = crate::commands::set_state_from_bot(
             scope.write(),

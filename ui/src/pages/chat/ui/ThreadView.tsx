@@ -16,13 +16,20 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
 import { viewCardSummary } from "@/shared/lib/chat";
 import { type CodingScope, createProcessList } from "@/shared/lib/computers";
-import { taskBotOwner, taskPermissions } from "@/shared/lib/domain";
+import {
+  assignableBots,
+  cleanTaskTitleText,
+  inferThreadTaskTitle,
+  taskBotOwner,
+  taskPermissions,
+} from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { compareSeq } from "@/shared/lib/primitives";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { BackgroundProcessPill, CodingSummaryBar } from "@/widgets/background-processes";
 import { appContextKey } from "../model/appContext";
@@ -51,8 +58,8 @@ type ThreadViewProps = ChatViewProps & {
   summaries: ThreadSummary[];
   tasks: TaskView[];
   titles?: Record<string, string>;
-  onPromoteTask: (root: Message) => void;
-  onEditTask: (task: TaskView) => void;
+  onPromoteTask: (root: Message, threadMessages?: readonly Message[]) => void;
+  onEditTask: (task: TaskView, options?: { thenSetReady?: boolean }) => void;
   onTaskChanged: () => void;
   onClose: () => void;
   onOpenPage: (page: string) => void;
@@ -97,6 +104,7 @@ export default function ThreadView(props: ThreadViewProps) {
   const [sendError, setSendError] = createSignal<string | null>(null);
   const [taskBusy, setTaskBusy] = createSignal(false);
   const [taskActionError, setTaskActionError] = createSignal<string | null>(null);
+  const [armedCancelTask, setArmedCancelTask] = createSignal(false);
   let threadRoot: HTMLElement | undefined;
   let generation = 0;
   let visitGeneration = 0;
@@ -137,33 +145,120 @@ export default function ThreadView(props: ThreadViewProps) {
     });
   });
 
-  async function changeBoundTaskState(state: "draft" | "ready") {
-    const task = boundTask();
-    if (!task || taskBusy()) return;
+  const canQuickTrackThread = () =>
+    boundTask() === null &&
+    props.group.archived !== true &&
+    canPostGroup(props.group, props.account);
+
+  createEffect(
+    () => `${boundTask()?.task ?? ""}\0${boundTaskPermissions()?.canCancel === true}`,
+    () => {
+      setArmedCancelTask(false);
+    },
+  );
+
+  async function quickTrackThread() {
+    if (!canQuickTrackThread() || taskBusy()) return;
+    const currentVisit = visitGeneration;
     setTaskBusy(true);
     setTaskActionError(null);
     try {
-      await props.commands.command("task_set_state", { task: task.task, state });
-      props.onTaskChanged();
+      const root =
+        messages().find((message) => message.id === props.thread) ??
+        props.messages.find((message) => message.id === props.thread);
+      const inferred =
+        root !== undefined
+          ? inferThreadTaskTitle(root, messages(), t("task.fromAttachment"))
+          : cleanTaskTitleText(summary()?.thread.preview ?? "") ||
+            inferThreadTaskTitle(undefined, messages(), t("task.fromAttachment"));
+      const groupBots = assignableBots(props.group, props.bots ?? []);
+      const soleAssignee = groupBots.length === 1 ? (groupBots[0]?.id ?? null) : null;
+      await props.commands.command("task_promote", {
+        message: props.thread,
+        state: "draft",
+        ...(inferred !== "" ? { title: inferred } : {}),
+        assignee: soleAssignee,
+        tags: [],
+        needs: [],
+      });
+      if (!disposed && currentVisit === visitGeneration) props.onTaskChanged();
     } catch (reason) {
-      setTaskActionError(messageFor(reason));
+      if (!disposed && currentVisit === visitGeneration) setTaskActionError(messageFor(reason));
     } finally {
-      setTaskBusy(false);
+      if (!disposed && currentVisit === visitGeneration) setTaskBusy(false);
+    }
+  }
+
+  async function changeBoundTaskState(state: "draft" | "ready") {
+    const task = boundTask();
+    if (!task || taskBusy()) return;
+    const needsPlainGroupAssignee = state === "ready" && !props.group.board_id && !task.assignee;
+    const groupBots = needsPlainGroupAssignee ? assignableBots(props.group, props.bots ?? []) : [];
+    if (needsPlainGroupAssignee && groupBots.length === 0) {
+      setTaskActionError(t("task.create.noAssignee"));
+      return;
+    }
+    if (needsPlainGroupAssignee && groupBots.length > 1) {
+      setTaskActionError(null);
+      props.onEditTask(task, { thenSetReady: true });
+      return;
+    }
+    const currentVisit = visitGeneration;
+    let updatedAssignee = false;
+    setTaskBusy(true);
+    setTaskActionError(null);
+    try {
+      if (needsPlainGroupAssignee && groupBots.length === 1 && groupBots[0]) {
+        await props.commands.command("task_update", {
+          task: task.task,
+          assignee: groupBots[0].id,
+        });
+        updatedAssignee = true;
+      }
+      await props.commands.command("task_set_state", { task: task.task, state });
+      if (!disposed && currentVisit === visitGeneration) props.onTaskChanged();
+    } catch (reason) {
+      if (!disposed && currentVisit === visitGeneration) {
+        if (updatedAssignee) props.onTaskChanged();
+        setTaskActionError(messageFor(reason));
+      }
+    } finally {
+      if (!disposed && currentVisit === visitGeneration) setTaskBusy(false);
     }
   }
 
   async function retryBoundTask() {
     const task = boundTask();
     if (!task || taskBusy()) return;
+    const currentVisit = visitGeneration;
     setTaskBusy(true);
     setTaskActionError(null);
     try {
       await props.commands.command("task_reopen", { task: task.task });
-      props.onTaskChanged();
+      if (!disposed && currentVisit === visitGeneration) props.onTaskChanged();
     } catch (reason) {
-      setTaskActionError(messageFor(reason));
+      if (!disposed && currentVisit === visitGeneration) setTaskActionError(messageFor(reason));
     } finally {
-      setTaskBusy(false);
+      if (!disposed && currentVisit === visitGeneration) setTaskBusy(false);
+    }
+  }
+
+  async function cancelBoundTask() {
+    const task = boundTask();
+    if (!task || taskBusy()) return;
+    const currentVisit = visitGeneration;
+    setTaskBusy(true);
+    setTaskActionError(null);
+    try {
+      await props.commands.command("task_cancel", { task: task.task });
+      if (!disposed && currentVisit === visitGeneration) {
+        setArmedCancelTask(false);
+        props.onTaskChanged();
+      }
+    } catch (reason) {
+      if (!disposed && currentVisit === visitGeneration) setTaskActionError(messageFor(reason));
+    } finally {
+      if (!disposed && currentVisit === visitGeneration) setTaskBusy(false);
     }
   }
 
@@ -182,6 +277,8 @@ export default function ThreadView(props: ThreadViewProps) {
       if (cleaned !== "") return cleaned;
     }
     const root = messages().find((message) => message.id === props.thread);
+    const inferred = inferThreadTaskTitle(root, messages());
+    if (inferred !== "") return inferred;
     const rootLine = root ? root.text.split("\n")[0]?.trim() || viewCardSummary(root.card) : "";
     const cleanedRoot = stripLeadingMentions(rootLine);
     return cleanedRoot || rootLine || t("group.threads.label");
@@ -262,6 +359,9 @@ export default function ThreadView(props: ThreadViewProps) {
       setOlderCursor(null);
       setLoadingEarlier(false);
       setLoaded(false);
+      setTaskBusy(false);
+      setTaskActionError(null);
+      setArmedCancelTask(false);
       void load(
         thread,
         group,
@@ -849,7 +949,23 @@ export default function ThreadView(props: ThreadViewProps) {
             conversationKey={() => `${props.group.id}/${props.thread}`}
           />
         </Show>
-        <Show when={coding.hostDirectory().entries.length > 0}>
+        <Show when={!props.mobile && canQuickTrackThread()}>
+          <Button
+            variant="quiet"
+            size="sm"
+            icon="kanban"
+            class="thread-view__track"
+            disabled={taskBusy()}
+            onClick={() => void quickTrackThread()}
+          >
+            {t("task.trackOnBoard")}
+          </Button>
+        </Show>
+        <Show
+          when={
+            coding.hostDirectory().entries.length > 0 || (props.mobile && canQuickTrackThread())
+          }
+        >
           <div class="thread-view__menu-wrap">
             <IconButton
               icon="more"
@@ -870,15 +986,29 @@ export default function ThreadView(props: ThreadViewProps) {
               maxWidth={240}
               label={t("chat.more")}
             >
-              <MenuItem
-                icon="coding"
-                label={t("chat.coding.entry")}
-                data-thread-action="coding"
-                onSelect={() => {
-                  setThreadMenuOpen(false);
-                  coding.openHostDirectory();
-                }}
-              />
+              <Show when={props.mobile && canQuickTrackThread()}>
+                <MenuItem
+                  icon="kanban"
+                  label={t("task.trackOnBoard")}
+                  disabled={taskBusy()}
+                  data-thread-action="track-on-board"
+                  onSelect={() => {
+                    setThreadMenuOpen(false);
+                    void quickTrackThread();
+                  }}
+                />
+              </Show>
+              <Show when={coding.hostDirectory().entries.length > 0}>
+                <MenuItem
+                  icon="coding"
+                  label={t("chat.coding.entry")}
+                  data-thread-action="coding"
+                  onSelect={() => {
+                    setThreadMenuOpen(false);
+                    coding.openHostDirectory();
+                  }}
+                />
+              </Show>
             </MenuPanel>
           </div>
         </Show>
@@ -960,6 +1090,20 @@ export default function ThreadView(props: ThreadViewProps) {
                   {t("task.edit")}
                 </Button>
               </Show>
+              <Show when={boundTaskPermissions()?.canCancel === true}>
+                <InlineConfirm
+                  armed={armedCancelTask()}
+                  actionVariant="danger"
+                  actionSize="sm"
+                  label={t("task.cancel")}
+                  confirmLabel={t("task.cancel")}
+                  hint={t("approval.caution.notUndoable")}
+                  disabled={taskBusy()}
+                  onArm={() => setArmedCancelTask(true)}
+                  onCancel={() => setArmedCancelTask(false)}
+                  onConfirm={cancelBoundTask}
+                />
+              </Show>
             </div>
           </div>
         )}
@@ -1030,7 +1174,7 @@ export default function ThreadView(props: ThreadViewProps) {
         timeline={timeline}
         tasks={props.tasks}
         titles={props.titles}
-        onPromoteTask={props.onPromoteTask}
+        onPromoteTask={(root) => props.onPromoteTask(root, messages())}
         onEditTask={props.onEditTask}
         onTaskChanged={props.onTaskChanged}
         onOpenPage={props.onOpenPage}

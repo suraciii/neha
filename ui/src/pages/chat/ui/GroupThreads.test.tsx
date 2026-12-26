@@ -130,4 +130,60 @@ describe("Group Thread directory", () => {
     fireEvent.click(view.container.querySelector<HTMLButtonElement>(".group-threads__back")!);
     expect(onBack).toHaveBeenCalledTimes(1);
   });
+
+  it("shows Task state badges and explicit titles for tracked Threads while omitting canceled Tasks", () => {
+    const view = render(() => (
+      <GroupThreads
+        group={group}
+        users={[]}
+        bots={[]}
+        threads={threads}
+        tasks={[
+          {
+            task: "tk1",
+            group: "g1",
+            root_message: "t1",
+            thread: "t1",
+            title: "Ship login polish",
+            owner: "u1",
+            assignee: "b1",
+            tags: [],
+            needs: [],
+            state: "draft",
+            active_run: null,
+            claimed_by: null,
+            created: "2026-01-01T00:00:00Z",
+            changed_seq: "2",
+          },
+          {
+            task: "tk2",
+            group: "g1",
+            root_message: "t2",
+            thread: "t2",
+            title: "Dropped idea",
+            owner: "u1",
+            assignee: null,
+            tags: [],
+            needs: [],
+            state: "canceled",
+            active_run: null,
+            claimed_by: null,
+            created: "2026-01-01T00:00:00Z",
+            changed_seq: "3",
+          },
+        ]}
+        loaded
+        loading={false}
+        error={null}
+        onRetry={() => {}}
+        onOpen={() => {}}
+      />
+    ));
+    const buttons = [...view.container.querySelectorAll<HTMLButtonElement>("ul button")];
+    expect(buttons[0]?.textContent).toContain("Ship login polish");
+    expect(buttons[0]?.textContent).toContain("Draft");
+    expect(buttons[1]?.textContent).toContain("Someone else's");
+    expect(buttons[1]?.textContent).not.toContain("Dropped idea");
+    expect(buttons[1]?.textContent).not.toContain("Canceled");
+  });
 });
