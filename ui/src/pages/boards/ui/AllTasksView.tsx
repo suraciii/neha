@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import {
   canPostGroup,
   noTaskFilter,
+  planPlainGroupReady,
   type TaskFilter,
   type TaskPermissions,
   taskBotOwner,
@@ -52,12 +53,16 @@ export default function AllTasksView(props: AllTasksViewProps) {
   const [editing, setEditing] = createSignal<{
     task: TaskView;
     group: BoardView | Group;
+    thenSetReady?: boolean;
   } | null>(null);
+  const settingReadyTasks = new Set<string>();
   let generation = 0;
+  let disposed = false;
   let filterTrigger: HTMLButtonElement | undefined;
   let filterPanel: HTMLDivElement | undefined;
 
   onCleanup(() => {
+    disposed = true;
     generation += 1;
   });
 
@@ -155,18 +160,57 @@ export default function AllTasksView(props: AllTasksViewProps) {
     setEditing({ task, group: container });
   }
 
+  async function setTaskReady(task: TaskView): Promise<void> {
+    if (settingReadyTasks.has(task.task)) return;
+    const board = containers().boards.get(task.group);
+    const group = board === undefined ? containers().groups.get(task.group) : undefined;
+    if (board?.archived === true || group?.archived === true) return;
+    const plan = planPlainGroupReady(group, task, props.bots);
+    if (plan.kind === "no_assignee") {
+      setError(t("task.create.noAssignee"));
+      return;
+    }
+    if (plan.kind === "pick_assignee") {
+      if (!group) return;
+      setError(null);
+      setEditing({ task, group, thenSetReady: true });
+      return;
+    }
+    let updatedAssignee = false;
+    settingReadyTasks.add(task.task);
+    setError(null);
+    try {
+      if (plan.kind === "assign_sole") {
+        await props.commands.command("task_update", {
+          task: task.task,
+          assignee: plan.botId,
+        });
+        updatedAssignee = true;
+      }
+      await props.commands.command("task_set_state", { task: task.task, state: "ready" });
+      if (!disposed) void load();
+    } catch (reason) {
+      if (!disposed) {
+        if (updatedAssignee) void load({ preserveError: true });
+        setError(messageFor(reason));
+      }
+    } finally {
+      settingReadyTasks.delete(task.task);
+    }
+  }
+
   // Read every page of the Space's Task list. A newer read (an event or a
   // retry) wins; a late answer from an older read is dropped. A failed page
   // keeps the Tasks already shown and raises a recoverable Banner instead of
   // pretending the list is empty.
-  async function load(): Promise<void> {
+  async function load(options?: { preserveError?: boolean }): Promise<void> {
     const current = ++generation;
     try {
       const page = await loadEveryTask(props.commands);
       if (current !== generation) return;
       setTasks(page.tasks);
       setComplete(page.complete);
-      setError(null);
+      if (options?.preserveError !== true) setError(null);
       setLoading(false);
       const containers = [...new Set(page.tasks.map((task) => task.group))];
       const chunks = await Promise.all(
@@ -364,6 +408,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
             commands={props.commands}
             permissionsOf={permissionsOf}
             onEdit={openEdit}
+            onSetReady={(task) => void setTaskReady(task)}
             onTaskChanged={() => {
               void load();
             }}
@@ -403,6 +448,10 @@ export default function AllTasksView(props: AllTasksViewProps) {
               mode="edit"
               group={target().group}
               account={props.account}
+              thenSetReady={target().thenSetReady}
+              onPartialUpdate={() => {
+                void load();
+              }}
               task={target().task}
               tasks={tasks()}
               titles={titles()}

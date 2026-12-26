@@ -179,6 +179,31 @@ export function assignableBots(group: Group, bots: Bot[]): Bot[] {
   );
 }
 
+export type PlainGroupReadyPlan =
+  | { kind: "ready" }
+  | { kind: "assign_sole"; botId: string }
+  | { kind: "pick_assignee" }
+  | { kind: "no_assignee" };
+
+// Decides what moving a Task to `ready` needs in a plain Group (one without a
+// Board claimant pool): assigned Tasks or Board-backed containers move straight
+// to `ready`, a single-Bot plain Group auto-assigns that Bot, a multi-Bot plain
+// Group opens the assignee picker, and a zero-Bot plain Group reports
+// `no_assignee`.
+export function planPlainGroupReady(
+  group: Group | null | undefined,
+  task: Pick<TaskView, "assignee">,
+  bots: Bot[],
+): PlainGroupReadyPlan {
+  if (!group || group.board_id || task.assignee) return { kind: "ready" };
+  const candidates = assignableBots(group, bots);
+  if (candidates.length === 0) return { kind: "no_assignee" };
+  if (candidates.length === 1 && candidates[0]) {
+    return { kind: "assign_sole", botId: candidates[0].id };
+  }
+  return { kind: "pick_assignee" };
+}
+
 export function taskResultId(result: unknown, field: "task" | "message"): string | null {
   if (typeof result === "string") return field === "task" ? result : null;
   if (result === null || typeof result !== "object") return null;
@@ -186,15 +211,20 @@ export function taskResultId(result: unknown, field: "task" | "message"): string
   return typeof value === "string" ? value : null;
 }
 
-// Strips @mention handles from a Message line and clips safely by Unicode
-// code points so bare "@Bot" prompts never become unreadable Task titles.
+// Strips control characters and @mention tokens from a Message line and clips
+// safely by Unicode code points so derived titles always pass Rust's
+// `validate_task_title` rules (no control chars, no bare "@..." handle).
 export function cleanTaskTitleText(raw: string): string {
   for (const rawLine of raw.split("\n")) {
     const stripped = rawLine
-      .replace(/(?:^|\s)@[^\s@]+/g, " ")
+      .replace(/\p{Cc}+/gu, " ")
+      .replace(/(?:^|\s)@\S*/g, " ")
       .replace(/\s+/g, " ")
       .trim();
-    if (stripped !== "") return [...stripped].slice(0, 80).join("");
+    if (stripped === "") continue;
+    const clipped = [...stripped].slice(0, 80).join("").trim();
+    if (clipped === "" || (clipped.startsWith("@") && !/\s/.test(clipped))) continue;
+    return clipped;
   }
   return "";
 }

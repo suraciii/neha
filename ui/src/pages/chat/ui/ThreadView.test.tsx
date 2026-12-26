@@ -108,7 +108,6 @@ function threadView(
     holdRead?: Promise<void>;
     parentMessages?: Message[];
     onRead?: (args?: Record<string, unknown>) => Promise<unknown>;
-    onPromoteTask?: (root: Message) => void;
     tasks?: TaskView[];
     locateMessage?: () => { thread: string; message: string; seq: number } | null;
     onNoteThreads?: (messages: Message[]) => void;
@@ -144,6 +143,13 @@ function threadView(
     }
     if (name === "subagent_stop") {
       return { subagent: args?.subagent, status: "cancelled", runs: ["sub1"] };
+    }
+    if (name === "task_promote") {
+      return {
+        task: "task-promoted",
+        message: args?.message ?? "t1",
+        state: args?.state ?? "draft",
+      };
     }
     throw new Error(`unexpected command ${name}`);
   });
@@ -228,7 +234,6 @@ function threadView(
       groupMessageVersion={groupMessageVersion()}
       summaries={[summary("t1", threadBackground()), summary("t2", [])]}
       tasks={options.tasks ?? []}
-      onPromoteTask={options.onPromoteTask ?? (() => {})}
       onEditTask={() => {}}
       onTaskChanged={() => {}}
       onClose={() => {}}
@@ -887,8 +892,7 @@ describe("ThreadView message bubble menu", () => {
       configurable: true,
       value: { writeText },
     });
-    const onPromoteTask = vi.fn();
-    const view = threadView({ messages: [root, reply], onPromoteTask });
+    const view = threadView({ messages: [root, reply] });
     await waitFor(() =>
       expect(view.container.querySelector('article[data-message="r1"] .chat__bubble')).toBeTruthy(),
     );
@@ -907,8 +911,16 @@ describe("ThreadView message bubble menu", () => {
         document.querySelector<HTMLButtonElement>('[data-message-menu-action="promote"]')!,
       ),
     );
-    expect(onPromoteTask).toHaveBeenCalledTimes(1);
-    expect(onPromoteTask.mock.calls[0]?.[0]?.id).toBe("t1");
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith(
+        "task_promote",
+        expect.objectContaining({
+          message: "t1",
+          state: "draft",
+          title: "Research this",
+        }),
+      ),
+    );
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
 
     // Reply reaches the Thread composer through the same shared menu.

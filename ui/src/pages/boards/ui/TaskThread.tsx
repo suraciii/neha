@@ -678,7 +678,7 @@ export default function TaskThread(props: TaskThreadProps) {
     return props.credentials.filter(
       (request) =>
         request.chat === props.containerId &&
-        runs.has(request.run) &&
+        (request.thread != null ? request.thread === props.task.thread : runs.has(request.run)) &&
         request.saved !== true &&
         request.declined !== true &&
         request.expired !== true &&

@@ -3,6 +3,32 @@
 
 use super::*;
 
+/// Verifies that `group` is a live threaded container and that both `acting`
+/// and `bot` currently hold `Post` authority there.
+fn require_bot_can_post(
+    state: &neha_record::state::State,
+    group: Id,
+    bot: Id,
+    acting: Id,
+) -> Result<(), ApiError> {
+    if !state.is_threaded_container(group) || state.container_archived(group) {
+        return Err(ApiError::not_found("no such Group"));
+    }
+    if !state
+        .container_role(group, acting)
+        .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+    {
+        return Err(ApiError::forbidden("the User cannot post in the Group"));
+    }
+    if !state
+        .bot_container_role(group, bot)
+        .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+    {
+        return Err(ApiError::forbidden("the Bot cannot post in the Group"));
+    }
+    Ok(())
+}
+
 /// How a Bot's Task write identifies and formats its result.
 enum BotTaskWriteMode<'a> {
     /// `task_create`: a single Task with a fresh command id.
@@ -238,15 +264,7 @@ async fn write_bot_tasks(
     let prepared = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         // A Bot-created Task stays in its Run's threaded container.
-        if !state.is_threaded_container(group) || state.container_archived(group) {
-            return Err(ApiError::not_found("no such Group"));
-        }
-        if !state
-            .container_role(group, acting)
-            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
-        {
-            return Err(ApiError::forbidden("the User cannot post in the Group"));
-        }
+        require_bot_can_post(&state, group, bot, acting)?;
 
         let mut prepared = Vec::with_capacity(tasks.len());
         for (index, item) in tasks.iter().enumerate() {
@@ -645,15 +663,7 @@ pub(crate) async fn attach_from_bot(
             .get(&run)
             .filter(|run| run.status.is_active())
             .ok_or_else(|| ApiError::conflict("the Run already ended"))?;
-        if !state.is_threaded_container(group) || state.container_archived(group) {
-            return Err(ApiError::not_found("no such Group"));
-        }
-        if !state
-            .container_role(group, acting)
-            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
-        {
-            return Err(ApiError::forbidden("the User cannot post in the Group"));
-        }
+        require_bot_can_post(&state, group, bot, acting)?;
         let thread_root = view.thread_id.ok_or_else(|| {
             ApiError::invalid_argument(
                 "task_attach can only be called inside a Group or Board Thread",
@@ -708,15 +718,7 @@ pub(crate) async fn attach_from_bot(
     };
     let (effective_assignee, effective_state, claim_after_turn) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        if !state.is_threaded_container(group) || state.container_archived(group) {
-            return Err(ApiError::not_found("no such Group"));
-        }
-        if !state
-            .container_role(group, acting)
-            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
-        {
-            return Err(ApiError::forbidden("the User cannot post in the Group"));
-        }
+        require_bot_can_post(&state, group, bot, acting)?;
         let effective_state = if initial_state == TaskState::Draft {
             TaskState::Draft
         } else if needs.iter().all(|need| {
@@ -829,7 +831,9 @@ pub(crate) async fn attach_from_bot(
 }
 
 /// Moves a Task in the current Group or Board between `draft` and `ready`
-/// (optionally updating its readable title) from inside a Bot Run.
+/// (optionally updating its readable title or Bot assignee) from inside a Bot
+/// Run.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn set_state_from_bot(
     write: BoardWrite<'_>,
     run: BoardRun,
@@ -837,6 +841,7 @@ pub(crate) async fn set_state_from_bot(
     task_id: Id,
     target: TaskState,
     title: Option<String>,
+    assignee: Option<Id>,
 ) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
     let BoardWrite {
         store,
@@ -860,15 +865,7 @@ pub(crate) async fn set_state_from_bot(
             .get(&run)
             .filter(|run| run.status.is_active())
             .ok_or_else(|| ApiError::conflict("the Run already ended"))?;
-        if !state.is_threaded_container(group) || state.container_archived(group) {
-            return Err(ApiError::not_found("no such Group"));
-        }
-        if !state
-            .container_role(group, acting)
-            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
-        {
-            return Err(ApiError::forbidden("the User cannot post in the Group"));
-        }
+        require_bot_can_post(&state, group, bot, acting)?;
         (run_view.chat, run_view.thread_id)
     };
     let view = load_task(store, task_id).await?;
@@ -895,6 +892,35 @@ pub(crate) async fn set_state_from_bot(
     if view.active_run.is_some() && view.active_run != Some(run) {
         return Err(ApiError::conflict("another active Run owns this Task"));
     }
+    let (effective_assignee, next_assignee) = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let plain_group = state
+            .groups
+            .get(&view.group)
+            .is_some_and(|group| group.board_id.is_none());
+        let effective_assignee = match assignee {
+            Some(id) => Some(id),
+            None if target == TaskState::Ready && view.assignee.is_none() && plain_group => {
+                Some(bot)
+            }
+            None => view.assignee,
+        };
+        if target == TaskState::Draft && assignee.is_some() {
+            validate_task_assignee_reason(
+                &state,
+                view.group,
+                acting,
+                effective_assignee,
+                TaskState::Draft,
+                TaskWriter::Bot,
+            )
+            .map_err(ApiError::invalid_argument)?;
+        }
+        let next_assignee = (effective_assignee != view.assignee)
+            .then_some(effective_assignee)
+            .flatten();
+        (effective_assignee, next_assignee)
+    };
     let effective = if target == TaskState::Draft {
         TaskState::Draft
     } else {
@@ -909,7 +935,7 @@ pub(crate) async fn set_state_from_bot(
                 &state,
                 view.group,
                 acting,
-                view.assignee,
+                effective_assignee,
                 TaskWriter::Bot,
             )
             .map_err(ApiError::invalid_argument)?;
@@ -930,16 +956,16 @@ pub(crate) async fn set_state_from_bot(
         }
     };
     let mut drafts = Vec::new();
-    if let Some(title_value) = title.clone() {
+    if title.is_some() || next_assignee.is_some() {
         drafts.push(tasks::task_updated_event_draft(
             Author::Bot(bot),
             Some(acting),
             TaskUpdated {
                 task: task_id,
-                title: Some(title_value),
+                title: title.clone(),
                 clear_title: None,
                 clear_assignee: None,
-                assignee: None,
+                assignee: next_assignee,
                 tags: None,
                 needs: None,
             },
@@ -994,7 +1020,7 @@ pub(crate) async fn set_state_from_bot(
             view.group,
             bot,
             view.owner,
-            view.assignee,
+            effective_assignee,
             &view.tags,
         )
     } else {
@@ -1003,6 +1029,9 @@ pub(crate) async fn set_state_from_bot(
     let mut result = json!({"task": task_id, "state": effective});
     if let Some(title) = title {
         result["title"] = json!(title);
+    }
+    if let Some(assignee) = next_assignee {
+        result["assignee"] = json!(assignee);
     }
     let command = Id::new();
     let context = plane.context(Id::new());
@@ -1041,7 +1070,7 @@ pub(crate) async fn set_state_from_bot(
         &mut result,
         task_id,
         bot,
-        view.assignee,
+        effective_assignee,
         claim_after_turn,
     )
     .await;

@@ -1365,4 +1365,38 @@ describe("the runtime's resumed waits", () => {
     flush();
     expect(fixture.value.stoppedActivity()).toBeNull();
   });
+
+  it("clears thread registry entries when a Group is forgotten", () => {
+    const group = {
+      id: "g1",
+      owner: "u1",
+      name: "Ops",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [],
+      status: "idle",
+      active_runs: [],
+    } as never;
+    const fixture = runtime({
+      state: { groups: [group] },
+    });
+    fixture.value.noteThreads([
+      {
+        id: "m-reply",
+        chat: "g1",
+        author: { kind: "bot", id: "b1" },
+        acting: "u1",
+        text: "Done",
+        at: "2026-01-01T00:00:01.000Z",
+        seq: "2",
+        run: "r-thread",
+        thread_id: "m-root",
+        file: null,
+      } as Message,
+    ]);
+    expect(fixture.value.runThreadOf("r-thread")).toBe("m-root");
+
+    fixture.record().handleRecordEvent(event("neha.group.deleted", { group: "g1" }, "3"));
+    flush();
+    expect(fixture.value.runThreadOf("r-thread")).toBeUndefined();
+  });
 });

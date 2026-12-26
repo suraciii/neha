@@ -1168,6 +1168,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         attached_view.task,
         neha::record::TaskState::Ready,
         Some("Caching rollout".to_owned()),
+        None,
     )
     .await
     .unwrap();
@@ -1266,6 +1267,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         other_thread_task.task,
         neha::record::TaskState::Ready,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -1332,6 +1334,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
             scope.group,
             attached_view.task,
             neha::record::TaskState::Draft,
+            None,
             None,
         )
         .await
@@ -1707,6 +1710,513 @@ async fn task_reopen_rejects_unclaimable_task_until_claimant_or_assignee_is_avai
         scope.task(&created["task"]).await.state,
         neha::record::TaskState::Claimed
     );
+}
+
+#[tokio::test]
+async fn revoking_board_bot_stops_active_run_releases_bound_task_and_blocks_bot_writes() {
+    let scope = TaskSpace::open().await;
+
+    // Give Scout a claimed Task on the standalone Board.
+    let created = scope
+        .user(CommandCall::TaskCreate {
+            group: scope.board,
+            text: "Build release bundle".to_owned(),
+            title: Some("Release bundle".to_owned()),
+            state: Some(neha::record::TaskState::Ready),
+            start_run: None,
+            assignee: Some(scope.scout),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
+        })
+        .await
+        .unwrap();
+    let task_id = created["task"].as_str().unwrap().parse::<Id>().unwrap();
+    let claimed = scope.task(&created["task"]).await;
+    assert_eq!(claimed.state, neha::record::TaskState::Claimed);
+    let claimed_run = claimed.active_run.expect("Scout claimed the Board Task");
+
+    // Revoking Scout's Board grant atomically releases the bound Task to Ready
+    // and cancels Scout's active Run on that Board.
+    scope
+        .user(CommandCall::BoardGrantRevoke {
+            board: scope.board,
+            principal: neha::record::GroupPrincipal::Bot { id: scope.scout },
+        })
+        .await
+        .unwrap();
+
+    let released = scope.task(&created["task"]).await;
+    assert_eq!(released.state, neha::record::TaskState::Ready);
+    assert_eq!(released.active_run, None);
+    assert_eq!(released.claimed_by, None);
+    {
+        let state = scope.space.plane.state.read().unwrap();
+        assert!(
+            state
+                .runs
+                .get(&claimed_run)
+                .is_none_or(|run| !run.status.is_active()),
+            "revoked Bot's active Run must be stopped"
+        );
+    }
+    let cancelled_run = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .run_by_id(claimed_run)
+        .await
+        .unwrap()
+        .expect("cancelled Run persisted in SQL");
+    assert_eq!(
+        cancelled_run.status,
+        neha_record::state::RunStatus::Cancelled
+    );
+
+    // Lowering a User's Board grant to Read also stops active Runs acting for
+    // that User and releases their bound Task to Ready.
+    let member = crate::identity::Account {
+        id: Id::new(),
+        ..account(false)
+    };
+    scope
+        .space
+        .record(
+            Id::new(),
+            "seed-board-member-for-lower-to-read",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member.id),
+                    json!({"display_name": "Linus", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(scope.owner.id),
+                    json!({
+                        "bot": scope.helper,
+                        "access": {"kind": "everyone"},
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardGrantSet,
+                    Author::User(scope.owner.id),
+                    json!({
+                        "board": scope.board,
+                        "principal": {"kind": "user", "id": member.id},
+                        "role": "post",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let member_session = crate::identity::Session {
+        id: Id::new(),
+        kind: "web".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+        credential_source: None,
+        channel_kind: None,
+    };
+    let helper_task = crate::commands::execute(
+        &scope.space.context(),
+        &member,
+        &member_session,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: scope.board,
+            text: "Audit checklist".to_owned(),
+            title: Some("Audit checklist".to_owned()),
+            state: Some(neha::record::TaskState::Ready),
+            start_run: None,
+            assignee: Some(scope.helper),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
+        },
+    )
+    .await
+    .unwrap()
+    .result;
+    let helper_claimed = scope.task(&helper_task["task"]).await;
+    assert_eq!(helper_claimed.state, neha::record::TaskState::Claimed);
+    let helper_run = helper_claimed
+        .active_run
+        .expect("Helper claimed member's Board Task");
+
+    scope
+        .user(CommandCall::BoardGrantSet {
+            board: scope.board,
+            principal: neha::record::GroupPrincipal::User { id: member.id },
+            role: neha::record::GroupRole::Read,
+        })
+        .await
+        .unwrap();
+    let helper_released = scope.task(&helper_task["task"]).await;
+    assert_eq!(helper_released.state, neha::record::TaskState::Ready);
+    assert_eq!(helper_released.active_run, None);
+    {
+        let state = scope.space.plane.state.read().unwrap();
+        assert!(
+            state
+                .runs
+                .get(&helper_run)
+                .is_none_or(|run| !run.status.is_active()),
+            "lowered-to-Read User's active Run must be stopped"
+        );
+    }
+    let cancelled_helper = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .run_by_id(helper_run)
+        .await
+        .unwrap()
+        .expect("cancelled Helper Run persisted in SQL");
+    assert_eq!(
+        cancelled_helper.status,
+        neha_record::state::RunStatus::Cancelled
+    );
+
+    // Even when Scout holds an active Run elsewhere (e.g. in `scope.group`),
+    // `create_from_bot`, `attach_from_bot`, and `set_state_from_bot` targeting
+    // `scope.board` refuse Scout because Scout lost `Post` on `scope.board`,
+    // while cross-Board `list_from_bot` (used by Primary Bot management
+    // inspection on behalf of `owner`) still succeeds.
+    let active_group_run = scope.run_in(scope.group).await;
+
+    let create_err = crate::commands::create_from_bot(
+        scope.write(),
+        scope.board_run(active_group_run),
+        scope.board,
+        Some("Blocked".to_owned()),
+        "Should fail".to_owned(),
+        Some(neha::record::TaskState::Draft),
+        false,
+        Vec::new(),
+        Vec::new(),
+        None,
+    )
+    .await
+    .expect_err("revoked Bot must not create Tasks");
+    assert_eq!(create_err.code(), neha::error::ErrorCode::Forbidden);
+
+    let attach_err = crate::commands::attach_from_bot(
+        scope.write(),
+        scope.board_run(active_group_run),
+        scope.board,
+        Some("Blocked attach".to_owned()),
+        Some(neha::record::TaskState::Draft),
+        Vec::new(),
+        Vec::new(),
+        None,
+    )
+    .await
+    .expect_err("revoked Bot must not attach Tasks");
+    assert_eq!(attach_err.code(), neha::error::ErrorCode::Forbidden);
+
+    let set_state_err = crate::commands::set_state_from_bot(
+        scope.write(),
+        scope.board_run(active_group_run),
+        scope.board,
+        task_id,
+        neha::record::TaskState::Draft,
+        None,
+        None,
+    )
+    .await
+    .expect_err("revoked Bot must not change Task state");
+    assert_eq!(set_state_err.code(), neha::error::ErrorCode::Forbidden);
+
+    // Cross-Board Primary Bot inspection via `list_from_bot` still works for
+    // `owner` without requiring the calling Bot to hold a grant on `board`.
+    let listed = crate::commands::list_from_bot(
+        scope.space.plane.store.as_ref(),
+        &scope.space.plane.state,
+        scope.board,
+        scope.owner.id,
+    )
+    .await
+    .expect("cross-Board list_from_bot for owner still succeeds");
+    assert!(
+        listed
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["task"] == json!(task_id)))
+    );
+}
+
+#[tokio::test]
+async fn bot_set_state_in_two_bot_plain_group_self_assigns_or_delegates() {
+    let scope = TaskSpace::open().await;
+
+    // 1. Unassigned Draft Task in a 2-Bot plain Group: Scout moves it to Ready
+    //    with `assignee: None` -> self-assigns to Scout and signals handoff.
+    let self_draft = scope
+        .user(CommandCall::TaskCreate {
+            group: scope.group,
+            text: "Draft API spec".to_owned(),
+            title: Some("API spec".to_owned()),
+            state: Some(neha::record::TaskState::Draft),
+            start_run: None,
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
+        })
+        .await
+        .unwrap();
+    let self_task = scope.task(&self_draft["task"]).await;
+    assert_eq!(self_task.assignee, None);
+
+    let self_run = Id::new();
+    scope
+        .space
+        .record(
+            Id::new(),
+            "seed-scout-thread-run-self",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(scope.scout),
+                    json!({
+                        "run": self_run,
+                        "chat": scope.group,
+                        "bot": scope.scout,
+                        "message": self_task.root_message,
+                        "command": Id::new(),
+                    }),
+                )
+                .acting(scope.owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let (self_ready, _) = crate::commands::set_state_from_bot(
+        scope.write(),
+        scope.board_run(self_run),
+        scope.group,
+        self_task.task,
+        neha::record::TaskState::Ready,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(self_ready["state"], json!("ready"));
+    assert_eq!(self_ready["assignee"], json!(scope.scout));
+    assert_eq!(self_ready["will_claim_after_turn"], json!(true));
+    assert!(self_ready["handoff_note"].as_str().is_some());
+    let updated_self = scope.task(&self_draft["task"]).await;
+    assert_eq!(updated_self.assignee, Some(scope.scout));
+
+    // 2. Second unassigned Draft Task: Scout delegates it to Helper via
+    //    explicit `assignee: Some(scope.helper)`.
+    let delegate_draft = scope
+        .user(CommandCall::TaskCreate {
+            group: scope.group,
+            text: "Write docs".to_owned(),
+            title: Some("Write docs".to_owned()),
+            state: Some(neha::record::TaskState::Draft),
+            start_run: None,
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
+        })
+        .await
+        .unwrap();
+    let delegate_task = scope.task(&delegate_draft["task"]).await;
+
+    let (delegated, queued) = crate::commands::set_state_from_bot(
+        scope.write(),
+        scope.board_run(self_run),
+        scope.group,
+        delegate_task.task,
+        neha::record::TaskState::Ready,
+        Some("Docs pass".to_owned()),
+        Some(scope.helper),
+    )
+    .await
+    .unwrap();
+    assert_eq!(delegated["state"], json!("ready"));
+    assert_eq!(delegated["title"], json!("Docs pass"));
+    assert_eq!(delegated["assignee"], json!(scope.helper));
+    assert_eq!(delegated.get("will_claim_after_turn"), None);
+    assert!(
+        queued.contains(&scope.helper),
+        "delegating to idle Helper must schedule Helper: {queued:?}"
+    );
+    let updated_delegate = scope.task(&delegate_draft["task"]).await;
+    assert_eq!(updated_delegate.assignee, Some(scope.helper));
+    assert_eq!(updated_delegate.state, neha::record::TaskState::Claimed);
+    assert_eq!(updated_delegate.claimed_by, Some(scope.helper));
+}
+
+#[tokio::test]
+async fn vault_listing_and_attention_include_thread_for_board_and_omit_for_chat() {
+    let scope = TaskSpace::open().await;
+    let board_root = scope.root(scope.board, "Deploy credentials").await;
+    let board_run = Id::new();
+    let board_req = Id::new();
+    let chat_id = {
+        let state = scope.space.plane.state.read().unwrap();
+        state.bots.get(&scope.scout).unwrap().chat
+    };
+    let chat_msg = Id::new();
+    let chat_run = Id::new();
+    let chat_req = Id::new();
+
+    scope
+        .space
+        .record(
+            Id::new(),
+            "seed-vault-requests-board-and-chat",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(scope.scout),
+                    json!({
+                        "run": board_run,
+                        "chat": scope.board,
+                        "bot": scope.scout,
+                        "message": board_root,
+                        "command": Id::new(),
+                        "origin": "board_task",
+                    }),
+                )
+                .acting(scope.owner.id),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(scope.scout),
+                    json!({
+                        "run": board_run,
+                        "chat": scope.board,
+                        "bot": scope.scout,
+                        "message": board_root,
+                        "command": Id::new(),
+                    }),
+                )
+                .acting(scope.owner.id),
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(scope.scout),
+                    json!({
+                        "request": board_req,
+                        "run": board_run,
+                        "chat": scope.board,
+                        "bot": scope.scout,
+                        "acting": scope.owner.id,
+                        "step": 1,
+                        "index": 0,
+                        "call": "c1",
+                        "kind": "secret",
+                        "name": "board-token",
+                        "label": "Board token",
+                        "purpose": "Deploy Board task",
+                    }),
+                )
+                .acting(scope.owner.id),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(scope.owner.id),
+                    json!({"chat": chat_id, "owner": scope.owner.id, "bot": scope.scout}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(scope.owner.id),
+                    json!({"message": chat_msg, "chat": chat_id, "text": "Hi"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(scope.scout),
+                    json!({
+                        "run": chat_run,
+                        "chat": chat_id,
+                        "bot": scope.scout,
+                        "message": chat_msg,
+                        "command": Id::new(),
+                    }),
+                )
+                .acting(scope.owner.id),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(scope.scout),
+                    json!({
+                        "run": chat_run,
+                        "chat": chat_id,
+                        "bot": scope.scout,
+                        "message": chat_msg,
+                        "command": Id::new(),
+                    }),
+                )
+                .acting(scope.owner.id),
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(scope.scout),
+                    json!({
+                        "request": chat_req,
+                        "run": chat_run,
+                        "chat": chat_id,
+                        "bot": scope.scout,
+                        "acting": scope.owner.id,
+                        "step": 1,
+                        "index": 0,
+                        "call": "c2",
+                        "kind": "secret",
+                        "name": "chat-token",
+                        "label": "Chat token",
+                        "purpose": "Call API",
+                    }),
+                )
+                .acting(scope.owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let vault_board = scope
+        .user(CommandCall::VaultList {
+            chat: Some(scope.board),
+        })
+        .await
+        .unwrap();
+    let board_reqs = vault_board["requests"].as_array().unwrap();
+    assert_eq!(board_reqs.len(), 1);
+    assert_eq!(board_reqs[0]["request"], json!(board_req));
+    assert_eq!(board_reqs[0]["thread"], json!(board_root));
+
+    let vault_chat = scope
+        .user(CommandCall::VaultList {
+            chat: Some(chat_id),
+        })
+        .await
+        .unwrap();
+    let chat_reqs = vault_chat["requests"].as_array().unwrap();
+    assert_eq!(chat_reqs.len(), 1);
+    assert_eq!(chat_reqs[0]["request"], json!(chat_req));
+    assert_eq!(chat_reqs[0].get("thread"), None);
+
+    let attention = scope.user(CommandCall::AttentionList {}).await.unwrap();
+    let items = attention["items"].as_array().unwrap();
+    let board_item = items
+        .iter()
+        .find(|item| item["id"] == json!(board_req))
+        .expect("Board credential in attention_list");
+    assert_eq!(board_item["request"]["thread"], json!(board_root));
+    let chat_item = items
+        .iter()
+        .find(|item| item["id"] == json!(chat_req))
+        .expect("Chat credential in attention_list");
+    assert_eq!(chat_item["request"].get("thread"), None);
 }
 
 fn done_id_string(id: Id) -> String {

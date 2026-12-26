@@ -23,7 +23,7 @@ export interface RunRegistry {
   setChat(run: string, chat: string): void;
   setBot(run: string, bot: string): void;
   setTitle(run: string, title: string): void;
-  setThread(run: string, thread: string): void;
+  setThread(run: string, thread: string, chat?: string): void;
   hasChat(run: string): boolean;
   forgetRun(run: string): void;
   forgetTitle(run: string): void;
@@ -42,9 +42,12 @@ export interface RunRegistry {
   clear(): void;
 }
 
+export const MAX_THREAD_CACHE = 4096;
+
 export function createRunRegistry(): RunRegistry {
   const runChats = new Map<string, string>();
   const runThreads = new Map<string, string>();
+  const runThreadChats = new Map<string, string>();
   const rootRuns = new Set<string>();
   const messageThreads = new Map<string, string>();
   const messageChats = new Map<string, string>();
@@ -97,6 +100,12 @@ export function createRunRegistry(): RunRegistry {
     noteMessageThread: (msgId, thread, chat) => {
       messageThreads.set(msgId, thread);
       if (chat) messageChats.set(msgId, chat);
+      while (messageThreads.size > MAX_THREAD_CACHE) {
+        const oldest = messageThreads.keys().next().value;
+        if (oldest === undefined) break;
+        messageThreads.delete(oldest);
+        messageChats.delete(oldest);
+      }
     },
     threadOfMessage: (msgId) => messageThreads.get(msgId),
     setChat: (run, chat) => {
@@ -108,9 +117,19 @@ export function createRunRegistry(): RunRegistry {
     setTitle: (run, title) => {
       runTitles.set(run, title);
     },
-    setThread: (run, thread) => {
-      if (runThreads.get(run) === thread) return;
+    setThread: (run, thread, chat) => {
+      if (chat) runThreadChats.set(run, chat);
+      const prev = runThreads.get(run);
+      if (prev === thread) return;
+      if (prev !== undefined) rootRuns.delete(run);
       runThreads.set(run, thread);
+      while (runThreads.size > MAX_THREAD_CACHE) {
+        const oldest = runThreads.keys().next().value;
+        if (oldest === undefined) break;
+        runThreads.delete(oldest);
+        runThreadChats.delete(oldest);
+        rootRuns.delete(oldest);
+      }
       bumpThreads();
     },
     hasChat: (run) => runChats.has(run),
@@ -118,6 +137,7 @@ export function createRunRegistry(): RunRegistry {
       subagentRuns.delete(run);
       runChats.delete(run);
       runTitles.delete(run);
+      runThreadChats.delete(run);
       const hadThread = runThreads.delete(run);
       const hadRoot = rootRuns.delete(run);
       runBots.delete(run);
@@ -127,6 +147,7 @@ export function createRunRegistry(): RunRegistry {
       runTitles.delete(run);
     },
     forgetThread: (run) => {
+      runThreadChats.delete(run);
       const hadThread = runThreads.delete(run);
       const hadRoot = rootRuns.delete(run);
       if (hadThread || hadRoot) bumpThreads();
@@ -152,10 +173,19 @@ export function createRunRegistry(): RunRegistry {
           runChats.delete(run);
           subagentRuns.delete(run);
           runTitles.delete(run);
+          runThreadChats.delete(run);
           const hadThread = runThreads.delete(run);
           const hadRoot = rootRuns.delete(run);
           if (hadThread || hadRoot) removedThread = true;
           runBots.delete(run);
+        }
+      }
+      for (const [run, conversation] of runThreadChats) {
+        if (conversation === chat) {
+          runThreadChats.delete(run);
+          const hadThread = runThreads.delete(run);
+          const hadRoot = rootRuns.delete(run);
+          if (hadThread || hadRoot) removedThread = true;
         }
       }
       for (const [msgId, conversation] of messageChats) {
@@ -170,6 +200,7 @@ export function createRunRegistry(): RunRegistry {
       const hadThreads = runThreads.size > 0 || rootRuns.size > 0;
       runChats.clear();
       runThreads.clear();
+      runThreadChats.clear();
       rootRuns.clear();
       messageThreads.clear();
       messageChats.clear();

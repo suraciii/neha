@@ -39,6 +39,7 @@ import {
   canPostGroup,
   inferThreadTaskTitle,
   noTaskFilter,
+  planPlainGroupReady,
   type TaskFilter,
   taskBotOwner,
   taskFilterActive,
@@ -2211,28 +2212,30 @@ export default function ChatView(props: ChatViewProps) {
     }
   }
 
+  const settingReadyTasks = new Set<string>();
+
   async function setGroupTaskReady(task: TaskView) {
     const group = props.group;
-    if (!group || group.archived === true) return;
-    const needsPlainGroupAssignee = !group.board_id && !task.assignee;
-    const groupBots = needsPlainGroupAssignee ? assignableBots(group, props.bots ?? []) : [];
-    if (needsPlainGroupAssignee && groupBots.length === 0) {
+    if (!group || group.archived === true || settingReadyTasks.has(task.task)) return;
+    const plan = planPlainGroupReady(group, task, props.bots ?? []);
+    if (plan.kind === "no_assignee") {
       setTasksError(t("task.create.noAssignee"));
       return;
     }
-    if (needsPlainGroupAssignee && groupBots.length > 1) {
+    if (plan.kind === "pick_assignee") {
       setTasksError(null);
       setTaskForm({ mode: "edit", task, thenSetReady: true });
       return;
     }
     const groupId = group.id;
     let updatedAssignee = false;
+    settingReadyTasks.add(task.task);
     setTasksError(null);
     try {
-      if (needsPlainGroupAssignee && groupBots.length === 1 && groupBots[0]) {
+      if (plan.kind === "assign_sole") {
         await props.commands.command("task_update", {
           task: task.task,
-          assignee: groupBots[0].id,
+          assignee: plan.botId,
         });
         updatedAssignee = true;
       }
@@ -2245,6 +2248,8 @@ export default function ChatView(props: ChatViewProps) {
         if (updatedAssignee) void loadTasks(groupId);
         setTasksError(messageFor(reason));
       }
+    } finally {
+      settingReadyTasks.delete(task.task);
     }
   }
 
@@ -2997,9 +3002,6 @@ export default function ChatView(props: ChatViewProps) {
                   summaries={summaries()}
                   tasks={tasks()}
                   titles={taskTitles()}
-                  onPromoteTask={(root, threadMessages) =>
-                    void quickPromoteGroupRoot(root, threadMessages)
-                  }
                   onEditTask={(task, options) =>
                     setTaskForm({
                       mode: "edit",

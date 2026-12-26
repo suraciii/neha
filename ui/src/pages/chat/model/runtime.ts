@@ -1111,7 +1111,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       registry.noteMessageThread(message.id, thread, message.chat);
       for (const run of [message.run, ...(message.runs ?? [])]) {
         if (run) {
-          registry.setThread(run, thread);
+          registry.setThread(run, thread, message.chat);
           if (isRoot) registry.noteRootRun(run);
         }
       }
@@ -1131,6 +1131,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     ]);
     clearGroupActivities(runs);
     retention.forgetChat(group);
+    registry.forgetConversation(group);
     setChatState((draft) => {
       draft.groups = draft.groups.filter((known) => known.id !== group);
       delete draft.groupApprovals[group];

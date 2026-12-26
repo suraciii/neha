@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+
+import { createRunRegistry, MAX_THREAD_CACHE } from "./runRegistry";
+
+describe("RunRegistry thread tracking and bounds", () => {
+  it("clears rootRuns only when a Run moves to a different Thread", () => {
+    const registry = createRunRegistry();
+    registry.noteRootRun("r1");
+    expect(registry.isRootRun("r1")).toBe(true);
+
+    // Initial thread assignment preserves rootRuns.
+    registry.setThread("r1", "t1", "g1");
+    expect(registry.threadOf("r1")).toBe("t1");
+    expect(registry.isRootRun("r1")).toBe(true);
+
+    // Re-setting the same thread preserves rootRuns.
+    registry.setThread("r1", "t1", "g1");
+    expect(registry.isRootRun("r1")).toBe(true);
+
+    // Moving to a different thread clears stale rootRuns.
+    registry.setThread("r1", "t2", "g1");
+    expect(registry.threadOf("r1")).toBe("t2");
+    expect(registry.isRootRun("r1")).toBe(false);
+  });
+
+  it("sweeps runThreadChats and messageChats on forgetConversation even without runChats", () => {
+    const registry = createRunRegistry();
+    // Thread cached without noteRun (no entry in runChats).
+    registry.setThread("r-group", "t1", "g1");
+    registry.noteRootRun("r-group");
+    registry.noteMessageThread("m1", "t1", "g1");
+    registry.setThread("r-other", "t2", "g2");
+    registry.noteMessageThread("m2", "t2", "g2");
+
+    expect(registry.hasChat("r-group")).toBe(false);
+    registry.forgetConversation("g1");
+
+    expect(registry.threadOf("r-group")).toBeUndefined();
+    expect(registry.isRootRun("r-group")).toBe(false);
+    expect(registry.threadOfMessage("m1")).toBeUndefined();
+    expect(registry.threadOf("r-other")).toBe("t2");
+    expect(registry.threadOfMessage("m2")).toBe("t2");
+  });
+
+  it("caps runThreads and messageThreads in FIFO order without evicting live runChats", () => {
+    const registry = createRunRegistry();
+    registry.noteRun("r-0", "g1", "b1");
+    registry.noteRootRun("r-0");
+
+    for (let i = 0; i <= MAX_THREAD_CACHE; i++) {
+      registry.setThread(`r-${i}`, `t-${i}`, "g1");
+      registry.noteMessageThread(`m-${i}`, `t-${i}`, "g1");
+    }
+
+    // Oldest entry evicted from thread/root caches, but live runChats stays intact.
+    expect(registry.threadOf("r-0")).toBeUndefined();
+    expect(registry.isRootRun("r-0")).toBe(false);
+    expect(registry.chatOf("r-0")).toBe("g1");
+    expect(registry.threadOfMessage("m-0")).toBeUndefined();
+
+    // Newest entry remains cached.
+    expect(registry.threadOf(`r-${MAX_THREAD_CACHE}`)).toBe(`t-${MAX_THREAD_CACHE}`);
+    expect(registry.threadOfMessage(`m-${MAX_THREAD_CACHE}`)).toBe(`t-${MAX_THREAD_CACHE}`);
+  });
+});

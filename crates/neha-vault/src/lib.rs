@@ -19,7 +19,9 @@ use neha::vault::{
     VaultBots, VaultFieldFormat, VaultFieldType, VaultKind, VaultSchema, VaultTemplate,
     VaultVariable, decode_secret_values_clearing, entry_variables,
 };
-use neha_record::state::{RunStatus, State, StateRef, VaultRequestView, VaultView};
+use neha_record::state::{
+    RunStatus, State, StateAccess as _, StateRef, VaultRequestView, VaultView,
+};
 use neha_record::store::{RecordBackend, StoreError, StoredVaultValue};
 use serde_json::{Value, json};
 
@@ -239,6 +241,7 @@ struct VaultListRequest {
     request: Id,
     run: Id,
     chat: Id,
+    thread: Option<Id>,
     bot: Id,
     kind: VaultKind,
     name: String,
@@ -343,26 +346,38 @@ pub fn vault_listing(
     requests.sort_by_key(|view| view.seq);
     let requests = requests
         .into_iter()
-        .map(|request| VaultListRequest {
-            request: request.request,
-            run: request.run,
-            chat: request.chat,
-            bot: request.bot,
-            kind: request.kind,
-            name: request.name.clone(),
-            label: request.label.clone(),
-            purpose: request.purpose.clone(),
-            replace: request.replace,
-            template: request.template,
-            schema: request.entry_schema(),
-            defaults: request.defaults.clone(),
-            ephemeral_only: request.ephemeral_only,
-            granted_entry: request.granted_entry,
-            saved: request.saved,
-            declined: request.declined,
-            expired: request.expired,
-            expires_at: request.expires_at,
-            seq: request.seq,
+        .map(|request| {
+            let thread = state
+                .is_threaded_container(request.chat)
+                .then(|| {
+                    state
+                        .runs
+                        .get(&request.run)
+                        .map(|run| state.run_thread(run))
+                })
+                .flatten();
+            VaultListRequest {
+                request: request.request,
+                run: request.run,
+                chat: request.chat,
+                thread,
+                bot: request.bot,
+                kind: request.kind,
+                name: request.name.clone(),
+                label: request.label.clone(),
+                purpose: request.purpose.clone(),
+                replace: request.replace,
+                template: request.template,
+                schema: request.entry_schema(),
+                defaults: request.defaults.clone(),
+                ephemeral_only: request.ephemeral_only,
+                granted_entry: request.granted_entry,
+                saved: request.saved,
+                declined: request.declined,
+                expired: request.expired,
+                expires_at: request.expires_at,
+                seq: request.seq,
+            }
         })
         .collect();
 
@@ -452,6 +467,9 @@ pub async fn vault_list_json<S: VaultValueSource + ?Sized>(
                 "expires_at": request.expires_at,
                 "seq": request.seq,
             });
+            if let Some(thread) = request.thread {
+                value["thread"] = json!(thread);
+            }
             if request.ephemeral_only {
                 value["ephemeral_only"] = json!(true);
             }

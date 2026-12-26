@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -245,6 +245,7 @@ interface Fixture {
   boards?: BoardView[];
   boardShow?: BoardView | null;
   groups?: Group[];
+  bots?: Bot[];
   tasks?: TaskView[];
   titles?: Record<string, string>;
   messages?: Message[] | ((args: Record<string, unknown>) => Message[]);
@@ -380,7 +381,7 @@ function renderDialog(options: Fixture = {}) {
     boards,
     groups,
     users: [userOf(account), userOf(other)],
-    bots: [botOf()],
+    bots: options.bots ?? [botOf()],
     computers,
     credentials: options.credentials ?? [],
     vaultEntries: options.vaultEntries ?? [],
@@ -2247,5 +2248,117 @@ describe("TaskDialog", () => {
       expect(document.querySelector('button[aria-label="Open Deploy token"]')).toBeTruthy(),
     );
     expect(document.body.textContent).not.toContain("Other token");
+  });
+
+  it("matches waiting credentials by request.thread on a standalone Board even for Subagent Runs", async () => {
+    renderDialog({
+      tasks: [taskOf({ state: "blocked", active_run: "r-main", thread: "m1" })],
+      credentials: [
+        {
+          request: "v-sub",
+          run: "r-subagent",
+          chat: "board1",
+          thread: "m1",
+          bot: "b1",
+          kind: "secret",
+          name: "subagent-token",
+          label: "Subagent token",
+          purpose: "Authenticate subagent call.",
+          saved: false,
+          declined: false,
+        },
+        {
+          request: "v-wrong-thread",
+          run: "r-main",
+          chat: "board1",
+          thread: "m-other",
+          bot: "b1",
+          kind: "secret",
+          name: "other-board-token",
+          label: "Other board token",
+          purpose: "Belongs to another Task.",
+          saved: false,
+          declined: false,
+        },
+      ],
+    });
+    await waitFor(() =>
+      expect(document.querySelector('button[aria-label="Open Subagent token"]')).toBeTruthy(),
+    );
+    expect(document.body.textContent).not.toContain("Other board token");
+  });
+
+  it("guides assignee selection when moving an unassigned plain-Group Draft Task to Ready", async () => {
+    const twoBotGroup: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Ops",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "bot", id: "b1" }, role: "post" },
+        { member: { kind: "bot", id: "b2" }, role: "post" },
+      ],
+      status: "idle",
+      active_runs: [],
+    };
+    const twoBotDialog = renderDialog({
+      target: { kind: "group", container: "g1", task: "t1", thread: "m1" },
+      groups: [twoBotGroup],
+      bots: [botOf({ id: "b1", name: "Scout" }), botOf({ id: "b2", name: "Quill" })],
+      tasks: [taskOf({ group: "g1", state: "draft", assignee: null, thread: "m1" })],
+    });
+    const moreButton = await screen.findByRole("button", {
+      name: /More actions/i,
+    });
+    flush(() => fireEvent.click(moreButton));
+    const readyAction = await waitFor(() => {
+      const item = document.querySelector<HTMLButtonElement>(
+        '[role="menu"] [data-task-action="set-ready"]',
+      );
+      if (!item) throw new Error("set-ready action not open yet");
+      return item;
+    });
+    flush(() => fireEvent.click(readyAction));
+    // With two assignable Bots, opens the edit sheet instead of calling task_set_state directly.
+    await waitFor(() =>
+      expect(document.querySelectorAll('[role="dialog"]').length).toBeGreaterThanOrEqual(2),
+    );
+    expect(called(twoBotDialog.command, "task_set_state")).toHaveLength(0);
+    twoBotDialog.view.unmount();
+
+    const oneBotGroup: Group = {
+      ...twoBotGroup,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "bot", id: "b1" }, role: "post" },
+      ],
+    };
+    const oneBotDialog = renderDialog({
+      target: { kind: "group", container: "g1", task: "t1", thread: "m1" },
+      groups: [oneBotGroup],
+      bots: [botOf({ id: "b1", name: "Scout" })],
+      tasks: [taskOf({ group: "g1", state: "draft", assignee: null, thread: "m1" })],
+    });
+    const soleMore = await screen.findByRole("button", {
+      name: /More actions/i,
+    });
+    flush(() => fireEvent.click(soleMore));
+    const soleReady = await waitFor(() => {
+      const item = document.querySelector<HTMLButtonElement>(
+        '[role="menu"] [data-task-action="set-ready"]',
+      );
+      if (!item) throw new Error("set-ready action not open yet");
+      return item;
+    });
+    flush(() => fireEvent.click(soleReady));
+    await waitFor(() =>
+      expect(called(oneBotDialog.command, "task_update")).toEqual([{ task: "t1", assignee: "b1" }]),
+    );
+    await waitFor(() =>
+      expect(called(oneBotDialog.command, "task_set_state")).toEqual([
+        { task: "t1", state: "ready" },
+      ]),
+    );
   });
 });

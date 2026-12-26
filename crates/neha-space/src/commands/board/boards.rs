@@ -230,6 +230,15 @@ async fn board_grant_inner(
     role: Option<GroupRole>,
     landing_invitee: Option<Id>,
 ) -> Result<Outcome, ApiError> {
+    enum BoardGrantStop {
+        Bot(Id),
+        User(Id),
+        Everyone {
+            owner: Id,
+            explicit_post: HashSet<Id>,
+        },
+    }
+
     let context = command.context;
     let actor = command.account.id;
     // A management tool already holds this lock while it calls the handler.
@@ -237,6 +246,15 @@ async fn board_grant_inner(
         None
     } else {
         Some(context.locks.management().await)
+    };
+    let loses_post = role.is_none_or(|role| !role.includes(GroupRole::Post));
+    // Revoking or lowering a Board Grant below Post may cancel pending
+    // Approvals alongside active Runs; take `approvals` before `groups` to
+    // respect the global lock order.
+    let _decisions = if loses_post {
+        Some(context.locks.approvals().await)
+    } else {
+        None
     };
     let _group = context.locks.groups().lock_many(&[board]).await;
     if let Some(mut outcome) = replay_owned(
@@ -251,10 +269,12 @@ async fn board_grant_inner(
         // before the client saw the answer. A retry repeats that tail so a
         // ready Task is still woken.
         drop(_group);
+        drop(_decisions);
         outcome.queued = schedule_ready(context, board).await?;
         return Ok(outcome);
     }
     let was_shared;
+    let stop: Option<BoardGrantStop>;
     let draft = {
         let state = context
             .state
@@ -279,6 +299,40 @@ async fn board_grant_inner(
                 "the Board Owner's role is implicit",
             ));
         }
+        stop = if loses_post {
+            match principal {
+                GroupPrincipal::Bot { id } => Some(BoardGrantStop::Bot(id)),
+                GroupPrincipal::User { id } => {
+                    let everyone_post = view
+                        .everyone
+                        .is_some_and(|role| role.includes(GroupRole::Post));
+                    (!everyone_post).then_some(BoardGrantStop::User(id))
+                }
+                GroupPrincipal::Everyone => view
+                    .everyone
+                    .is_some_and(|role| role.includes(GroupRole::Post))
+                    .then(|| {
+                        let explicit_post = view
+                            .members
+                            .iter()
+                            .filter_map(|grant| match grant.member {
+                                GroupMemberRef::User { id }
+                                    if grant.role.includes(GroupRole::Post) =>
+                                {
+                                    Some(id)
+                                }
+                                _ => None,
+                            })
+                            .collect::<HashSet<_>>();
+                        BoardGrantStop::Everyone {
+                            owner: view.owner,
+                            explicit_post,
+                        }
+                    }),
+            }
+        } else {
+            None
+        };
         if let Some(role) = role {
             match principal {
                 GroupPrincipal::Bot { id } => {
@@ -313,8 +367,158 @@ async fn board_grant_inner(
             )
         }
     };
-    let mut outcome =
-        append_board_change(command, vec![draft], json!({"board": board}), None).await?;
+    let mut admits = Vec::new();
+    let mut gates = Vec::new();
+    let mut drafts = Vec::new();
+    let mut freed_bots = Vec::new();
+    if let Some(stop) = &stop {
+        let initial_bound = if matches!(stop, BoardGrantStop::Bot(_)) {
+            Vec::new()
+        } else {
+            context
+                .store
+                .reader()
+                .bound_tasks(Some(board), None)
+                .await
+                .map_err(store_error)?
+        };
+        let bots = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let mut bots = std::collections::BTreeSet::new();
+            match stop {
+                BoardGrantStop::Bot(id) => {
+                    bots.insert(*id);
+                }
+                BoardGrantStop::User(_) | BoardGrantStop::Everyone { .. } => {
+                    bots.extend(state.chat_all_active_runs(board).into_iter().map(|r| r.bot));
+                    for task in &initial_bound {
+                        if let Some(bot) = task.claimed_by {
+                            bots.insert(bot);
+                        }
+                        if let Some(bot) = task
+                            .active_run
+                            .and_then(|run| state.runs.get(&run).map(|run| run.bot))
+                        {
+                            bots.insert(bot);
+                        }
+                    }
+                    if let Some(view) = state.boards.get(&board) {
+                        bots.extend(view.members.iter().filter_map(|grant| match grant.member {
+                            GroupMemberRef::Bot { id } => Some(id),
+                            GroupMemberRef::User { .. } => None,
+                        }));
+                        bots.extend(view.claimants.iter().copied());
+                    }
+                }
+            }
+            bots.retain(|bot| state.bots.contains_key(bot));
+            bots
+        };
+        for bot in &bots {
+            admits.push(context.runs.admit(*bot).await);
+        }
+        for bot in bots {
+            gates.push(context.runs.gate(bot).await);
+        }
+        if let Some(mut outcome) = replay_owned(
+            context.store,
+            command.command_id,
+            &command.fingerprint,
+            command.account,
+        )
+        .await?
+        {
+            drop(gates);
+            drop(admits);
+            drop(_group);
+            drop(_decisions);
+            outcome.queued = schedule_ready(context, board).await?;
+            return Ok(outcome);
+        }
+        let runs = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let mut runs = state
+                .chat_all_active_runs(board)
+                .into_iter()
+                .filter(|run| match stop {
+                    BoardGrantStop::Bot(id) => run.bot == *id,
+                    BoardGrantStop::User(id) => run.acting == *id,
+                    BoardGrantStop::Everyone {
+                        owner,
+                        explicit_post,
+                    } => run.acting != *owner && !explicit_post.contains(&run.acting),
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            runs.sort_by_key(|run| run.seq);
+            runs
+        };
+        let stopped_runs: HashSet<Id> = runs.iter().map(|run| run.id).collect();
+        let mut bound_tasks: Vec<Id> = context
+            .store
+            .reader()
+            .bound_tasks(Some(board), None)
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .filter(|task| {
+                task.active_run
+                    .is_some_and(|run_id| stopped_runs.contains(&run_id))
+                    || match stop {
+                        BoardGrantStop::Bot(id) => task.claimed_by == Some(*id),
+                        BoardGrantStop::User(id) => task.owner == *id,
+                        BoardGrantStop::Everyone {
+                            owner,
+                            explicit_post,
+                        } => task.owner != *owner && !explicit_post.contains(&task.owner),
+                    }
+            })
+            .map(|task| task.task)
+            .collect();
+        bound_tasks.sort_unstable();
+        bound_tasks.dedup();
+        // Release every Claimed/Blocked Task owned by the stopped Runs before
+        // cancelling their active Runs so the commit reactor never treats a
+        // cancelled child as a completed parent Run.
+        for task in bound_tasks {
+            drafts.push(EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::User(actor),
+                serde_json::to_value(TaskStateChanged {
+                    task,
+                    state: TaskState::Ready,
+                    run: None,
+                    bot: None,
+                    by: actor,
+                    reason: None,
+                })
+                .map_err(json_error)?,
+            ));
+        }
+        for run in &runs {
+            drafts.extend(crate::commands::stop_end_events(context, run).await?);
+        }
+        freed_bots = runs
+            .iter()
+            .filter(|run| {
+                run.subagent.is_none() && run.status == neha_record::state::RunStatus::Queued
+            })
+            .map(|run| run.bot)
+            .collect();
+        freed_bots.sort_unstable();
+        freed_bots.dedup();
+    }
+    drafts.push(draft);
+    let mut outcome = append_board_change(command, drafts, json!({"board": board}), None).await?;
+    if !outcome.events.is_empty() {
+        crate::commands::runs::release_ended_executions(context, &outcome.events);
+    }
     // A solo Board that just became shared ends the background processes its
     // Bots kept on Granted Computers; Home Computer processes keep running.
     if role.is_some()
@@ -419,11 +623,19 @@ async fn board_grant_inner(
             }
         }
     }
-    // A new Grant or claimant makes an already ready Task runnable. Waiting
-    // for the next unrelated commit would leave it ready indefinitely, so the
-    // Board is scheduled once its lock is released.
+    // A new Grant or claimant (or a released Task after revoking a Bot) makes
+    // an already ready Task runnable. Drop all Board/Bot locks first so
+    // scheduling respects the global lock order.
+    drop(gates);
+    drop(admits);
     drop(_group);
-    outcome.queued = schedule_ready(context, board).await?;
+    drop(_decisions);
+    if !freed_bots.is_empty() {
+        outcome
+            .queued
+            .extend(schedule_freed_bots(context, &freed_bots).await);
+    }
+    outcome.queued.extend(schedule_ready(context, board).await?);
     Ok(outcome)
 }
 

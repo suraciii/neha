@@ -1122,6 +1122,9 @@ fn credentials(
         let Some(kind) = conversation_kind(state, request.chat) else {
             continue;
         };
+        let thread = state
+            .is_threaded_container(request.chat)
+            .then(|| state.run_thread(run));
         items.push(AttentionItem {
             kind: AttentionKind::Credential,
             conversation: request.chat,
@@ -1135,7 +1138,7 @@ fn credentials(
             expires_at: request.expires_at,
             approval: None,
             question: None,
-            request: Some(vault_request(request)),
+            request: Some(vault_request(request, thread)),
             wait: None,
         });
     }
@@ -1268,11 +1271,12 @@ fn full_card(view: &ApprovalView) -> ApprovalCardFull {
 }
 
 /// One credential request as `vault_list` answers it.
-fn vault_request(view: &VaultRequestView) -> VaultRequest {
+fn vault_request(view: &VaultRequestView, thread: Option<Id>) -> VaultRequest {
     VaultRequest {
         request: view.request,
         run: view.run,
         chat: view.chat,
+        thread,
         bot: view.bot,
         kind: view.kind,
         name: view.name.clone(),

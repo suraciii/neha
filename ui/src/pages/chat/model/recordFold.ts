@@ -515,27 +515,27 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // SubagentDelivery). Do not splice it into the `roots_only` stream;
     // `queueRefresh()` below brings any genuine Bot root authoritatively.
     const unattributedGroupBotMessage =
-      isActiveGroup && event.author.kind === "bot" && run !== null && !threadId && !automation;
+      isGroup && event.author.kind === "bot" && run !== null && !threadId && !automation;
     if (isGroup) {
       if (id && isThreadReply) {
         const resolvedThread = threadId ?? replyTo ?? undefined;
         if (resolvedThread) {
           host.registry.noteMessageThread?.(id, resolvedThread, chat);
           for (const targetRun of [run, ...runs]) {
-            if (targetRun) host.registry.setThread?.(targetRun, resolvedThread);
+            if (targetRun) host.registry.setThread?.(targetRun, resolvedThread, chat);
           }
         }
       } else if (id && !unattributedGroupBotMessage) {
         host.registry.noteMessageThread?.(id, id, chat);
         for (const targetRun of [run, ...runs]) {
           if (targetRun) {
-            host.registry.setThread?.(targetRun, id);
+            host.registry.setThread?.(targetRun, id, chat);
             host.registry.noteRootRun?.(targetRun);
           }
         }
       } else if (threadId) {
         for (const targetRun of [run, ...runs]) {
-          if (targetRun) host.registry.setThread?.(targetRun, threadId);
+          if (targetRun) host.registry.setThread?.(targetRun, threadId, chat);
         }
       }
     }
@@ -631,11 +631,16 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         typeof event.data.subagent_title === "string" ? event.data.subagent_title : "";
       const subagent = typeof event.data.subagent === "string" || event.data.origin === "subagent";
       host.registry.noteRun(run, chat, bot, event.data.subagent_title);
-      if (host.chat.activeGroup?.id === chat || host.isGroupConversation?.(chat) === true) {
-        const queuedThread = resolveGroupRunThread(host, chat, run, event.data);
+      const isGroupChat =
+        host.chat.activeGroup?.id === chat || host.isGroupConversation?.(chat) === true;
+      const isBoardChat = !isGroupChat && host.isBoardConversation?.(chat) === true;
+      if (isGroupChat || isBoardChat) {
+        const queuedThread = resolveContainerRunThread(host, chat, run, event.data, isBoardChat);
         if (queuedThread) {
-          host.registry.setThread?.(run, queuedThread);
-          if (isRootTriggeredRun(event.data, queuedThread)) host.registry.noteRootRun?.(run);
+          host.registry.setThread?.(run, queuedThread, chat);
+          if (isGroupChat && isRootTriggeredRun(event.data, queuedThread)) {
+            host.registry.noteRootRun?.(run);
+          }
         }
       }
       // A Subagent's turn is its parent's work in the background: it is
@@ -672,11 +677,16 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const bot = typeof event.data.bot === "string" ? event.data.bot : null;
     const subagentTitle = retiredField("subagent_title", isString);
     host.registry.noteRun(run, chat, bot, subagentTitle);
-    if (host.chat.activeGroup?.id === chat || host.isGroupConversation?.(chat) === true) {
-      const startedThread = resolveGroupRunThread(host, chat, run, event.data);
+    const isGroupChat =
+      host.chat.activeGroup?.id === chat || host.isGroupConversation?.(chat) === true;
+    const isBoardChat = !isGroupChat && host.isBoardConversation?.(chat) === true;
+    if (isGroupChat || isBoardChat) {
+      const startedThread = resolveContainerRunThread(host, chat, run, event.data, isBoardChat);
       if (startedThread) {
-        host.registry.setThread?.(run, startedThread);
-        if (isRootTriggeredRun(event.data, startedThread)) host.registry.noteRootRun?.(run);
+        host.registry.setThread?.(run, startedThread, chat);
+        if (isGroupChat && isRootTriggeredRun(event.data, startedThread)) {
+          host.registry.noteRootRun?.(run);
+        }
       }
     }
     if (typeof event.data.subagent === "string")
@@ -1307,6 +1317,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (event.kind === "neha.vault.requested") {
     const request = vaultRequested(event);
     if (!request) return;
+    if (request.thread == null) {
+      const thread = host.registry.threadOf?.(request.run);
+      if (thread) request.thread = thread;
+    }
     if (host.isBoardConversation(request.chat)) {
       host.setBoardContentEvents((count) => count + 1);
     }
@@ -1441,17 +1455,18 @@ function parseProcessWakeThread(origin: unknown, input: unknown): string | undef
 // than a Thread reply, wake event, or Subagent delivery.
 function isRootTriggeredRun(data: Record<string, unknown>, thread: string): boolean {
   const origin = data.origin;
-  if (origin !== undefined && origin !== null && origin !== "message") return false;
+  if (origin !== undefined && origin !== null && origin !== "user") return false;
   return typeof data.message === "string" && data.message === thread;
 }
 
-// Resolves a Group Run's Thread from explicit fields, wake markers, anchor
-// Messages, parent Runs, or the Group's active_runs projection.
-function resolveGroupRunThread(
+// Resolves a Group or Board Run's Thread from explicit fields, wake markers,
+// anchor Messages, parent Runs, or the Group's active_runs projection.
+function resolveContainerRunThread(
   host: RecordHost,
   chat: string,
   run: string,
   data: Record<string, unknown>,
+  isBoard: boolean,
 ): string | undefined {
   const existing = host.registry.threadOf?.(run);
   if (existing) return existing;
@@ -1467,6 +1482,21 @@ function resolveGroupRunThread(
   if (typeof data.subagent_parent === "string" && data.subagent_parent.length > 0) {
     const parentThread = host.registry.threadOf?.(data.subagent_parent);
     if (parentThread) return parentThread;
+  }
+  if (isBoard) {
+    // On a standalone Board, root Runs (such as `board_task` claims and draft
+    // alignment Runs) carry no `thread_id` and anchor directly on the Task's
+    // root Message (which is the Task's Thread id).
+    if (
+      typeof data.message === "string" &&
+      data.message.length > 0 &&
+      data.origin !== "process_event" &&
+      data.origin !== "subagent" &&
+      data.origin !== "subagent_delivery"
+    ) {
+      return data.message;
+    }
+    return undefined;
   }
   const group =
     host.chat.activeGroup?.id === chat

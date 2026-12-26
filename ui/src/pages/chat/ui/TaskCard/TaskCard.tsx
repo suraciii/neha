@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Account, Bot, Commands, Group, TaskView, User } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
-import { assignableBots, taskBotOwner, taskPermissions, taskTitle } from "@/shared/lib/domain";
+import { planPlainGroupReady, taskBotOwner, taskPermissions, taskTitle } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
@@ -98,14 +98,15 @@ export default function TaskCard(props: TaskCardProps) {
 
   async function setState(state: "draft" | "ready"): Promise<void> {
     if (busy()) return;
-    const needsPlainGroupAssignee =
-      state === "ready" && !props.group.board_id && !props.task.assignee;
-    const groupBots = needsPlainGroupAssignee ? assignableBots(props.group, props.bots) : [];
-    if (needsPlainGroupAssignee && groupBots.length === 0) {
+    const plan =
+      state === "ready"
+        ? planPlainGroupReady(props.group, props.task, props.bots)
+        : ({ kind: "ready" } as const);
+    if (plan.kind === "no_assignee") {
       setError(t("task.create.noAssignee"));
       return;
     }
-    if (needsPlainGroupAssignee && groupBots.length > 1) {
+    if (plan.kind === "pick_assignee") {
       setError(null);
       props.onEdit(props.task, { thenSetReady: true });
       return;
@@ -114,10 +115,10 @@ export default function TaskCard(props: TaskCardProps) {
     setBusy(true);
     setError(null);
     try {
-      if (needsPlainGroupAssignee && groupBots.length === 1 && groupBots[0]) {
+      if (plan.kind === "assign_sole") {
         await props.commands.command("task_update", {
           task: props.task.task,
-          assignee: groupBots[0].id,
+          assignee: plan.botId,
         });
         updatedAssignee = true;
       }

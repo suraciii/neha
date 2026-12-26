@@ -86,6 +86,8 @@ export {
   inferThreadTaskTitle,
   noTaskFilter,
   openNeeds,
+  type PlainGroupReadyPlan,
+  planPlainGroupReady,
   sortBoardTasks,
   TASK_STATES,
   type TaskFilter,

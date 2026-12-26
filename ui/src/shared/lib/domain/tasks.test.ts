@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import type { TaskState, TaskView } from "@/shared/api";
+import type { Bot, Group, TaskState, TaskView } from "@/shared/api";
 import {
   boardTaskLane,
   boardTaskPriority,
+  cleanTaskTitleText,
   openNeeds,
+  planPlainGroupReady,
   sortBoardTasks,
   taskExecutor,
   taskMatchesFilter,
@@ -141,5 +143,72 @@ describe("the order cards read in inside their lanes", () => {
       task("t4", "failed"),
     ];
     expect(sortBoardTasks(rows).map((row) => row.task)).toEqual(["t2", "t4", "t1", "t3"]);
+  });
+});
+
+describe("cleanTaskTitleText", () => {
+  it("strips control characters and @mention tokens while preserving emails", () => {
+    expect(cleanTaskTitleText("\u001b[31mFix\u0007 bug")).toBe("[31mFix bug");
+    expect(cleanTaskTitleText("@")).toBe("");
+    expect(cleanTaskTitleText("@@Scout")).toBe("");
+    expect(cleanTaskTitleText("@foo@bar")).toBe("");
+    expect(cleanTaskTitleText("Email alice@example.com about launch")).toBe(
+      "Email alice@example.com about launch",
+    );
+    expect(cleanTaskTitleText("@Scout @Ada ship it")).toBe("ship it");
+  });
+
+  it("clips by 80 Unicode code points without splitting surrogate pairs and falls back across lines", () => {
+    const emojis = "🚀".repeat(85);
+    const clipped = cleanTaskTitleText(emojis);
+    expect([...clipped]).toHaveLength(80);
+    expect(clipped).toBe("🚀".repeat(80));
+    expect(cleanTaskTitleText("@Scout\n\u0007\u001b\n@@Quill\nShip release notes")).toBe(
+      "Ship release notes",
+    );
+  });
+});
+
+describe("planPlainGroupReady", () => {
+  const bot = (id: string): Bot =>
+    ({
+      id,
+      name: id,
+      owner: "u1",
+    }) as Bot;
+
+  const group = (botIds: string[], overrides: Partial<Group> = {}): Group =>
+    ({
+      id: "g1",
+      name: "Team",
+      owner: "u1",
+      board_id: null,
+      members: botIds.map((id) => ({
+        member: { kind: "bot" as const, id },
+        role: "post" as const,
+      })),
+      everyone: null,
+      active_runs: [],
+      ...overrides,
+    }) as Group;
+
+  it("handles board-backed groups, assigned tasks, and 0/1/2+ bot plain groups", () => {
+    const bots = [bot("b1"), bot("b2")];
+    expect(
+      planPlainGroupReady(group(["b1", "b2"], { board_id: "board1" }), task("t1", "draft"), bots),
+    ).toEqual({ kind: "ready" });
+    expect(
+      planPlainGroupReady(group(["b1", "b2"]), task("t1", "draft", { assignee: "b1" }), bots),
+    ).toEqual({ kind: "ready" });
+    expect(planPlainGroupReady(group([]), task("t1", "draft"), bots)).toEqual({
+      kind: "no_assignee",
+    });
+    expect(planPlainGroupReady(group(["b1"]), task("t1", "draft"), bots)).toEqual({
+      kind: "assign_sole",
+      botId: "b1",
+    });
+    expect(planPlainGroupReady(group(["b1", "b2"]), task("t1", "draft"), bots)).toEqual({
+      kind: "pick_assignee",
+    });
   });
 });

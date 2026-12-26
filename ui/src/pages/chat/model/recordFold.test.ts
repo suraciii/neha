@@ -1375,4 +1375,121 @@ describe("Group Thread live message routing", () => {
     expect(retained.map((m) => m.id)).toEqual(["m-new-root"]);
     expect(world.state.groupMessageVersion).toBe(3);
   });
+
+  it("does not pollute thread/root registries for unattributed Bot replies in an inactive Group", () => {
+    const world = groupHost();
+    world.state.activeGroup = null;
+    const registry = createRunRegistry();
+    world.host.registry = registry;
+
+    handleRecordEvent(world.host, {
+      seq: "30",
+      kind: "neha.message.added",
+      version: 1,
+      at: "2026-01-02T14:00:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        chat: "g1",
+        message: "m-bg-reply",
+        text: "Finished in background",
+        file: null,
+        run: "r-bg",
+        reply_to: null,
+      },
+    } as unknown as RecordEvent);
+
+    expect(registry.threadOf("r-bg")).toBeUndefined();
+    expect(registry.isRootRun("r-bg")).toBe(false);
+    expect(registry.threadOfMessage("m-bg-reply")).toBeUndefined();
+  });
+
+  it("marks rootRuns only for origin 'user' (not process_event, subagent_delivery, or board_task)", () => {
+    const world = groupHost();
+    const registry = createRunRegistry();
+    world.host.registry = registry;
+
+    const cases: Array<{ run: string; origin: string; expectRoot: boolean }> = [
+      { run: "r-user", origin: "user", expectRoot: true },
+      { run: "r-wake", origin: "process_event", expectRoot: false },
+      { run: "r-sub", origin: "subagent_delivery", expectRoot: false },
+      { run: "r-task", origin: "board_task", expectRoot: false },
+    ];
+    for (const [idx, item] of cases.entries()) {
+      handleRecordEvent(world.host, {
+        seq: String(40 + idx),
+        kind: "neha.run.queued",
+        version: 1,
+        at: "2026-01-02T14:10:00.000Z",
+        author: { kind: "bot", id: "b1" },
+        acting: "u1",
+        data: {
+          chat: "g1",
+          run: item.run,
+          bot: "b1",
+          message: "m-root",
+          thread_id: "m-root",
+          origin: item.origin,
+        },
+      } as unknown as RecordEvent);
+      expect(registry.threadOf(item.run)).toBe("m-root");
+      expect(registry.isRootRun(item.run)).toBe(item.expectRoot);
+    }
+  });
+
+  it("tracks standalone Board run threads and stamps VaultRequest.thread on live neha.vault.requested", () => {
+    const world = groupHost();
+    const registry = createRunRegistry();
+    const notedRequests: unknown[] = [];
+    world.host.registry = registry;
+    world.host.isGroupConversation = () => false;
+    world.host.isBoardConversation = (id: string) => id === "board1";
+    world.host.setBoardContentEvents = vi.fn();
+    world.host.setVaultEvents = vi.fn();
+    world.host.rememberAnswerable = vi.fn();
+    world.host.vault = {
+      noteVaultRequest: (request: unknown) => notedRequests.push(request),
+      applyRequestEvents: vi.fn(),
+    } as unknown as RecordHost["vault"];
+
+    handleRecordEvent(world.host, {
+      seq: "50",
+      kind: "neha.run.queued",
+      version: 1,
+      at: "2026-01-02T15:00:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        chat: "board1",
+        run: "r-board",
+        bot: "b1",
+        message: "m-task-root",
+        origin: "board_task",
+      },
+    } as unknown as RecordEvent);
+    expect(registry.threadOf("r-board")).toBe("m-task-root");
+    expect(registry.isRootRun("r-board")).toBe(false);
+
+    handleRecordEvent(world.host, {
+      seq: "51",
+      kind: "neha.vault.requested",
+      version: 1,
+      at: "2026-01-02T15:00:05.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        request: "vr1",
+        run: "r-board",
+        chat: "board1",
+        bot: "b1",
+        kind: "secret",
+        name: "api-key",
+        label: "API key",
+        purpose: "Call API",
+      },
+    } as unknown as RecordEvent);
+
+    expect(notedRequests).toHaveLength(1);
+    expect((notedRequests[0] as { thread?: string }).thread).toBe("m-task-root");
+  });
 });
