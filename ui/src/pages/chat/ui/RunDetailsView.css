@@ -461,13 +461,10 @@
     min-width: 0;
     overflow: hidden;
     color: var(--ink-2);
+    font-family: var(--font-mono);
     font-size: var(--text-sm);
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .run-details__web-target {
-    font-family: var(--font-mono);
   }
 
   .run-details__hint {
