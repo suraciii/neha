@@ -221,12 +221,12 @@ ongoing notification while the app maintains the encrypted relay stream and
 reconnects automatically when the phone changes networks. Turning it off uses
 battery-saving mode: no ongoing notification, and the app polls and acknowledges
 messages about every 15 minutes through WorkManager. Built-in notifications for
-a Hosted Space use the relay its deployment advertises; Local and Direct Spaces
-use the **Custom Push Relay** you configure in the same panel (for example a
-self-hosted `neha-relay` with `[push]` enabled). Without any configured relay,
-the panel still explains the UnifiedPush and browser Home Screen paths. A
-first-run screen with no saved Space keeps opening **Version and updates**
-directly from the gear.
+a Hosted Space use the relay its deployment advertises; when a Hosted deployment
+advertises none, and for Local and Direct Spaces, the **Custom Push Relay** you
+configure in the same panel is used (for example a self-hosted `neha-relay` with
+`[push]` enabled). Without any configured relay, the panel still explains the
+UnifiedPush and browser Home Screen paths. A first-run screen with no saved
+Space keeps opening **Version and updates** directly from the gear.
 
 Each Space gets its own P-256 encryption keypair and authenticates incoming
 messages with RFC 8291 `aes128gcm` decryption before showing a body-free local

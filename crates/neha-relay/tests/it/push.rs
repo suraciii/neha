@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use neha_relay::config::Config;
+use neha_relay::config::{AuthMode, Config};
 use neha_relay::server::{RunningRelay, start};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -371,4 +371,73 @@ async fn push_relay_enforces_five_channels_per_invite_token() {
     .await;
     assert_eq!(status, 409, "sixth channel is refused: {body}");
     relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn push_relay_refuses_auth_mode_off() {
+    let mut config = push_config(true);
+    config.auth_mode = AuthMode::Off;
+    let error = start(config)
+        .await
+        .err()
+        .expect("push needs invite-token auth");
+    assert!(
+        error
+            .to_string()
+            .contains("push.enabled requires auth.mode"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn push_relay_announces_shutdown_to_open_streams() {
+    let relay = start_relay(true).await;
+    let addr = relay.public_addr();
+    let auth_header = format!("Bearer {TOKEN}");
+    let (status, _, body) = send_request(
+        addr,
+        "POST",
+        "/api/push-relay/channels",
+        &[("Origin", ORIGIN), ("Authorization", &auth_header)],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, 201);
+    let created: Value = serde_json::from_str(&body).expect("channel JSON");
+    let channel_id = created["channel_id"].as_str().expect("channel id");
+    let stream_token = created["stream_token"].as_str().expect("stream token");
+    let credentials = serde_json::json!({
+        "channels": [{"channel_id": channel_id, "stream_token": stream_token}]
+    })
+    .to_string();
+    let (status, head, mut stream, mut received) = open_sse_stream(addr, &credentials).await;
+    assert_eq!(status, 200, "stream headers: {head}");
+    let shutdown = tokio::spawn(async move { relay.shutdown().await });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !received.contains(": shutdown") {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "shutdown comment did not arrive: {received}"
+        );
+        let mut chunk = [0_u8; 1024];
+        let read = timeout(remaining, stream.read(&mut chunk))
+            .await
+            .expect("shutdown comment timeout")
+            .expect("read shutdown comment");
+        if read == 0 {
+            break;
+        }
+        received.push_str(&String::from_utf8_lossy(&chunk[..read]));
+    }
+    assert!(received.contains(": shutdown"), "received: {received}");
+    let mut tail = Vec::new();
+    timeout(Duration::from_secs(5), stream.read_to_end(&mut tail))
+        .await
+        .expect("stream should close after shutdown")
+        .expect("read stream tail");
+    timeout(Duration::from_secs(5), shutdown)
+        .await
+        .expect("relay shutdown timeout")
+        .expect("relay shutdown task");
 }

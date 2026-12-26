@@ -560,7 +560,18 @@ pub fn load(explicit: Option<&Path>) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
+pub(crate) fn validate_push_mode(config: &Config) -> Result<(), ConfigError> {
+    if config.push_enabled && config.auth_mode == AuthMode::Off {
+        return Err(ConfigError::Invalid(
+            "push.enabled requires auth.mode = \"token\"; invite tokens identify channel owners"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn validate(config: &Config) -> Result<(), ConfigError> {
+    validate_push_mode(config)?;
     if config.limits.max_tunnels == 0 {
         return Err(ConfigError::Invalid(
             "limits.max_tunnels must be at least 1".to_owned(),
@@ -1022,6 +1033,10 @@ mod tests {
         assert_eq!(enabled.push.unwrap().enabled, Some(true));
         assert!(parse_bool_named("true", "NEHA_RELAY_PUSH_ENABLED").unwrap());
         assert!(parse_bool_named("maybe", "NEHA_RELAY_PUSH_ENABLED").is_err());
+        let mut open = Config::new("relay.example.com").unwrap();
+        open.auth_mode = AuthMode::Off;
+        open.push_enabled = true;
+        assert!(validate_push_mode(&open).is_err());
     }
 
     #[test]

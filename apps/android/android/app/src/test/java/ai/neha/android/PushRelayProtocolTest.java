@@ -268,6 +268,35 @@ public class PushRelayProtocolTest {
     }
 
     @Test
+    public void pinsDeploymentRelaysAndRejectsForeignRelays() {
+        assertEquals(
+            "https://host.example.com/api/push-relay",
+            PushRelayProtocol.pinnedDeploymentRelayUrl(
+                "https://host.example.com/api/push-relay",
+                "https://host.example.com"
+            )
+        );
+        assertNull(
+            PushRelayProtocol.pinnedDeploymentRelayUrl(
+                "https://custom.example.com/api/push-relay",
+                "https://host.example.com"
+            )
+        );
+        assertNull(
+            PushRelayProtocol.pinnedDeploymentRelayUrl(
+                "https://host.example.com/api/push-relay",
+                null
+            )
+        );
+        assertNull(
+            PushRelayProtocol.pinnedDeploymentRelayUrl(
+                "https://host.example.com/other",
+                "https://host.example.com"
+            )
+        );
+    }
+
+    @Test
     public void normalizesACustomRelayUrlToTheCanonicalPushRelayBase() {
         assertEquals(
             "https://relay.example.com/api/push-relay",

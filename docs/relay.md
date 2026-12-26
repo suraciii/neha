@@ -168,7 +168,7 @@ enabled = false
 
 The domain must be a DNS host, optionally with an explicit port for a local test. Token mode refuses to start when neither `auth.token` nor `auth.tokens_file` is set. An unknown key or an invalid value refuses startup and names the setting.
 
-`auth.mode = "off"` disables invite-token checks. Use it only on a loopback or trusted test network; never expose a relay with auth off to the internet.
+`auth.mode = "off"` disables invite-token checks. Use it only on a loopback or trusted test network; never expose a relay with auth off to the internet. Enabling `[push]` requires `auth.mode = "token"`, because invite tokens identify channel owners and their five-channel quotas; the relay refuses to start with `push.enabled = true` and `auth.mode = "off"`.
 
 The relay also limits each connection with a 20–30-second heartbeat, a 30-second timeout for response headers once the request body makes no further progress (with a 15-minute maximum total upload wait so a slow upload that keeps sending is not cut off while trickle connections stay bounded), a 10-second timeout for a blocked stream write, and a 300-second idle timeout. On shutdown it waits up to 5 seconds for active streams before closing them. A closed tunnel makes the computer reconnect automatically.
 

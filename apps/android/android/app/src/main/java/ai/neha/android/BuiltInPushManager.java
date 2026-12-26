@@ -405,15 +405,44 @@ final class BuiltInPushManager {
                 statusResp.body
             );
             if (status == null) {
-                fail(app, normalized, previous, STATUS_FAILED, R.string.error_push_unavailable);
+                fail(
+                    app,
+                    normalized,
+                    previous,
+                    STATUS_FAILED,
+                    R.string.error_push_builtin_unavailable
+                );
             }
             String customUrl = customRelayUrl(app);
             String customToken = customRelayToken(app);
-            boolean useCustom = customUrl != null && customToken != null;
-            String relayUrl;
-            String relayOrigin;
+            boolean customConfigured = customUrl != null && customToken != null;
+            String relayUrl = null;
+            String relayOrigin = null;
             String relayCookies = null;
-            if (useCustom) {
+            boolean useCustom = false;
+            if (!direct) {
+                String rootOrigin = expectedRootOrigin(app, normalized);
+                String pinned = PushRelayProtocol.pinnedDeploymentRelayUrl(
+                    status.relayUrl,
+                    rootOrigin
+                );
+                if (pinned != null) {
+                    relayUrl = pinned;
+                    relayOrigin = PushRelayProtocol.relayOrigin(relayUrl);
+                    relayCookies = relayCookiesFor(normalized, rootOrigin);
+                }
+            }
+            if (relayUrl == null) {
+                if (!customConfigured) {
+                    fail(
+                        app,
+                        normalized,
+                        previous,
+                        STATUS_FAILED,
+                        R.string.error_push_builtin_unavailable
+                    );
+                }
+                useCustom = true;
                 relayUrl = customUrl;
                 relayOrigin = PushRelayProtocol.relayOrigin(relayUrl);
                 if (relayOrigin == null) {
@@ -425,33 +454,6 @@ final class BuiltInPushManager {
                         R.string.error_push_builtin_unavailable
                     );
                 }
-            } else {
-                if (direct || status.relayUrl == null) {
-                    fail(
-                        app,
-                        normalized,
-                        previous,
-                        STATUS_FAILED,
-                        R.string.error_push_builtin_unavailable
-                    );
-                }
-                String rootOrigin = expectedRootOrigin(app, normalized);
-                if (
-                    rootOrigin == null
-                        || !status.relayUrl.equals(rootOrigin + "/api/push-relay")
-                        || !rootOrigin.equals(PushRelayProtocol.relayOrigin(status.relayUrl))
-                ) {
-                    fail(
-                        app,
-                        normalized,
-                        previous,
-                        STATUS_FAILED,
-                        R.string.error_push_builtin_unavailable
-                    );
-                }
-                relayUrl = status.relayUrl;
-                relayOrigin = PushRelayProtocol.relayOrigin(relayUrl);
-                relayCookies = relayCookiesFor(normalized, rootOrigin);
             }
             WebPushCrypto.KeyMaterial keys;
             try {

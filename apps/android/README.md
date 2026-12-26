@@ -203,12 +203,13 @@ origin change and saves the canonical address.
 
 ## Limits
 
-- Built-in native push notifications for Hosted Spaces require a deployment
-  that advertises a Push Relay (`relay_url` in `GET /api/push`). Local loopback
-  Spaces, Direct Spaces, and deployments without an advertised relay need a
-  Custom Push Relay (for example a self-hosted `neha-relay` with `[push]`
-  enabled) or an installed UnifiedPush distributor (such as ntfy or NextPush),
-  or the browser Home Screen path for Web Push. A self-hosted relay's mailbox
+- Built-in native push notifications for Hosted Spaces use the Push Relay their
+  deployment advertises (`relay_url` in `GET /api/push`). Only when a deployment
+  advertises none, and for Local loopback and Direct Spaces, the app falls back
+  to a Custom Push Relay (for example a self-hosted `neha-relay` with `[push]`
+  enabled) when one is configured; otherwise those Spaces need an installed
+  UnifiedPush distributor (such as ntfy or NextPush) or the browser Home Screen
+  path for Web Push. A self-hosted relay's mailbox
   is in memory and loses pending ciphertexts on restart. In real-time mode
   Android shows one low-importance ongoing notification; some OEM battery
   managers may still delay background delivery, and battery-saving mode trades

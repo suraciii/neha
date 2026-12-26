@@ -206,6 +206,7 @@ impl Drop for ActiveTunnelGuard {
 
 /// Binds both listeners and starts serving.
 pub async fn start(config: Config) -> Result<RunningRelay, RelayError> {
+    crate::config::validate_push_mode(&config)?;
     let tokens = Arc::new(TokenStore::new(&config)?);
     let push_origin = format!("https://{}", config.domain.authority());
     let push_relay_url = format!("{push_origin}{PUSH_RELAY_PATH}");

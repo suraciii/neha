@@ -129,6 +129,18 @@ final class PushRelayProtocol {
     }
 
     /**
+     * Returns {@code relayUrl} when it is the deployment relay pinned to
+     * {@code rootOrigin}, otherwise {@code null}. A Hosted Space keeps its
+     * deployment's advertised relay even when a custom relay is configured.
+     */
+    static String pinnedDeploymentRelayUrl(String relayUrl, String rootOrigin) {
+        if (relayUrl == null || rootOrigin == null) return null;
+        if (!relayUrl.equals(rootOrigin + "/api/push-relay")) return null;
+        if (!rootOrigin.equals(relayOrigin(relayUrl))) return null;
+        return relayUrl;
+    }
+
+    /**
      * Normalizes an operator-supplied custom Push Relay base URL.
      *
      * <p>Accepts an HTTPS origin or an HTTPS URL whose path is

@@ -208,7 +208,7 @@
           pushBatteryAction: "电池优化设置",
           pushCustomTitle: "自定义 Push Relay",
           pushCustomHint:
-            "本机或直连 Space 可填写自建的 Neha Push Relay 地址与邀请令牌，保存后即可选择「内置通知」并按 Space 开启。",
+            "本机、直连或未宣告中继的托管 Space 可填写自建的 Neha Push Relay 地址与邀请令牌，保存后即可选择「内置通知」并按 Space 开启。",
           pushCustomUrl: "Relay 地址",
           pushCustomToken: "邀请令牌",
           pushCustomSave: "保存",
@@ -314,7 +314,7 @@
           pushBatteryAction: "Battery settings",
           pushCustomTitle: "Custom Push Relay",
           pushCustomHint:
-            "For Local or Direct Spaces, enter a self-hosted Neha Push Relay address and invite token, then choose Built-in notifications per Space.",
+            "For Local or Direct Spaces, or a Hosted Space without its own relay, enter a self-hosted Neha Push Relay address and invite token, then choose Built-in notifications per Space.",
           pushCustomUrl: "Relay URL",
           pushCustomToken: "Invite token",
           pushCustomSave: "Save",
