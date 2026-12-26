@@ -8,6 +8,7 @@ import { t } from "@/shared/i18n";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { fileDownloadUrl, fileInlineUrl, fileThumbUrl } from "../../model/fileMedia";
 import "./FileLightbox.css";
 
 export interface FileLightboxImage {
@@ -15,6 +16,8 @@ export interface FileLightboxImage {
   name: string;
   /** Overrides the File store's inline route, for an authorized Run picture. */
   src?: string;
+  /** Instant cached thumbnail shown under the full image while it loads. */
+  previewSrc?: string;
 }
 
 interface FileLightboxProps {
@@ -22,6 +25,7 @@ interface FileLightboxProps {
   // at the authorized Run route, and a File store card names its id and name.
   id?: string | null;
   src?: string;
+  previewSrc?: string;
   name?: string;
   // A Message's images open as one set so the reader can step between them.
   images?: FileLightboxImage[];
@@ -51,6 +55,7 @@ function clamp(index: number, length: number): number {
 // Message's multiple images share this one stage with arrow navigation.
 export default function FileLightbox(props: FileLightboxProps) {
   let closeButton: HTMLButtonElement | undefined;
+  let fullImage: HTMLImageElement | undefined;
   // What the shell said about the last action in this footer: a revealed
   // executable, or a failure it could explain. One quiet line beside the
   // actions, replaced by the next one.
@@ -63,12 +68,21 @@ export default function FileLightbox(props: FileLightboxProps) {
   let actionGeneration = 0;
   const items = (): FileLightboxImage[] => {
     if (props.images && props.images.length > 0) return props.images;
-    return [{ id: props.id ?? "", name: props.name ?? "", src: props.src }];
+    return [
+      {
+        id: props.id ?? "",
+        name: props.name ?? "",
+        src: props.src,
+        previewSrc: props.previewSrc,
+      },
+    ];
   };
   const [current, setCurrent] = createSignal(
     untrack(() => clamp(props.index ?? 0, items().length)),
   );
   const [failed, setFailed] = createSignal(false);
+  const [fullLoaded, setFullLoaded] = createSignal(false);
+  const [previewFailed, setPreviewFailed] = createSignal(false);
   const multiple = () => items().length > 1;
   const currentItem = () => items()[current()] ?? items()[0];
   // A legacy id-less Run picture has no download route of its own.
@@ -79,13 +93,33 @@ export default function FileLightbox(props: FileLightboxProps) {
     return item.id === "" ? null : item.id;
   };
 
+  const imageSrc = (item: FileLightboxImage) =>
+    item.src ?? (item.id === "" ? "" : fileInlineUrl(item.id));
+
+  const currentSrc = () => {
+    const item = currentItem();
+    return item ? imageSrc(item) : "";
+  };
+
+  createEffect(currentSrc, () => {
+    actionGeneration += 1;
+    setNotice(null);
+    setBusy(false);
+    setFailed(false);
+    setFullLoaded(false);
+    setPreviewFailed(false);
+  });
+
+  // If the full-resolution image is already synchronously available from
+  // browser memory cache (for example revisiting a slide or reopening the
+  // lightbox), mark it loaded immediately so it never stays hidden behind the
+  // lower-resolution preview waiting for a load event that will not fire.
   createEffect(
-    () => currentItem()?.id,
-    () => {
-      actionGeneration += 1;
-      setNotice(null);
-      setBusy(false);
-      setFailed(false);
+    () => (failed() ? null : currentSrc()),
+    (src) => {
+      if (src && fullImage?.isConnected && fullImage.complete && fullImage.naturalWidth > 0) {
+        setFullLoaded(true);
+      }
     },
   );
 
@@ -120,8 +154,18 @@ export default function FileLightbox(props: FileLightboxProps) {
     },
   );
 
-  const imageSrc = (item: FileLightboxImage) =>
-    item.src ?? (item.id === "" ? "" : `/api/files/${encodeURIComponent(item.id)}?inline=1`);
+  const previewSrc = (item: FileLightboxImage): string | undefined => {
+    if (item.previewSrc) return item.previewSrc;
+    // Only Space Files have a cached thumbnail tier; custom Run routes skip it.
+    if (item.src !== undefined || item.id === "") return undefined;
+    return fileThumbUrl(item.id, "md");
+  };
+
+  const activePreviewSrc = () => {
+    const item = currentItem();
+    if (!item || fullLoaded() || previewFailed()) return undefined;
+    return previewSrc(item);
+  };
 
   // The same contract the File card keeps: a refused open or save says what
   // went wrong, and a dismissed save dialog leaves the viewer as it was.
@@ -198,7 +242,7 @@ export default function FileLightbox(props: FileLightboxProps) {
                     class="file-lightbox__download"
                     variant="quiet"
                     icon="download"
-                    href={`/api/files/${encodeURIComponent(id())}`}
+                    href={fileDownloadUrl(id())}
                     download={currentItem()?.name ?? props.name ?? ""}
                     label={t("chat.file.download", {
                       name: currentItem()?.name ?? props.name ?? "",
@@ -257,12 +301,27 @@ export default function FileLightbox(props: FileLightboxProps) {
           }
         >
           <img
+            ref={fullImage}
             class="file-lightbox__image"
-            src={imageSrc(currentItem() ?? { id: "", name: "" })}
+            src={currentSrc()}
             alt={currentItem()?.name ?? ""}
             decoding="async"
+            data-loading={activePreviewSrc() ? "true" : undefined}
+            onLoad={() => setFullLoaded(true)}
             onError={() => setFailed(true)}
           />
+          <Show when={activePreviewSrc()}>
+            {(src) => (
+              <img
+                class="file-lightbox__preview"
+                src={src()}
+                alt=""
+                aria-hidden="true"
+                decoding="async"
+                onError={() => setPreviewFailed(true)}
+              />
+            )}
+          </Show>
         </Show>
         <Show when={multiple()}>
           <IconButton

@@ -1,6 +1,6 @@
 import type { Accessor, Setter } from "solid-js";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { FileCard, FileLightbox, type FileLightboxImage } from "@/entities/file";
+import { FileCard, FileLightbox, type FileLightboxImage, fileThumbUrl } from "@/entities/file";
 import type { FileSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
@@ -87,7 +87,7 @@ function sameIdList(left: readonly string[], right: readonly string[]): boolean 
 }
 
 function imageSrc(id: string): string {
-  return `/api/files/${encodeURIComponent(id)}?inline=1`;
+  return fileThumbUrl(id, "md");
 }
 
 function localDocumentGroup(

@@ -9,7 +9,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { FileLightbox, type FileLightboxImage } from "@/entities/file";
+import { FileLightbox, type FileLightboxImage, fileThumbUrl } from "@/entities/file";
 import type { Card, FileSummary, ViewCardAction, ViewCardNode, ViewCardTab } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createCopyFeedback } from "@/shared/lib/interaction";
@@ -368,7 +368,7 @@ function CardImage(props: { node: ViewCardImageNode; context: CardRenderContext 
         >
           <img
             class="view-card__image"
-            src={`/api/files/${encodeURIComponent(props.node.file_id)}?inline=1`}
+            src={fileThumbUrl(props.node.file_id, "md")}
             alt={props.node.alt ?? ""}
             loading="lazy"
             decoding="async"

@@ -83,7 +83,7 @@ describe("FileCard", () => {
     (mediaType) => {
       const view = renderCard(image(mediaType));
       const preview = element<HTMLImageElement>(view.container, "img");
-      expect(preview.getAttribute("src")).toBe("/api/files/f1?inline=1");
+      expect(preview.getAttribute("src")).toBe("/api/files/f1?inline=1&thumb=md");
       expect(preview.alt).toBe("photo.png");
       expect(preview.getAttribute("loading")).toBe("lazy");
       expect(preview.getAttribute("decoding")).toBe("async");
@@ -191,7 +191,7 @@ describe("FileCard", () => {
 
     flush(() => setId("f2"));
     const next = element<HTMLImageElement>(view.container, "img");
-    expect(next.getAttribute("src")).toBe("/api/files/f2?inline=1");
+    expect(next.getAttribute("src")).toBe("/api/files/f2?inline=1&thumb=md");
   });
 
   it.each([
@@ -457,7 +457,7 @@ describe("FileCard on the desktop shell", () => {
     desktopShell({ save: { ok: true, canceled: true } });
     const view = renderCard(image());
     expect(element<HTMLImageElement>(view.container, "img").getAttribute("src")).toBe(
-      "/api/files/f1?inline=1",
+      "/api/files/f1?inline=1&thumb=md",
     );
     expect(view.container.querySelector("a[download]")).toBeNull();
     fireEvent.click(view.getByRole("button", { name: "Save photo.png as…" }));
@@ -898,6 +898,9 @@ describe("FileCard context menus", () => {
     forgetShortcutLayers();
 
     const imageRow = renderFile(() => <FileCard id="f1" file={image()} variant="row" />);
+    expect(element<HTMLImageElement>(imageRow.container, "img").getAttribute("src")).toBe(
+      "/api/files/f1?inline=1&thumb=sm",
+    );
     const named = element<HTMLButtonElement>(imageRow.container, ".file-card-row__open--named");
     expect(named.getAttribute("aria-label")).toBe("View image photo.png");
     flush(() => fireEvent.click(named, { detail: 1 }));

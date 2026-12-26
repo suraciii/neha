@@ -2539,3 +2539,237 @@ async fn chat_export_returns_markdown_for_owner_and_hides_other_users_chats() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_thumbnails_serve_cached_tiers_validate_queries_and_keep_originals_intact() {
+    use image::GenericImageView as _;
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+    // Build a deterministic 1600x1200 noisy PNG large enough that both tiers
+    // shrink dramatically.
+    let mut img = image::RgbImage::new(1600, 1200);
+    for (x, y, pixel) in img.enumerate_pixels_mut() {
+        let v = ((x.wrapping_mul(37) ^ y.wrapping_mul(73)) & 0xff) as u8;
+        *pixel = image::Rgb([(x % 256) as u8, (y % 256) as u8, v]);
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let original_png = png.into_inner();
+
+    let uploaded: Value = upload(
+        &running,
+        &token,
+        chat,
+        "photo.png",
+        "image/png",
+        original_png.clone(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+    let sha = neha::blob::digest(&original_png);
+    let client = crate::server::http_client().clone();
+
+    // `md` thumbnail shrinks the 1600x1200 PNG into a <=960px JPEG with short
+    // private freshness and strict inline security headers.
+    let md_url = format!("{}/api/files/{file}?inline=1&thumb=md", running.url());
+    let md_response = client
+        .get(&md_url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(md_response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        md_response.headers()[reqwest::header::CONTENT_TYPE],
+        "image/jpeg"
+    );
+    assert_eq!(
+        md_response.headers()[reqwest::header::CACHE_CONTROL],
+        "private, max-age=300, must-revalidate, no-transform"
+    );
+    assert_eq!(md_response.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(
+        md_response.headers()["content-security-policy"],
+        "default-src 'none'; sandbox"
+    );
+    let md_etag = md_response.headers()[reqwest::header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(md_etag, format!("\"{sha}-md\""));
+    let md_bytes = md_response.bytes().await.unwrap();
+    assert!(
+        md_bytes.len() < original_png.len() / 2,
+        "md thumb ({}) should be far smaller than original PNG ({})",
+        md_bytes.len(),
+        original_png.len()
+    );
+    let md_decoded = image::load_from_memory(&md_bytes).unwrap();
+    assert_eq!(md_decoded.dimensions(), (960, 720));
+
+    let cached_md_path = running
+        .server_home()
+        .join("blobs")
+        .join("derived")
+        .join("thumbs")
+        .join(format!("{sha}-md.thumb"));
+    assert!(
+        cached_md_path.exists(),
+        "md thumbnail must be persisted under derived/thumbs/"
+    );
+
+    // `sm` thumbnail fits within 256px and is even smaller than `md`.
+    let sm_url = format!("{}/api/files/{file}?inline=1&thumb=sm", running.url());
+    let sm_response = client
+        .get(&sm_url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sm_response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        sm_response.headers()[reqwest::header::ETAG],
+        format!("\"{sha}-sm\"").as_str()
+    );
+    let sm_bytes = sm_response.bytes().await.unwrap();
+    assert!(sm_bytes.len() < md_bytes.len());
+    let sm_decoded = image::load_from_memory(&sm_bytes).unwrap();
+    assert_eq!(sm_decoded.dimensions(), (256, 192));
+
+    // Original inline response stays byte-for-byte lossless with original cache policy.
+    let orig_response = client
+        .get(format!("{}/api/files/{file}?inline=1", running.url()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(orig_response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        orig_response.headers()[reqwest::header::CONTENT_TYPE],
+        "image/png"
+    );
+    assert_eq!(
+        orig_response.headers()[reqwest::header::CACHE_CONTROL],
+        "private, no-cache, no-transform"
+    );
+    assert_eq!(orig_response.bytes().await.unwrap(), original_png);
+
+    // Remove the original blob: both `If-None-Match` 304 and a fresh GET must
+    // still succeed from ETag validation / persisted `derived/thumbs/` cache.
+    std::fs::remove_file(
+        running
+            .server_home()
+            .join("blobs")
+            .join(&sha[..2])
+            .join(&sha),
+    )
+    .unwrap();
+    let not_modified = client
+        .get(&md_url)
+        .bearer_auth(&token)
+        .header(reqwest::header::IF_NONE_MATCH, md_etag.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(not_modified.status(), reqwest::StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        not_modified.headers()[reqwest::header::ETAG],
+        md_etag.as_str()
+    );
+    assert_eq!(
+        not_modified.headers()[reqwest::header::CACHE_CONTROL],
+        "private, max-age=300, must-revalidate, no-transform"
+    );
+    assert_eq!(not_modified.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(
+        not_modified.headers()["content-security-policy"],
+        "default-src 'none'; sandbox"
+    );
+    assert!(
+        not_modified
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .is_none(),
+        "304 omits Content-Type so browsers keep the cached representation's media type"
+    );
+    assert!(not_modified.bytes().await.unwrap().is_empty());
+
+    let cached_hit = client
+        .get(&md_url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cached_hit.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        cached_hit.headers()[reqwest::header::CONTENT_TYPE],
+        "image/jpeg"
+    );
+    assert_eq!(cached_hit.bytes().await.unwrap(), md_bytes);
+
+    // Query validation and authorization boundaries.
+    for bad_url in [
+        format!("{}/api/files/{file}?inline=1&thumb=xl", running.url()),
+        format!("{}/api/files/{file}?thumb=md", running.url()),
+    ] {
+        let bad = client
+            .get(&bad_url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            bad.status(),
+            reqwest::StatusCode::BAD_REQUEST,
+            "{bad_url} must be refused"
+        );
+    }
+
+    let pdf_upload: Value = upload(
+        &running,
+        &token,
+        chat,
+        "report.pdf",
+        "application/pdf",
+        b"%PDF-1.4\n".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let pdf_id: Id = serde_json::from_value(pdf_upload["id"].clone()).unwrap();
+    let pdf_thumb = client
+        .get(format!(
+            "{}/api/files/{pdf_id}?inline=1&thumb=md",
+            running.url()
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pdf_thumb.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let (_outsider, outsider_token) = add_joined_member(&running, "ThumbOutsider").await;
+    for url in [
+        md_url.as_str(),
+        &format!("{}/api/files/{file}?inline=1&thumb=xl", running.url()),
+    ] {
+        let outsider = client
+            .get(url)
+            .bearer_auth(&outsider_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(outsider.status(), reqwest::StatusCode::NOT_FOUND, "{url}");
+    }
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

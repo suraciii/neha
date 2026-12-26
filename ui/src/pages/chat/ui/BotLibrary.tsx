@@ -22,6 +22,7 @@ import {
   type FileMenuAction,
   fileMenuActions,
   fileReaderKind,
+  fileThumbUrl,
   isSafeRasterImage,
   PdfPreview,
   previewLabelKey,
@@ -774,7 +775,7 @@ export default function BotLibrary(props: BotLibraryProps) {
             >
               <img
                 class="bot-library__thumb"
-                src={`/api/files/${encodeURIComponent(item.id)}?inline=1`}
+                src={fileThumbUrl(item.id, "sm")}
                 alt=""
                 loading="lazy"
                 decoding="async"
@@ -961,7 +962,12 @@ export default function BotLibrary(props: BotLibraryProps) {
       </MenuPanel>
       <Show when={lightbox()}>
         {(current) => (
-          <FileLightbox id={current().id} name={current().name} onClose={() => setLightbox(null)} />
+          <FileLightbox
+            id={current().id}
+            name={current().name}
+            previewSrc={fileThumbUrl(current().id, "sm")}
+            onClose={() => setLightbox(null)}
+          />
         )}
       </Show>
       <Show when={readerPreview()}>

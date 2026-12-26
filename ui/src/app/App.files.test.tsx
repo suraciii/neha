@@ -191,7 +191,7 @@ describe("App with Files", () => {
     const view = await openChat();
 
     const preview = element<HTMLImageElement>(view, ".message-image__img");
-    expect(preview.getAttribute("src")).toBe("/api/files/f10?inline=1");
+    expect(preview.getAttribute("src")).toBe("/api/files/f10?inline=1&thumb=md");
     expect(preview.alt).toBe("diagram.png");
     const trigger = element<HTMLButtonElement>(view, ".message-image");
     fireEvent.click(trigger, { detail: 1 });

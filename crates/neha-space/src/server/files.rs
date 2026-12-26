@@ -85,6 +85,7 @@ pub(super) struct UploadQuery {
 #[derive(Deserialize)]
 pub(super) struct DownloadQuery {
     inline: Option<String>,
+    thumb: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -216,6 +217,17 @@ pub(super) async fn file_download(
         .inline
         .as_deref()
         .is_some_and(|value| matches!(value, "1" | "true"));
+    let thumb = match query.0.thumb.as_deref() {
+        None => None,
+        Some(value) => {
+            if !inline {
+                return Err(ApiError::invalid_argument("thumbnails require inline=1"));
+            }
+            let tier = super::thumbnails::ThumbTier::parse(value)
+                .ok_or_else(|| ApiError::invalid_argument("thumb must be one of: sm, md"))?;
+            Some(tier)
+        }
+    };
     let inline_media_type = if inline {
         Some(
             canonical_inline_media_type(&file.media_type).ok_or_else(|| {
@@ -227,6 +239,23 @@ pub(super) async fn file_download(
     } else {
         None
     };
+    if let Some(tier) = thumb {
+        let media_type = inline_media_type
+            .filter(|media_type| super::thumbnails::is_raster_inline_media_type(media_type))
+            .ok_or_else(|| {
+                ApiError::invalid_argument("thumbnails are only available for raster images")
+            })?;
+        return super::thumbnails::serve_thumbnail(
+            &server,
+            &headers,
+            &file.sha256,
+            &file.name,
+            file.size,
+            media_type,
+            tier,
+        )
+        .await;
+    }
     let disposition = if inline { "inline" } else { "attachment" };
     let disposition = file_disposition(&file.name, disposition);
     blob_response(
@@ -1769,7 +1798,7 @@ pub(super) async fn page_download(
 }
 
 const FILE_CACHE_CONTROL: &str = "private, no-cache, no-transform";
-const NON_PDF_INLINE_CSP: &str = "default-src 'none'; sandbox";
+pub(super) const NON_PDF_INLINE_CSP: &str = "default-src 'none'; sandbox";
 const PDF_INLINE_CSP: &str =
     "default-src 'none'; object-src 'self'; frame-ancestors 'self'; script-src 'none'";
 
@@ -1788,7 +1817,7 @@ fn canonical_inline_media_type(media_type: &str) -> Option<&'static str> {
 /// Applies the headers an inline response needs on every status, including a
 /// `304` revalidation: a cached PDF must keep its framing and no-script policy
 /// instead of falling back to the Space-wide document policy.
-fn add_inline_headers(headers: &mut HeaderMap, media_type: &'static str) {
+pub(super) fn add_inline_headers(headers: &mut HeaderMap, media_type: &'static str) {
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(media_type));
     headers.insert(
         "x-content-type-options",
@@ -2079,7 +2108,7 @@ pub fn if_none_match(headers: &HeaderMap, etag: &HeaderValue) -> bool {
     })
 }
 
-fn file_disposition(name: &str, disposition: &str) -> String {
+pub(super) fn file_disposition(name: &str, disposition: &str) -> String {
     format!("{disposition}; filename*=UTF-8''{}", percent_encode(name))
 }
 
