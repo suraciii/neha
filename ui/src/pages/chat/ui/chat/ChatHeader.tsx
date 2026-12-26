@@ -150,6 +150,8 @@ type ChatHeaderProps = Pick<
   processList?: ProcessList;
   /** Whether the scope has any readable coding conversation, running or ended. */
   codingAvailable?: boolean;
+  /** Running coding conversations in the scope, for the Group header count. */
+  codingRunning?: number;
   onOpenCoding?: () => void;
   /** Optional one-shot vermilion cue for an eligible active Primary Bot header. */
   headerAvatarCue?: BotAvatarChatCue | null;
@@ -988,14 +990,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
                   aria-label={t("group.members.open", { name: group().name })}
                   onClick={props.onOpenMembers}
                 >
-                  <MemberPictures
-                    group={group()}
-                    bots={props.bots ?? []}
-                    users={props.users}
-                    size="sm"
-                  />
                   <span class="chat__name-text">{group().name}</span>
-                  <Icon name="users" size="sm" class="chat__name-chev" />
                 </button>
               </h1>
               <Show when={group().description}>
@@ -1114,6 +1109,18 @@ export default function ChatHeader(props: ChatHeaderProps) {
               </span>
             </Button>
           </Show>
+        </Show>
+        <Show when={props.group && (props.codingRunning ?? 0) > 0 && props.onOpenCoding}>
+          <button
+            type="button"
+            class="chat__head-coding"
+            aria-label={t("chat.coding.count", { count: props.codingRunning ?? 0 })}
+            onClick={() => props.onOpenCoding?.()}
+          >
+            <span class="thread-pulse" aria-hidden="true" />
+            <Icon name="coding" size="sm" />
+            <span class="chat__head-coding-count">{props.codingRunning ?? 0}</span>
+          </button>
         </Show>
         <div class="chat__tools">
           <Show when={!props.group && props.retiring !== true && pauseTargets().length > 0}>

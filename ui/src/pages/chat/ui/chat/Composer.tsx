@@ -1486,24 +1486,6 @@ export default function Composer(props: ComposerProps) {
                 disabled={(!props.bot && !props.group) || props.submitting || !canPost()}
                 onClick={composer.attach}
               />
-              <Show when={props.group}>
-                <ComposerTooltipButton
-                  class="composer__mention"
-                  icon="at"
-                  label={t("group.mention.open")}
-                  tooltip={t("group.mention.open")}
-                  ariaHasPopup="listbox"
-                  ariaExpanded={composer.mentionOpen()}
-                  ariaControls={composer.mentionOpen() ? composer.mentionId : undefined}
-                  disabled={props.submitting || !canPost()}
-                  onClick={() => {
-                    composer.setMentionQuery("");
-                    composer.setMentionActive(0);
-                    composer.setMentionOpen(!composer.mentionOpen());
-                    queueMicrotask(() => composer.focus());
-                  }}
-                />
-              </Show>
               {/* On a phone the field and the `+` share one pill, as the reference
               draws them; the wide composer keeps the same one pill, so the
               wrapper generates no box there. */}
@@ -1599,7 +1581,12 @@ export default function Composer(props: ComposerProps) {
                     />
                   )}
                 </Show>
-                <Show when={voiceSupported()}>
+                <Show
+                  when={
+                    voiceSupported() &&
+                    (!props.group || !composer.hasDraft())
+                  }
+                >
                   <ComposerTooltipButton
                     class="composer__mic"
                     icon="mic"
@@ -1616,19 +1603,21 @@ export default function Composer(props: ComposerProps) {
                     <Show
                       when={mergedStop()}
                       fallback={
-                        <Button
-                          variant="primary"
-                          type="submit"
-                          class={`composer__send${sendWord() ? " composer__send--word" : ""}`}
-                          ariaLabel={sendWord() ?? t("chat.send")}
-                          disabled={!composer.canSubmit() || !canPost()}
-                          icon={sendWord() ? undefined : "arrow-up"}
-                          iconEnd={sendWord() ? "arrow-up" : undefined}
-                        >
-                          <Show when={sendWord()}>
-                            {(word) => <span class="composer__send-word">{word()}</span>}
-                          </Show>
-                        </Button>
+                        <Show when={!props.group || composer.hasDraft() || sendWord() !== undefined}>
+                          <Button
+                            variant="primary"
+                            type="submit"
+                            class={`composer__send${sendWord() ? " composer__send--word" : ""}`}
+                            ariaLabel={sendWord() ?? t("chat.send")}
+                            disabled={!composer.canSubmit() || !canPost()}
+                            icon={sendWord() ? undefined : "arrow-up"}
+                            iconEnd={sendWord() ? "arrow-up" : undefined}
+                          >
+                            <Show when={sendWord()}>
+                              {(word) => <span class="composer__send-word">{word()}</span>}
+                            </Show>
+                          </Button>
+                        </Show>
                       }
                     >
                       <Button

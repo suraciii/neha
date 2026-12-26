@@ -2046,6 +2046,16 @@ export default function ChatView(props: ChatViewProps) {
     onReturnContainer: returnToChatContainer,
   });
   const codingAvailable = () => coding.hostDirectory().entries.length > 0;
+  const codingRunningCount = () => coding.hostDirectory().active.length;
+  const codingThread = (threadId: string) => {
+    const entries = coding.hostDirectory().byThread.get(threadId) ?? [];
+    if (entries.length === 0) return null;
+    const running = entries.filter((entry) => entry.status === "running");
+    return {
+      running: running.length,
+      bot: (running[0] ?? entries[0])?.bot ?? null,
+    };
+  };
   const botPicture = (botId: string): BotPicture | null =>
     props.bots?.find((bot) => bot.id === botId)?.picture ?? null;
   const codingActionForMessage = (message: Message) => {
@@ -2075,13 +2085,12 @@ export default function ChatView(props: ChatViewProps) {
     );
   };
 
+  // The single Chat keeps its running-coding summary above the stream; a
+  // Group shows the same fact in its header count and each topic's live row.
   let codingBarEl: HTMLDivElement | undefined;
   let lastCodingBarHeight = 0;
-  // When the summary bar mounts or unmounts above the stream, shift scrollTop
-  // by the bar's height so visible messages stay anchored at the same vertical
-  // position on screen instead of jumping.
   createEffect(
-    () => coding.hostDirectory().active.length > 0,
+    () => !props.group && coding.hostDirectory().active.length > 0,
     (visible, previous) => {
       if (visible) {
         queueMicrotask(() => {
@@ -2271,6 +2280,7 @@ export default function ChatView(props: ChatViewProps) {
           }
         }}
         codingAction={codingActionForMessage}
+        codingThread={codingThread}
       />
       <Show when={props.digest}>
         {(digest) => (
@@ -2737,6 +2747,7 @@ export default function ChatView(props: ChatViewProps) {
           headerAvatarCue={vermilionMotion.headerCue()}
           processList={processList}
           codingAvailable={codingAvailable()}
+          codingRunning={codingRunningCount()}
           onOpenCoding={() => coding.openHostDirectory()}
           groupNotifications={groupNotifications}
           groupView={groupView()}
@@ -2757,7 +2768,7 @@ export default function ChatView(props: ChatViewProps) {
           onExportGroup={props.group ? () => void exportActiveGroup() : undefined}
           exportBusy={exportBusy()}
         />
-        <Show when={coding.hostDirectory().active.length > 0}>
+        <Show when={!props.group && coding.hostDirectory().active.length > 0}>
           <div
             class="chat__coding-bar"
             ref={(element) => {
