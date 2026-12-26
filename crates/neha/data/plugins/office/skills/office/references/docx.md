@@ -34,4 +34,4 @@ Also set `style.font.name` / `run.font.name` and size through the python-docx AP
 - Open an existing `.docx` with `Document(path)` and save to a new path unless the User asked to overwrite the original. Convert legacy `.doc` or `.odt` files to `.docx` with `document_convert` first (see `SKILL.md` §3).
 - Edit text inside individual runs; assigning `paragraph.text = ...` silently drops run-level bold, color, and font formatting.
 - Preserve existing section setup, styles, images, tables, headers, and footers.
-- Reopen the saved file with `Document(saved)` and assert paragraph/table counts, expected headings and text, intended font names, and zero remaining `{{...}}`, `[TITLE]`, or `TODO`.
+- Reopen the saved file with `Document(saved)` and assert paragraph/table counts, expected headings and text, intended font names, and zero remaining `{{...}}`, `[TITLE]`, or `TODO`. Deliver as soon as structural validation passes—no visual render check is needed unless the User asks for one.

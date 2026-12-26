@@ -841,8 +841,8 @@ pub(crate) async fn finish_run(
             .and_then(|message| message.thread_id);
         worker.yielded_run_for_conversation(pending.chat.id(), pending.bot.id, thread)
     });
-    let interrupted_handoff =
-        neha_bot::run::load_interrupted_handoff(store, &pending, &history_snapshot, yielded_run)
+    let interrupted_context =
+        neha_bot::run::load_interrupted_context(store, &pending, &history_snapshot, yielded_run)
             .await;
     let background_processes = Box::pin(neha_bot::run::load_background_processes(
         store,
@@ -878,7 +878,12 @@ pub(crate) async fn finish_run(
         );
     }
     neha_bot::run::append_background_processes(&mut history, background_processes.as_deref());
-    neha_bot::run::append_interrupted_handoff(&mut history, interrupted_handoff.as_deref());
+    neha_bot::run::apply_interrupted_context(
+        &mut history,
+        &history_cursors,
+        memory_window,
+        &interrupted_context,
+    );
     neha_bot::run::append_task_context(&mut history, task_context.as_deref());
     let deployment_oauth_clients =
         deployment_oauth_clients_for_run(plane, pending.bot.id, pending.acting).await?;
@@ -964,7 +969,7 @@ pub(crate) async fn finish_run(
         .with_budget_guard(&budget)
         .with_usage_meter(meter.for_compaction())
         .with_cache_key(cache_key);
-    let (mut history, history_cursors, memory_cutoff_seq) = compact_history(
+    let (mut history, history_cursors, memory_window) = compact_history(
         store,
         state,
         &log,
@@ -973,11 +978,18 @@ pub(crate) async fn finish_run(
         &offered,
         history,
         history_cursors,
+        memory_window,
         &history_snapshot,
     )
     .await;
+    let memory_cutoff_seq = memory_window.map(|window| window.cutoff_seq);
     neha_bot::run::append_background_processes(&mut history, background_processes.as_deref());
-    neha_bot::run::append_interrupted_handoff(&mut history, interrupted_handoff.as_deref());
+    neha_bot::run::apply_interrupted_context(
+        &mut history,
+        &history_cursors,
+        memory_window,
+        &interrupted_context,
+    );
     neha_bot::run::append_task_context(&mut history, task_context.as_deref());
     // The finish and loop futures are large in a debug build. Boxing each
     // boundary keeps the pump's poll frames within a worker's stack.
