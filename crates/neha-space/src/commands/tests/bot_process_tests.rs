@@ -4220,6 +4220,174 @@ mod process_events {
         );
     }
 
+    /// Even after all eight automatic silence wakes are spent (`watch_id ==
+    /// None`) and the Space restarts cold from SQLite, a `notify_on_exit`
+    /// process still records its final exit wake when the Computer reports it
+    /// ended.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn exit_wake_still_fires_after_eight_silence_wakes_and_space_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let message = Id::new();
+        let owner_k = {
+            let home = crate::home::Home::open_with_ticket_directory(
+                dir.path(),
+                dir.path().join("tickets"),
+            )
+            .unwrap();
+            let running = crate::space::start::start(home, 0).await.unwrap();
+            let signed_in = crate::server::test_support::sign_in(&running, "Ada").await;
+            let account: crate::identity::Account =
+                serde_json::from_value(signed_in["account"].clone()).unwrap();
+            let owner = account.id;
+            let owner_k = owner_key(chat, None, owner);
+            let plane = running.server.plane.plane_holder();
+            plane
+                .store
+                .append(neha_record::store::AppendRequest::new(
+                    Id::new(),
+                    "reopen-exit-wake-seed".to_owned(),
+                    vec![
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            json!({
+                                "computer": computer,
+                                "owner": owner,
+                                "kind": "local",
+                                "workspace": "/tmp/workspace",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            json!({
+                                "bot": bot,
+                                "owner": owner,
+                                "name": "Scout",
+                                "computer": computer,
+                                "chat": chat,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(owner),
+                            json!({"chat": chat, "owner": owner, "bot": bot}),
+                        ),
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(owner),
+                            json!({"message": message, "chat": chat, "text": "run long job"}),
+                        ),
+                    ],
+                ))
+                .await
+                .unwrap();
+
+            let mut process = row(
+                computer,
+                bot,
+                chat,
+                owner,
+                &owner_k,
+                "bg-reopen",
+                BackgroundProcessStatus::Running,
+            );
+            process.origin_message_id = message;
+            process.notify_on_exit = true;
+            process.watch_id = None;
+            process.consecutive_auto_wakes = MAX_PROCESS_AUTO_WAKES;
+            plane
+                .store
+                .insert_background_process(process)
+                .await
+                .unwrap();
+            running.shutdown().await;
+            owner_k
+        };
+
+        // Cold-reopen the Space on the same directory so in-memory session
+        // state starts empty and the row is read back from SQLite.
+        let home =
+            crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
+                .unwrap();
+        let reopened = crate::space::start::start(home, 0).await.unwrap();
+        reopened.server.plane.runs.stop();
+        let reopened_plane = reopened.server.plane.plane_holder();
+        let stored_before = reopened_plane
+            .store
+            .background_process(computer, "bg-reopen".to_owned())
+            .await
+            .unwrap()
+            .expect("background process row survives Space restart");
+        assert_eq!(stored_before.consecutive_auto_wakes, MAX_PROCESS_AUTO_WAKES);
+        assert_eq!(stored_before.watch_id, None);
+        assert!(stored_before.notify_on_exit);
+
+        let deps = crate::commands::bot_ports::run_deps(
+            &reopened.server.plane,
+            Arc::new(
+                neha_model_client::ModelClient::new(neha_net::net::SecurityPolicy::default())
+                    .unwrap(),
+            ),
+            Arc::new(()),
+            neha_computer::local::DEFAULT_TIMEOUT,
+        );
+        on_ended(
+            &deps,
+            computer,
+            neha::computer::SessionEnded {
+                bot: bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-reopen".to_owned(),
+                owner_key: Some(owner_k),
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("finished cleanly\n".to_owned()),
+            },
+        )
+        .await;
+
+        assert!(
+            process_wake::terminal_wake_recorded(&reopened_plane, computer, "bg-reopen")
+                .await
+                .unwrap(),
+            "notify_on_exit must still queue the final exit wake after 8 silence wakes and Space reopen"
+        );
+        let stored_after = reopened_plane
+            .store
+            .background_process(computer, "bg-reopen".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored_after.status, BackgroundProcessStatus::Exited);
+        assert_eq!(stored_after.exit_code, Some(0));
+
+        let (command_id, _) = wake_command(computer, "bg-reopen", ENDED_WAKE_TAG);
+        {
+            let state = reopened_plane.state.read().unwrap();
+            let queued = state
+                .runs
+                .values()
+                .find(|run| run.command == command_id)
+                .expect("exit wake RunQueued recorded in hot state");
+            assert_eq!(queued.origin, RunOrigin::ProcessEvent);
+            assert!(
+                queued
+                    .input
+                    .as_deref()
+                    .is_some_and(|text| text.contains("End: exit code 0")),
+                "exit wake carries exit code 0: {:?}",
+                queued.input
+            );
+        }
+
+        reopened.shutdown().await;
+    }
+
     /// An exit that overtook its start answer records its user-stop handoff
     /// through wake_unregistered_exit and consumes the mark once recorded.
     #[tokio::test(flavor = "multi_thread")]

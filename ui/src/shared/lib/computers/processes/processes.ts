@@ -128,6 +128,13 @@ export function processDetail(item: BackgroundProcessItem, now: number): string 
     : t("chat.processes.exitCode", { code: item.exit_code });
 }
 
+// Whether a running process has no active silence watch armed and will notify
+// its Conversation automatically when it exits. Older Spaces omit
+// `notify_on_exit`, so this stays false unless both facts are explicitly known.
+export function processNotifiesOnExitOnly(item: BackgroundProcessItem): boolean {
+  return item.status === "running" && item.watch_armed === false && item.notify_on_exit === true;
+}
+
 // One coding agent recognized from an explicit CLI line. The tool label is
 // display copy; the session identifier is only ever read from an explicit
 // flag or resume position and must survive a strict allowlist, because the

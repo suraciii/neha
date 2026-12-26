@@ -461,6 +461,9 @@ pub enum HostFrame {
         /// Arm or re-arm a one-shot silence watch. Zero disarms it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         watch_idle_secs: Option<u32>,
+        /// Optional upper bound for the re-armed silence watch, in seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch_max_secs: Option<u32>,
     },
     /// Reads a session without moving the Bot's shared cursor.
     ///
@@ -502,6 +505,9 @@ pub enum HostFrame {
         /// Arm or re-arm a one-shot silence watch. Zero disarms it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         watch_idle_secs: Option<u32>,
+        /// Optional upper bound for the re-armed silence watch, in seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch_max_secs: Option<u32>,
     },
     /// Stops one session and its whole process tree.
     ProcessStop {
@@ -2622,6 +2628,7 @@ mod tests {
                     owner_key: None,
                     view: ProcessReadView::Stream,
                     watch_idle_secs: None,
+                    watch_max_secs: None,
                 },
                 json!({
                     "type": "process_read",
@@ -2683,6 +2690,7 @@ mod tests {
                     owner_key: Some("owner-1".to_owned()),
                     view: ProcessReadView::Screen,
                     watch_idle_secs: Some(20),
+                    watch_max_secs: None,
                 },
                 json!({
                     "type": "process_read",
@@ -2697,6 +2705,57 @@ mod tests {
                 }),
             ),
             (
+                HostFrame::ProcessRead {
+                    id: 40,
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                    session: "session-1".to_owned(),
+                    stdout_cursor: 0,
+                    stderr_cursor: 0,
+                    wait_ms: 0,
+                    wait_for_exit: false,
+                    owner_key: Some("owner-1".to_owned()),
+                    view: ProcessReadView::Stream,
+                    watch_idle_secs: Some(60),
+                    watch_max_secs: Some(1_800),
+                },
+                json!({
+                    "type": "process_read",
+                    "id": 40,
+                    "bot": "bot-1",
+                    "run": "run-1",
+                    "session": "session-1",
+                    "wait_ms": 0,
+                    "owner_key": "owner-1",
+                    "watch_idle_secs": 60,
+                    "watch_max_secs": 1800,
+                }),
+            ),
+            (
+                HostFrame::ProcessWrite {
+                    id: 41,
+                    bot: "bot-1".to_owned(),
+                    run: "run-1".to_owned(),
+                    session: "session-1".to_owned(),
+                    input: Some("continue\n".to_owned()),
+                    signal: None,
+                    owner_key: Some("owner-1".to_owned()),
+                    watch_idle_secs: Some(60),
+                    watch_max_secs: Some(1_800),
+                },
+                json!({
+                    "type": "process_write",
+                    "id": 41,
+                    "bot": "bot-1",
+                    "run": "run-1",
+                    "session": "session-1",
+                    "input": "continue\n",
+                    "owner_key": "owner-1",
+                    "watch_idle_secs": 60,
+                    "watch_max_secs": 1800,
+                }),
+            ),
+            (
                 HostFrame::ProcessWrite {
                     id: 33,
                     bot: "bot-1".to_owned(),
@@ -2706,6 +2765,7 @@ mod tests {
                     signal: None,
                     owner_key: None,
                     watch_idle_secs: None,
+                    watch_max_secs: None,
                 },
                 json!({
                     "type": "process_write",
@@ -2726,6 +2786,7 @@ mod tests {
                     signal: Some(ProcessSignal::Interrupt),
                     owner_key: None,
                     watch_idle_secs: None,
+                    watch_max_secs: None,
                 },
                 json!({
                     "type": "process_write",

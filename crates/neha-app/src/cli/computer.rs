@@ -1810,6 +1810,7 @@ mod tests {
             cwd: Some("/home/ada/app".to_owned()),
             pty: Some(true),
             watch_armed: Some(false),
+            notify_on_exit: Some(true),
             agent_tool: None,
             agent_session_id: None,
             origin_message: None,

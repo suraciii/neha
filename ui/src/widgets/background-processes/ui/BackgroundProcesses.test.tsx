@@ -228,6 +228,51 @@ describe("BackgroundProcessSection", () => {
       expect.anything(),
     );
   });
+
+  it("shows Notifies on exit only for running processes without a silence watch", () => {
+    const commands = commandOf(() => {
+      throw new Error("unexpected command");
+    });
+    const view = render(() => (
+      <BackgroundProcessSection
+        items={[
+          item({
+            session_id: "exit-only",
+            label: "Long coding run",
+            status: "running",
+            watch_armed: false,
+            notify_on_exit: true,
+          }),
+          item({
+            session_id: "watched",
+            label: "Watched run",
+            status: "running",
+            watch_armed: true,
+            notify_on_exit: true,
+          }),
+          item({
+            session_id: "detached",
+            label: "Detached daemon",
+            status: "running",
+            watch_armed: false,
+            notify_on_exit: false,
+          }),
+          item({
+            session_id: "finished",
+            label: "Finished run",
+            status: "exited",
+            exit_code: 0,
+            watch_armed: false,
+            notify_on_exit: true,
+          }),
+        ]}
+        commands={commands}
+        onChanged={vi.fn()}
+      />
+    ));
+    expect(view.getAllByText("Notifies on exit")).toHaveLength(1);
+    expect(view.getByText("Long coding run")).toBeTruthy();
+  });
 });
 
 describe("BackgroundProcessSection refreshes", () => {

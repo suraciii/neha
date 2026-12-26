@@ -37,6 +37,28 @@ use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStat
 /// `process_events::on_ended` for a row already ended with non-empty output.
 pub const MAX_PROCESS_AUTO_WAKES: u32 = 8;
 
+/// Longest adaptive maximum wait window applied when re-arming a silence watch
+/// after repeated automatic wakes without human input, in seconds.
+pub use neha::computer::MAX_ADAPTIVE_WATCH_MAX_SECS;
+
+/// Computes the maximum wait window (in seconds) when re-arming a silence
+/// watch after `consecutive_auto_wakes` automatic wakes without human input.
+///
+/// Fresh sessions keep their configured window so quick check-ins stay
+/// responsive; long-running background jobs stretch progressively up to 60
+/// minutes per watch so the 8-wake cap covers multi-hour coding runs cleanly.
+#[must_use]
+pub fn adaptive_watch_max_secs(base_max_secs: u32, consecutive_auto_wakes: u32) -> u32 {
+    let floor = match consecutive_auto_wakes {
+        0 | 1 => 0,
+        2 => 900,
+        3 => 1_200,
+        4 => 1_800,
+        _ => MAX_ADAPTIVE_WATCH_MAX_SECS,
+    };
+    base_max_secs.max(floor).min(MAX_ADAPTIVE_WATCH_MAX_SECS)
+}
+
 /// The most snapshot text one wake carries.
 ///
 /// A snapshot crosses into the record and from there into every client's
@@ -861,23 +883,48 @@ fn wake_text(
                     text.push_str("when its maximum wait expired");
                 }
             }
+            let budget_spent =
+                row.consecutive_auto_wakes.saturating_add(1) >= MAX_PROCESS_AUTO_WAKES;
             text.push_str(
                 ".\nIt may be waiting for input, finished a step, or still be \
-                           working. Its output is kept, so process_read continues from \
-                           where you last read.\n",
+                 working. Its output is kept, so process_read continues from \
+                 where you last read.\n",
             );
-            text.push_str(
-                "If it needs an answer, use process_write. If it is still working, renew \
-                 the silence wake with process_read or process_write; answer NO_REPLY when \
-                 there is nothing to tell the User.\n",
-            );
+            if budget_spent {
+                text.push_str(
+                    "You have used all automatic wakeups for this process. No further silence \
+                     wake will fire, and a new watch will be refused, until the User writes \
+                     again. Do not try to arm another silence watch and do not promise further \
+                     periodic progress updates.",
+                );
+                if row.notify_on_exit {
+                    text.push_str(
+                        " The process will still notify this Conversation automatically when it \
+                         exits, and the User can reply anytime to check in sooner.",
+                    );
+                }
+                text.push_str(
+                    " Use process_list and process_read when you need its output; if it needs \
+                     an answer now, use process_write.\n",
+                );
+            } else {
+                text.push_str(
+                    "If it needs an answer, use process_write. If it is still working, renew \
+                     the silence wake with process_read or process_write; answer NO_REPLY when \
+                     there is nothing to tell the User.\n",
+                );
+            }
             append_snapshot(&mut text, Some(snapshot), scrubber, true);
         }
     }
     // A stop reason from the Computer or a user closes the session, so the
     // budget note must not point the Model at process_read. The normal ended
-    // path (`stop_reason == None`) and silence wakes keep the existing note.
-    if can_read && row.consecutive_auto_wakes.saturating_add(1) >= MAX_PROCESS_AUTO_WAKES {
+    // path (`stop_reason == None`) keeps the trailing note; silence wakes placed
+    // their budget-spent guidance above the snapshot so long output never hides it.
+    if can_read
+        && !matches!(kind, WakeKind::WatchFired { .. })
+        && row.consecutive_auto_wakes.saturating_add(1) >= MAX_PROCESS_AUTO_WAKES
+    {
         text.push_str(
             "\nYou have used all automatic wakeups for this process. No further silence \
              wake will fire, and a new watch will be refused, until the User writes again. \
@@ -1364,6 +1411,77 @@ mod tests {
         assert!(!super::has_final_output(Some("")));
         assert!(!super::has_final_output(Some(" \n\t")));
         assert!(super::has_final_output(Some("line\n")));
+    }
+
+    #[test]
+    fn adaptive_watch_max_secs_stretches_across_repeated_wakes() {
+        assert_eq!(super::adaptive_watch_max_secs(600, 0), 600);
+        assert_eq!(super::adaptive_watch_max_secs(600, 1), 600);
+        assert_eq!(super::adaptive_watch_max_secs(600, 2), 900);
+        assert_eq!(super::adaptive_watch_max_secs(600, 3), 1_200);
+        assert_eq!(super::adaptive_watch_max_secs(600, 4), 1_800);
+        assert_eq!(super::adaptive_watch_max_secs(600, 5), 3_600);
+        assert_eq!(super::adaptive_watch_max_secs(600, 8), 3_600);
+        // Preserves a larger configured base while respecting the 60m ceiling.
+        assert_eq!(super::adaptive_watch_max_secs(1_500, 2), 1_500);
+        assert_eq!(super::adaptive_watch_max_secs(1_500, 4), 1_800);
+        assert_eq!(super::adaptive_watch_max_secs(9_999, 0), 3_600);
+    }
+
+    #[test]
+    fn final_silence_watch_wake_places_budget_guidance_before_output_and_notes_exit_wake() {
+        let mut spent = row();
+        spent.consecutive_auto_wakes = MAX_PROCESS_AUTO_WAKES - 1;
+        spent.notify_on_exit = true;
+        let text = wake_text(
+            &spent,
+            &WakeKind::WatchFired {
+                watch_id: 8,
+                reason: neha::computer::WatchReason::Timeout,
+                snapshot: "still compiling crate 42/100\n",
+            },
+            Some(&Scrubbed::empty()),
+        );
+        let budget_pos = text
+            .find("used all automatic wakeups")
+            .expect("budget-spent notice must appear");
+        let output_pos = text
+            .find("Last output:")
+            .expect("snapshot section must appear");
+        assert!(
+            budget_pos < output_pos,
+            "budget guidance must precede Last output: {text}"
+        );
+        assert!(
+            !text.contains("renew the silence wake"),
+            "final wake must not tell the Model to renew the silence wake: {text}"
+        );
+        assert!(
+            text.contains(
+                "Do not try to arm another silence watch and do not promise further periodic progress updates"
+            ),
+            "final wake must forbid promising periodic updates: {text}"
+        );
+        assert!(
+            text.contains("notify this Conversation automatically when it exits"),
+            "notify_on_exit=true should reassure the Model that exit wake remains active: {text}"
+        );
+
+        // When notify_on_exit is false, do not promise an automatic exit wake.
+        spent.notify_on_exit = false;
+        let detached = wake_text(
+            &spent,
+            &WakeKind::WatchFired {
+                watch_id: 8,
+                reason: neha::computer::WatchReason::Timeout,
+                snapshot: "still running\n",
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(
+            !detached.contains("notify this Conversation automatically when it exits"),
+            "detached process must not promise an automatic exit wake: {detached}"
+        );
     }
 
     fn apply(

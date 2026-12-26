@@ -929,6 +929,7 @@ impl Session {
                 Ok(None)
             }
             WatchUpdate::Arm(idle) => self.arm_watch(idle, self.watch_max).map(Some),
+            WatchUpdate::ArmWithMax { idle, max_wait } => self.arm_watch(idle, max_wait).map(Some),
         }
     }
 

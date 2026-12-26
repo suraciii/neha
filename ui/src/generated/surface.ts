@@ -234,6 +234,10 @@ pty?: boolean,
  */
 watch_armed?: boolean,
 /**
+ * Whether the Space will wake the Conversation when the process exits.
+ */
+notify_on_exit?: boolean,
+/**
  * The coding agent the command line drives, when the caller may inspect it.
  *
  * The Space recognizes the tool from the recorded command line, so the

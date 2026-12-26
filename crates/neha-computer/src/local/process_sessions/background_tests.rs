@@ -1665,3 +1665,42 @@ async fn a_sync_between_exit_and_publish_reports_a_pending_exit() {
     exit_publish_pause::disarm();
     assert_eq!(manager.shutdown_and_wait().await, 0);
 }
+
+#[test]
+fn watch_update_from_secs_with_max_clamps_to_adaptive_ceiling() {
+    use super::{DEFAULT_WATCH_MAX_SECS, MAX_ADAPTIVE_WATCH_MAX_SECS, WatchUpdate};
+
+    assert_eq!(
+        WatchUpdate::from_secs_with_max(0, Some(3_600)),
+        WatchUpdate::Disarm
+    );
+    assert_eq!(
+        WatchUpdate::from_secs_with_max(30, None),
+        WatchUpdate::Arm(Duration::from_secs(30))
+    );
+    assert_eq!(
+        WatchUpdate::from_secs_with_max(30, Some(3_600)),
+        WatchUpdate::ArmWithMax {
+            idle: Duration::from_secs(30),
+            max_wait: Duration::from_secs(MAX_ADAPTIVE_WATCH_MAX_SECS as u64),
+        }
+    );
+    // Values clamp to [MIN_WATCH_MAX_SECS, MAX_ADAPTIVE_WATCH_MAX_SECS].
+    assert_eq!(
+        WatchUpdate::from_secs_with_max(30, Some(9_999)),
+        WatchUpdate::ArmWithMax {
+            idle: Duration::from_secs(30),
+            max_wait: Duration::from_secs(MAX_ADAPTIVE_WATCH_MAX_SECS as u64),
+        }
+    );
+    assert_eq!(
+        WatchUpdate::from_secs_with_max(60, Some(1)),
+        WatchUpdate::ArmWithMax {
+            idle: Duration::from_secs(60),
+            max_wait: Duration::from_secs(super::MIN_WATCH_MAX_SECS as u64),
+        }
+    );
+    const {
+        assert!(DEFAULT_WATCH_MAX_SECS < MAX_ADAPTIVE_WATCH_MAX_SECS);
+    }
+}

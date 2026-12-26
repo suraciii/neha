@@ -581,6 +581,7 @@ impl LocalRuntime {
                 wait_for_exit,
                 view,
                 watch_idle_secs,
+                watch_max_secs,
                 ..
             } => process_reply(
                 manager
@@ -591,7 +592,8 @@ impl LocalRuntime {
                         Duration::from_millis(wait_ms),
                         wait_for_exit,
                         view,
-                        watch_idle_secs.map(WatchUpdate::from_secs),
+                        watch_idle_secs
+                            .map(|secs| WatchUpdate::from_secs_with_max(secs, watch_max_secs)),
                     )
                     .await,
             ),
@@ -600,6 +602,7 @@ impl LocalRuntime {
                 input,
                 signal,
                 watch_idle_secs,
+                watch_max_secs,
             } => process_reply(
                 manager
                     .write(
@@ -607,7 +610,8 @@ impl LocalRuntime {
                         &session,
                         input.as_deref(),
                         signal,
-                        watch_idle_secs.map(WatchUpdate::from_secs),
+                        watch_idle_secs
+                            .map(|secs| WatchUpdate::from_secs_with_max(secs, watch_max_secs)),
                     )
                     .await,
             ),

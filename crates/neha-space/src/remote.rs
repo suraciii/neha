@@ -1567,6 +1567,7 @@ impl RemoteRuntime {
                     wait_for_exit,
                     view,
                     watch_idle_secs,
+                    watch_max_secs,
                     ..
                 } => {
                     let wait_ms =
@@ -1587,6 +1588,7 @@ impl RemoteRuntime {
                             owner_key: owner_key.map(ToOwned::to_owned),
                             view,
                             watch_idle_secs,
+                            watch_max_secs,
                         },
                         timeout,
                     )
@@ -1596,6 +1598,7 @@ impl RemoteRuntime {
                     input,
                     signal,
                     watch_idle_secs,
+                    watch_max_secs,
                 } => (
                     HostFrame::ProcessWrite {
                         id,
@@ -1606,6 +1609,7 @@ impl RemoteRuntime {
                         signal,
                         owner_key: owner_key.map(ToOwned::to_owned),
                         watch_idle_secs,
+                        watch_max_secs,
                     },
                     self.timeout,
                 ),

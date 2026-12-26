@@ -242,7 +242,9 @@ async fn a_computer_owner_sees_resource_lines_but_never_another_terminal() {
     assert!(authored_row.label.is_none(), "no label leaks");
     assert!(authored_row.cwd.is_none(), "no working directory leaks");
     assert!(
-        authored_row.pty.is_none() && authored_row.watch_armed.is_none(),
+        authored_row.pty.is_none()
+            && authored_row.watch_armed.is_none()
+            && authored_row.notify_on_exit.is_none(),
         "no terminal or watch detail leaks"
     );
     let own_row = listed
@@ -253,6 +255,8 @@ async fn a_computer_owner_sees_resource_lines_but_never_another_terminal() {
     assert!(own_row.can_inspect);
     assert_eq!(own_row.chat, Some(fixture.chat_member));
     assert_eq!(own_row.label.as_deref(), Some("member dev server"));
+    assert_eq!(own_row.watch_armed, Some(false));
+    assert_eq!(own_row.notify_on_exit, Some(true));
 
     // The author sees only their own full row, never the Computer owner's.
     let author = fixture.account(fixture.owner, false);

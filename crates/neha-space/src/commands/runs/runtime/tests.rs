@@ -1695,6 +1695,7 @@ async fn a_short_screen_secret_with_a_quote_is_scrubbed_before_serialization() {
         wait_for_exit: false,
         view: neha_computer::ProcessReadView::Screen,
         watch_idle_secs: None,
+        watch_max_secs: None,
     };
     let result = neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
         serde_json::to_string(&reply).unwrap(),
@@ -2394,6 +2395,7 @@ async fn foreground_process_read_omitted_cursor_and_exit_consumption() {
         wait_for_exit: false,
         view: neha_computer::ProcessReadView::Stream,
         watch_idle_secs: None,
+        watch_max_secs: None,
     };
     let first = rt
         .window_process_result(WindowProcessResult {
@@ -2605,6 +2607,7 @@ async fn process_read_wait_releases_early_on_user_steer_without_killing_process(
                 wait_for_exit: false,
                 view: neha_computer::ProcessReadView::Stream,
                 watch_idle_secs: None,
+                watch_max_secs: None,
             },
         )
         .await;
@@ -2723,6 +2726,7 @@ async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain
                 wait_for_exit: true,
                 view: neha_computer::ProcessReadView::Stream,
                 watch_idle_secs: None,
+                watch_max_secs: None,
             },
         )
         .await;
@@ -2746,6 +2750,7 @@ async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain
                 wait_for_exit: false,
                 view: neha_computer::ProcessReadView::Stream,
                 watch_idle_secs: None,
+                watch_max_secs: None,
             },
         )
         .await;
@@ -2777,6 +2782,7 @@ async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain
                 wait_for_exit: true,
                 view: neha_computer::ProcessReadView::Stream,
                 watch_idle_secs: Some(60),
+                watch_max_secs: None,
             },
         )
         .await;
@@ -2840,6 +2846,7 @@ async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain
                 wait_for_exit: true,
                 view: neha_computer::ProcessReadView::Stream,
                 watch_idle_secs: None,
+                watch_max_secs: None,
             },
         )
         .await;
@@ -2948,6 +2955,7 @@ async fn foreground_exit_consumption_covers_screen_read_and_immediate_background
         wait_for_exit: false,
         view: neha_computer::ProcessReadView::Screen,
         watch_idle_secs: None,
+        watch_max_secs: None,
     };
     let res = rt
         .window_process_result(WindowProcessResult {
@@ -3149,4 +3157,277 @@ async fn load_background_processes_enforces_thread_user_and_subagent_isolation()
         .await
         .is_none()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rearm_watch_stretches_max_secs_adaptively_and_preserves_base_ceiling() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+
+    let owner_k = neha_bot::process_events::owner_key(chat, None, owner);
+    space.plane.process_sessions().opened_background(
+        computer,
+        bot,
+        &owner_k,
+        "bg-adapt",
+        Some(Arc::new(super::LaunchSecrets::default())),
+    );
+    space
+        .plane
+        .store
+        .insert_background_process(neha_record_sql::store::background::BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-adapt".to_owned(),
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            acting_user_id: owner,
+            owner_key: owner_k.clone(),
+            label: "long build".to_owned(),
+            command_summary: "dsh run".to_owned(),
+            cwd: "/workspace".to_owned(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: Some(60),
+            watch_max_secs: Some(600),
+            consecutive_auto_wakes: 4,
+            status: neha_record_sql::store::background::BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
+        })
+        .await
+        .unwrap();
+
+    let answer_reply = |watch_id: u64| neha_computer::ProcessReply {
+        watch_id: Some(watch_id),
+        session: "bg-adapt".to_owned(),
+        stdout: neha_computer::local::ProcessChunk {
+            cursor: 0,
+            next_cursor: 0,
+            text: String::new(),
+            lost_bytes: 0,
+            at_end: false,
+        },
+        stderr: neha_computer::local::ProcessChunk {
+            cursor: 0,
+            next_cursor: 0,
+            text: String::new(),
+            lost_bytes: 0,
+            at_end: false,
+        },
+        exited: false,
+        exit_code: None,
+        signal: None,
+        pty: false,
+        screen: None,
+        written: 0,
+        note: None,
+        conversation: None,
+    };
+
+    // 1. After 4 automatic wakes, re-arming sends adaptive watch_max_secs = 1800
+    //    while preserving the configured base watch_max_secs = 600 in SQLite.
+    let responder = tokio::spawn({
+        let link = Arc::clone(&link);
+        async move {
+            let frame = outgoing.recv().await.expect("first HostFrame::ProcessRead");
+            let neha_computer::HostFrame::ProcessRead {
+                id,
+                watch_idle_secs,
+                watch_max_secs,
+                ..
+            } = frame
+            else {
+                panic!("expected ProcessRead, got {frame:?}");
+            };
+            link.deliver(
+                id,
+                crate::computer_link::Answer::ActionResult {
+                    result: neha_computer::ActionResult::succeeded(
+                        neha_computer::ToolOutput::full(
+                            serde_json::to_string(&answer_reply(11)).unwrap(),
+                        ),
+                    ),
+                    picture: None,
+                },
+            );
+            (outgoing, watch_idle_secs, watch_max_secs)
+        }
+    });
+    let first = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: "bg-adapt".to_owned(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 0,
+                wait_for_exit: false,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: Some(60),
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(first.status, neha_computer::ActionStatus::Succeeded);
+    let (mut outgoing, first_idle, first_max) = responder.await.unwrap();
+    assert_eq!(first_idle, Some(60));
+    assert_eq!(first_max, Some(1_800));
+
+    let stored = space
+        .plane
+        .store
+        .background_process(computer, "bg-adapt".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.watch_max_secs,
+        Some(600),
+        "adaptive backoff must not overwrite the configured base watch_max_secs"
+    );
+
+    // 2. ProcessCall::Write with watch_idle_secs > 0 applies the same adaptive
+    //    backoff, and watch_idle_secs == Some(0) (disarm) leaves watch_max_secs None.
+    let responder = tokio::spawn({
+        let link = Arc::clone(&link);
+        async move {
+            let write_frame = outgoing.recv().await.expect("HostFrame::ProcessWrite");
+            let neha_computer::HostFrame::ProcessWrite {
+                id, watch_max_secs, ..
+            } = write_frame
+            else {
+                panic!("expected ProcessWrite, got {write_frame:?}");
+            };
+            link.deliver(
+                id,
+                crate::computer_link::Answer::ActionResult {
+                    result: neha_computer::ActionResult::succeeded(
+                        neha_computer::ToolOutput::full(
+                            serde_json::to_string(&answer_reply(12)).unwrap(),
+                        ),
+                    ),
+                    picture: None,
+                },
+            );
+            let disarm_frame = outgoing
+                .recv()
+                .await
+                .expect("disarm HostFrame::ProcessRead");
+            let neha_computer::HostFrame::ProcessRead {
+                id: disarm_id,
+                watch_idle_secs: disarm_idle,
+                watch_max_secs: disarm_max,
+                ..
+            } = disarm_frame
+            else {
+                panic!("expected disarm ProcessRead, got {disarm_frame:?}");
+            };
+            link.deliver(
+                disarm_id,
+                crate::computer_link::Answer::ActionResult {
+                    result: neha_computer::ActionResult::succeeded(
+                        neha_computer::ToolOutput::full(
+                            serde_json::to_string(&answer_reply(0)).unwrap(),
+                        ),
+                    ),
+                    picture: None,
+                },
+            );
+            (outgoing, watch_max_secs, disarm_idle, disarm_max)
+        }
+    });
+    let write_res = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Write {
+                session: "bg-adapt".to_owned(),
+                input: Some("ok\n".to_owned()),
+                signal: None,
+                watch_idle_secs: Some(60),
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(write_res.status, neha_computer::ActionStatus::Succeeded);
+    let disarm_res = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: "bg-adapt".to_owned(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 0,
+                wait_for_exit: false,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: Some(0),
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(disarm_res.status, neha_computer::ActionStatus::Succeeded);
+    let (mut outgoing, write_max, disarm_idle, disarm_max) = responder.await.unwrap();
+    assert_eq!(write_max, Some(1_800));
+    assert_eq!(disarm_idle, Some(0));
+    assert_eq!(disarm_max, None);
+
+    // 3. Once a human message resets consecutive_auto_wakes to 0, re-arming
+    //    snaps back to the base 600s window.
+    neha_bot::process_events::clear_auto_wakes(space.plane.store.as_ref(), chat, None, owner).await;
+    let responder = tokio::spawn({
+        let link = Arc::clone(&link);
+        async move {
+            let frame = outgoing
+                .recv()
+                .await
+                .expect("second HostFrame::ProcessRead");
+            let neha_computer::HostFrame::ProcessRead {
+                id, watch_max_secs, ..
+            } = frame
+            else {
+                panic!("expected ProcessRead, got {frame:?}");
+            };
+            link.deliver(
+                id,
+                crate::computer_link::Answer::ActionResult {
+                    result: neha_computer::ActionResult::succeeded(
+                        neha_computer::ToolOutput::full(
+                            serde_json::to_string(&answer_reply(13)).unwrap(),
+                        ),
+                    ),
+                    picture: None,
+                },
+            );
+            watch_max_secs
+        }
+    });
+    let second = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: "bg-adapt".to_owned(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 0,
+                wait_for_exit: false,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: Some(60),
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(second.status, neha_computer::ActionStatus::Succeeded);
+    assert_eq!(responder.await.unwrap(), Some(600));
 }

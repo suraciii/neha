@@ -656,4 +656,62 @@ describe("CodingSummaryBar", () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onOpenEntry).not.toHaveBeenCalled();
   });
+
+  it("shows Notifies on exit when a single running conversation has no silence watch armed", () => {
+    const exitOnly = directoryOf([
+      item({
+        session_id: "quiet-1",
+        label: "Long build",
+        watch_armed: false,
+        notify_on_exit: true,
+      }),
+    ]).active[0];
+    if (exitOnly === undefined) throw new Error("expected an active entry");
+    const view = render(() => (
+      <CodingSummaryBar entries={[exitOnly]} onOpen={vi.fn()} onOpenEntry={vi.fn()} />
+    ));
+    const button = view.getByRole("button");
+    expect(button.textContent).toContain("Notifies on exit");
+    expect(button.textContent).not.toContain("Running");
+
+    cleanup();
+    setLocale("zh-CN");
+    const zhView = render(() => (
+      <CodingSummaryBar entries={[exitOnly]} onOpen={vi.fn()} onOpenEntry={vi.fn()} />
+    ));
+    expect(zhView.getByRole("button").textContent).toContain("结束后通知");
+
+    cleanup();
+    setLocale("en-US");
+    const watched = directoryOf([
+      item({
+        session_id: "watched-1",
+        label: "Watched build",
+        watch_armed: true,
+        notify_on_exit: true,
+      }),
+    ]).active[0];
+    if (watched === undefined) throw new Error("expected a watched entry");
+    const watchedView = render(() => (
+      <CodingSummaryBar entries={[watched]} onOpen={vi.fn()} onOpenEntry={vi.fn()} />
+    ));
+    expect(watchedView.getByRole("button").textContent).toContain("Running");
+    expect(watchedView.getByRole("button").textContent).not.toContain("Notifies on exit");
+
+    cleanup();
+    const detached = directoryOf([
+      item({
+        session_id: "detached-1",
+        label: "Detached build",
+        watch_armed: false,
+        notify_on_exit: false,
+      }),
+    ]).active[0];
+    if (detached === undefined) throw new Error("expected a detached entry");
+    const detachedView = render(() => (
+      <CodingSummaryBar entries={[detached]} onOpen={vi.fn()} onOpenEntry={vi.fn()} />
+    ));
+    expect(detachedView.getByRole("button").textContent).toContain("Running");
+    expect(detachedView.getByRole("button").textContent).not.toContain("Notifies on exit");
+  });
 });

@@ -2688,6 +2688,7 @@ async fn a_process_local_computer_serves_its_own_sessions() {
                     wait_for_exit: false,
                     view: neha_computer::channel::ProcessReadView::Stream,
                     watch_idle_secs: None,
+                    watch_max_secs: None,
                 },
                 cursors,
             )

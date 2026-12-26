@@ -400,6 +400,7 @@ pub(super) fn process_call(
                 wait_for_exit: arguments.wait_for_exit,
                 view,
                 watch_idle_secs: watch,
+                watch_max_secs: None,
             })
         }
         PROCESS_WRITE => {
@@ -421,6 +422,7 @@ pub(super) fn process_call(
                         input: Some(input),
                         signal: None,
                         watch_idle_secs: watch,
+                        watch_max_secs: None,
                     })
                 }
                 (None, Some(signal)) => Ok(neha::computer::ProcessCall::Write {
@@ -428,6 +430,7 @@ pub(super) fn process_call(
                     input: None,
                     signal: Some(signal),
                     watch_idle_secs: watch,
+                    watch_max_secs: None,
                 }),
                 _ => Err(
                     "process_write delivers either `input` or one `signal`, not both or neither"

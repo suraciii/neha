@@ -38,6 +38,7 @@ Push every repeatable check as high up the deterministic pyramid as it will go (
 | Feature flag registry metadata, stage-free keys, `force_off` veto, and client fail-closed / `LAB_COPY` filtering | `neha::flags` tests (`just test`), `ui/src/shared/lib/flags/index.test.ts` (`just ui-check`) |
 | Core security, redaction, billing, path-fence, OIDC, and state-replay invariants | Workspace `proptest` suites (`just test`) |
 | Cluster lease/fencing/epoch/purge and Board claim-chain settlement invariants | Exhaustive BFS models (`crates/neha-space/src/formal_models.rs`, `just test`) |
+| Historical persisted event & SQL projection backward compatibility (append-only golden fixtures) | `crates/neha-record/src/entities/tests.rs`, `crates/neha-record-sql/src/store/projected_tests.rs` (`just test`) |
 | Dependency licenses, advisories, single-wrapper bans, and `unsafe_code = "forbid"` | `cargo deny check` (`deny.toml`), `cargo clippy -- -D warnings` |
 | Spec and product-doc hygiene, links, domain terms, and anti-code-cache budgets | `just check-specs` (`scripts/check_specs.py --strict`) |
 
