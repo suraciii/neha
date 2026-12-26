@@ -65,6 +65,18 @@ interface Frame {
   events?: RecordEvent[];
   cursor?: string;
   computer?: string;
+  conversation?: string;
+  thread?: string;
+  read_seq?: string;
+  manual_unread?: boolean;
+}
+
+/** Ephemeral cross-device sync frame emitted when read state changes on another session. */
+export interface ReadStateChangeEvent {
+  conversation: string;
+  thread?: string;
+  read_seq: string;
+  manual_unread: boolean;
 }
 
 /** What the caller wants to know about the record. */
@@ -124,6 +136,7 @@ const UNIT_COMMAND_NAMES = [
   "notification_list",
   "preference_list",
   "quota_status",
+  "read_state_list",
   "space_quota_get",
   "web_search_get",
 ] as const satisfies readonly UnitVariantName[];
@@ -222,6 +235,9 @@ const ARGUMENT_COMMAND_NAMES = [
   "page_public_link_revoke",
   "chat_read",
   "conversation_read",
+  "read_mark",
+  "read_mark_unread",
+  "read_mark_all_threads",
   "search",
   "message_send",
   "run_show",
@@ -484,6 +500,8 @@ export class Commands {
   // Computer change it is ephemeral and carries no record cursor, so a client
   // that misses it reads the list again on its next open.
   onBackgroundProcessesChanged: ((computer: string) => void) | null = null;
+  // Another session of the same Account advanced a read watermark or toggled manual unread.
+  onReadStateChanged: ((change: ReadStateChangeEvent) => void) | null = null;
   // The Space refused this build's protocol; the page is done until it reloads.
   onOutdated: ((release: string | null) => void) | null = null;
   // The Space greeted with a different client release than the open page; null
@@ -502,6 +520,8 @@ export class Commands {
   private serverVersion: number | null = null;
   // The Space can start a subscription at its current end without scanning history.
   private subscribeTail = false;
+  // The Space advertises persisted read watermarks (`read_state_v1`).
+  private readStateSupported = false;
 
   /** Whether the Space's hello has landed, so it speaks this build's protocol. */
   supportsAutomations(): boolean {
@@ -584,6 +604,11 @@ export class Commands {
    */
   supportsVoiceSession(): boolean {
     return this.serverVersion !== null;
+  }
+
+  /** Whether the Space advertises persisted read watermarks (`read_state_v1`). */
+  supportsReadState(): boolean {
+    return this.readStateSupported;
   }
 
   /**
@@ -941,7 +966,7 @@ export class Commands {
         const hello: ClientFrame = {
           type: "hello",
           version: PROTOCOL_VERSION,
-          capabilities: ["background_processes", "computer_changes"],
+          capabilities: ["background_processes", "computer_changes", "read_state_v1"],
         };
         const release = pageRelease();
         if (release !== null) hello.release = release;
@@ -965,6 +990,8 @@ export class Commands {
               this.serverVersion = frame.version ?? null;
               this.subscribeTail =
                 Array.isArray(frame.capabilities) && frame.capabilities.includes("subscribe_tail");
+              this.readStateSupported =
+                Array.isArray(frame.capabilities) && frame.capabilities.includes("read_state_v1");
               const serverRelease =
                 typeof frame.release === "string" && frame.release.trim() !== ""
                   ? frame.release.trim()
@@ -1055,6 +1082,23 @@ export class Commands {
         if (frame.type === "background_processes_changed") {
           if (typeof frame.computer === "string" && frame.computer !== "") {
             this.onBackgroundProcessesChanged?.(frame.computer);
+          }
+          return;
+        }
+        if (frame.type === "read_state_changed") {
+          if (
+            typeof frame.conversation === "string" &&
+            frame.conversation !== "" &&
+            typeof frame.read_seq === "string"
+          ) {
+            this.onReadStateChanged?.({
+              conversation: frame.conversation,
+              ...(typeof frame.thread === "string" && frame.thread !== ""
+                ? { thread: frame.thread }
+                : {}),
+              read_seq: frame.read_seq,
+              manual_unread: frame.manual_unread === true,
+            });
           }
           return;
         }

@@ -17,7 +17,7 @@ use neha_record_sql::postgres::schema::{
     space_tables_present, table_exists, v63_schema_present, v64_schema_present, v65_schema_present,
     v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
     v70_schema_present, v71_schema_present, v72_schema_present, v73_schema_present,
-    validate_runtime_role,
+    v74_schema_present, validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -784,6 +784,7 @@ async fn verify_contract_objects_present(
         || !v71_schema_present(connection).await?
         || !v72_schema_present(connection).await?
         || !v73_schema_present(connection).await?
+        || !v74_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
@@ -3083,6 +3084,7 @@ mod tests {
             "ALTER TABLE messages DROP COLUMN source_channel",
             "ALTER TABLE tasks DROP COLUMN title",
             "ALTER TABLE groups DROP COLUMN archived",
+            "DROP TABLE IF EXISTS read_watermarks",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -3111,6 +3113,7 @@ mod tests {
         assert!(super::v71_schema_present(&mut conn).await.unwrap());
         assert!(super::v72_schema_present(&mut conn).await.unwrap());
         assert!(super::v73_schema_present(&mut conn).await.unwrap());
+        assert!(super::v74_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         drop(conn);
         admin.close().await;
@@ -3164,10 +3167,10 @@ mod tests {
             "Phase 3 concurrent index repair must create runs_started_at"
         );
 
-        // 2. While `min_reader_version == 71`, `--contract` advances to the
+        // 2. While `min_reader_version == 72`, `--contract` advances to the
         //    current schema and keeps the authoritative schema 70 reservation
         //    table rows untouched.
-        sqlx::query("UPDATE neha_schema SET version = 71, min_reader_version = 71")
+        sqlx::query("UPDATE neha_schema SET version = 72, min_reader_version = 72")
             .execute(&mut *conn)
             .await
             .unwrap();

@@ -6,6 +6,7 @@
 // stops renewing, so the server's own lease TTL releases it without a timer
 // having to survive a frozen tab. A phone is hidden at once when the OS puts
 // it away, so hiding or leaving releases its lease immediately.
+import { untrack } from "solid-js";
 import type { Commands } from "@/shared/api";
 
 export const PRESENCE_RENEW_MS = 60_000;
@@ -22,11 +23,12 @@ function desktopClient(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(pointer: fine)").matches;
 }
 
-type Lease = { active: boolean; conversation: string | null };
+type Lease = { active: boolean; conversation: string | null; thread: string | null };
 
 export function createPresenceReporter(deps: {
   commands: Commands;
   activeId: () => string | null;
+  activeThread?: () => string | null;
 }) {
   let started = false;
   let connected = true;
@@ -43,10 +45,23 @@ export function createPresenceReporter(deps: {
 
   // A Conversation the caller named is used as given; only an omitted one
   // reads the reactive active Conversation, which an effect must not do.
-  const activeLease = (conversation?: string | null): Lease => ({
-    active: true,
-    conversation: conversation === undefined ? deps.activeId() : conversation,
-  });
+  const supportsThreadPresence = (): boolean => deps.commands.supportsReadState?.() === true;
+  const activeLease = (conversation?: string | null, thread?: string | null): Lease => {
+    const resolvedConv = conversation === undefined ? untrack(deps.activeId) : conversation;
+    const resolvedThread =
+      resolvedConv === null || !supportsThreadPresence()
+        ? null
+        : thread === undefined
+          ? deps.activeThread
+            ? untrack(deps.activeThread)
+            : null
+          : thread;
+    return {
+      active: true,
+      conversation: resolvedConv,
+      thread: resolvedThread,
+    };
+  };
   const idle = (): boolean => performance.now() - lastInteraction <= PRESENCE_IDLE_MS;
   const desktopViewing = (): boolean => desktopClient() && visible && focused && idle();
 
@@ -56,7 +71,8 @@ export function createPresenceReporter(deps: {
     const changed =
       lastSent === null ||
       lastSent.active !== target.active ||
-      lastSent.conversation !== target.conversation;
+      lastSent.conversation !== target.conversation ||
+      lastSent.thread !== target.thread;
     const due = renew && target.active && now - lastRenewal >= PRESENCE_RENEW_MS;
     if (!changed && !due) return;
     if (sending) {
@@ -70,11 +86,16 @@ export function createPresenceReporter(deps: {
       await deps.commands.command("presence_report", {
         active: target.active,
         conversation: target.conversation,
+        ...(target.thread !== null && supportsThreadPresence() ? { thread: target.thread } : {}),
       });
     } catch {
       // Presence is best effort. A disconnected client cannot release a lease;
       // the Space releases it when the socket closes, and the next hello renews.
-      if (lastSent?.active === target.active && lastSent.conversation === target.conversation) {
+      if (
+        lastSent?.active === target.active &&
+        lastSent.conversation === target.conversation &&
+        lastSent.thread === target.thread
+      ) {
         lastSent = null;
       }
     } finally {
@@ -91,7 +112,7 @@ export function createPresenceReporter(deps: {
       clearDesktopTimers();
     }
     if (!started) return;
-    await send({ active: false, conversation: null });
+    await send({ active: false, conversation: null, thread: null });
   }
 
   function clearDesktopTimers(): void {
@@ -106,31 +127,31 @@ export function createPresenceReporter(deps: {
   }
 
   /// Reports the lease the current state calls for.
-  async function report(conversation?: string | null): Promise<void> {
+  async function report(conversation?: string | null, thread?: string | null): Promise<void> {
     if (!started || !connected) return;
     if (!desktopClient()) {
       // A touch client follows visibility: while it is on screen the User is
       // looking at Neha; hiding it locks the WebView at once, so no grace.
       if (visible && idle()) {
-        await send(activeLease(conversation));
+        await send(activeLease(conversation, thread));
       } else {
-        await send({ active: false, conversation: null });
+        await send({ active: false, conversation: null, thread: null });
       }
       return;
     }
     if (desktopViewing()) {
       clearDesktopTimers();
-      await send(activeLease(conversation));
+      await send(activeLease(conversation, thread));
       return;
     }
     if (graceTimer !== null) {
       // The debounced downgrade already holds an unfocused lease; only a lost
       // connection re-establishes it, and it is never renewed every minute.
-      if (lastSent === null) await send({ active: true, conversation: null }, false);
+      if (lastSent === null) await send({ active: true, conversation: null, thread: null }, false);
       return;
     }
     if (blurTimer !== null) return;
-    await send({ active: false, conversation: null });
+    await send({ active: false, conversation: null, thread: null });
   }
 
   function scheduleBlurGrace(): void {
@@ -149,7 +170,7 @@ export function createPresenceReporter(deps: {
       }
       // Stay reported as at the client with no Conversation, then let the
       // server's own lease TTL (and this timer, when it survives) release it.
-      void send({ active: true, conversation: null });
+      void send({ active: true, conversation: null, thread: null });
       graceTimer = window.setTimeout(() => {
         graceTimer = null;
         void clearAll();

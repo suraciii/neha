@@ -33,6 +33,7 @@ import type {
   SendOutcome,
   SpaceSettings,
   ThinkingLevel,
+  UnreadThreadSummary,
   User,
   VaultEntry,
   VaultRequest,
@@ -381,6 +382,23 @@ export interface ChatViewProps {
   notificationBusy?: (scope: NotificationScope) => boolean;
   notificationMuted?: (scope: NotificationScope) => boolean;
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
+  // Unread relevant Threads inside this Group, keyed by Thread root id.
+  unreadThreads?: Record<string, UnreadThreadSummary>;
+  // Persisted read cursors by Conversation (`conv`) or Thread (`conv/thread`).
+  readSeqs?: Record<string, string>;
+  // Cold-start baseline cursor from the Space.
+  readBaselineSeq?: string | null;
+  // Snapshot of the Conversation's read cursor at the moment it opened, so the
+  // timeline can draw the "New since last visit" divider without jumping after
+  // `read_mark` advances the live cursor.
+  openReadSeq?: string | null;
+  // Tells the runtime which Thread is currently open in this Group so presence
+  // and live-message unread folds know what the reader is viewing.
+  onActiveThreadChange?: (threadId: string | null) => void;
+  // Marks one Thread read up to `upToSeq` (or the Space's latest seq).
+  onMarkThreadRead?: (conversationId: string, threadId: string, upToSeq?: string | null) => void;
+  // Marks every unread Thread in this Group read.
+  onMarkAllThreadsRead?: (groupId: string) => void;
   onDecide: (
     approval: Approval | ApprovalAudienceView,
     allow: boolean,

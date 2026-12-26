@@ -8,8 +8,9 @@ use neha::record::{Event, EventKind};
 use neha::seq::Seq;
 
 use super::{
-    DigestWatermark, EventPage, FileSearchMatch, PageLibraryRows, ReadBackend, Routing, RoutingIds,
-    StoreError, TaskCreatedOrigin, ThreadSnapshot, read,
+    DigestWatermark, EventPage, FileSearchMatch, LatestNonSelfMessage, PageLibraryRows,
+    ReadBackend, ReadWatermark, Routing, RoutingIds, StoreError, TaskCreatedOrigin, ThreadSnapshot,
+    UnreadRootSignal, UnreadThreadSignal, read,
 };
 use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, cold_read};
 
@@ -591,6 +592,84 @@ impl StoreReader {
             .projection_read(read::ReadRequest::DigestWatermark { user })
             .await?
             .digest_watermark()
+    }
+
+    /// Reads all persisted read watermark rows for `user`.
+    pub async fn read_watermarks(&self, user: Id) -> Result<Vec<ReadWatermark>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::ReadWatermarks { user })
+            .await?
+            .read_watermarks()
+    }
+
+    /// Reads the latest visible non-self Message per Conversation.
+    pub async fn latest_non_self_messages(
+        &self,
+        user: Id,
+        chats: Vec<Id>,
+        roots_only: bool,
+    ) -> Result<std::collections::BTreeMap<Id, LatestNonSelfMessage>, StoreError> {
+        if chats.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::LatestNonSelfMessages {
+                user,
+                chats,
+                roots_only,
+            })
+            .await?
+            .latest_non_self_messages()
+    }
+
+    /// Checks unread root Messages in shared Groups for direct-relevance signals.
+    pub async fn unread_root_signals(
+        &self,
+        user: Id,
+        groups: Vec<(Id, Seq)>,
+    ) -> Result<std::collections::BTreeMap<Id, UnreadRootSignal>, StoreError> {
+        if groups.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::UnreadRootSignals { user, groups })
+            .await?
+            .unread_root_signals()
+    }
+
+    /// Reads bounded recently active Threads per Group/Board above `after_seq`.
+    pub async fn recent_active_threads(
+        &self,
+        groups: Vec<Id>,
+        after_seq: Seq,
+        limit_per_group: usize,
+    ) -> Result<std::collections::BTreeMap<Id, Vec<ThreadSnapshot>>, StoreError> {
+        if groups.is_empty() || limit_per_group == 0 {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::RecentActiveThreads {
+                groups,
+                after_seq,
+                limit_per_group,
+            })
+            .await?
+            .recent_active_threads()
+    }
+
+    /// Checks unread Thread Messages for non-self visibility and direct-relevance signals.
+    pub async fn unread_thread_signals(
+        &self,
+        user: Id,
+        targets: Vec<(Id, Id, Seq)>,
+    ) -> Result<std::collections::BTreeMap<(Id, Id), UnreadThreadSignal>, StoreError> {
+        if targets.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::UnreadThreadSignals { user, targets })
+            .await?
+            .unread_thread_signals()
     }
 
     /// Reads up to `limit` Pages whose title holds `needle_folded`,

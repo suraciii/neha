@@ -65,6 +65,8 @@ interface BoardTaskLanesProps {
   // Optional Thread reply count per Task so active Draft discussions surface
   // at the top of Backlog and carry their reply count.
   threadReplyCountOf?: (task: TaskView) => number;
+  // Optional unread indicator for Tasks whose Thread has unread replies.
+  threadUnreadOf?: (task: TaskView) => boolean;
   // Optional live active-Run check for Draft Tasks so a freshly started
   // alignment Run shows activity even before its first reply lands.
   activeDraftRunOf?: (task: TaskView) => boolean;
@@ -1009,7 +1011,17 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         >
           <span class="board-lanes__card-copy">
             <span class="board-lanes__card-head">
-              <span class="board-lanes__card-name">{titleOf(card.task)}</span>
+              <span class="board-lanes__card-name">
+                <Show when={requests().length === 0 && props.threadUnreadOf?.(card.task) === true}>
+                  <span
+                    class="board-lanes__unread-dot"
+                    role="img"
+                    aria-label={t("boards.task.unread")}
+                    data-task-unread="true"
+                  />
+                </Show>
+                {titleOf(card.task)}
+              </span>
               <Show when={requests().length > 0 && !singleQuestion()}>
                 <Badge
                   tone="accent"

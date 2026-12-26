@@ -16,8 +16,8 @@ use super::rows::{
 use super::{
     AppendPlanner, AppendRequest, AppendResult, CommandRecord, DigestWatermark, EventPage,
     InboundClaim, MemberQuotaWrite, P2pPeer, PlannedAppend, Projection, PruneEventsReport,
-    QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend, Routing, RoutingIds,
-    StoreError, StoreReader, StoredChannelConnection, StoredChannelDeliveredCard,
+    QuotaPolicyWrite, ReadBackend, ReadWatermark, ReasoningSummary, RecordBackend, Routing,
+    RoutingIds, StoreError, StoreReader, StoredChannelConnection, StoredChannelDeliveredCard,
     StoredChannelMissedNotice, StoredPushSubscription, StoredReasoning, StoredRunMetadata,
     StoredVaultValue, TaskCreatedOrigin, WakeupContext, projected, read,
 };
@@ -796,6 +796,43 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<DigestWatermark, StoreError>> {
         (**self).set_digest_watermark(user, seq, at)
+    }
+    fn ensure_read_baseline(
+        &self,
+        user: Id,
+        baseline_seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Seq, StoreError>> {
+        (**self).ensure_read_baseline(user, baseline_seq, at)
+    }
+    fn set_read_watermark(
+        &self,
+        user: Id,
+        conversation: Id,
+        thread: Option<Id>,
+        seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<ReadWatermark, StoreError>> {
+        (**self).set_read_watermark(user, conversation, thread, seq, at)
+    }
+    fn set_manual_unread(
+        &self,
+        user: Id,
+        conversation: Id,
+        thread: Option<Id>,
+        manual_unread: bool,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<ReadWatermark, StoreError>> {
+        (**self).set_manual_unread(user, conversation, thread, manual_unread, at)
+    }
+    fn set_read_watermarks_batch(
+        &self,
+        user: Id,
+        conversation: Id,
+        threads: Vec<(Id, Seq)>,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<ReadWatermark>, StoreError>> {
+        (**self).set_read_watermarks_batch(user, conversation, threads, at)
     }
     fn upsert_p2p_peer(&self, peer: P2pPeer) -> BoxFuture<'_, Result<(), StoreError>> {
         (**self).upsert_p2p_peer(peer)

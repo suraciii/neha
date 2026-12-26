@@ -1044,7 +1044,7 @@ function createIpc({ ctx, electron, lib }) {
     if (typeof Notification !== "function" || !Notification.isSupported()) return false;
     const parsed = notificationFrom(payload);
     if (parsed === null) return false;
-    const { title, body, chat, message } = parsed;
+    const { title, body, chat, thread, message } = parsed;
     if (!allowNotification(notifiedAt, key, chat, title, Date.now())) return false;
     const notification = new Notification({ title, body });
     liveNotifications.add(notification);
@@ -1068,7 +1068,8 @@ function createIpc({ ctx, electron, lib }) {
       if (ctx.rootActive) return;
       const view = ctx.spaces.get(key)?.view;
       if (view && !view.webContents.isDestroyed()) {
-        view.webContents.send(CHANNELS.notificationOpen, { chat, message });
+        const target = thread ? { chat, thread, message } : { chat, message };
+        view.webContents.send(CHANNELS.notificationOpen, target);
       }
     });
     // Constructing a Notification only prepares it; the operating system shows

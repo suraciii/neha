@@ -19,6 +19,7 @@ import { applyGroupBoardEvent } from "./groupEvents";
 import { previewableCard, readAutomation, readHandoff } from "./messages";
 import { isPageEvent } from "./pages";
 import { questionDecision, questionRequested } from "./questions";
+import { applyLiveMessageUnread, isSoloOwnerGroup, maxSeq } from "./readState";
 import type { RecordHost } from "./recordHost";
 import {
   actionOf,
@@ -600,16 +601,139 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     ) {
       host.activity.noteFile(run, carried);
     }
-    const knownGroup = host.chat.groups.some((group) => group.id === chat);
+    const knownGroupObj = host.chat.groups.find((group) => group.id === chat);
+    const knownGroup = knownGroupObj !== undefined;
     const knownChat = host.chat.chats.some((known) => known.id === chat);
+    if (event.seq && event.seq !== "optimistic") {
+      host.setChatState((draft) => {
+        draft.latestSeqs[chat] = maxSeq(draft.latestSeqs[chat], event.seq);
+      });
+    }
     const ownMessage = event.author.kind === "user" && event.author.id === host.accountId();
-    if (!ownMessage && !host.readsConversation(chat)) {
-      if (knownGroup) markUnread(host.setChatState, chat);
-      // A private Chat only marks a Bot Message. A Conversation this page
-      // has not read could be either kind, so a User Message waits for the
-      // calibration Group list instead of being assumed private.
-      else if (event.author.kind === "bot") markUnread(host.setChatState, chat);
-      else if (!knownChat) host.rememberPendingUnknownUnread(chat);
+    const visibleForUnread =
+      text.trim() !== "" || carriedFiles.length > 0 || (card !== null && previewableCard(card));
+    const mentions = Array.isArray(event.data.mentions)
+      ? event.data.mentions.filter((value): value is string => typeof value === "string")
+      : [];
+    const accountId = host.accountId();
+    const mentionedSelf = accountId !== null && mentions.includes(accountId);
+    const actingSelf = accountId !== null && event.acting === accountId;
+    const tabVisible = typeof document === "undefined" || document.visibilityState !== "hidden";
+    if (!ownMessage && visibleForUnread) {
+      if (knownGroup) {
+        const resolvedThreadId = isThreadReply ? (threadId ?? replyTo ?? undefined) : undefined;
+        const rootMsg = resolvedThreadId
+          ? host.chat.messages.find((message) => message.id === resolvedThreadId)
+          : undefined;
+        const participatesInThread =
+          accountId !== null &&
+          (rootMsg?.author.kind === "user" && rootMsg.author.id === accountId
+            ? true
+            : Boolean(
+                resolvedThreadId && host.chat.unreadThreads[chat]?.[resolvedThreadId] !== undefined,
+              ));
+        const soloOwner = isSoloOwnerGroup(knownGroupObj, accountId);
+        const viewingMain = tabVisible && host.readsConversation(chat);
+        const viewingThread =
+          viewingMain &&
+          resolvedThreadId !== undefined &&
+          host.activeThreadId?.() === resolvedThreadId;
+        if (!isThreadReply && viewingMain && event.seq && event.seq !== "optimistic") {
+          host.onLiveMessageRead?.(chat, event.seq);
+        }
+        applyLiveMessageUnread(host.setChatState, {
+          conversation: chat,
+          isGroup: true,
+          soloOwnerGroup: soloOwner,
+          isThreadReply,
+          threadId: resolvedThreadId,
+          rootPreview: rootMsg?.text ?? "",
+          participatesInThread,
+          mentionedSelf,
+          actingSelf,
+          author: event.author,
+          text: text.trim() === "" ? viewCardSummary(card) : text,
+          file: carriedFiles.length > 0,
+          card: card !== null,
+          at: event.at,
+          seq: event.seq,
+          viewingMain,
+          viewingThread,
+        });
+        if (
+          isThreadReply &&
+          !viewingThread &&
+          !soloOwner &&
+          !participatesInThread &&
+          !mentionedSelf &&
+          !actingSelf &&
+          rootMsg === undefined
+        ) {
+          // Participation in a background Group Thread cannot always be proven
+          // from locally loaded roots; refresh authoritative read state.
+          host.scheduleReadStateRefresh?.();
+        }
+      } else if (knownChat) {
+        const viewingChat = tabVisible && host.readsConversation(chat);
+        if (viewingChat && event.seq && event.seq !== "optimistic") {
+          host.onLiveMessageRead?.(chat, event.seq);
+        } else if (event.author.kind === "bot" && !viewingChat) {
+          applyLiveMessageUnread(host.setChatState, {
+            conversation: chat,
+            isGroup: false,
+            soloOwnerGroup: false,
+            isThreadReply: false,
+            participatesInThread: true,
+            mentionedSelf: false,
+            actingSelf,
+            author: event.author,
+            text: text.trim() === "" ? viewCardSummary(card) : text,
+            file: carriedFiles.length > 0,
+            card: card !== null,
+            at: event.at,
+            seq: event.seq,
+            viewingMain: false,
+            viewingThread: false,
+          });
+        }
+      } else if (host.isBoardConversation(chat)) {
+        const resolvedThreadId = threadId ?? replyTo ?? id ?? undefined;
+        const viewingBoardThread =
+          tabVisible &&
+          host.view() === "board" &&
+          resolvedThreadId !== undefined &&
+          host.activeThreadId?.() === resolvedThreadId;
+        if (!viewingBoardThread) {
+          const alreadyUnreadThread = Boolean(
+            resolvedThreadId && host.chat.unreadThreads[chat]?.[resolvedThreadId] !== undefined,
+          );
+          if (resolvedThreadId && (mentionedSelf || actingSelf || alreadyUnreadThread)) {
+            applyLiveMessageUnread(host.setChatState, {
+              conversation: chat,
+              isGroup: true,
+              soloOwnerGroup: false,
+              isThreadReply: true,
+              threadId: resolvedThreadId,
+              participatesInThread: alreadyUnreadThread,
+              mentionedSelf,
+              actingSelf,
+              author: event.author,
+              text: text.trim() === "" ? viewCardSummary(card) : text,
+              file: carriedFiles.length > 0,
+              card: card !== null,
+              at: event.at,
+              seq: event.seq,
+              viewingMain: false,
+              viewingThread: false,
+            });
+          } else {
+            host.scheduleReadStateRefresh?.();
+          }
+        }
+      } else if (!tabVisible || !host.readsConversation(chat)) {
+        if (event.author.kind === "bot") markUnread(host.setChatState, chat);
+        else host.rememberPendingUnknownUnread(chat);
+      }
     }
   }
   if (event.kind === "neha.chat.compacted") {

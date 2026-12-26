@@ -19,6 +19,9 @@ export default function RosterBoardsSection(props: {
   boards?: BoardView[];
   archivedBoards?: BoardView[];
   boardSummaries?: Record<string, { working: boolean; openCount: number }>;
+  unread?: Record<string, boolean>;
+  waiting?: Record<string, boolean>;
+  muted?: (board: BoardView) => boolean;
   activeBoardId?: string | null;
   onBoard?: (board: BoardView) => void;
   showArchived: boolean;
@@ -103,6 +106,10 @@ export default function RosterBoardsSection(props: {
           {(board) => {
             const active = () =>
               Boolean(props.activeBoardId) && props.activeBoardId === board.board;
+            const isWaiting = () => props.waiting?.[board.board] === true;
+            const isUnread = () => props.unread?.[board.board] === true;
+            const isMuted = () => props.muted?.(board) === true;
+            const dotKind = () => (isWaiting() ? "waiting" : isUnread() ? "unread" : null);
             const menuEnabled = () => props.onOpenMenu !== undefined;
             const menuOpen = () => props.menuOpen?.(board) === true;
             let longPress: ReturnType<typeof setTimeout> | undefined;
@@ -154,11 +161,12 @@ export default function RosterBoardsSection(props: {
             return (
               <div class="roster__board-item">
                 <button
-                  class={`roster__row roster__row--board${active() ? " is-active" : ""}`}
+                  class={`roster__row roster__row--board${active() ? " is-active" : ""}${isUnread() && !isWaiting() ? " is-unread" : ""}${isMuted() ? " is-muted" : ""}`}
                   type="button"
                   aria-current={active() ? "page" : undefined}
                   aria-keyshortcuts="ContextMenu Shift+F10"
                   data-board-row={board.board}
+                  data-unread={isUnread() ? "true" : undefined}
                   onClick={(event) => {
                     if (longPressTrigger === event.currentTarget) {
                       longPressTrigger = null;
@@ -200,10 +208,24 @@ export default function RosterBoardsSection(props: {
                 >
                   <span class="roster__avatar roster__board-avatar">
                     <Icon name="columns" size="sm" />
+                    <Show when={dotKind()}>
+                      {(kind) => (
+                        <span class={`roster__dot roster__dot--${kind()}`} aria-hidden="true" />
+                      )}
+                    </Show>
                   </span>
                   <span class="roster__text">
                     <span class="roster__top">
                       <span class="roster__name">{board.name}</span>
+                      <Show when={isMuted()}>
+                        <span
+                          class="roster__muted-icon"
+                          role="img"
+                          aria-label={t("roster.mutedLabel")}
+                        >
+                          <Icon name="bell-off" size="xs" />
+                        </span>
+                      </Show>
                     </span>
                     <Show when={!active()}>
                       <Show

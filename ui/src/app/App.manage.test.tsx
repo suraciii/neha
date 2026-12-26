@@ -2889,14 +2889,17 @@ describe("App management", () => {
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
 
     // A reply to the Chat the User is not reading is new activity: the roster is
-    // behind the dialog, and it says so when it comes back.
+    // behind the dialog, and it marks the row unread while keeping the real preview.
     record("neha.message.added", { chat: "h1", text: "on its way", run: "r1" });
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
-    expect(element(view, ".roster__state").textContent).toBe("Unread activity");
+    expect(element(view, ".roster__row").getAttribute("data-unread")).toBe("true");
+    expect(view.getAllByText("on its way").length).toBeGreaterThan(0);
     // Opening the Chat answers it.
     flush(() => fireEvent.click(element(view, ".roster__row")));
-    await waitFor(() => expect(view.baseElement.querySelector(".roster__state")).toBeNull());
+    await waitFor(() =>
+      expect(element(view, ".roster__row").getAttribute("data-unread")).toBeNull(),
+    );
   });
 
   it("returns from Settings to the Bot panel that was behind it", async () => {

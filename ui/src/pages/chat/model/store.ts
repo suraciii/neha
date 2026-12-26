@@ -19,10 +19,12 @@ import type {
   OutgoingDraftValues,
   Preview,
   QuestionView,
+  RelevantPreview,
   Rule,
   RunProgress,
   RunWait,
   Skill,
+  UnreadThreadSummary,
   User,
   VaultRequest,
 } from "@/shared/api";
@@ -158,8 +160,27 @@ export interface ChatState {
   // What each Chat is doing, from the Space's projection and the record's
   // live events. A Chat the record has not touched is idle.
   runs: Record<string, ChatRuns>;
-  // The Chats that received a Bot Message while another Chat was on screen.
+  // The Chats, Groups, and Boards that have direct (L2) unread activity or a
+  // manual-unread mark.
   unread: Record<string, boolean>;
+  // Highest known Message `seq` per Conversation, used by "Mark as read" to
+  // persist a `read_mark` watermark even for background Conversations.
+  latestSeqs: Record<string, string>;
+  // Persisted cold-start baseline cursor from `read_state_list`.
+  readBaselineSeq: string | null;
+  // Persisted read cursors by Conversation id (`conv`) or Thread key (`conv/thread`).
+  readSeqs: Record<string, string>;
+  // Conversations with unread main-stream (L2) activity.
+  mainUnread: Record<string, boolean>;
+  // Conversations or Threads explicitly marked unread by the User.
+  manualUnread: Record<string, boolean>;
+  // Conversations with an unread `@mention` of the signed-in User.
+  mentionUnread: Record<string, boolean>;
+  // Latest relevant unread Message preview per Conversation (e.g. a Thread
+  // reply or `@mention` for a Group row).
+  relevantPreviews: Record<string, RelevantPreview>;
+  // Relevant unread Threads per Group/Board, keyed by `groupId -> threadId`.
+  unreadThreads: Record<string, Record<string, UnreadThreadSummary>>;
   // The composer's draft for each Chat, by Chat. A draft is the client's own
   // state: the Space record holds no draft, and a File picked in the composer
   // belongs to none.
@@ -279,6 +300,14 @@ export function emptyChatState(): ChatState {
     queue: null,
     runs: {},
     unread: {},
+    latestSeqs: {},
+    readBaselineSeq: null,
+    readSeqs: {},
+    mainUnread: {},
+    manualUnread: {},
+    mentionUnread: {},
+    relevantPreviews: {},
+    unreadThreads: {},
     drafts: {},
     draftEdits: {},
     draftQuotes: {},

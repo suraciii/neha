@@ -21,6 +21,7 @@ use super::{
     RunMetadataWrite, StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredVaultValue,
     thinking_level_from_text, thinking_level_to_text,
 };
+use neha_record::store::ReadWatermark;
 
 const _: () = assert!(MAX_REASONING_BYTES <= i32::MAX as usize);
 const _: () = assert!(MAX_REASONING_PREVIEW_CHARS * 4 <= i32::MAX as usize);
@@ -906,6 +907,198 @@ pub async fn set_digest_watermark(
         .push(" DO UPDATE SET seen_seq = excluded.seen_seq, seen_at = excluded.seen_at");
     exec.execute(q).await?;
     Ok(next)
+}
+
+// ---------------------------------------------------------------------------
+// Read watermarks
+// ---------------------------------------------------------------------------
+
+fn parse_optional_watermark_id(raw: String, field: &str) -> Result<Option<Id>, StoreError> {
+    if raw.is_empty() {
+        Ok(None)
+    } else {
+        raw.parse::<Id>()
+            .map(Some)
+            .map_err(|_| corrupt(format!("a read watermark holds an invalid {field}")))
+    }
+}
+
+fn read_watermark_from_row(row: &DbRow) -> Result<ReadWatermark, StoreError> {
+    let conversation =
+        parse_optional_watermark_id(row.get_str("conversation_id")?, "conversation_id")?;
+    let thread = parse_optional_watermark_id(row.get_str("thread_id")?, "thread_id")?;
+    let read_seq = Seq::from_i64(row.get_i64("read_seq")?)
+        .ok_or_else(|| corrupt("a read watermark holds an invalid cursor"))?;
+    let manual_unread = row.get_int_flag("manual_unread")?;
+    let updated_at = Timestamp::from_microseconds(row.get_i64("updated_at")?)
+        .ok_or_else(|| corrupt("a read watermark holds an invalid time"))?;
+    Ok(ReadWatermark {
+        conversation,
+        thread,
+        read_seq,
+        manual_unread,
+        updated_at,
+    })
+}
+
+/// Reads all persisted read watermarks for `user`.
+pub async fn read_watermarks(
+    exec: &mut DbExec<'_>,
+    user: Id,
+) -> Result<Vec<ReadWatermark>, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT conversation_id, thread_id, read_seq, manual_unread, updated_at \
+         FROM read_watermarks WHERE ",
+    )
+    .where_space()
+    .push("user_id = ")
+    .bind(user)
+    .push(" ORDER BY conversation_id ASC, thread_id ASC");
+    exec.fetch_all(q)
+        .await?
+        .iter()
+        .map(read_watermark_from_row)
+        .collect()
+}
+
+async fn read_watermark_one(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    conversation_key: &str,
+    thread_key: &str,
+) -> Result<Option<ReadWatermark>, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT conversation_id, thread_id, read_seq, manual_unread, updated_at \
+         FROM read_watermarks WHERE ",
+    )
+    .where_space()
+    .push("user_id = ")
+    .bind(user)
+    .push(" AND conversation_id = ")
+    .bind(conversation_key)
+    .push(" AND thread_id = ")
+    .bind(thread_key);
+    let Some(row) = exec.fetch_optional(q).await? else {
+        return Ok(None);
+    };
+    read_watermark_from_row(&row).map(Some)
+}
+
+/// Lazily initializes a User's cold-start read baseline (`conversation_id = ''`,
+/// `thread_id = ''`) if absent, returning the stored baseline cursor.
+pub async fn ensure_read_baseline(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    baseline_seq: Seq,
+    at: Timestamp,
+) -> Result<Seq, StoreError> {
+    let mut q = exec.sql();
+    q.insert("read_watermarks")
+        .col("user_id", user)
+        .col("conversation_id", "")
+        .col("thread_id", "")
+        .col("read_seq", baseline_seq.as_i64())
+        .col("manual_unread", 0_i32)
+        .col("updated_at", at.as_microseconds())
+        .finish()
+        .on_conflict(&["user_id", "conversation_id", "thread_id"])
+        .push(" DO NOTHING");
+    exec.execute(q).await?;
+    let stored = read_watermark_one(exec, user, "", "")
+        .await?
+        .ok_or_else(|| corrupt("read baseline row missing after insert"))?;
+    Ok(stored.read_seq)
+}
+
+/// Advances a User's read watermark for one Conversation or Thread, clearing
+/// `manual_unread` and never moving `read_seq` backwards.
+pub async fn set_read_watermark(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    conversation: Id,
+    thread: Option<Id>,
+    seq: Seq,
+    at: Timestamp,
+) -> Result<ReadWatermark, StoreError> {
+    let conv_key = conversation.to_string();
+    let thread_key = thread.map(|id| id.to_string()).unwrap_or_default();
+    let existing = read_watermark_one(exec, user, &conv_key, &thread_key).await?;
+    let next_seq = existing.map_or(seq, |row| row.read_seq.max(seq));
+    let next_at = existing.map_or(at, |row| row.updated_at.max(at));
+    let mut q = exec.sql();
+    q.insert("read_watermarks")
+        .col("user_id", user)
+        .col("conversation_id", conv_key.as_str())
+        .col("thread_id", thread_key.as_str())
+        .col("read_seq", next_seq.as_i64())
+        .col("manual_unread", 0_i32)
+        .col("updated_at", next_at.as_microseconds())
+        .finish()
+        .on_conflict(&["user_id", "conversation_id", "thread_id"])
+        .push(" DO UPDATE SET read_seq = excluded.read_seq, manual_unread = 0, updated_at = excluded.updated_at");
+    exec.execute(q).await?;
+    Ok(ReadWatermark {
+        conversation: Some(conversation),
+        thread,
+        read_seq: next_seq,
+        manual_unread: false,
+        updated_at: next_at,
+    })
+}
+
+/// Sets or clears a User's manual-unread marker on one Conversation or Thread
+/// without moving `read_seq` backwards.
+pub async fn set_manual_unread(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    conversation: Id,
+    thread: Option<Id>,
+    manual_unread: bool,
+    at: Timestamp,
+) -> Result<ReadWatermark, StoreError> {
+    let conv_key = conversation.to_string();
+    let thread_key = thread.map(|id| id.to_string()).unwrap_or_default();
+    let existing = read_watermark_one(exec, user, &conv_key, &thread_key).await?;
+    let read_seq = existing.map_or(Seq::ZERO, |row| row.read_seq);
+    let next_at = existing.map_or(at, |row| row.updated_at.max(at));
+    let flag: i32 = if manual_unread { 1 } else { 0 };
+    let mut q = exec.sql();
+    q.insert("read_watermarks")
+        .col("user_id", user)
+        .col("conversation_id", conv_key.as_str())
+        .col("thread_id", thread_key.as_str())
+        .col("read_seq", read_seq.as_i64())
+        .col("manual_unread", flag)
+        .col("updated_at", next_at.as_microseconds())
+        .finish()
+        .on_conflict(&["user_id", "conversation_id", "thread_id"])
+        .push(" DO UPDATE SET manual_unread = excluded.manual_unread, updated_at = excluded.updated_at");
+    exec.execute(q).await?;
+    Ok(ReadWatermark {
+        conversation: Some(conversation),
+        thread,
+        read_seq,
+        manual_unread,
+        updated_at: next_at,
+    })
+}
+
+/// Atomically advances a batch of Thread read watermarks inside one
+/// Conversation.
+pub async fn set_read_watermarks_batch(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    conversation: Id,
+    threads: &[(Id, Seq)],
+    at: Timestamp,
+) -> Result<Vec<ReadWatermark>, StoreError> {
+    let mut updated = Vec::with_capacity(threads.len());
+    for (thread, seq) in threads {
+        updated.push(set_read_watermark(exec, user, conversation, Some(*thread), *seq, at).await?);
+    }
+    Ok(updated)
 }
 
 // ---------------------------------------------------------------------------

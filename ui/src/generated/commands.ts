@@ -1896,6 +1896,44 @@ message?: string,
 text?: string, };
 
 /**
+ * Persisted read state and authoritative direct-unread projection for one Conversation.
+ */
+export type ConversationReadState = {
+/**
+ * The Chat, Group, or Board identifier.
+ */
+conversation: string,
+/**
+ * The caller's effective read cursor for the main stream.
+ */
+read_seq: string,
+/**
+ * Whether the caller explicitly marked this Conversation unread.
+ */
+manual_unread: boolean,
+/**
+ * Whether this Conversation has direct (L2) unread activity or is manually marked unread.
+ */
+has_unread: boolean,
+/**
+ * Whether this Conversation's main stream has direct (L2) unread activity
+ * (distinct from unread Threads and manual-unread toggles).
+ */
+has_main_unread: boolean,
+/**
+ * Whether any unread Message in this Conversation or its relevant Threads mentioned the caller.
+ */
+has_mention: boolean,
+/**
+ * Preview of the latest relevant unread Message (such as a Thread reply or `@mention`).
+ */
+latest_relevant_preview?: RelevantPreview,
+/**
+ * Relevant Threads inside this Group or Board that currently have unread replies, newest first.
+ */
+unread_threads?: Array<UnreadThreadSummary>, };
+
+/**
  * The answer of `digest_ack`: the watermark the Space now holds.
  */
 export type DigestAckResult = {
@@ -3685,6 +3723,57 @@ status?: QuestionDecideStatus, };
 export type QuestionDecideStatus = "expired";
 
 /**
+ * The result of `read_mark_all_threads`.
+ */
+export type ReadMarkAllThreadsResult = {
+/**
+ * The Group or Board whose Threads were marked read.
+ */
+conversation: string,
+/**
+ * Each Thread watermark advanced.
+ */
+marked: Array<ReadMarkResult>, };
+
+/**
+ * The result of `read_mark` or `read_mark_unread`.
+ */
+export type ReadMarkResult = {
+/**
+ * The Conversation updated.
+ */
+conversation: string,
+/**
+ * The Thread updated, when Thread-scoped.
+ */
+thread?: string,
+/**
+ * The stored read cursor.
+ */
+read_seq: string,
+/**
+ * Whether the scope is now manually marked unread.
+ */
+manual_unread: boolean, };
+
+/**
+ * The caller's persisted read state across readable Conversations and Threads.
+ */
+export type ReadStateListResult = {
+/**
+ * The caller's cold-start baseline cursor; Messages at or below it predate read tracking.
+ */
+baseline_seq: string,
+/**
+ * Per-Conversation read state and direct-unread projections.
+ */
+conversations: Array<ConversationReadState>,
+/**
+ * Every explicit Thread-level watermark row stored for the caller.
+ */
+threads: Array<ThreadReadWatermark>, };
+
+/**
  * One recorded Model as a Provider command answers it.
  */
 export type RecordedModel = {
@@ -3756,6 +3845,35 @@ field_sources?: ModelFieldSources | null,
  * Resolved per-million-token pricing in micro-USD.
  */
 pricing?: ModelPricing | null, };
+
+/**
+ * Preview of the latest direct-relevance unread Message for a Group row.
+ */
+export type RelevantPreview = {
+/**
+ * Who wrote the Message.
+ */
+author: Author,
+/**
+ * Bounded preview text (empty when only a File or Card).
+ */
+text: string,
+/**
+ * Whether the Message carries a File.
+ */
+file: boolean,
+/**
+ * Whether the Message carries a Card.
+ */
+card: boolean,
+/**
+ * When the Message was recorded.
+ */
+at: string,
+/**
+ * The Message's record cursor.
+ */
+seq: string, };
 
 /**
  * Where Auto review's effective Model came from.
@@ -4805,6 +4923,76 @@ export type TaskUpdateResult = {
 task: string, };
 
 /**
+ * One persisted Thread-level read watermark row for the caller.
+ */
+export type ThreadReadWatermark = {
+/**
+ * The Group or Board identifier.
+ */
+conversation: string,
+/**
+ * The Thread identifier.
+ */
+thread: string,
+/**
+ * The caller's stored read cursor for this Thread.
+ */
+read_seq: string,
+/**
+ * Whether the caller explicitly marked this Thread unread.
+ */
+manual_unread: boolean, };
+
+/**
+ * One relevant Thread inside a Group or Board that has unread replies for the caller.
+ */
+export type UnreadThreadSummary = {
+/**
+ * The Thread identifier (its Root Message).
+ */
+thread: string,
+/**
+ * Bounded preview of the Root Message.
+ */
+root_preview: string,
+/**
+ * How many replies the Thread holds.
+ */
+reply_count: number,
+/**
+ * The caller's effective read cursor for this Thread.
+ */
+read_seq: string,
+/**
+ * The cursor of the latest non-self visible Message in this Thread.
+ */
+latest_seq: string,
+/**
+ * When that latest Message was recorded.
+ */
+latest_at: string,
+/**
+ * Who wrote that latest Message.
+ */
+latest_author: Author,
+/**
+ * Bounded preview of that latest Message.
+ */
+latest_preview: string,
+/**
+ * Whether that latest Message carries a File.
+ */
+latest_file: boolean,
+/**
+ * Whether that latest Message carries a Card.
+ */
+latest_card: boolean,
+/**
+ * Whether any unread Message in this Thread mentioned the caller.
+ */
+has_mention: boolean, };
+
+/**
  * The Users a role change or transfer read.
  */
 export type UserRoleResult = {
@@ -5114,6 +5302,10 @@ export type CommandResultMap = {
   space_web_search_set: WebSearchSettingsView;
   personal_web_search_set: WebSearchSettingsView;
   presence_report: PresenceReportResult;
+  read_state_list: ReadStateListResult;
+  read_mark: ReadMarkResult;
+  read_mark_unread: ReadMarkResult;
+  read_mark_all_threads: ReadMarkAllThreadsResult;
   automation_list: Array<AutomationView>;
   automation_create: AutomationCreateResult;
   automation_update: AutomationUpdateResult;

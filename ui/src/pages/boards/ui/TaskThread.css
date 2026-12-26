@@ -15,6 +15,25 @@
     line-height: 1.5;
   }
 
+  .task-dialog__unread-divider {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    margin: var(--sp-2) 0 var(--sp-3);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .task-dialog__unread-divider::before,
+  .task-dialog__unread-divider::after {
+    flex: 1 1 auto;
+    height: 1px;
+    background: var(--line-strong);
+    content: "";
+  }
+
   /* The Task discussion's copy control appears on hover or keyboard focus; a
      touch screen keeps it visible beside the author and time. It is an
      ordinary button, so the Message stays free of any custom context menu. */

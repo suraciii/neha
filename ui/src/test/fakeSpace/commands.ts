@@ -154,6 +154,15 @@ export class FakeCommands {
   onConnectionState: ((connected: boolean) => void) | null = null;
   onOutdated: ((release: string | null) => void) | null = null;
   onComputerChanged: ((computer: string) => void) | null = null;
+  onBackgroundProcessesChanged: ((computer: string) => void) | null = null;
+  onReadStateChanged:
+    | ((change: {
+        conversation: string;
+        thread?: string;
+        read_seq: string;
+        manual_unread: boolean;
+      }) => void)
+    | null = null;
   static get current(): FakeCommands | null {
     return currentCommands.current as FakeCommands | null;
   }
@@ -203,6 +212,10 @@ export class FakeCommands {
 
   supportsOutgoingDraftEdits(): boolean {
     return space.outgoingDraftEditsSupported;
+  }
+
+  supportsReadState(): boolean {
+    return space.readStateSupported;
   }
 
   /**
@@ -330,9 +343,90 @@ export class FakeCommands {
         return asked satisfies CommandResultMap["notification_mute"];
       }
       case "presence_report": {
-        const asked = args as { active: boolean; conversation: string | null };
+        const asked = args as { active: boolean; conversation: string | null; thread?: string };
         space.presenceReports.push(asked);
         return {} satisfies CommandResultMap["presence_report"];
+      }
+      case "read_state_list": {
+        const threads = Object.entries(space.readWatermarks)
+          .filter(([key]) => key.includes("/"))
+          .flatMap(([key, row]) => {
+            const sep = key.indexOf("/");
+            if (sep <= 0 || sep >= key.length - 1) return [];
+            return [
+              {
+                conversation: key.slice(0, sep),
+                thread: key.slice(sep + 1),
+                read_seq: row.read_seq,
+                manual_unread: row.manual_unread,
+              },
+            ];
+          });
+        const conversations = Object.entries(space.readWatermarks)
+          .filter(([key]) => !key.includes("/"))
+          .map(([conversation, row]) => ({
+            conversation,
+            read_seq: row.read_seq,
+            manual_unread: row.manual_unread,
+            has_unread: row.manual_unread,
+            has_main_unread: false,
+            has_mention: false,
+            unread_threads: [],
+          }));
+        return {
+          baseline_seq: space.readBaselineSeq,
+          conversations,
+          threads,
+        } satisfies CommandResultMap["read_state_list"];
+      }
+      case "read_mark": {
+        const asked = args as { conversation: string; thread?: string; seq: string };
+        space.readMarks.push(asked);
+        const key = asked.thread ? `${asked.conversation}/${asked.thread}` : asked.conversation;
+        const existing = space.readWatermarks[key];
+        const nextSeq =
+          existing && BigInt(existing.read_seq) > BigInt(asked.seq) ? existing.read_seq : asked.seq;
+        space.readWatermarks[key] = { read_seq: nextSeq, manual_unread: false };
+        return {
+          conversation: asked.conversation,
+          ...(asked.thread ? { thread: asked.thread } : {}),
+          read_seq: nextSeq,
+          manual_unread: false,
+        } satisfies CommandResultMap["read_mark"];
+      }
+      case "read_mark_unread": {
+        const asked = args as { conversation: string; thread?: string; unread?: boolean };
+        const unread = asked.unread !== false;
+        space.readUnreadToggles.push({ ...asked, unread });
+        const key = asked.thread ? `${asked.conversation}/${asked.thread}` : asked.conversation;
+        const existing = space.readWatermarks[key];
+        const readSeq = existing?.read_seq ?? "0";
+        space.readWatermarks[key] = { read_seq: readSeq, manual_unread: unread };
+        return {
+          conversation: asked.conversation,
+          ...(asked.thread ? { thread: asked.thread } : {}),
+          read_seq: readSeq,
+          manual_unread: unread,
+        } satisfies CommandResultMap["read_mark_unread"];
+      }
+      case "read_mark_all_threads": {
+        const asked = args as { conversation: string };
+        const marked: CommandResultMap["read_mark"][] = [];
+        for (const [key, row] of Object.entries(space.readWatermarks)) {
+          if (!key.startsWith(`${asked.conversation}/`)) continue;
+          const thread = key.slice(asked.conversation.length + 1);
+          row.manual_unread = false;
+          marked.push({
+            conversation: asked.conversation,
+            thread,
+            read_seq: row.read_seq,
+            manual_unread: false,
+          });
+        }
+        return {
+          conversation: asked.conversation,
+          marked,
+        } satisfies CommandResultMap["read_mark_all_threads"];
       }
       case "automation_list":
         return automationList(space, args);

@@ -27,6 +27,7 @@ import type {
   QuestionView,
   RunWait,
   TaskView,
+  UnreadThreadSummary,
   User,
   VaultEntry,
   VaultRequest,
@@ -192,6 +193,10 @@ export interface TaskThreadProps {
   // and scroll once the content it returns to is in the page.
   onReady?: () => void;
   nextRequest?: { label: string; onOpen: () => void } | null;
+  readSeqs?: Record<string, string>;
+  readBaselineSeq?: string | null;
+  unreadThreads?: Record<string, UnreadThreadSummary>;
+  onMarkThreadRead?: (conversationId: string, threadId: string, upToSeq?: string | null) => void;
 }
 
 // One Task's reading body: first the reader's Requests and the current block,
@@ -218,6 +223,8 @@ export default function TaskThread(props: TaskThreadProps) {
   const [cardsError, setCardsError] = createSignal<string | null>(null);
   const [localComputerId, setLocalComputerId] = createSignal<string | null | undefined>(undefined);
   const [pageTitles, setPageTitles] = createSignal<Record<string, string>>({});
+  const [initialReadSeq, setInitialReadSeq] = createSignal<string | null>(null);
+  let lastMarkedKey = "";
   const narrow = createNarrowViewport();
   let generation = 0;
   let visitGeneration = 0;
@@ -477,6 +484,22 @@ export default function TaskThread(props: TaskThreadProps) {
         shownThread = key;
         visitGeneration += 1;
         settled = false;
+        lastMarkedKey = "";
+        setInitialReadSeq(
+          untrack(() => {
+            const wasUnread = Boolean(props.unreadThreads?.[thread]);
+            if (!wasUnread) return null;
+            const stored = props.readSeqs?.[`${container}/${thread}`];
+            const baseline = props.readBaselineSeq;
+            const seq =
+              stored && baseline
+                ? compareSeq(stored, baseline) >= 0
+                  ? stored
+                  : baseline
+                : (stored ?? baseline ?? "0");
+            return seq !== "0" ? seq : null;
+          }),
+        );
         setMessages([]);
         setHasEarlier(false);
         setOlderCursor(null);
@@ -577,6 +600,54 @@ export default function TaskThread(props: TaskThreadProps) {
       if (settledNow) onReady?.();
     },
   );
+
+  // Advance this Task Thread's persisted read cursor once messages have landed
+  // and as live replies arrive while visible.
+  function markTaskThreadRead(container: string, thread: string, list: readonly Message[]) {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    let newestSeq: string | null = null;
+    for (const message of list) {
+      if (message.seq === "optimistic") continue;
+      if (newestSeq === null || compareSeq(message.seq, newestSeq) > 0) {
+        newestSeq = message.seq;
+      }
+    }
+    const key = `${container}\0${thread}\0${newestSeq ?? ""}`;
+    if (key === lastMarkedKey) return;
+    lastMarkedKey = key;
+    props.onMarkThreadRead?.(container, thread, newestSeq);
+  }
+  createEffect(
+    () => ({
+      container: props.containerId,
+      thread: props.task.thread,
+      ready: !loading() && error() === null,
+      list: messages(),
+    }),
+    ({ container, thread, ready, list }) => {
+      if (!ready) return;
+      untrack(() => markTaskThreadRead(container, thread, list));
+    },
+  );
+  if (typeof document !== "undefined") {
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (untrack(loading) || untrack(error) !== null) return;
+      markTaskThreadRead(props.containerId, props.task.thread, untrack(messages));
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    onCleanup(() => document.removeEventListener("visibilitychange", onVisible));
+  }
+  const firstUnreadLogMessageId = createMemo<string | null>(() => {
+    const after = initialReadSeq();
+    if (!after) return null;
+    for (const message of logMessages()) {
+      if (message.seq === "optimistic") continue;
+      if (message.author.kind === "user" && message.author.id === props.account.id) continue;
+      if (compareSeq(message.seq, after) > 0) return message.id;
+    }
+    return null;
+  });
 
   function taskLabel(task: TaskView): string {
     const explicit = task.title?.trim();
@@ -1451,6 +1522,15 @@ export default function TaskThread(props: TaskThreadProps) {
                   <For each={logMessages()}>
                     {(message) => (
                       <li class="task-dialog__message" data-message={message.id}>
+                        <Show when={firstUnreadLogMessageId() === message.id}>
+                          <div
+                            class="task-dialog__unread-divider"
+                            role="note"
+                            data-unread-divider="true"
+                          >
+                            <span>{t("chat.unread.divider")}</span>
+                          </div>
+                        </Show>
                         <header class="task-dialog__message-head">
                           <span class="task-dialog__author">{authorName(message)}</span>
                           <span class="task-dialog__time">{dateTimeLabel(message.at)}</span>

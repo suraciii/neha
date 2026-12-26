@@ -9,7 +9,7 @@ use super::{
     V46_FILE_SCOPES_NAME_TRGM_INDEX, V46_FILES_NAME_TRGM_INDEX, V46_MESSAGES_TEXT_TRGM_INDEX,
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
     V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
-    V71_SCHEMA, V72_SCHEMA, V73_SCHEMA,
+    V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -25,7 +25,7 @@ type ChannelCandidateRow = (
 use crate::schema::{
     V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES,
     V50_TABLES, V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES,
-    V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES,
+    V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES,
 };
 
 async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
@@ -135,6 +135,7 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
     let v65_start = v64_start + V64_TABLES.len();
     let v69_start = v65_start + V65_TABLES.len();
     let v70_start = v69_start + V69_TABLES.len();
+    let v74_start = v70_start + V70_TABLES.len();
     assert_eq!(&SPACE_TABLES[v44_start..v45_start], V44_TABLES);
     assert_eq!(&SPACE_TABLES[v45_start..v50_start], V45_TABLES);
     assert_eq!(&SPACE_TABLES[v50_start..v51_start], V50_TABLES);
@@ -149,7 +150,8 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
     assert_eq!(&SPACE_TABLES[v64_start..v65_start], V64_TABLES);
     assert_eq!(&SPACE_TABLES[v65_start..v69_start], V65_TABLES);
     assert_eq!(&SPACE_TABLES[v69_start..v70_start], V69_TABLES);
-    assert_eq!(&SPACE_TABLES[v70_start..SPACE_TABLES.len() - 1], V70_TABLES);
+    assert_eq!(&SPACE_TABLES[v70_start..v74_start], V70_TABLES);
+    assert_eq!(&SPACE_TABLES[v74_start..SPACE_TABLES.len() - 1], V74_TABLES);
     assert!(
         SPACE_SCHEMA
             .iter()
@@ -183,6 +185,7 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
             .chain(V71_SCHEMA)
             .chain(V72_SCHEMA)
             .chain(V73_SCHEMA)
+            .chain(V74_SCHEMA)
             .find(|statement| {
                 let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                 statement.starts_with(&prefix)
@@ -364,6 +367,7 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V71_SCHEMA)
         .chain(V72_SCHEMA)
         .chain(V73_SCHEMA)
+        .chain(V74_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);

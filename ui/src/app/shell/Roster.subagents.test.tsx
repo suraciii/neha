@@ -104,11 +104,12 @@ describe("roster Subagent status", () => {
     expect(row?.querySelector(".roster__state--unread")).toBeNull();
   });
 
-  it("keeps Unread above idle background work", () => {
+  it("keeps Unread dot and preview without replacing the row with Unread activity", () => {
     const view = render(() => <Roster {...base} unread={{ h1: true }} />);
     const row = view.container.querySelector(".roster__row");
-    expect(row?.querySelector(".roster__state--unread")?.textContent).toBe("Unread activity");
-    expect(row?.textContent).not.toContain("1 Subagent");
+    expect(row?.getAttribute("data-unread")).toBe("true");
+    expect(row?.querySelector(".bav")?.className).toContain("bav--unread");
+    expect(row?.textContent).not.toContain("Unread activity");
   });
 
   it("uses the same precedence and plural count for Groups", () => {

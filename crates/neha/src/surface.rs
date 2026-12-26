@@ -159,6 +159,14 @@ pub const FEATURE_FLAGS_CAPABILITY: &str = "feature_flags";
 /// The capability a Space advertises when `CommandCall::LabsSet` is available.
 pub const LABS_CAPABILITY: &str = "labs";
 
+/// The capability a Space advertises when persisted read watermarks
+/// (`read_state_list`, `read_mark`, `read_mark_unread`, `read_mark_all_threads`)
+/// and cross-device [`ServerFrame::ReadStateChanged`] sync frames are supported.
+///
+/// Only a client that also names this capability in `hello` receives
+/// [`ServerFrame::ReadStateChanged`].
+pub const READ_STATE_CAPABILITY: &str = "read_state_v1";
+
 /// Default page size for paginated `chat_read` and `conversation_read`.
 pub const DEFAULT_MESSAGE_PAGE_LIMIT: usize = 50;
 
@@ -291,6 +299,22 @@ pub enum ServerFrame {
     BackgroundProcessesChanged {
         /// The Computer whose processes changed.
         computer: Id,
+    },
+    /// One of the caller's own Conversations or Threads changed read state on
+    /// another session.
+    ///
+    /// Only a client that names `read_state_v1` receives it.
+    ReadStateChanged {
+        /// The Conversation whose read state changed.
+        conversation: Id,
+        /// The Thread inside `conversation`, when this change is Thread-scoped.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread: Option<Id>,
+        /// The stored read cursor for this scope.
+        read_seq: Seq,
+        /// Whether the User explicitly marked this scope unread.
+        manual_unread: bool,
     },
     /// Answers `hello`.
     Hello {

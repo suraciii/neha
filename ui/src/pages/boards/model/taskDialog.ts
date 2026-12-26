@@ -7,6 +7,7 @@ import type {
   Group,
   OutgoingDraftValues,
   TaskView,
+  UnreadThreadSummary,
   User,
   VaultEntry,
   VaultRequest,
@@ -67,6 +68,13 @@ export interface TaskDialogProps {
   onRegisterBack?: (handler: () => boolean) => void;
   // A Board's next personal request, when another one waits for the reader.
   nextRequest?: { label: string; onOpen: () => void } | null;
+  // Persisted read state for marking a Task's Thread read on open and placing
+  // the "New since last visit" divider.
+  readSeqs?: Record<string, string>;
+  readBaselineSeq?: string | null;
+  unreadThreads?: Record<string, Record<string, UnreadThreadSummary>>;
+  onMarkThreadRead?: (conversationId: string, threadId: string, upToSeq?: string | null) => void;
+  onActiveThreadChange?: (threadId: string | null) => void;
 }
 
 export interface BoardScopeMenuProps {

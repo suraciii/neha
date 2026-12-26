@@ -173,6 +173,37 @@
     vertical-align: middle;
   }
 
+  .chat__group-more .chat__group-view-dot {
+    position: absolute;
+    top: 5px;
+    inset-inline-end: 5px;
+    margin-inline-start: 0;
+    width: 6px;
+    height: 6px;
+    background: var(--ink);
+  }
+
+  .chat__group-more .chat__group-view-dot--waiting {
+    background: var(--warning-bar);
+  }
+
+  @media (forced-colors: active) {
+    .chat__group-view-dot,
+    .group-thread-root__dot,
+    .group-threads__dot,
+    .chat__offscreen-threads-dot {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+
+    .chat__group-more .chat__group-view-dot--waiting,
+    .group-thread-root__dot--waiting,
+    .group-threads__dot--waiting,
+    .chat__offscreen-threads-dot--waiting {
+      background: Highlight;
+    }
+  }
+
   /* A Thread takes 440px of the main area. When that leaves the Group header
    less room, let its controls wrap instead of overflowing under the Thread:
    an idle header still fits one line, and a waiting or working pill takes a
@@ -294,6 +325,32 @@
     content: "·";
   }
 
+  .group-thread-root.is-unread {
+    color: var(--ink);
+  }
+
+  .group-thread-root.is-unread .group-thread-root__preview {
+    display: inline-block;
+  }
+
+  .group-thread-root__dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ink);
+  }
+
+  .group-thread-root__dot--waiting {
+    background: var(--warning-bar);
+  }
+
+  .group-thread-root__new {
+    flex: none;
+    color: var(--ink);
+    font-weight: 600;
+  }
+
   .group-thread-root:focus-visible .group-thread-root__preview {
     display: inline-block;
   }
@@ -360,6 +417,31 @@
     min-width: 0;
   }
 
+  .group-threads__row.is-unread .group-threads__preview {
+    font-weight: 600;
+  }
+
+  .group-threads__dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ink);
+  }
+
+  .group-threads__dot--waiting {
+    background: var(--warning-bar);
+  }
+
+  .group-threads__new {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .group-threads__mark-all {
+    margin-inline-start: auto;
+    flex: none;
+  }
   .group-threads__preview {
     min-width: 0;
     flex: 0 1 auto;
@@ -1197,6 +1279,87 @@
     font-size: var(--text-sm);
     line-height: 1.4;
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Calm paper-and-ink continuity divider marking where unread messages begin. */
+  .chat__unread-divider {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    margin: var(--gap-group) 0 var(--gap-item);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .chat__unread-divider::before,
+  .chat__unread-divider::after {
+    flex: 1 1 auto;
+    height: 1px;
+    background: var(--line-strong);
+    content: "";
+  }
+
+  /* Floating strip above a Group stream when one or more unread Threads sit
+     outside the visible viewport. */
+  .chat__offscreen-threads {
+    display: flex;
+    flex: none;
+    justify-content: center;
+    padding: var(--sp-1) var(--chat-gutter) 0;
+  }
+
+  .chat__offscreen-threads-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: min(100%, var(--chat-read));
+    min-height: var(--h-ctl-md);
+    padding: 0 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (hover: hover) {
+    .chat__offscreen-threads-btn:hover {
+      background: var(--ink-hover-soft);
+    }
+  }
+
+  .chat__offscreen-threads-btn:focus-visible {
+    box-shadow: var(--focus-ring);
+  }
+
+  .chat__offscreen-threads-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ink);
+  }
+
+  .chat__offscreen-threads-dot--waiting {
+    background: var(--warning-bar);
+  }
+
+  .chat__offscreen-threads-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat__offscreen-threads-action {
+    flex: none;
+    color: var(--ink-2);
+    font-weight: 600;
   }
 
   /* A row the Chat retired keeps its Card's frame alive until the app answers the

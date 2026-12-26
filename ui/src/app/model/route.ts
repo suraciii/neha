@@ -118,6 +118,7 @@ export interface RouteChat {
   refreshComputers(): Promise<void>;
   backToList(): void;
   waitingBots(): number;
+  hasDirectUnread?: () => boolean;
   pageBotId: Accessor<string | null>;
   setPageBotId: (id: string | null) => void;
 }
@@ -1218,9 +1219,9 @@ export function createRoute(deps: RouteDeps) {
       () => {
         const label = spaceName() ?? deps.hostedSpaceName() ?? location.hostname;
         const waiting = chat().waitingBots();
-        return waiting > 0
-          ? t("title.space.waiting", { count: waiting, label })
-          : t("title.space", { label });
+        if (waiting > 0) return t("title.space.waiting", { count: waiting, label });
+        if (chat().hasDirectUnread?.()) return t("title.space.unread", { label });
+        return t("title.space", { label });
       },
       (title) => {
         document.title = title;

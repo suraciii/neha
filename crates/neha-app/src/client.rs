@@ -1990,6 +1990,7 @@ async fn command_on(socket: &mut Socket, command: CommandCall) -> Result<Value> 
                 | ServerFrame::Committed { .. }
                 | ServerFrame::ComputerChanged { .. }
                 | ServerFrame::BackgroundProcessesChanged { .. }
+                | ServerFrame::ReadStateChanged { .. }
                 | ServerFrame::Event { .. }
                 | ServerFrame::Snapshot { .. }
                 | ServerFrame::Hello { .. }

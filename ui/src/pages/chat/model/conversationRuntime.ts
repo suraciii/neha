@@ -18,6 +18,7 @@ import type {
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
 import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/chat";
+import { compareSeq } from "@/shared/lib/primitives";
 import { prependEarlierMessages, unpackMessagePage } from "./messages";
 import type { RunStep } from "./runs";
 import type { ChatRouteScreen, ChatView, WrittenScreen } from "./runtime";
@@ -44,6 +45,9 @@ export interface ConversationDeps {
   clearActivities(): void;
   forgetChat(chat: string): void;
   noteConversationRead(chat: string): void;
+  captureOpenReadSeq?(conversation: string): void;
+  markConversationRead?(conversation: string, seq?: string | null): void;
+  setManualUnread?(conversation: string, unread: boolean): void;
   finishInitialOpen(): void;
   setFocus(focus: string | null): void;
   setFocusMessage(message: string | null): void;
@@ -186,12 +190,20 @@ export function createConversationRuntime(deps: ConversationDeps) {
     }
     deps.setFocus(focus ?? null);
     deps.setFocusMessage(message ?? null);
-    // Opening a Chat answers its new activity, and a deferred Group unread
-    // for this Conversation must not come back from calibration.
+    // Capture the read watermark BEFORE clearing local main-stream unread so
+    // the stream can draw the "New since last visit" divider above the first
+    // unread Message. Opening a Group clears only main-stream unread and
+    // preserves any unread Thread inside it.
+    const wasManualUnread = deps.chat.manualUnread[conversation.id] === true;
+    deps.captureOpenReadSeq?.(conversation.id);
     deps.noteConversationRead(conversation.id);
-    deps.setChatState((draft) => {
-      draft.unread[conversation.id] = false;
-    });
+    if (deps.markConversationRead) {
+      deps.markConversationRead(conversation.id);
+    } else {
+      deps.setChatState((draft) => {
+        draft.unread[conversation.id] = false;
+      });
+    }
     deps.finishInitialOpen();
     try {
       let messages: Message[];
@@ -255,6 +267,24 @@ export function createConversationRuntime(deps: ConversationDeps) {
       // the header, the badge and the composer all read the same projection.
       let shown = deps.withCards(conversation.id, messages);
       if (isGroup(answered)) deps.noteThreads(shown);
+      let newestSeq: string | null = null;
+      for (const item of shown) {
+        if (item.seq === "optimistic") continue;
+        if (newestSeq === null || compareSeq(item.seq, newestSeq) > 0) {
+          newestSeq = item.seq;
+        }
+      }
+      if (newestSeq !== null) {
+        deps.setChatState((draft) => {
+          const prev = draft.latestSeqs[answered.id];
+          if (!prev || compareSeq(newestSeq, prev) > 0) {
+            draft.latestSeqs[answered.id] = newestSeq;
+          }
+        });
+        deps.markConversationRead?.(answered.id, newestSeq);
+      } else if (wasManualUnread || deps.chat.manualUnread[answered.id] === true) {
+        deps.setManualUnread?.(answered.id, false);
+      }
       // The Conversation's answer names every Subagent working in it: the page
       // records those Runs and the titles their parents gave them before any
       // live event can refer to one.

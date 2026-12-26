@@ -304,7 +304,7 @@ describe("record subscription", () => {
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,
       time_zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
-      capabilities: ["background_processes", "computer_changes"],
+      capabilities: ["background_processes", "computer_changes", "read_state_v1"],
     });
     await commands.close();
   });
@@ -463,12 +463,12 @@ describe("record subscription", () => {
     await commands.subscribe(handlers, { cursor: "4" });
     await Promise.resolve();
     const socket = FakeSocket.instances[0]!;
-    // The client names only its two push opt-ins; the Space's protocol-44
-    // hello confirms every other current shape.
+    // The client names its push opt-ins; the Space's protocol hello confirms
+    // every other current shape.
     expect(socket.sent.find((frame) => frame.type === "hello")).toMatchObject({
       version: SERVER_PROTOCOL_VERSION,
       time_zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
-      capabilities: ["background_processes", "computer_changes"],
+      capabilities: ["background_processes", "computer_changes", "read_state_v1"],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
       cursor: "4",

@@ -53,6 +53,7 @@ import {
   offlineFailureBelongsToComputer,
   quotaFailureOf,
 } from "@/shared/lib/errors";
+import { plainPreview } from "@/shared/lib/format";
 import {
   createAudioPlaybackController,
   createMediaQuery,
@@ -269,6 +270,18 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   const [threadId, setThreadId] = createSignal<string | null>(null);
+  createEffect(
+    () => ({
+      open: props.retiring === true ? null : threadId(),
+      report: props.onActiveThreadChange,
+    }),
+    ({ open, report }) => {
+      report?.(open);
+      return () => {
+        if (open !== null) report?.(null);
+      };
+    },
+  );
   const [openedThreadFromBoard, setOpenedThreadFromBoard] = createSignal(false);
   const [chatRefTasks, setChatRefTasks] = createSignal<Record<string, TaskView>>({});
   let chatRefTaskGeneration = 0;
@@ -374,6 +387,105 @@ export default function ChatView(props: ChatViewProps) {
   let threadFocusSerial = 0;
   const [threadFocusRequest, setThreadFocusRequest] = createSignal(0);
   const [summaries, setSummaries] = createSignal<ThreadSummary[]>([]);
+  const unreadThreadList = createMemo(() => Object.values(props.unreadThreads ?? {}));
+  const waitingThreadIds = createMemo<ReadonlySet<string>>(() => {
+    const ids = new Set<string>();
+    for (const summary of summaries()) {
+      if (summary.status === "waiting") ids.add(summary.thread.id);
+    }
+    for (const approval of props.groupApprovals ?? []) {
+      if (
+        "thread" in approval &&
+        approval.thread &&
+        approval.decided == null &&
+        approval.expired !== true
+      ) {
+        ids.add(approval.thread);
+      }
+    }
+    return ids;
+  });
+  // Tracks which unread Thread roots currently rendered in the Group stream
+  // have scrolled outside the visible viewport. Roots absent from the loaded
+  // message page are always treated as off-screen.
+  const [observedOffscreenThreads, setObservedOffscreenThreads] = createSignal<ReadonlySet<string>>(
+    new Set<string>(),
+  );
+  createEffect(
+    () => ({
+      active: props.group != null && groupView() === "stream" && props.retiring !== true,
+      unreadIds: unreadThreadList()
+        .map((entry) => entry.thread)
+        .sort()
+        .join(","),
+      messageCount: props.messages.length,
+    }),
+    ({ active, unreadIds }) => {
+      if (!active || unreadIds === "" || typeof IntersectionObserver !== "function") {
+        setObservedOffscreenThreads(new Set<string>());
+        return;
+      }
+      const stream = chatSection?.querySelector<HTMLElement>(".chat__stream");
+      if (!stream) {
+        setObservedOffscreenThreads(new Set<string>());
+        return;
+      }
+      const wanted = new Set(unreadIds.split(","));
+      const elements = new Map<string, HTMLElement>();
+      for (const article of stream.querySelectorAll<HTMLElement>("article[data-message]")) {
+        const id = article.dataset.message;
+        if (id && wanted.has(id)) elements.set(id, article);
+      }
+      if (elements.size === 0) {
+        setObservedOffscreenThreads(new Set<string>());
+        return;
+      }
+      const observer = new IntersectionObserver(
+        (entries) => {
+          setObservedOffscreenThreads((current) => {
+            let next: Set<string> | null = null;
+            for (const entry of entries) {
+              const id = (entry.target as HTMLElement).dataset.message;
+              if (!id) continue;
+              const root = entry.rootBounds;
+              const measurable =
+                (root === null || (root.width > 0 && root.height > 0)) &&
+                (entry.boundingClientRect.width > 0 || entry.boundingClientRect.height > 0);
+              const offscreen = measurable && !entry.isIntersecting;
+              const has = (next ?? current).has(id);
+              if (has !== offscreen) {
+                if (next === null) next = new Set(current);
+                if (offscreen) next.add(id);
+                else next.delete(id);
+              }
+            }
+            return next ?? current;
+          });
+        },
+        { root: stream, threshold: 0 },
+      );
+      for (const element of elements.values()) observer.observe(element);
+      return () => {
+        observer.disconnect();
+        setObservedOffscreenThreads(new Set<string>());
+      };
+    },
+  );
+  const offscreenUnreadThreads = createMemo(() => {
+    if (!props.group || groupView() !== "stream") return [];
+    const list = unreadThreadList();
+    if (list.length === 0) return [];
+    const open = threadId();
+    const loadedRoots = new Set(props.messages.map((message) => message.id));
+    const observed = observedOffscreenThreads();
+    return list.filter(
+      (entry) =>
+        entry.thread !== open && (!loadedRoots.has(entry.thread) || observed.has(entry.thread)),
+    );
+  });
+  const offscreenHasWaiting = createMemo(() =>
+    offscreenUnreadThreads().some((entry) => waitingThreadIds().has(entry.thread)),
+  );
   // Whether the Threads the view holds came from a successful read. A refresh
   // keeps the rows it shows; only this fact decides what an empty answer means.
   const [summariesLoaded, setSummariesLoaded] = createSignal(false);
@@ -2058,6 +2170,42 @@ export default function ChatView(props: ChatViewProps) {
       <Show when={!unavailable()}>
         <ChatScreen {...props} />
       </Show>
+      <Show when={props.group && offscreenUnreadThreads().length > 0}>
+        {(() => {
+          const list = () => offscreenUnreadThreads();
+          const single = () => (list().length === 1 ? list()[0] : null);
+          const label = () => {
+            const only = single();
+            if (only) {
+              const preview = plainPreview(only.root_preview || only.latest_preview);
+              return t("group.threads.offscreen.one", { preview });
+            }
+            return t("group.threads.offscreen.other", { count: list().length });
+          };
+          return (
+            <div class="chat__offscreen-threads" data-offscreen-unread-threads="true">
+              <button
+                type="button"
+                class="chat__offscreen-threads-btn"
+                onClick={() => {
+                  const only = single();
+                  if (only) openThread(only.thread);
+                  else chooseGroupView("threads");
+                }}
+              >
+                <span
+                  class={`chat__offscreen-threads-dot${offscreenHasWaiting() ? " chat__offscreen-threads-dot--waiting" : ""}`}
+                  aria-hidden="true"
+                />
+                <span class="chat__offscreen-threads-text">{label()}</span>
+                <span class="chat__offscreen-threads-action">
+                  {t("group.threads.offscreen.open")}
+                </span>
+              </button>
+            </div>
+          );
+        })()}
+      </Show>
       <MessageTimeline
         {...props}
         onSend={sendFromView}
@@ -2078,6 +2226,9 @@ export default function ChatView(props: ChatViewProps) {
         composerStop={composerStop() && !unavailable()}
         justConnected={justConnected()}
         activeThread={threadId()}
+        unreadThreads={props.unreadThreads}
+        waitingThreadIds={waitingThreadIds()}
+        unreadAfterSeq={props.openReadSeq ?? null}
         privateOwnBot={privateOwnBot()}
         allowPersonalProviders={allowPersonalProviders() === true}
         personalModelDisabled={personalModelDisabled()}
@@ -2591,6 +2742,8 @@ export default function ChatView(props: ChatViewProps) {
           groupView={groupView()}
           onGroupView={chooseGroupView}
           taskCount={activeTaskCount()}
+          unreadThreadCount={unreadThreadList().length}
+          hasWaitingThread={waitingThreadIds().size > 0}
           canvasOpen={canvasOpen()}
           onCanvasToggle={openCanvas}
           onRestoreGroup={props.onRestoreGroup ? restoreArchivedGroup : undefined}
@@ -2830,6 +2983,12 @@ export default function ChatView(props: ChatViewProps) {
                       requestEntries={groupBoardRequestEntries()}
                       dependentsByTask={groupBoardDependentsByTask()}
                       threadReplyCountOf={threadReplyCountOf}
+                      threadUnreadOf={(task) =>
+                        Boolean(
+                          props.unreadThreads?.[task.thread] ??
+                            props.unreadThreads?.[task.root_message],
+                        )
+                      }
                       activeDraftRunOf={(task) =>
                         group().active_runs.some(
                           (run) =>
@@ -2886,6 +3045,12 @@ export default function ChatView(props: ChatViewProps) {
                   onBack={() => chooseGroupView("stream")}
                   accountId={props.account.id}
                   drafts={props.threadDrafts}
+                  unreadThreads={props.unreadThreads}
+                  onMarkAllRead={
+                    props.onMarkAllThreadsRead
+                      ? () => props.onMarkAllThreadsRead?.(group().id)
+                      : undefined
+                  }
                 />
               </Loading>
             </section>

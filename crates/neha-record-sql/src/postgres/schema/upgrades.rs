@@ -15,7 +15,7 @@ use super::catalog::{
 use super::ddl::{
     BASELINE_SPACE_DDL, FRESH_BASELINE_INDEX_NAMES, FRESH_BASELINE_SQL,
     OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V68_SCHEMA,
-    V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA, V73_SCHEMA,
+    V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA,
 };
 use super::indexes::{
     BASELINE_SPACE_INDEXES, CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX,
@@ -131,6 +131,7 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v71_schema_present(connection).await?
         || !v72_schema_present(connection).await?
         || !v73_schema_present(connection).await?
+        || !v74_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
@@ -161,6 +162,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v71_schema(connection).await?;
     ensure_v72_schema(connection).await?;
     ensure_v73_schema(connection).await?;
+    ensure_v74_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -202,6 +204,7 @@ pub async fn expand_space_in_tx_for(
     ensure_v71_schema(connection).await?;
     ensure_v72_schema(connection).await?;
     ensure_v73_schema(connection).await?;
+    ensure_v74_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -232,6 +235,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v71_schema(connection).await?;
     ensure_v72_schema(connection).await?;
     ensure_v73_schema(connection).await?;
+    ensure_v74_schema(connection).await?;
     for statement in BASELINE_SPACE_INDEXES {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -383,6 +387,9 @@ pub async fn current_space_schema_converged_in_tx(
         || !v69_schema_present(connection).await?
         || !v70_schema_present(connection).await?
         || !v71_schema_present(connection).await?
+        || !v72_schema_present(connection).await?
+        || !v73_schema_present(connection).await?
+        || !v74_schema_present(connection).await?
     {
         return Ok(false);
     }
@@ -947,4 +954,44 @@ pub async fn v73_schema_present(connection: &mut PgConnection) -> Result<bool, S
         existing_column_count(connection, "tasks", &["title"]).await? == 1
             && existing_column_count(connection, "groups", &["archived"]).await? == 1,
     )
+}
+
+/// Creates the additive schema 74 `read_watermarks` preference table without
+/// changing the physical baseline version.
+pub(crate) async fn ensure_v74_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "events").await? {
+        return Ok(());
+    }
+    for statement in V74_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 74 `read_watermarks` preference table and its
+/// seven columns are present and accessible to the active role.
+pub async fn v74_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &crate::schema::V74_TABLES).await?
+        != crate::schema::V74_TABLES.len()
+    {
+        return Ok(false);
+    }
+    Ok(existing_column_count(
+        connection,
+        "read_watermarks",
+        &[
+            "space_id",
+            "user_id",
+            "conversation_id",
+            "thread_id",
+            "read_seq",
+            "manual_unread",
+            "updated_at",
+        ],
+    )
+    .await?
+        == 7)
 }

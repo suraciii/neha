@@ -4767,6 +4767,10 @@ fn cli_exposes_every_user_facing_command_call() {
         ],
         excluded: [
             PresenceReport { .. } => "browser/desktop active-conversation lease for suppressing push notifications",
+            ReadStateList => "UI persisted read-watermark and direct-unread projection for browser/desktop clients",
+            ReadMark { .. } => "UI read-position advancement triggered when a client reads a Conversation or Thread",
+            ReadMarkUnread { .. } => "UI manual-unread toggle triggered from a client row menu",
+            ReadMarkAllThreads { .. } => "UI batch mark-all-threads-read action inside a Group Threads directory",
             ComputerPermissionRequest { .. } => "interactive OS GUI permission prompt triggered from the Desktop client",
             ChatSuggestions { .. } => "ephemeral UI composer suggestion chips",
             McpAppCall(_) => "sandboxed iframe MCP App widget RPC bridge",

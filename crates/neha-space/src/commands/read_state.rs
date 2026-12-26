@@ -1,0 +1,714 @@
+//! Persisted Conversation & Thread read watermarks and authoritative L2
+//! direct-unread projection.
+//!
+//! One authoritative module owns what counts as direct (L2) unread activity:
+//! - 1:1 Chat: any visible non-self Message above the caller's read cursor.
+//! - Group / Board Thread: relevant when the caller authored the root,
+//!   participated in the Thread, owns a Task bound to the Thread, belongs to a
+//!   solo-owner private Group, or was `@mentioned` / `acting` on an unread
+//!   Message in the Thread.
+//! - Group main stream (roots): L2 when solo-owner private Group or when an
+//!   unread root Message `@mentions` the caller (or has `acting == caller`).
+//!   Shared Group non-mention roots stay L3 (no Roster dot, no push) while
+//!   retaining the caller's `read_seq` for the in-stream continuity divider.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use neha::id::Id;
+use neha::record::Author;
+use neha::seq::Seq;
+use neha::time::Timestamp;
+use neha_record::state::{HasGrants, State, StateAccess};
+use neha_record::store::{ReadWatermark, ThreadSnapshot};
+use neha_space_api::responses::{
+    ConversationReadState, ReadMarkAllThreadsResult, ReadMarkResult, ReadStateListResult,
+    RelevantPreview, ThreadReadWatermark, UnreadThreadSummary,
+};
+
+use crate::error::ApiError;
+use crate::identity::Account;
+use crate::presence::ReadStateChange;
+
+use super::{CommandContext, Outcome, json_error, store_error};
+
+/// Maximum recently active Threads inspected per Group or Board during one
+/// `read_state_list` call.
+const MAX_ACTIVE_THREADS_PER_CONTAINER: usize = 200;
+
+struct ContainerSnapshot {
+    chats: Vec<Id>,
+    groups: Vec<(Id, bool)>,
+    boards: Vec<(Id, bool)>,
+}
+
+fn is_solo_owner_group(state: &State, group_id: Id, user: Id) -> bool {
+    let Some(group) = state.groups.get(&group_id) else {
+        return false;
+    };
+    if group.owner != user || group.public() {
+        return false;
+    }
+    !group.members.iter().any(|member| {
+        matches!(
+            member.member,
+            neha::record::GroupMemberRef::User { id } if id != user
+        )
+    })
+}
+
+fn is_solo_owner_board(state: &State, board_id: Id, user: Id) -> bool {
+    let Some(board) = state.boards.get(&board_id) else {
+        return false;
+    };
+    if board.owner != user || board.grants().everyone.is_some() {
+        return false;
+    }
+    !board.grants().members.iter().any(|member| {
+        matches!(
+            member.member,
+            neha::record::GroupMemberRef::User { id } if id != user
+        )
+    })
+}
+
+fn collect_readable_containers(state: &State, user: Id) -> ContainerSnapshot {
+    let chats = state
+        .chats
+        .values()
+        .filter(|chat| chat.owner == user)
+        .map(|chat| chat.id)
+        .collect::<Vec<_>>();
+    let groups = state
+        .group_order
+        .iter()
+        .filter_map(|id| {
+            let group = state.reads_group(*id, user)?;
+            Some((group.id, is_solo_owner_group(state, group.id, user)))
+        })
+        .collect::<Vec<_>>();
+    let boards = state
+        .boards
+        .keys()
+        .filter(|id| state.reads_board(**id, user).is_some())
+        .map(|id| (*id, is_solo_owner_board(state, *id, user)))
+        .collect::<Vec<_>>();
+    ContainerSnapshot {
+        chats,
+        groups,
+        boards,
+    }
+}
+
+/// Lists the caller's persisted read watermarks and authoritative L2 direct
+/// unread states across all readable Chats, Groups, and Boards.
+pub(super) async fn read_state_list(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    let user = account.id;
+    let mut rows = context
+        .store
+        .reader()
+        .read_watermarks(user)
+        .await
+        .map_err(store_error)?;
+    let baseline_seq = match rows
+        .iter()
+        .find(|row| row.conversation.is_none() && row.thread.is_none())
+    {
+        Some(row) => row.read_seq,
+        None => {
+            let current_last_seq = context.store.last_seq().await.map_err(store_error)?;
+            let now = Timestamp::now();
+            let baseline = context
+                .store
+                .ensure_read_baseline(user, current_last_seq, now)
+                .await
+                .map_err(store_error)?;
+            rows.push(ReadWatermark {
+                conversation: None,
+                thread: None,
+                read_seq: baseline,
+                manual_unread: false,
+                updated_at: now,
+            });
+            baseline
+        }
+    };
+
+    let mut conv_marks: HashMap<Id, ReadWatermark> = HashMap::new();
+    let mut thread_marks: HashMap<(Id, Id), ReadWatermark> = HashMap::new();
+    for row in &rows {
+        match (row.conversation, row.thread) {
+            (Some(conv), None) => {
+                conv_marks.insert(conv, *row);
+            }
+            (Some(conv), Some(thread)) => {
+                thread_marks.insert((conv, thread), *row);
+            }
+            _ => {}
+        }
+    }
+
+    let snapshot = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        collect_readable_containers(&state, user)
+    };
+
+    let group_ids = snapshot
+        .groups
+        .iter()
+        .map(|(id, _)| *id)
+        .collect::<Vec<_>>();
+    let threaded_ids = group_ids
+        .iter()
+        .copied()
+        .chain(snapshot.boards.iter().map(|(id, _)| *id))
+        .collect::<Vec<_>>();
+
+    let reader = context.store.reader();
+    let latest_chat_msgs = reader
+        .latest_non_self_messages(user, snapshot.chats.clone(), false)
+        .await
+        .map_err(store_error)?;
+    let latest_group_roots = reader
+        .latest_non_self_messages(user, group_ids.clone(), true)
+        .await
+        .map_err(store_error)?;
+
+    // For shared Groups whose latest non-self root is above the caller's read
+    // cursor, inspect whether any unread root directly mentions or acts for
+    // the caller.
+    let mut shared_root_checks = Vec::new();
+    for (group_id, solo) in &snapshot.groups {
+        if *solo {
+            continue;
+        }
+        let eff_read = conv_marks
+            .get(group_id)
+            .map_or(baseline_seq, |row| row.read_seq.max(baseline_seq));
+        if latest_group_roots
+            .get(group_id)
+            .is_some_and(|msg| msg.seq > eff_read)
+        {
+            shared_root_checks.push((*group_id, eff_read));
+        }
+    }
+    let root_signals = reader
+        .unread_root_signals(user, shared_root_checks)
+        .await
+        .map_err(store_error)?;
+
+    // Inspect recently active Threads above `baseline_seq` across Groups and Boards.
+    let active_threads = reader
+        .recent_active_threads(
+            threaded_ids.clone(),
+            baseline_seq,
+            MAX_ACTIVE_THREADS_PER_CONTAINER,
+        )
+        .await
+        .map_err(store_error)?;
+
+    let mut thread_signal_targets = Vec::new();
+    let mut candidate_threads: BTreeMap<(Id, Id), (&ThreadSnapshot, Seq, bool)> = BTreeMap::new();
+    for (container, list) in &active_threads {
+        for thread_snap in list {
+            let mark = thread_marks.get(&(*container, thread_snap.thread.id));
+            let eff_thread_read = mark.map_or(baseline_seq, |row| row.read_seq.max(baseline_seq));
+            let manual_thread_unread = mark.is_some_and(|row| row.manual_unread);
+            if thread_snap.thread.last_activity_seq > eff_thread_read || manual_thread_unread {
+                if thread_snap.thread.last_activity_seq > eff_thread_read {
+                    thread_signal_targets.push((
+                        *container,
+                        thread_snap.thread.id,
+                        eff_thread_read,
+                    ));
+                }
+                candidate_threads.insert(
+                    (*container, thread_snap.thread.id),
+                    (thread_snap, eff_thread_read, manual_thread_unread),
+                );
+            }
+        }
+    }
+    let thread_signals = reader
+        .unread_thread_signals(user, thread_signal_targets)
+        .await
+        .map_err(store_error)?;
+    let owned_task_threads: HashSet<(Id, Id)> = if candidate_threads.is_empty() {
+        HashSet::new()
+    } else {
+        let candidate_containers = candidate_threads
+            .keys()
+            .map(|(container, _)| *container)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        reader
+            .tasks_for_groups(&candidate_containers, false)
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .filter(|task| task.owner == user)
+            .map(|task| (task.group, task.thread))
+            .collect()
+    };
+
+    let group_solo_map: HashMap<Id, bool> = snapshot.groups.iter().copied().collect();
+    let board_solo_map: HashMap<Id, bool> = snapshot.boards.iter().copied().collect();
+    let mut conversations = Vec::new();
+
+    // 1. 1:1 Chats
+    for chat_id in &snapshot.chats {
+        let mark = conv_marks.get(chat_id);
+        let eff_read = mark.map_or(baseline_seq, |row| row.read_seq.max(baseline_seq));
+        let manual_unread = mark.is_some_and(|row| row.manual_unread);
+        let latest = latest_chat_msgs.get(chat_id);
+        let has_main_unread = latest.is_some_and(|msg| msg.seq > eff_read);
+        let has_unread = manual_unread || has_main_unread;
+        let latest_relevant_preview =
+            latest
+                .filter(|msg| msg.seq > eff_read)
+                .map(|msg| RelevantPreview {
+                    author: msg.author,
+                    text: msg.text.clone(),
+                    file: msg.file,
+                    card: msg.card,
+                    at: msg.at,
+                    seq: msg.seq,
+                });
+        conversations.push(ConversationReadState {
+            conversation: *chat_id,
+            read_seq: eff_read,
+            manual_unread,
+            has_unread,
+            has_main_unread,
+            has_mention: false,
+            latest_relevant_preview,
+            unread_threads: Vec::new(),
+        });
+    }
+
+    // 2. Groups and Boards
+    for container_id in &threaded_ids {
+        let is_group = group_solo_map.contains_key(container_id);
+        let solo = group_solo_map
+            .get(container_id)
+            .or_else(|| board_solo_map.get(container_id))
+            .copied()
+            .unwrap_or(false);
+        let mark = conv_marks.get(container_id);
+        let eff_read = mark.map_or(baseline_seq, |row| row.read_seq.max(baseline_seq));
+        let manual_unread = mark.is_some_and(|row| row.manual_unread);
+
+        let mut has_mention = false;
+        let mut main_l2_unread = false;
+        let mut best_preview: Option<RelevantPreview> = None;
+
+        if is_group
+            && let Some(latest_root) = latest_group_roots.get(container_id)
+            && latest_root.seq > eff_read
+        {
+            if solo {
+                main_l2_unread = true;
+                best_preview = Some(RelevantPreview {
+                    author: latest_root.author,
+                    text: latest_root.text.clone(),
+                    file: latest_root.file,
+                    card: latest_root.card,
+                    at: latest_root.at,
+                    seq: latest_root.seq,
+                });
+            } else if let Some(signal) = root_signals.get(container_id)
+                && (signal.has_mention || signal.has_acting)
+            {
+                main_l2_unread = true;
+                has_mention |= signal.has_mention;
+                if let Some(msg) = &signal.latest_relevant {
+                    best_preview = Some(RelevantPreview {
+                        author: msg.author,
+                        text: msg.text.clone(),
+                        file: msg.file,
+                        card: msg.card,
+                        at: msg.at,
+                        seq: msg.seq,
+                    });
+                }
+            }
+        }
+
+        let mut unread_threads = Vec::new();
+        if let Some(list) = active_threads.get(container_id) {
+            for thread_snap in list {
+                let tid = thread_snap.thread.id;
+                let Some((_, eff_thread_read, manual_thread_unread)) =
+                    candidate_threads.get(&(*container_id, tid))
+                else {
+                    continue;
+                };
+                if let Some(signal) = thread_signals.get(&(*container_id, tid))
+                    && let Some(latest_non_self) = &signal.latest_non_self
+                {
+                    let participates = thread_snap.thread.author == Author::User(user)
+                        || thread_snap
+                            .thread
+                            .participants
+                            .contains(&Author::User(user))
+                        || owned_task_threads.contains(&(*container_id, tid));
+                    let relevant = *manual_thread_unread
+                        || solo
+                        || participates
+                        || signal.has_mention
+                        || signal.has_acting;
+                    if !relevant {
+                        continue;
+                    }
+                    has_mention |= signal.has_mention;
+                    let preview_candidate = RelevantPreview {
+                        author: latest_non_self.author,
+                        text: latest_non_self.text.clone(),
+                        file: latest_non_self.file,
+                        card: latest_non_self.card,
+                        at: latest_non_self.at,
+                        seq: latest_non_self.seq,
+                    };
+                    if best_preview
+                        .as_ref()
+                        .is_none_or(|current| preview_candidate.seq > current.seq)
+                    {
+                        best_preview = Some(preview_candidate);
+                    }
+                    unread_threads.push(UnreadThreadSummary {
+                        thread: tid,
+                        root_preview: thread_snap.thread.preview.clone(),
+                        reply_count: thread_snap.thread.reply_count,
+                        read_seq: *eff_thread_read,
+                        latest_seq: latest_non_self.seq,
+                        latest_at: latest_non_self.at,
+                        latest_author: latest_non_self.author,
+                        latest_preview: latest_non_self.text.clone(),
+                        latest_file: latest_non_self.file,
+                        latest_card: latest_non_self.card,
+                        has_mention: signal.has_mention,
+                    });
+                } else if *manual_thread_unread {
+                    let latest_author = thread_snap
+                        .thread
+                        .latest
+                        .as_ref()
+                        .map_or(thread_snap.thread.author, |latest| latest.author);
+                    let latest_preview = thread_snap
+                        .thread
+                        .latest
+                        .as_ref()
+                        .map_or_else(|| thread_snap.thread.preview.clone(), |l| l.preview.clone());
+                    let latest_file = thread_snap
+                        .thread
+                        .latest
+                        .as_ref()
+                        .map_or(thread_snap.thread.file.is_some(), |l| l.file.is_some());
+                    let latest_card = thread_snap
+                        .thread
+                        .latest
+                        .as_ref()
+                        .map_or(thread_snap.thread.card.is_some(), |l| l.card.is_some());
+                    unread_threads.push(UnreadThreadSummary {
+                        thread: tid,
+                        root_preview: thread_snap.thread.preview.clone(),
+                        reply_count: thread_snap.thread.reply_count,
+                        read_seq: *eff_thread_read,
+                        latest_seq: thread_snap.thread.last_activity_seq,
+                        latest_at: thread_snap.thread.last_activity,
+                        latest_author,
+                        latest_preview,
+                        latest_file,
+                        latest_card,
+                        has_mention: false,
+                    });
+                }
+            }
+        }
+        unread_threads.sort_by(|left, right| {
+            right
+                .latest_seq
+                .cmp(&left.latest_seq)
+                .then_with(|| left.thread.cmp(&right.thread))
+        });
+
+        let has_unread = manual_unread || main_l2_unread || !unread_threads.is_empty();
+        conversations.push(ConversationReadState {
+            conversation: *container_id,
+            read_seq: eff_read,
+            manual_unread,
+            has_unread,
+            has_main_unread: main_l2_unread,
+            has_mention,
+            latest_relevant_preview: best_preview,
+            unread_threads,
+        });
+    }
+
+    let readable_set: HashSet<Id> = snapshot
+        .chats
+        .iter()
+        .copied()
+        .chain(threaded_ids.iter().copied())
+        .collect();
+    let threads = thread_marks
+        .into_iter()
+        .filter(|((conv, _), _)| readable_set.contains(conv))
+        .map(|((conversation, thread), row)| ThreadReadWatermark {
+            conversation,
+            thread,
+            read_seq: row.read_seq.max(baseline_seq),
+            manual_unread: row.manual_unread,
+        })
+        .collect::<Vec<_>>();
+
+    let result = ReadStateListResult {
+        baseline_seq,
+        conversations,
+        threads,
+    };
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+fn ensure_readable_conversation(
+    state: &State,
+    user: Id,
+    conversation: Id,
+    require_threaded: bool,
+) -> Result<(), ApiError> {
+    if !state.reads_conversation(conversation, user) {
+        return Err(ApiError::not_found("no such Conversation"));
+    }
+    if require_threaded && !state.is_threaded_container(conversation) {
+        return Err(ApiError::not_found("no such Group"));
+    }
+    Ok(())
+}
+
+async fn ensure_thread_exists(
+    context: &CommandContext<'_>,
+    conversation: Id,
+    thread: Id,
+) -> Result<(), ApiError> {
+    let reader = context.store.reader();
+    let message = reader.message_by_id(thread).await.map_err(store_error)?;
+    if message.is_some_and(|msg| msg.chat == conversation) {
+        return Ok(());
+    }
+    let has_task = reader
+        .tasks_for_groups(&[conversation], false)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .any(|task| task.thread == thread);
+    if !has_task {
+        return Err(ApiError::not_found("no such Thread"));
+    }
+    Ok(())
+}
+
+/// Advances the caller's read watermark for one Conversation or Thread and
+/// notifies other active connections of the same Account.
+pub(super) async fn read_mark(
+    context: &CommandContext<'_>,
+    account: &Account,
+    conversation: Id,
+    thread: Option<Id>,
+    seq: Seq,
+) -> Result<Outcome, ApiError> {
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        ensure_readable_conversation(&state, account.id, conversation, thread.is_some())?;
+    }
+    if let Some(thread_id) = thread {
+        ensure_thread_exists(context, conversation, thread_id).await?;
+    }
+    let now = Timestamp::now();
+    let stored = context
+        .store
+        .set_read_watermark(account.id, conversation, thread, seq, now)
+        .await
+        .map_err(store_error)?;
+    context.presence.notify_read_state_changed(ReadStateChange {
+        user: account.id,
+        source_connection: context.connection,
+        conversation,
+        thread,
+        read_seq: stored.read_seq,
+        manual_unread: stored.manual_unread,
+    });
+    let result = ReadMarkResult {
+        conversation,
+        thread,
+        read_seq: stored.read_seq,
+        manual_unread: stored.manual_unread,
+    };
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Sets or clears a manual-unread marker on one Conversation or Thread.
+pub(super) async fn read_mark_unread(
+    context: &CommandContext<'_>,
+    account: &Account,
+    conversation: Id,
+    thread: Option<Id>,
+    unread: bool,
+) -> Result<Outcome, ApiError> {
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        ensure_readable_conversation(&state, account.id, conversation, thread.is_some())?;
+    }
+    if let Some(thread_id) = thread {
+        ensure_thread_exists(context, conversation, thread_id).await?;
+    }
+    let now = Timestamp::now();
+    let stored = context
+        .store
+        .set_manual_unread(account.id, conversation, thread, unread, now)
+        .await
+        .map_err(store_error)?;
+    context.presence.notify_read_state_changed(ReadStateChange {
+        user: account.id,
+        source_connection: context.connection,
+        conversation,
+        thread,
+        read_seq: stored.read_seq,
+        manual_unread: stored.manual_unread,
+    });
+    let result = ReadMarkResult {
+        conversation,
+        thread,
+        read_seq: stored.read_seq,
+        manual_unread: stored.manual_unread,
+    };
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Marks every active Thread inside one Group or Board read up to its latest
+/// activity cursor.
+pub(super) async fn read_mark_all_threads(
+    context: &CommandContext<'_>,
+    account: &Account,
+    conversation: Id,
+) -> Result<Outcome, ApiError> {
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        ensure_readable_conversation(&state, account.id, conversation, true)?;
+    }
+    let reader = context.store.reader();
+    let existing_rows = reader
+        .read_watermarks(account.id)
+        .await
+        .map_err(store_error)?;
+    let baseline_seq = existing_rows
+        .iter()
+        .find(|row| row.conversation.is_none() && row.thread.is_none())
+        .map_or(Seq::ZERO, |row| row.read_seq);
+    let existing_threads: HashMap<Id, ReadWatermark> = existing_rows
+        .into_iter()
+        .filter_map(|row| {
+            if row.conversation == Some(conversation) {
+                row.thread.map(|thread| (thread, row))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let threads = reader
+        .threads_for_group(conversation)
+        .await
+        .map_err(store_error)?;
+    // Only upsert and broadcast Threads that actually have unread replies or a
+    // manual-unread flag, avoiding unbounded write/broadcast bursts over
+    // reply-free root Messages.
+    let updates: Vec<(Id, Seq)> = threads
+        .into_iter()
+        .filter_map(|snap| {
+            let existing = existing_threads.get(&snap.thread.id);
+            let eff_read = existing.map_or(baseline_seq, |row| row.read_seq.max(baseline_seq));
+            let manual_unread = existing.is_some_and(|row| row.manual_unread);
+            let has_unread_replies =
+                snap.thread.reply_count > 0 && snap.thread.last_activity_seq > eff_read;
+            if has_unread_replies || manual_unread {
+                Some((snap.thread.id, snap.thread.last_activity_seq.max(eff_read)))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if updates.is_empty() {
+        let result = ReadMarkAllThreadsResult {
+            conversation,
+            marked: Vec::new(),
+        };
+        return Ok(Outcome {
+            committed: None,
+            result: serde_json::to_value(result).map_err(json_error)?,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+    let now = Timestamp::now();
+    let stored = context
+        .store
+        .set_read_watermarks_batch(account.id, conversation, updates, now)
+        .await
+        .map_err(store_error)?;
+    let mut marked = Vec::with_capacity(stored.len());
+    for row in stored {
+        context.presence.notify_read_state_changed(ReadStateChange {
+            user: account.id,
+            source_connection: context.connection,
+            conversation,
+            thread: row.thread,
+            read_seq: row.read_seq,
+            manual_unread: row.manual_unread,
+        });
+        marked.push(ReadMarkResult {
+            conversation,
+            thread: row.thread,
+            read_seq: row.read_seq,
+            manual_unread: row.manual_unread,
+        });
+    }
+    let result = ReadMarkAllThreadsResult {
+        conversation,
+        marked,
+    };
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}

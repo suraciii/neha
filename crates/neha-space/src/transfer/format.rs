@@ -78,6 +78,7 @@ pub const EXPORT_TABLES: &[&str] = &[
     "labs_overrides",
     "user_locales",
     "digest_watermarks",
+    "read_watermarks",
 ];
 
 /// The tables and state deliberately stripped from every archive.

@@ -338,6 +338,7 @@ impl SingleFixture {
                     neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
                     neha::surface::VOICE_SPEECH_CAPABILITY.to_owned(),
                     neha::surface::VOICE_SESSION_CAPABILITY.to_owned(),
+                    neha::surface::READ_STATE_CAPABILITY.to_owned(),
                 ],
                 release: Some(CLIENT_RELEASE.to_owned()),
             }

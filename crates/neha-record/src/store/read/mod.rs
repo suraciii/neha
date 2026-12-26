@@ -40,14 +40,15 @@ pub use history::{
 pub use queries::{
     ActionImageSnapshot, ActiveMainRun, ActiveSubagentRun, BotTemplateLinkRow,
     ConversationUserRunsQuery, DEFAULT_HISTORY_LIST_ROWS, DeliveryContext, DeliveryContextQuery,
-    DigestWatermark, FileSearch, FileSearchMatch, LaneRunQuery, LaneRuns, MAX_HISTORY_LIST_ROWS,
-    MAX_PREVIEW_TEXT_BYTES, MessagePageQuery, MessagePageRows, MessageSearch, PageCursor,
-    PageLibraryRows, PagePublicLinkRow, PageWindow, PendingDeliveryQuery, ProjectionMetrics,
-    ProjectionRecentRun, PushMessage, PushNotificationRequest, PushNotifications, PushRun,
-    QueuePlaceQuery, READ_BATCH_ROWS, RunActionTool, RunChildrenQuery, RunIdentity, RunListQuery,
-    RunSnapshot, RunSnapshotBatch, RunStatusCounts, SubagentBatch, SubagentQuery, SubagentRun,
-    TaskAssignment, ThreadActivity, ThreadActivityRequest, ThreadSnapshot, history_list_limit,
-    truncate_preview_text,
+    DigestWatermark, FileSearch, FileSearchMatch, LaneRunQuery, LaneRuns, LatestNonSelfMessage,
+    MAX_HISTORY_LIST_ROWS, MAX_PREVIEW_TEXT_BYTES, MessagePageQuery, MessagePageRows,
+    MessageSearch, PageCursor, PageLibraryRows, PagePublicLinkRow, PageWindow,
+    PendingDeliveryQuery, ProjectionMetrics, ProjectionRecentRun, PushMessage,
+    PushNotificationRequest, PushNotifications, PushRun, QueuePlaceQuery, READ_BATCH_ROWS,
+    ReadWatermark, RunActionTool, RunChildrenQuery, RunIdentity, RunListQuery, RunSnapshot,
+    RunSnapshotBatch, RunStatusCounts, SubagentBatch, SubagentQuery, SubagentRun, TaskAssignment,
+    ThreadActivity, ThreadActivityRequest, ThreadSnapshot, UnreadRootSignal, UnreadThreadSignal,
+    history_list_limit, truncate_preview_text,
 };
 
 #[derive(Clone, Debug)]
@@ -148,6 +149,27 @@ pub enum ReadRequest {
     },
     DigestWatermark {
         user: Id,
+    },
+    ReadWatermarks {
+        user: Id,
+    },
+    LatestNonSelfMessages {
+        user: Id,
+        chats: Vec<Id>,
+        roots_only: bool,
+    },
+    UnreadRootSignals {
+        user: Id,
+        groups: Vec<(Id, Seq)>,
+    },
+    RecentActiveThreads {
+        groups: Vec<Id>,
+        after_seq: Seq,
+        limit_per_group: usize,
+    },
+    UnreadThreadSignals {
+        user: Id,
+        targets: Vec<(Id, Id, Seq)>,
     },
     LibraryPins {
         user: Id,
@@ -416,6 +438,11 @@ pub enum ReadResponse {
     PagePublicLinks(Vec<PagePublicLinkRow>),
     BotTemplateLink(Option<BotTemplateLinkRow>),
     DigestWatermark(Option<DigestWatermark>),
+    ReadWatermarks(Vec<ReadWatermark>),
+    LatestNonSelfMessages(BTreeMap<Id, LatestNonSelfMessage>),
+    UnreadRootSignals(BTreeMap<Id, UnreadRootSignal>),
+    RecentActiveThreads(BTreeMap<Id, Vec<ThreadSnapshot>>),
+    UnreadThreadSignals(BTreeMap<(Id, Id), UnreadThreadSignal>),
     LibraryPins(Vec<neha::surface::LibraryPinKey>),
     PageLibrary(PageLibraryRows),
     PluginEvents(Vec<Event>),
@@ -511,6 +538,11 @@ impl ReadResponse {
             (bot_template_link, BotTemplateLink, Option<BotTemplateLinkRow>, "bot template link"),
             (library_pins, LibraryPins, Vec<neha::surface::LibraryPinKey>, "library pins"),
             (digest_watermark, DigestWatermark, Option<DigestWatermark>, "digest watermark"),
+            (read_watermarks, ReadWatermarks, Vec<ReadWatermark>, "read watermarks"),
+            (latest_non_self_messages, LatestNonSelfMessages, BTreeMap<Id, LatestNonSelfMessage>, "latest non-self messages"),
+            (unread_root_signals, UnreadRootSignals, BTreeMap<Id, UnreadRootSignal>, "unread root signals"),
+            (recent_active_threads, RecentActiveThreads, BTreeMap<Id, Vec<ThreadSnapshot>>, "recent active threads"),
+            (unread_thread_signals, UnreadThreadSignals, BTreeMap<(Id, Id), UnreadThreadSignal>, "unread thread signals"),
             (threads, Threads, Vec<ThreadSnapshot>, "threads"),
             (files, Files, Vec<FileView>, "files"),
             (tasks, Tasks, Vec<TaskView>, "tasks"),

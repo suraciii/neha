@@ -9,6 +9,7 @@ import type {
   Group,
   NotificationScope,
   TaskView,
+  UnreadThreadSummary,
   User,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -70,6 +71,8 @@ interface BoardsPageProps {
   computers: () => Computer[];
   // The caller's answerable requests across readable Boards.
   attention: () => AttentionEntry[];
+  // Unread Task Threads by container id -> Thread root id.
+  unreadThreads?: () => Record<string, Record<string, UnreadThreadSummary>>;
   groups: () => Group[];
   notificationMuted: (scope: NotificationScope) => boolean;
   notificationBusy: (scope: NotificationScope) => boolean;
@@ -115,6 +118,7 @@ export default function BoardsPage(props: BoardsPageProps) {
             bots={props.bots()}
             computers={props.computers()}
             attention={props.attention()}
+            unreadThreads={props.unreadThreads?.()[board()]}
             commands={props.commands}
             events={props.events}
             openings={props.openings()}

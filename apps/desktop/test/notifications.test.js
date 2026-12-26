@@ -32,6 +32,22 @@ test("a payload names one bounded notification", () => {
     null,
     "an explicit null stays null rather than the text 'null'",
   );
+  assert.deepEqual(
+    notificationFrom({
+      title: "Launch",
+      body: "Dev mentioned you in Launch.",
+      chat: "g1",
+      thread: " t9 ",
+      message: "m9",
+    }),
+    {
+      title: "Launch",
+      body: "Dev mentioned you in Launch.",
+      chat: "g1",
+      thread: "t9",
+      message: "m9",
+    },
+  );
 });
 
 test("a payload cannot carry control characters or unbounded text", () => {

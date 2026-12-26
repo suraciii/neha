@@ -50,7 +50,7 @@ export function botStateOf(input: BotStateInput): BotState {
   if (input.status === "working") {
     return {
       tone: "running",
-      mark: "working",
+      mark: input.unread === true ? "unread" : "working",
       text:
         input.progress && input.progress.done > 0
           ? t("chat.working.plan", { done: input.progress.done, total: input.progress.total })
@@ -58,7 +58,7 @@ export function botStateOf(input: BotStateInput): BotState {
     };
   }
   if (input.unread === true) {
-    return { tone: "idle", mark: "unread", text: t("roster.unread") };
+    return { tone: "idle", mark: "unread", text: null };
   }
   return { tone: "idle", mark: "idle", text: null };
 }

@@ -30,11 +30,12 @@ use crate::store::background::{BackgroundProcessRow, BackgroundProcessSummary};
 use super::{
     AppendPlanner, AppendRequest, AppendResult, BotCostTotals, CommandRecord,
     ComputeUsageRecordRow, DigestWatermark, EventPage, MemberQuotaWrite, P2pPeer, PlannedAppend,
-    Projection, ProjectionMetadata, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend,
-    Routing, RoutingIds, RunCostTotals, StoreError, StoreReader, StoredChannelConnection,
-    StoredChannelDeliveredCard, StoredChannelMissedNotice, StoredMemberQuota,
-    StoredPushSubscription, StoredQuotaPolicy, StoredReasoning, StoredRunMetadata,
-    StoredVaultValue, TaskCreatedOrigin, UsageRecordRow, WakeupBaseProvider, WakeupContext, read,
+    Projection, ProjectionMetadata, QuotaPolicyWrite, ReadBackend, ReadWatermark, ReasoningSummary,
+    RecordBackend, Routing, RoutingIds, RunCostTotals, StoreError, StoreReader,
+    StoredChannelConnection, StoredChannelDeliveredCard, StoredChannelMissedNotice,
+    StoredMemberQuota, StoredPushSubscription, StoredQuotaPolicy, StoredReasoning,
+    StoredRunMetadata, StoredVaultValue, TaskCreatedOrigin, UsageRecordRow, WakeupBaseProvider,
+    WakeupContext, read,
 };
 
 /// The one seam a committed event crosses to reach live connections.
@@ -319,6 +320,63 @@ impl ProjectedStore {
         at: neha::time::Timestamp,
     ) -> Result<DigestWatermark, StoreError> {
         self.inner.record.set_digest_watermark(user, seq, at).await
+    }
+
+    /// Initializes a User's cold-start read baseline if none exists yet.
+    pub async fn ensure_read_baseline(
+        &self,
+        user: Id,
+        baseline_seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> Result<Seq, StoreError> {
+        self.inner
+            .record
+            .ensure_read_baseline(user, baseline_seq, at)
+            .await
+    }
+
+    /// Advances a User's read watermark for one Conversation or Thread.
+    pub async fn set_read_watermark(
+        &self,
+        user: Id,
+        conversation: Id,
+        thread: Option<Id>,
+        seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> Result<ReadWatermark, StoreError> {
+        self.inner
+            .record
+            .set_read_watermark(user, conversation, thread, seq, at)
+            .await
+    }
+
+    /// Sets or clears a User's manual-unread marker on one Conversation or Thread.
+    pub async fn set_manual_unread(
+        &self,
+        user: Id,
+        conversation: Id,
+        thread: Option<Id>,
+        manual_unread: bool,
+        at: neha::time::Timestamp,
+    ) -> Result<ReadWatermark, StoreError> {
+        self.inner
+            .record
+            .set_manual_unread(user, conversation, thread, manual_unread, at)
+            .await
+    }
+
+    /// Atomically marks a batch of Threads read inside one Conversation.
+    pub async fn set_read_watermarks_batch(
+        &self,
+        user: Id,
+        conversation: Id,
+        threads: Vec<(Id, Seq)>,
+        at: neha::time::Timestamp,
+    ) -> Result<Vec<ReadWatermark>, StoreError> {
+        self.inner
+            .record
+            .set_read_watermarks_batch(user, conversation, threads, at)
+            .await
     }
 
     /// Inserts or replaces one paired P2P peer endpoint without appending
@@ -2148,6 +2206,51 @@ impl RecordBackend for ProjectedStore {
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<DigestWatermark, StoreError>> {
         self.inner.record.set_digest_watermark(user, seq, at)
+    }
+    fn ensure_read_baseline(
+        &self,
+        user: Id,
+        baseline_seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Seq, StoreError>> {
+        self.inner
+            .record
+            .ensure_read_baseline(user, baseline_seq, at)
+    }
+    fn set_read_watermark(
+        &self,
+        user: Id,
+        conversation: Id,
+        thread: Option<Id>,
+        seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<ReadWatermark, StoreError>> {
+        self.inner
+            .record
+            .set_read_watermark(user, conversation, thread, seq, at)
+    }
+    fn set_manual_unread(
+        &self,
+        user: Id,
+        conversation: Id,
+        thread: Option<Id>,
+        manual_unread: bool,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<ReadWatermark, StoreError>> {
+        self.inner
+            .record
+            .set_manual_unread(user, conversation, thread, manual_unread, at)
+    }
+    fn set_read_watermarks_batch(
+        &self,
+        user: Id,
+        conversation: Id,
+        threads: Vec<(Id, Seq)>,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<ReadWatermark>, StoreError>> {
+        self.inner
+            .record
+            .set_read_watermarks_batch(user, conversation, threads, at)
     }
     fn upsert_p2p_peer(&self, peer: P2pPeer) -> BoxFuture<'_, Result<(), StoreError>> {
         self.inner.record.upsert_p2p_peer(peer)

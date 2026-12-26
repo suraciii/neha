@@ -3,7 +3,7 @@ use super::{
     REQUIRED_AUXILIARY_TABLES, RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES,
     V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
     V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
-    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, build_schema_version, migrate,
+    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, build_schema_version, migrate,
     parse_schema_build_label, schema_build_label, verify_current_reader,
 };
 use std::collections::BTreeSet;
@@ -91,6 +91,7 @@ async fn a_fresh_database_creates_the_schema_sixty_nine_baseline_and_additive_ob
         .chain(V65_TABLES)
         .chain(V69_TABLES)
         .chain(V70_TABLES)
+        .chain(V74_TABLES)
     {
         assert!(table_exists(&mut connection, table).await, "{table}");
     }
@@ -760,6 +761,11 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         ("library_pins", "DROP TABLE library_pins"),
         ("approval_exceptions", "DROP TABLE approval_exceptions"),
         ("labs_overrides", "DROP TABLE labs_overrides"),
+        ("read_watermarks", "DROP TABLE read_watermarks"),
+        (
+            "read_watermarks.manual_unread",
+            "ALTER TABLE read_watermarks DROP COLUMN manual_unread",
+        ),
         (
             "library_pins.pinned_at",
             "ALTER TABLE library_pins DROP COLUMN pinned_at",
@@ -1154,6 +1160,30 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
             .any(|(table, columns)| *table == "bots" && columns.contains(&"starter_prompts_json")),
         "bots.starter_prompts_json is missing from the required column catalog"
     );
+}
+
+#[tokio::test]
+async fn upgrades_a_v73_database_to_v74_with_read_watermarks() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    // Simulate a schema-73 database prior to `read_watermarks`.
+    sqlx::query("DROP TABLE read_watermarks")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 73")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '73' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    verify_current_reader(&mut connection).await.unwrap();
 }
 
 #[tokio::test]

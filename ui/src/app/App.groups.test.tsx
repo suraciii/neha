@@ -459,6 +459,7 @@ describe("App Groups", () => {
     expect(labels(ownerPanel)).toEqual([
       "Group settings",
       "Archive Group",
+      "Mark as unread",
       "Mute notifications",
       "Delete Group",
     ]);
@@ -478,7 +479,7 @@ describe("App Groups", () => {
     );
     expect(view.baseElement.querySelector('[data-group-menu-panel="g1"]')).toBeNull();
     const privatePanel = element<HTMLElement>(view, '[data-group-menu-panel="g3"]');
-    expect(labels(privatePanel)).toEqual(["Mute notifications", "Leave Group"]);
+    expect(labels(privatePanel)).toEqual(["Mark as unread", "Mute notifications", "Leave Group"]);
     expect(
       privatePanel.querySelector('[data-group-leave="g3"]')?.previousElementSibling?.tagName,
     ).toBe("HR");
@@ -491,7 +492,7 @@ describe("App Groups", () => {
     );
     expect(view.baseElement.querySelector('[data-group-menu-panel="g3"]')).toBeNull();
     const publicPanel = element<HTMLElement>(view, '[data-group-menu-panel="g2"]');
-    expect(labels(publicPanel)).toEqual(["Mute notifications"]);
+    expect(labels(publicPanel)).toEqual(["Mark as unread", "Mute notifications"]);
     expect(publicPanel.querySelector("[data-group-leave]")).toBeNull();
     expect(publicPanel.querySelector("[data-group-settings]")).toBeNull();
 
@@ -509,7 +510,7 @@ describe("App Groups", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-group-menu-panel="g3"]')).toBeTruthy(),
     );
-    expect(document.activeElement?.textContent?.trim()).toBe("Mute notifications");
+    expect(document.activeElement?.textContent?.trim()).toBe("Mark as unread");
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-group-menu-panel="g3"]')).toBeNull(),
@@ -3395,16 +3396,16 @@ describe("App Groups", () => {
       { chat: "g1", message: "gm-user", text: "Grace said this", run: null, runs: [] },
       { kind: "user", id: "u3" },
     );
-    await waitFor(() => expect(rowState(view)).toContain("Unread"));
+    await waitFor(() => expect(rosterRow(view, "Launch").getAttribute("data-unread")).toBe("true"));
     flush(() => fireEvent.click(rosterRow(view, "Launch")));
-    await drain();
+    await waitFor(() => expect(rosterRow(view, "Launch").getAttribute("data-unread")).toBeNull());
     record(
       "neha.message.added",
       { chat: "g1", message: "gm-mine", text: "I said this", run: null, runs: [] },
       { kind: "user", id: "u1" },
     );
     await drain();
-    expect(rowState(view)).not.toBe("Unread");
+    expect(rosterRow(view, "Launch").getAttribute("data-unread")).toBeNull();
   });
 
   it("refreshes authoritative Group status and approvals on a state change", async () => {

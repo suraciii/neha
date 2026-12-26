@@ -102,7 +102,13 @@ export const space = {
   labsSupported: true,
   // Whether the Space accepts edited outgoing draft values (protocol 43).
   outgoingDraftEditsSupported: true,
-  // The seq of the last event the client read.
+  // Whether the Space advertises persisted read watermarks (`read_state_v1`).
+  readStateSupported: true,
+  // Persisted read watermarks held by the fake Space (`conv` or `conv/thread`).
+  readBaselineSeq: "0",
+  readWatermarks: {} as Record<string, { read_seq: string; manual_unread: boolean }>,
+  readMarks: [] as { conversation: string; thread?: string; seq: string }[],
+  readUnreadToggles: [] as { conversation: string; thread?: string; unread: boolean }[],
   seq: 100,
   reset() {
     resetPreferences(space);
@@ -112,6 +118,11 @@ export const space = {
     space.featureFlagsSupported = true;
     space.labsSupported = true;
     space.outgoingDraftEditsSupported = true;
+    space.readStateSupported = true;
+    space.readBaselineSeq = "0";
+    space.readWatermarks = {};
+    space.readMarks = [];
+    space.readUnreadToggles = [];
     space.releaseSends();
     space.releaseCreates();
     space.releaseDecide();

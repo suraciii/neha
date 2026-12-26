@@ -289,4 +289,40 @@ describe("the touch Active lease", () => {
       conversation: null,
     });
   });
+
+  it("sends thread in presence_report only when the Space advertises read_state_v1", () => {
+    const legacyCommand = vi.fn(async () => ({}));
+    const legacyCommands = {
+      command: legacyCommand,
+      supportsReadState: () => false,
+    } as unknown as Commands;
+    const legacy = createPresenceReporter({
+      commands: legacyCommands,
+      activeId: () => "g1",
+      activeThread: () => "t1",
+    });
+    legacy.start();
+    expect(legacyCommand).toHaveBeenLastCalledWith("presence_report", {
+      active: true,
+      conversation: "g1",
+    });
+    legacy.stop();
+
+    const modernCommand = vi.fn(async () => ({}));
+    const modernCommands = {
+      command: modernCommand,
+      supportsReadState: () => true,
+    } as unknown as Commands;
+    reporter = createPresenceReporter({
+      commands: modernCommands,
+      activeId: () => "g1",
+      activeThread: () => "t1",
+    });
+    reporter.start();
+    expect(modernCommand).toHaveBeenLastCalledWith("presence_report", {
+      active: true,
+      conversation: "g1",
+      thread: "t1",
+    });
+  });
 });

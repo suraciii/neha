@@ -254,4 +254,162 @@ describe("desktop notifications", () => {
       message: null,
     });
   });
+
+  it("notifies on Group @mention with thread deep link and suppresses only when viewing that Thread", () => {
+    const notify = vi.fn();
+    installDesktopNotify(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    let openThread: string | null = null;
+    const desktop = createDesktopNotifications({
+      accountId: () => "u1",
+      bots: () => [],
+      groups: () => [
+        {
+          id: "g1",
+          name: "Launch",
+          owner: "u1",
+          created: "2026-01-01T00:00:00Z",
+          members: [],
+          status: "idle",
+          active_runs: [],
+        },
+      ],
+      users: () => [{ id: "u2", display_name: "Grace", role: "member", authenticator: false }],
+      activeConversation: () => "g1",
+      activeThread: () => openThread,
+      chatOf: () => "g1",
+      botOf: () => "b1",
+      threadOf: () => "t1",
+      isSubagent: () => false,
+      muted: () => false,
+    });
+
+    // Viewing Group main stream (openThread === null) does NOT suppress Thread t1 @mention!
+    desktop.notify({
+      seq: "10",
+      at: "2026-01-01T00:00:00Z",
+      kind: "neha.message.added",
+      author: { kind: "user", id: "u2" },
+      acting: "u2",
+      data: {
+        chat: "g1",
+        message: "m1",
+        text: "@u1 check this",
+        mentions: ["u1"],
+        thread_id: "t1",
+      },
+    } as unknown as RecordEvent);
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith({
+      title: "Launch",
+      body: "Grace mentioned you in Launch.",
+      chat: "g1",
+      thread: "t1",
+      message: "m1",
+    });
+
+    // Opening Thread t1 suppresses another @mention inside Thread t1.
+    openThread = "t1";
+    desktop.notify({
+      seq: "11",
+      at: "2026-01-01T00:01:00Z",
+      kind: "neha.message.added",
+      author: { kind: "user", id: "u2" },
+      acting: "u2",
+      data: {
+        chat: "g1",
+        message: "m2",
+        text: "@u1 second ping",
+        mentions: ["u1"],
+        thread_id: "t1",
+      },
+    } as unknown as RecordEvent);
+    expect(notify).toHaveBeenCalledOnce();
+
+    // Viewing Group main stream (openThread === null) suppresses a main-stream
+    // root @mention even when thread_id === message or the Run is a root Run.
+    openThread = null;
+    desktop.notify({
+      seq: "11b",
+      at: "2026-01-01T00:01:30Z",
+      kind: "neha.message.added",
+      author: { kind: "user", id: "u2" },
+      acting: "u2",
+      data: {
+        chat: "g1",
+        message: "m-root",
+        text: "@u1 main root ping",
+        mentions: ["u1"],
+        thread_id: "m-root",
+      },
+    } as unknown as RecordEvent);
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
+  it("notifies on owned Task completion/failure and stopped Automations", () => {
+    const notify = vi.fn();
+    installDesktopNotify(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const desktop = createDesktopNotifications({
+      accountId: () => "u1",
+      bots: () => [
+        {
+          id: "b1",
+          name: "Scout",
+          owner: "u1",
+          created: "2026-01-01T00:00:00Z",
+        } as unknown as import("@/shared/api").Bot,
+      ],
+      chatOf: (run) => (run === "r1" ? "bd1" : undefined),
+      botOf: (run) => (run === "r1" ? "b1" : undefined),
+      threadOf: (run) => (run === "r1" ? "tk1" : undefined),
+      isSubagent: () => false,
+      muted: () => false,
+    });
+
+    // Real wire shape of neha.task.state_changed carries task/state/run/bot (no group/thread).
+    desktop.notify({
+      seq: "12",
+      at: "2026-01-01T00:02:00Z",
+      kind: "neha.task.state_changed",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        task: "k1",
+        state: "completed",
+        run: "r1",
+        bot: "b1",
+      },
+    } as unknown as RecordEvent);
+
+    desktop.notify({
+      seq: "13",
+      at: "2026-01-01T00:03:00Z",
+      kind: "neha.automation.stopped",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        work: "w1",
+        creator: "u1",
+        conversation: "h1",
+        bot: "b1",
+      },
+    } as unknown as RecordEvent);
+
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenNthCalledWith(1, {
+      title: "Scout",
+      body: "Scout finished.",
+      chat: "bd1",
+      thread: "tk1",
+      message: null,
+    });
+    expect(notify).toHaveBeenNthCalledWith(2, {
+      title: "Automation stopped",
+      body: "An Automation you created stopped.",
+      chat: "h1",
+      message: null,
+    });
+  });
 });

@@ -370,6 +370,23 @@
     overflow-wrap: anywhere;
   }
 
+  .board-lanes__unread-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-inline-end: 7px;
+    border-radius: 50%;
+    background: var(--ink);
+    vertical-align: 0.14em;
+  }
+
+  @media (forced-colors: active) {
+    .board-lanes__unread-dot {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+  }
+
   .board-lanes__request {
     flex: none;
     margin-left: auto;

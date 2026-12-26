@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 73;
+pub const SCHEMA_VERSION: i64 = 74;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -118,6 +118,16 @@ pub const MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION: i64 = 72;
 /// `min_reader_version` reaches this version.
 pub const UNIFIED_GROUP_TASK_SCHEMA_VERSION: i64 = 73;
 
+/// Space schema version that added the `read_watermarks` auxiliary table.
+///
+/// A read watermark holds one User's persisted read position (`read_seq`) and
+/// optional manual-unread flag for a Conversation or Thread (plus the User's
+/// cold-start baseline row). Like `digest_watermarks`, it is written and read
+/// directly beside the record and never projected from events, so replay and
+/// projection resets leave it untouched. Offline migration gates copying the
+/// table on this version.
+pub const READ_WATERMARKS_SCHEMA_VERSION: i64 = 74;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -130,6 +140,7 @@ const _: () = assert!(BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION <= SCHEMA_VE
 const _: () = assert!(CODING_CONVERSATION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(UNIFIED_GROUP_TASK_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(READ_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

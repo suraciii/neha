@@ -14,8 +14,9 @@ use neha::surface::{
     AUTOMATION_WORKDAYS_CAPABILITY, BACKGROUND_PROCESSES_CAPABILITY, COMPUTER_CHANGES_CAPABILITY,
     ClientFrame, FEATURE_FLAGS_CAPABILITY, LABS_CAPABILITY, MAX_FRAME_BYTES,
     MESSAGE_FILES_CAPABILITY, MIN_PROTOCOL_VERSION, OUTGOING_DRAFT_CAPABILITY, PROTOCOL_VERSION,
-    SUBSCRIBE_TAIL_CAPABILITY, ServerFrame, VOICE_INPUT_CAPABILITY, VOICE_SESSION_CAPABILITY,
-    VOICE_SPEECH_CAPABILITY, parse_client_frame, protocol_version_supported,
+    READ_STATE_CAPABILITY, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame, VOICE_INPUT_CAPABILITY,
+    VOICE_SESSION_CAPABILITY, VOICE_SPEECH_CAPABILITY, parse_client_frame,
+    protocol_version_supported,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -349,6 +350,8 @@ async fn handle_socket(
     let wants_computer_changes = capabilities.contains(COMPUTER_CHANGES_CAPABILITY);
     let mut background_changes = server.links.background_changes();
     let wants_background_changes = capabilities.contains(BACKGROUND_PROCESSES_CAPABILITY);
+    let mut read_state_changes = server.presence.read_state_changes();
+    let wants_read_state_changes = capabilities.contains(READ_STATE_CAPABILITY);
     let (out, mut pending) = mpsc::channel::<OutboundFrame>(128);
     let close_server = Arc::clone(&server);
     let writer = tokio::spawn(async move {
@@ -527,6 +530,32 @@ async fn handle_socket(
                         break;
                     }
                     if send(&out, ServerFrame::BackgroundProcessesChanged { computer }).await.is_err() { break; }
+                }
+            }
+            changed = read_state_changes.recv(), if wants_read_state_changes => {
+                let change = match changed {
+                    Ok(change) => change,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                if change.user == account.id && change.source_connection != connection.id() {
+                    if !server.session_is_live_with_source(account.id, &session).await.unwrap_or(false) {
+                        break;
+                    }
+                    if send(
+                        &out,
+                        ServerFrame::ReadStateChanged {
+                            conversation: change.conversation,
+                            thread: change.thread,
+                            read_seq: change.read_seq,
+                            manual_unread: change.manual_unread,
+                        },
+                    )
+                    .await
+                    .is_err()
+                    {
+                        break;
+                    }
                 }
             }
             revoked = revocations.recv() => {
@@ -1106,6 +1135,7 @@ fn negotiate_hello(
             VOICE_INPUT_CAPABILITY.to_owned(),
             VOICE_SPEECH_CAPABILITY.to_owned(),
             VOICE_SESSION_CAPABILITY.to_owned(),
+            READ_STATE_CAPABILITY.to_owned(),
         ],
         release,
     })
@@ -1339,6 +1369,7 @@ mod tests {
                 super::VOICE_INPUT_CAPABILITY.to_owned(),
                 super::VOICE_SPEECH_CAPABILITY.to_owned(),
                 super::VOICE_SESSION_CAPABILITY.to_owned(),
+                super::READ_STATE_CAPABILITY.to_owned(),
             ],
             "the hello advertises the protocol-44 capabilities, including the voice conversation"
         );
@@ -1462,6 +1493,7 @@ mod tests {
             CommandCall::PresenceReport {
                 active: true,
                 conversation: None,
+                thread: None,
             },
             CommandCall::DigestAck { up_to_seq: None },
             CommandCall::BotTemplatePreview(BotTemplatePreview {
