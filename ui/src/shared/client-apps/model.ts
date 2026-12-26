@@ -111,3 +111,50 @@ export function desktopOpenHref(origin: string, options?: { action?: "add-comput
   const base = `neha://open?origin=${encodeURIComponent(origin)}`;
   return options?.action === "add-computer" ? `${base}&action=add-computer` : base;
 }
+
+const ANDROID_OPEN_MAX_URI_LENGTH = 2048;
+const EPHEMERAL_ANDROID_OPEN_PATH =
+  /^\/(space-invite|invite|register|connect|login|setup|reset|device)(\/|$)/;
+const RFC2396_ILLEGAL_URI_CHARS = /[[\]{}|^`\\<>"]/g;
+
+function encodeRfc2396Segment(value: string): string {
+  return value
+    .replace(/%(?![0-9A-Fa-f]{2})/g, "%25")
+    .replace(
+      RFC2396_ILLEGAL_URI_CHARS,
+      (char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`,
+    );
+}
+
+/**
+ * The `neha://open?url=...` handoff the Android app answers after it is
+ * installed. Matches `DeepLink.java` and `SpaceAddress.java` strictly: HTTPS
+ * only, no credentials, no loopback, no `/__auth` paths, no `#fragment`,
+ * RFC-2396-safe path/query, ephemeral auth/invite routes downgraded to the
+ * bare origin, and capped at 2048 characters with fallback to the bare origin.
+ */
+export function androidOpenHref(pageUrl: string): string | null {
+  if (typeof pageUrl !== "string" || pageUrl.trim() === "") return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(pageUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  if (isLoopbackHostname(parsed.hostname)) return null;
+  if (/^\/__auth(\/|$)/.test(parsed.pathname)) return null;
+
+  const target =
+    EPHEMERAL_ANDROID_OPEN_PATH.test(parsed.pathname) ||
+    (parsed.pathname === "/" && parsed.search === "")
+      ? parsed.origin
+      : `${parsed.origin}${encodeRfc2396Segment(parsed.pathname)}${encodeRfc2396Segment(parsed.search)}`;
+
+  const uri = `neha://open?url=${encodeURIComponent(target)}`;
+  if (uri.length <= ANDROID_OPEN_MAX_URI_LENGTH) return uri;
+
+  const originUri = `neha://open?url=${encodeURIComponent(parsed.origin)}`;
+  return originUri.length <= ANDROID_OPEN_MAX_URI_LENGTH ? originUri : null;
+}

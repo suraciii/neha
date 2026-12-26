@@ -36,20 +36,24 @@ export default function RosterAccountMenu(props: {
   onOpenConnect?: () => void;
   // Opens the desktop shell's Remote Access view for a Local Space on this computer.
   onOpenRemoteAccess?: () => void;
+  // When provided by the Roster shell, opening Get the app reuses the single
+  // Roster-owned dialog instead of mounting a duplicate dialog instance here.
+  onOpenGetApps?: () => void;
   onSignOut: () => void;
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = createSignal(false);
   const [trigger, setTrigger] = createSignal<HTMLButtonElement>();
-  // The Get the app dialog the item opens, resolved from the Deployment's
-  // download plan before it is drawn.
+  // The Get the app dialog the item opens when rendered standalone, resolved
+  // from the Deployment's download plan before it is drawn.
   const [appsOpen, setAppsOpen] = createSignal(false);
   const clientEnv = currentClientEnvironment();
-  const pageLocation = {
+  const pageLocation = () => ({
     origin: window.location.origin,
     protocol: window.location.protocol,
     hostname: window.location.hostname,
-  };
+    href: window.location.href,
+  });
   const appDownloads = createMemo(() => appDownloadStateFrom(props.deployment));
   const appGuide = createMemo<AppGuide | null>(() => {
     const deployment = props.deployment;
@@ -59,7 +63,7 @@ export default function RosterAccountMenu(props: {
           env: clientEnv,
           deployment,
           downloads: appDownloads(),
-          location: pageLocation,
+          location: pageLocation(),
         });
   });
   const appEntry = createMemo(() => {
@@ -176,7 +180,10 @@ export default function RosterAccountMenu(props: {
             <MenuItem
               icon={entry().icon}
               label={t(entry().label)}
-              onSelect={() => setAppsOpen(true)}
+              onSelect={() => {
+                if (props.onOpenGetApps) props.onOpenGetApps();
+                else setAppsOpen(true);
+              }}
             />
           )}
         </Show>
@@ -184,13 +191,13 @@ export default function RosterAccountMenu(props: {
           <MenuItem icon="arrow-right" label={t("roster.signOut")} onSelect={props.onSignOut} />
         </Show>
       </MenuPanel>
-      <Show when={appsOpen() ? props.deployment : null}>
+      <Show when={!props.onOpenGetApps && appsOpen() ? props.deployment : null}>
         {(deployment) => (
           <Loading fallback={null}>
             <GetAppsDialog
               deployment={deployment()}
               downloads={appDownloads()}
-              location={pageLocation}
+              location={pageLocation()}
               env={clientEnv}
               onOpenNotifications={jump(props.onOpenNotifications)}
               onOpenConnect={jump(props.onOpenConnect)}

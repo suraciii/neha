@@ -40,6 +40,7 @@ import { emptyShellState, type ShellState } from "@/app/model/store";
 import { createTaskCardController } from "@/app/model/taskCard";
 import Boot from "@/app/shell/Boot";
 import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
+import DesktopAppBanner from "@/app/shell/DesktopAppBanner";
 import Offline from "@/app/shell/Offline";
 import PageExpired from "@/app/shell/PageExpired";
 import PaneResizer from "@/app/shell/PaneResizer";
@@ -1160,6 +1161,12 @@ export default function App() {
             void readComputers().catch(() => undefined);
             window.dispatchEvent(new Event("neha-computers-changed"));
           }}
+        />
+        <DesktopAppBanner
+          workspaceReady={shellState.workspace === "ready"}
+          accountId={shellState.account?.id ?? null}
+          deployment={deployment()}
+          suppressed={homeConnectHint()}
         />
       </>
     );

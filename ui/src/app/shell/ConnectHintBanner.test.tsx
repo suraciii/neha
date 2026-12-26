@@ -296,4 +296,55 @@ describe("the hint's installer and step links", () => {
     flush(() => fireEvent.click(close));
     expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
   });
+
+  it("offers Open in Android app on HTTPS Android system browser, never in WeChat or when disabled", () => {
+    setEnvironment(ANDROID, "Linux armv8l", 5);
+    const httpsHosted = {
+      root_origin: "https://neha.example.test",
+      deployment_mode: "standalone",
+      address_mode: "single_origin",
+      connect_enabled: true,
+    } as DeploymentConfig;
+    const httpsLoc = {
+      origin: "https://neha.example.test",
+      protocol: "https:",
+      hostname: "neha.example.test",
+      href: "https://neha.example.test/c/h1",
+    };
+
+    const android = render(() => (
+      <ConnectHintBanner
+        deployment={httpsHosted}
+        downloads={apkDownloads}
+        location={httpsLoc}
+        onDismiss={() => {}}
+      />
+    ));
+    expect(android.getByRole("link", { name: "Open in Android app" }).getAttribute("href")).toBe(
+      `neha://open?url=${encodeURIComponent("https://neha.example.test/c/h1")}`,
+    );
+    cleanup();
+
+    const disabled = render(() => (
+      <ConnectHintBanner
+        deployment={httpsHosted}
+        downloads={{ downloads: apkDownloads.downloads, disabled: true }}
+        location={httpsLoc}
+        onDismiss={() => {}}
+      />
+    ));
+    expect(disabled.queryByRole("link", { name: "Open in Android app" })).toBeNull();
+    cleanup();
+
+    setEnvironment(ANDROID_WECHAT, "Linux armv8l", 5);
+    const wechat = render(() => (
+      <ConnectHintBanner
+        deployment={httpsHosted}
+        downloads={apkDownloads}
+        location={httpsLoc}
+        onDismiss={() => {}}
+      />
+    ));
+    expect(wechat.queryByRole("link", { name: "Open in Android app" })).toBeNull();
+  });
 });

@@ -2,7 +2,7 @@
 // record order, with the state its Chat is in. The roster is the shell's only
 // navigation, so this is also where the Bot page, the Plugins row and the
 // account menu are reached from.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { PANE_WIDTH_STORAGE_KEY } from "@/app/shell/paneWidths";
@@ -161,9 +161,11 @@ describe("App roster", () => {
     expect(view.baseElement.querySelector(".roster .locale-switch")).toBeNull();
     expect(view.baseElement.querySelector(".roster .notify")).toBeNull();
     expect(foot.querySelector('button[aria-label="Notifications"]')).toBeNull();
-    // The footer is the account and one Workspace entry, not a row of views.
+    // The desktop browser footer holds account, the ambient Get the app icon,
+    // and one Workspace entry, not a row of views.
     expect(foot.querySelector(".roster__account")).toBeTruthy();
-    expect(foot.querySelectorAll("button").length).toBe(2);
+    expect(foot.querySelectorAll("button").length).toBe(3);
+    expect(foot.querySelector('button[aria-label="Get the app"]')).toBeTruthy();
     expect(workspaceTrigger(view).getAttribute("aria-label")).toBe("Workspace navigation");
     expect(workspaceTrigger(view).querySelector(".badge")).toBeNull();
 
@@ -813,7 +815,7 @@ describe("App roster", () => {
     expect(labels.indexOf("Get the app")).toBe(labels.indexOf("Sign out") - 1);
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 
-    flush(() => fireEvent.click(button(view, "Get the app")));
+    flush(() => fireEvent.click(screen.getByRole("menuitem", { name: "Get the app" })));
     await waitFor(() => expect(document.body.querySelector('[role="dialog"]')).toBeTruthy());
     // The menu closes before the shared dialog opens, with the installer it named.
     await waitFor(() => expect(view.baseElement.querySelector(".action-menu")).toBeNull());
@@ -828,6 +830,12 @@ describe("App roster", () => {
       ),
     );
     await waitFor(() => expect(document.body.querySelector('[role="dialog"]')).toBeNull());
+
+    // The ambient desktop footer icon opens the same shared Get the app dialog.
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Get the app" })));
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("keeps the account menu without Get the app when the Deployment offers nothing to install", async () => {

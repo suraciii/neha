@@ -332,6 +332,7 @@ const core: Record<CoreKey, string> = {
   "clientApps.android.inappBody":
     "当前内置浏览器可能无法下载安装包。请点击右上角选择「在浏览器中打开」，再下载应用或添加到主屏幕。",
   "clientApps.android.inappTitle": "请先在浏览器中打开此页",
+  "clientApps.android.openInstalled": "在 Android 应用中打开",
   "clientApps.android.directFold": "还没装 Android 应用？扫码下载",
   "clientApps.android.title": "Android 应用",
   "clientApps.browser.add": "把此页安装为应用",

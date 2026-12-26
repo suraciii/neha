@@ -351,6 +351,7 @@ const core = {
   "clientApps.android.inappBody":
     "This in-app browser may not download the installer. Choose Open in Browser in the top-right menu, then install the app or add it to your Home Screen.",
   "clientApps.android.inappTitle": "Open this page in your browser first",
+  "clientApps.android.openInstalled": "Open in Android app",
   "clientApps.android.directFold": "No Android app yet? Scan to download",
   "clientApps.android.title": "Android app",
   "clientApps.browser.add": "Install this page as an app",

@@ -72,13 +72,14 @@ describe("the mobile client", () => {
     expect(workspaceTrigger(view).getAttribute("aria-expanded")).toBe("false");
     expect(element(view, ".roster__foot").querySelectorAll("button")).toHaveLength(2);
 
-    // The wide roster keeps the same reduced footer.
+    // The wide desktop browser footer adds the ambient Get the app icon beside
+    // account and Workspace, while still keeping language and push controls out.
     setViewWidth(1024);
     flush();
     expect(view.baseElement.querySelector(".roster .locale-switch")).toBeNull();
     expect(view.baseElement.querySelector(".roster .notify")).toBeNull();
     expect(workspaceTrigger(view).getAttribute("aria-expanded")).toBe("false");
-    expect(element(view, ".roster__foot").querySelectorAll("button")).toHaveLength(2);
+    expect(element(view, ".roster__foot").querySelectorAll("button")).toHaveLength(3);
   });
 
   it("opens the New Bot keyboard shortcut as a sheet from a narrow Chat", async () => {
