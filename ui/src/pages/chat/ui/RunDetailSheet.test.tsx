@@ -840,7 +840,8 @@ describe("RunDetailSheet", () => {
       screen.getByRole("dialog", { name: /Waiting for approval/ }),
     );
     expect(within(dialog).getByText("Pending")).toBeTruthy();
-    expect(within(dialog).getByText("Approval ap1")).toBeTruthy();
+    expect(dialog.textContent).not.toContain("ap1");
+    expect(within(dialog).getByText("Shell command")).toBeTruthy();
     expect(within(dialog).getAllByText("rm -rf target").length).toBeGreaterThan(0);
     expect(within(dialog).getByText("Changes security settings")).toBeTruthy();
     expect(within(dialog).getByText("Sends data externally")).toBeTruthy();

@@ -598,10 +598,10 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
       }
     } else if (approvalTarget) {
       list.push({ key: "pending", text: t("runDetails.approvalPending"), tone: "danger" });
-      list.push({
-        key: "id",
-        text: t("runDetails.approvalId", { id: approvalTarget.approval }),
-      });
+      const card = props.approvalCard;
+      if (card) {
+        list.push({ key: "tool", text: toolDisplayName(card.tool, card.server != null) });
+      }
     }
     return list;
   };

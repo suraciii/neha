@@ -2360,7 +2360,6 @@ const app: Record<AppKey, string> = {
   "runDetails.actionError": "无法加载操作详情。",
   "runDetails.approval": "等待审批",
   "runDetails.approvalGo": "前往审批",
-  "runDetails.approvalId": "审批 {id}",
   "runDetails.approvalPending": "待决定",
   "runDetails.cacheHit": "命中率",
   "runDetails.cachePercent": "缓存 {percent}%",

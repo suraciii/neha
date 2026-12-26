@@ -2482,7 +2482,6 @@ const app = {
   "runDetails.actionError": "The action details could not be loaded.",
   "runDetails.approval": "Waiting for approval",
   "runDetails.approvalGo": "Go to approval",
-  "runDetails.approvalId": "Approval {id}",
   "runDetails.approvalPending": "Pending",
   "runDetails.cacheHit": "Cache hit",
   "runDetails.cachePercent": "Cache {percent}%",

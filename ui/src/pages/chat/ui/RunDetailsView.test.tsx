@@ -274,9 +274,15 @@ describe("RunDetailsView", () => {
       run: runItem({
         error: "the Provider rejected the credential (HTTP 401): invalid API key",
       }),
+      steps: [step({ actions: [action()] })],
     });
     const { view } = setup(initial, undefined, undefined, onOpenSettingsModels);
     await waitFor(() => expect(button(view.baseElement, "Open Models settings")).toBeTruthy());
+    const glance = element<HTMLElement>(view.baseElement, "[data-run-glance]");
+    const error = element<HTMLElement>(view.baseElement, ".run-details__run-error");
+    const steps = element<HTMLElement>(view.baseElement, ".run-details__steps");
+    expect(glance.compareDocumentPosition(error) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(error.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(button(view.baseElement, "Open Models settings"));
     expect(onOpenSettingsModels).toHaveBeenCalledOnce();
   });
@@ -1954,6 +1960,67 @@ describe("RunDetailsView", () => {
     );
     expect(nextSheet.textContent).toContain("second inline output");
     expect(detailCalls(h.calls)).toHaveLength(1);
+  });
+
+  it("waits for an asynchronous drawer close and inert root before focusing the approval card", async () => {
+    const initial = trace({ approval: "ap1" });
+    const card: ApprovalCard = {
+      approval: "ap1",
+      run: "r1",
+      bot: "b1",
+      chat: "h1",
+      action: "a1",
+      step: 1,
+      tool: "shell",
+      arguments: { command: "rm -rf target" },
+      summary: "shell: rm -rf target",
+      reason: "rule",
+    };
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "run_trace") return initial;
+        if (name === "approval_list") return [card];
+        throw new Error(`unexpected ${name}`);
+      }),
+    } as unknown as Commands;
+    const h = render(() => {
+      const [open, setOpen] = createSignal(true);
+      const close = () => {
+        // The phone overlay closes through history.back()/popstate, after the
+        // callback returns; keep the drawer mounted and #root inert meanwhile.
+        window.setTimeout(() => {
+          const root = document.getElementById("root");
+          if (root) {
+            root.inert = false;
+            root.removeAttribute("inert");
+          }
+          setOpen(false);
+        }, 30);
+      };
+      return (
+        <div id="root" inert>
+          <Show when={open()}>
+            <RunDetailsView run="r1" commands={commands} onClose={close} />
+          </Show>
+          <article data-approval="ap1" tabindex="-1">
+            Approval target
+          </article>
+        </div>
+      );
+    });
+    const target = element<HTMLElement>(h.baseElement, "[data-approval]");
+    const scrolled = vi.fn();
+    Object.assign(target, { scrollIntoView: scrolled });
+    const row = await waitFor(() =>
+      element<HTMLButtonElement>(h.baseElement, '[data-approval-row="ap1"]'),
+    );
+    await waitFor(() => expect(row.textContent).toContain("rm -rf target"));
+    fireEvent.click(row);
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Waiting for approval/ }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Go to approval" }));
+    expect(document.activeElement).not.toBe(target);
+    await waitFor(() => expect(document.activeElement).toBe(target));
+    expect(scrolled).toHaveBeenCalledWith({ block: "center" });
   });
 
   it("closes only the open sheet on a desktop backdrop press, then closes the list on the next", async () => {

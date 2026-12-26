@@ -791,14 +791,28 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   function openApproval(approval: string) {
     setActiveSheet(null);
     props.onClose();
-    queueMicrotask(() => {
-      const card = [...document.querySelectorAll<HTMLElement>("[data-approval]")].find(
+    // A phone closes the Run drawer asynchronously (history.back → popstate),
+    // leaving #root inert until the overlay unmounts. Wait for both before
+    // focusing, otherwise focus() is silently refused.
+    const deadline = Date.now() + 2_500;
+    const findCard = () =>
+      [...document.querySelectorAll<HTMLElement>("[data-approval]")].find(
         (element) => element.dataset.approval === approval,
       );
-      if (!card) return;
-      if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "center" });
-      card.focus();
-    });
+    const focusWhenReady = () => {
+      const card = findCard();
+      const drawerOpen = document.querySelector("[data-run-details]") !== null;
+      const root = document.getElementById("root");
+      const rootInert = root instanceof HTMLElement && root.inert;
+      const inertAncestor = card !== undefined && card.closest("[inert]") !== null;
+      if (card?.isConnected && !drawerOpen && !rootInert && !inertAncestor) {
+        if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "center" });
+        card.focus({ preventScroll: true });
+        return;
+      }
+      if (Date.now() < deadline) window.setTimeout(focusWhenReady, 16);
+    };
+    focusWhenReady();
   }
 
   function openImage(src: string, name: string) {
@@ -1005,6 +1019,38 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                           </div>
                         </Show>
                       </section>
+                    </Show>
+                    <Show when={shown().run.error}>
+                      {(error) => (
+                        <>
+                          <p class="run-details__run-error" role="alert">
+                            <span class="run-details__run-error-label">
+                              {t("runDetails.failed")}
+                            </span>
+                            {failureLooksLikeQueueExhausted(error())
+                              ? t("chat.activity.queueExhausted")
+                              : error()}
+                          </p>
+                          <Show
+                            when={
+                              props.onOpenSettingsModels !== undefined &&
+                              failureLooksLikeModel(error())
+                            }
+                          >
+                            <Button
+                              variant="quiet"
+                              onClick={() =>
+                                props.onOpenSettingsModels?.(
+                                  shown().run.model ?? undefined,
+                                  shown().run.provider_scope ?? undefined,
+                                )
+                              }
+                            >
+                              {t("runDetails.openModels")}
+                            </Button>
+                          </Show>
+                        </>
+                      )}
                     </Show>
                     <Show when={(shown().subagents?.length ?? 0) > 0}>
                       <section
@@ -1414,38 +1460,6 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                       >
                         {paging() === "later" ? t("common.working") : t("runDetails.loadLater")}
                       </Button>
-                    </Show>
-                    <Show when={shown().run.error}>
-                      {(error) => (
-                        <>
-                          <p class="run-details__run-error" role="alert">
-                            <span class="run-details__run-error-label">
-                              {t("runDetails.failed")}
-                            </span>
-                            {failureLooksLikeQueueExhausted(error())
-                              ? t("chat.activity.queueExhausted")
-                              : error()}
-                          </p>
-                          <Show
-                            when={
-                              props.onOpenSettingsModels !== undefined &&
-                              failureLooksLikeModel(error())
-                            }
-                          >
-                            <Button
-                              variant="quiet"
-                              onClick={() =>
-                                props.onOpenSettingsModels?.(
-                                  shown().run.model ?? undefined,
-                                  shown().run.provider_scope ?? undefined,
-                                )
-                              }
-                            >
-                              {t("runDetails.openModels")}
-                            </Button>
-                          </Show>
-                        </>
-                      )}
                     </Show>
                     <button
                       type="button"
