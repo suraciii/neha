@@ -5605,6 +5605,82 @@ mod process_events {
             "renewing a fired watch without watch_max_secs preserves the previously configured ceiling"
         );
     }
+
+    #[tokio::test]
+    async fn explicit_disarm_preserves_custom_watch_max_secs_across_rearm() {
+        let space = TestSpace::open().await;
+        let plane = space.deps().plane.clone();
+        let (computer, bot, chat, acting) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let owner = owner_key(chat, None, acting);
+        let mut proc_row = row(
+            computer,
+            bot,
+            chat,
+            acting,
+            &owner,
+            "watch-disarm-keep-max",
+            BackgroundProcessStatus::Running,
+        );
+        proc_row.watch_id = Some(1);
+        proc_row.watch_idle_secs = Some(120);
+        proc_row.watch_max_secs = Some(1500);
+        plane
+            .store
+            .insert_background_process(proc_row)
+            .await
+            .unwrap();
+
+        // Explicit disarm (`watch_idle_secs: Some(0)`) clears the active watch
+        // generation and idle timeout while keeping the custom 1500s ceiling.
+        neha_bot::process_events::record_watch_request(
+            &plane,
+            computer,
+            "watch-disarm-keep-max",
+            Some(0),
+            Some(0),
+            None,
+        )
+        .await;
+
+        let disarmed = plane
+            .store
+            .background_process(computer, "watch-disarm-keep-max".to_owned())
+            .await
+            .unwrap()
+            .expect("process row present");
+        assert_eq!(disarmed.watch_id, None);
+        assert_eq!(disarmed.watch_idle_secs, None);
+        assert_eq!(
+            disarmed.watch_max_secs,
+            Some(1500),
+            "explicit disarm must preserve the configured watch_max_secs ceiling"
+        );
+
+        // Re-arming later with only `watch_idle_secs` still inherits 1500s.
+        neha_bot::process_events::record_watch_request(
+            &plane,
+            computer,
+            "watch-disarm-keep-max",
+            Some(2),
+            Some(90),
+            None,
+        )
+        .await;
+
+        let rearmed = plane
+            .store
+            .background_process(computer, "watch-disarm-keep-max".to_owned())
+            .await
+            .unwrap()
+            .expect("process row present");
+        assert_eq!(rearmed.watch_id, Some(2));
+        assert_eq!(rearmed.watch_idle_secs, Some(90));
+        assert_eq!(
+            rearmed.watch_max_secs,
+            Some(1500),
+            "re-arming after an explicit disarm must retain the custom 1500s ceiling"
+        );
+    }
 }
 
 /// Private compaction through the real Model protocol adapter and a

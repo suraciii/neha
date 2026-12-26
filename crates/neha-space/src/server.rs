@@ -263,6 +263,9 @@ pub struct SpaceServer {
     voice_session_locks: Mutex<WeakLocks<(Id, Id)>>,
     /// Singleflight locks deduplicating concurrent thumbnail builds per `(sha256, tier)`.
     thumb_locks: Mutex<WeakLocks<(String, thumbnails::ThumbTier)>>,
+    /// Bounded cache of `(sha256, tier)` pairs known to pass through as originals
+    /// so repeated requests stream directly without re-decoding.
+    thumb_passthrough: Mutex<thumbnails::ThumbPassthroughCache>,
     /// Bounds concurrent CPU-heavy thumbnail decodes and encodes per Space.
     pub(super) thumb_work: Arc<tokio::sync::Semaphore>,
     ui: Option<PathBuf>,

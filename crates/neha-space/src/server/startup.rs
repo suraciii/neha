@@ -1314,6 +1314,7 @@ impl SpaceServer {
             speech_locks: Mutex::new(std::collections::HashMap::new()),
             voice_session_locks: Mutex::new(std::collections::HashMap::new()),
             thumb_locks: Mutex::new(std::collections::HashMap::new()),
+            thumb_passthrough: Mutex::new(super::thumbnails::ThumbPassthroughCache::default()),
             thumb_work: Arc::new(tokio::sync::Semaphore::new(
                 super::thumbnails::THUMB_WORK_PERMITS,
             )),
@@ -1436,6 +1437,32 @@ impl SpaceServer {
         let lock = Arc::new(tokio::sync::Mutex::new(()));
         locks.insert(key, Arc::downgrade(&lock));
         lock
+    }
+
+    /// Returns whether `(sha256, tier)` is known to pass through as the
+    /// original bytes without re-encoding.
+    pub(super) fn is_thumb_passthrough(
+        &self,
+        sha256: &str,
+        tier: super::thumbnails::ThumbTier,
+    ) -> bool {
+        self.thumb_passthrough
+            .lock()
+            .expect("thumbnail passthrough cache")
+            .contains(sha256, tier)
+    }
+
+    /// Records that `(sha256, tier)` passed through as original bytes so
+    /// subsequent requests stream directly without re-decoding.
+    pub(super) fn remember_thumb_passthrough(
+        &self,
+        sha256: &str,
+        tier: super::thumbnails::ThumbTier,
+    ) {
+        self.thumb_passthrough
+            .lock()
+            .expect("thumbnail passthrough cache")
+            .insert(sha256, tier);
     }
 
     /// Returns the lock one voice route serializes on for `key` — an Account,

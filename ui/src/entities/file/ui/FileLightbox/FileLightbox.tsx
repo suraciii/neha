@@ -101,7 +101,10 @@ export default function FileLightbox(props: FileLightboxProps) {
     return item ? imageSrc(item) : "";
   };
 
-  createEffect(currentSrc, () => {
+  const slideKey = () => `${current()}\0${currentSrc()}`;
+  const stageKey = () => (failed() ? null : slideKey());
+
+  createEffect(slideKey, () => {
     actionGeneration += 1;
     setNotice(null);
     setBusy(false);
@@ -114,14 +117,11 @@ export default function FileLightbox(props: FileLightboxProps) {
   // browser memory cache (for example revisiting a slide or reopening the
   // lightbox), mark it loaded immediately so it never stays hidden behind the
   // lower-resolution preview waiting for a load event that will not fire.
-  createEffect(
-    () => (failed() ? null : currentSrc()),
-    (src) => {
-      if (src && fullImage?.isConnected && fullImage.complete && fullImage.naturalWidth > 0) {
-        setFullLoaded(true);
-      }
-    },
-  );
+  createEffect(stageKey, (key) => {
+    if (key && fullImage?.isConnected && fullImage.complete && fullImage.naturalWidth > 0) {
+      setFullLoaded(true);
+    }
+  });
 
   createEffect(
     () => [props.index, items().length] as const,
@@ -292,7 +292,8 @@ export default function FileLightbox(props: FileLightboxProps) {
           />
         </Show>
         <Show
-          when={!failed()}
+          when={stageKey()}
+          keyed
           fallback={
             <div class="file-lightbox__failed" role="status">
               <Icon name="alert" size="sm" />
@@ -300,28 +301,40 @@ export default function FileLightbox(props: FileLightboxProps) {
             </div>
           }
         >
-          <img
-            ref={fullImage}
-            class="file-lightbox__image"
-            src={currentSrc()}
-            alt={currentItem()?.name ?? ""}
-            decoding="async"
-            data-loading={activePreviewSrc() ? "true" : undefined}
-            onLoad={() => setFullLoaded(true)}
-            onError={() => setFailed(true)}
-          />
-          <Show when={activePreviewSrc()}>
-            {(src) => (
+          {(key) => (
+            <>
               <img
-                class="file-lightbox__preview"
-                src={src()}
-                alt=""
-                aria-hidden="true"
+                ref={fullImage}
+                class="file-lightbox__image"
+                src={currentSrc()}
+                alt={currentItem()?.name ?? ""}
                 decoding="async"
-                onError={() => setPreviewFailed(true)}
+                data-loading={activePreviewSrc() ? "true" : undefined}
+                onLoad={() => {
+                  if (key === stageKey()) setFullLoaded(true);
+                }}
+                onError={() => {
+                  if (key === stageKey()) setFailed(true);
+                }}
               />
-            )}
-          </Show>
+              <Show when={activePreviewSrc()} keyed>
+                {(src) => (
+                  <img
+                    class="file-lightbox__preview"
+                    src={src}
+                    alt=""
+                    aria-hidden="true"
+                    decoding="async"
+                    onError={() => {
+                      if (key === stageKey() && src === activePreviewSrc()) {
+                        setPreviewFailed(true);
+                      }
+                    }}
+                  />
+                )}
+              </Show>
+            </>
+          )}
         </Show>
         <Show when={multiple()}>
           <IconButton

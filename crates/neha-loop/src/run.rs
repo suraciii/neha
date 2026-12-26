@@ -63,6 +63,21 @@ const HANDOFF_SKIPPED: &str = "The screen was handed to the User before this act
 const HANDOFF_INPUT_REFUSED: &str = "The screen was handed to the User, so this input action did not run. \
      Take a screenshot first, then decide again.";
 
+/// How a long-run step checkpoint frames its reminder when a single Run
+/// reaches a consecutive step milestone without returning a final reply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LongRunCheckpoint {
+    /// Interactive User-facing Run: suggests a progress update or background
+    /// delegation when `process_start` is offered.
+    #[default]
+    Interactive,
+    /// Autonomous Run (such as an Automation) where background delegation
+    /// should not be suggested even if `process_start` is offered.
+    NoBackground,
+    /// Subagent Run reporting back to a parent Bot rather than a User.
+    Subagent,
+}
+
 /// What one run needs to start.
 pub struct RunRequest {
     /// The system instruction.
@@ -105,6 +120,8 @@ pub struct RunRequest {
     /// The vendor-native web tools each Model step of this Run enables, when the
     /// Space's web routing chose native search over its own web tools.
     pub native_web_search: Option<NativeWebSearchSpec>,
+    /// How long-run step checkpoints frame their reminder for this Run.
+    pub long_run_checkpoint: LongRunCheckpoint,
 }
 
 /// The web tools one Model step offers, returned by [`Recorder::web_search_plan`].
@@ -142,6 +159,7 @@ impl RunRequest {
             allow_empty: false,
             reads_images: false,
             native_web_search: None,
+            long_run_checkpoint: LongRunCheckpoint::Interactive,
         }
     }
 
@@ -233,6 +251,13 @@ impl RunRequest {
     #[must_use]
     pub fn with_continuation(mut self, continuation: Option<Continuation>) -> Self {
         self.continuation = continuation;
+        self
+    }
+
+    /// Sets how long-run step checkpoints frame their reminder for this Run.
+    #[must_use]
+    pub fn with_long_run_checkpoint(mut self, checkpoint: LongRunCheckpoint) -> Self {
+        self.long_run_checkpoint = checkpoint;
         self
     }
 }
@@ -1616,6 +1641,7 @@ where
         allow_empty,
         reads_images,
         native_web_search,
+        long_run_checkpoint,
     } = request;
     // A load appends schemas to the run's tools; the earlier declarations
     // keep their order so the prompt prefix stays stable.
@@ -1720,6 +1746,7 @@ where
                     reads_images,
                     disable_tools: breaker_wrap_up,
                     native_web_search: step_web_search,
+                    long_run_checkpoint,
                 };
                 let state = RequestState {
                     messages: &mut messages,

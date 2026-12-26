@@ -476,8 +476,11 @@ pub async fn mark_background_process_exited(
 
 /// Replaces one background process's armed silence watch.
 ///
-/// Passing `None` for the watch disarms it; the caller re-arms with the
-/// generation the Computer assigned and the bounds the session allows.
+/// Passing `None` for `watch_id` and `watch_idle_secs` disarms the watch; the
+/// caller re-arms with the generation the Computer assigned and the bounds the
+/// session allows. Passing `None` for `watch_max_secs` preserves any existing
+/// ceiling so an explicit disarm or renewal without a ceiling does not erase
+/// the configured `watch_max_secs`.
 pub async fn update_background_process_watch(
     exec: &mut DbExec<'_>,
     computer: Id,
@@ -497,9 +500,9 @@ pub async fn update_background_process_watch(
         .bind(watch_id)
         .push(", watch_idle_secs = ")
         .bind(watch_idle_secs.map(i64::from))
-        .push(", watch_max_secs = ")
+        .push(", watch_max_secs = COALESCE(")
         .bind(watch_max_secs.map(i64::from))
-        .push(", updated_at = ")
+        .push(", watch_max_secs), updated_at = ")
         .bind(now_millis())
         .push(" WHERE ")
         .where_space()
