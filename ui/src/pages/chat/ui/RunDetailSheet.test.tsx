@@ -723,8 +723,17 @@ describe("RunDetailSheet", () => {
       const copyOutput = within(dialog).getByRole("button", { name: "Copy output" });
       expect(copyCommand.textContent?.trim()).toBe("");
       expect(copyOutput.textContent?.trim()).toBe("");
-      expect(within(dialog).getByRole("button", { name: "View full text" }).textContent).toContain(
-        "View full text",
+      // Icon-only copy buttons still have to tell command and output apart.
+      expect(copyCommand.querySelector("use")?.getAttribute("href")).toContain("i-terminal");
+      expect(copyOutput.querySelector("use")?.getAttribute("href")).toContain("i-copy");
+      fireEvent.click(within(dialog).getByRole("button", { name: "View full text" }));
+      await waitFor(() =>
+        expect(within(dialog).getByRole("button", { name: "Copy command" }).textContent).toContain(
+          "Copy command",
+        ),
+      );
+      expect(within(dialog).getByRole("button", { name: "Copy output" }).textContent).toContain(
+        "Copy output",
       );
       expect(h.detailCalls()).toHaveLength(0);
     } finally {

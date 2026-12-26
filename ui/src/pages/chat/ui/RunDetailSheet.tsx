@@ -729,11 +729,14 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     return idle;
   }
 
-  function copyIcon(feedback: ReturnType<typeof createCopyFeedback>): IconName {
+  function copyIcon(
+    feedback: ReturnType<typeof createCopyFeedback>,
+    idle: IconName = "copy",
+  ): IconName {
     const state = feedback.state();
     if (state === "copied") return "check";
     if (state === "failed") return "alert";
-    return "copy";
+    return idle;
   }
 
   async function runCopy(feedback: ReturnType<typeof createCopyFeedback>, value: string) {
@@ -824,14 +827,18 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                 <Button
                   variant="quiet"
                   size="sm"
-                  icon={copyIcon(copyCommand)}
+                  icon={
+                    narrow() && !full() ? copyIcon(copyCommand, "terminal") : copyIcon(copyCommand)
+                  }
                   ariaLabel={
-                    narrow() ? copyLabel(copyCommand, t("runDetails.copyCommand")) : undefined
+                    narrow() && !full()
+                      ? copyLabel(copyCommand, t("runDetails.copyCommand"))
+                      : undefined
                   }
                   disabled={argument() === ""}
                   onClick={() => void runCopy(copyCommand, argument())}
                 >
-                  <Show when={!narrow()}>
+                  <Show when={!narrow() || full()}>
                     {copyLabel(copyCommand, t("runDetails.copyCommand"))}
                   </Show>
                 </Button>
@@ -840,12 +847,16 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                   size="sm"
                   icon={copyIcon(copyOutput)}
                   ariaLabel={
-                    narrow() ? copyLabel(copyOutput, t("runDetails.copyOutput")) : undefined
+                    narrow() && !full()
+                      ? copyLabel(copyOutput, t("runDetails.copyOutput"))
+                      : undefined
                   }
                   disabled={outputText() === ""}
                   onClick={() => void runCopy(copyOutput, outputText())}
                 >
-                  <Show when={!narrow()}>{copyLabel(copyOutput, t("runDetails.copyOutput"))}</Show>
+                  <Show when={!narrow() || full()}>
+                    {copyLabel(copyOutput, t("runDetails.copyOutput"))}
+                  </Show>
                 </Button>
               </Show>
               <Show when={!isShell()}>

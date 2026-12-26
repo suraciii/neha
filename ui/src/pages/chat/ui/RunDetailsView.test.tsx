@@ -1298,6 +1298,8 @@ describe("RunDetailsView", () => {
       expect(meta.textContent).toContain("Today ");
       expect(meta.textContent).not.toContain("Started ");
       expect(meta.textContent).toContain("Running\u00a0· Today ");
+      // The separator sits outside the status chip so its baseline matches the facts.
+      expect(element(h.view.baseElement, ".run-details__meta-status").textContent).toBe("Running");
       expect(
         h.view.baseElement.querySelector(".run-details__head-actions .run-details__stop"),
       ).toBeNull();
