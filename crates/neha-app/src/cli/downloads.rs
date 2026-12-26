@@ -5,10 +5,11 @@
 //! from a release upstream so the Operator never handles each file by hand:
 //! it resolves the version, downloads every requested platform's immutable
 //! version-stamped installer into a temporary file beside its final name,
-//! verifies the bytes against the release's `manifest.json` (or, for Android,
-//! `android-latest.json`), and only then renames the file into place. A failed
-//! download leaves the earlier installer untouched, and a successful sync
-//! removes the same platform's earlier versions unless `--keep-old` is given.
+//! verifies the bytes against the release's signed `manifest.json` (checked
+//! with `manifest.json.sig` against the built-in official release key), and
+//! only then renames the file into place. A failed verification or download
+//! leaves the earlier installer untouched, and a successful sync removes the
+//! same platform's earlier versions unless `--keep-old` is given.
 //!
 //! Every upstream request follows redirects itself and validates each hop
 //! against the deployment's outbound policy before it is requested, the same
@@ -29,12 +30,13 @@ use neha::build_info;
 use neha::client_downloads::{CalVer, ClientDownloadPlatform, RELEASES_PAGE_URL, parse_platforms};
 use neha::config::{DeploymentPolicy, SecurityPolicy};
 use neha::deployment::DeploymentMode;
-use neha_crypto::release_manifest::{ReleaseManifest, parse_manifest};
+use neha_crypto::release_manifest::{
+    ReleaseManifest, VerifyingKey, official_verifying_key, parse_manifest, verify_manifest,
+};
 use neha_net::net::{apply_outbound_policy, endpoint_is_allowed, url_is_loopback};
 use neha_space::config::{
     outbound_allowlist_from_env, outbound_proxy_from_env, private_endpoints_override_from_env,
 };
-use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 use url::Url;
@@ -57,6 +59,8 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const PARTIAL_SUFFIX: &str = ".partial";
 /// The opening of a feed entry's link element.
 const LINK_OPEN: &str = "<link";
+/// The largest `manifest.json.sig` document read into memory.
+const MAX_SIGNATURE_BYTES: u64 = 64 * 1024;
 
 #[derive(Subcommand)]
 pub(super) enum DownloadsCommand {
@@ -319,10 +323,13 @@ pub(super) async fn run(command: DownloadsCommand) -> Result<()> {
         &upstream,
         keep_old,
     )?;
+    let verifying_key = official_verifying_key()
+        .map_err(|error| anyhow::anyhow!("official release public key is unavailable: {error}"))?;
     let report = sync(
         &options,
         &HttpFetcher::new(outbound_policy(multi_space)?)?,
         Limits::default(),
+        &verifying_key,
     )
     .await?;
     finish(&report, options.platforms.len())
@@ -463,40 +470,6 @@ impl Digest {
                 size: artifact.size,
             })
     }
-
-    /// The entry `android-latest.json` names for one exact version and asset.
-    fn from_android_latest(bytes: &[u8], version: CalVer, filename: &str) -> Result<Self> {
-        let latest: AndroidLatest = serde_json::from_slice(bytes)
-            .map_err(|error| anyhow::anyhow!("android-latest.json is not valid: {error}"))?;
-        ensure!(
-            latest.version == version.to_string() && latest.apk == filename,
-            "android-latest.json names {} / {} rather than {version} / {filename}",
-            latest.version,
-            latest.apk
-        );
-        let valid_sha256 = latest.sha256.len() == 64
-            && latest
-                .sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-        ensure!(
-            valid_sha256 && latest.size > 0,
-            "android-latest.json has an invalid digest or size"
-        );
-        Ok(Self {
-            sha256: latest.sha256,
-            size: latest.size,
-        })
-    }
-}
-
-/// The Android feed's wire contract, `android-latest.json`.
-#[derive(Deserialize)]
-struct AndroidLatest {
-    version: String,
-    apk: String,
-    size: u64,
-    sha256: String,
 }
 
 /// What one sync did, as the command prints it.
@@ -510,7 +483,12 @@ struct Report {
 }
 
 /// Syncs every requested platform into the directory.
-async fn sync(options: &SyncOptions, fetcher: &impl Fetcher, limits: Limits) -> Result<Report> {
+async fn sync(
+    options: &SyncOptions,
+    fetcher: &impl Fetcher,
+    limits: Limits,
+    verifying_key: &VerifyingKey,
+) -> Result<Report> {
     let mut report = Report::default();
     let version = resolve_version(options.version, &options.upstream, fetcher, limits).await?;
     let version_text = version.to_string();
@@ -518,67 +496,13 @@ async fn sync(options: &SyncOptions, fetcher: &impl Fetcher, limits: Limits) -> 
         .lines
         .push(format!("Version {version_text} from {}", options.upstream));
     let base = format!("{}/download/v{version_text}", options.upstream);
-    let manifest = match load_manifest(fetcher, &base, &version_text, limits).await {
-        Ok(manifest) => Some(manifest),
-        Err(reason) => {
-            report
-                .lines
-                .push(format!("manifest.json was not used: {reason:#}"));
-            None
-        }
-    };
-
-    // Android is the one slot with a second source of truth.
-    let android = ClientDownloadPlatform::Android;
-    let android_latest = if options.platforms.contains(&android)
-        && !manifest.as_ref().is_some_and(|manifest| {
-            Digest::in_manifest(manifest, &android.filename(&version_text)).is_some()
-        }) {
-        match fetcher
-            .document(
-                &url(&format!("{base}/android-latest.json"))?,
-                limits.max_document_bytes,
-            )
-            .await
-        {
-            Ok(Some(bytes)) => Some(bytes),
-            Ok(None) => {
-                report
-                    .lines
-                    .push("android-latest.json is not published for this release".to_owned());
-                None
-            }
-            Err(error) => {
-                report
-                    .lines
-                    .push(format!("android-latest.json was not used: {error:#}"));
-                None
-            }
-        }
-    } else {
-        None
-    };
+    let manifest = load_manifest(fetcher, &base, &version_text, limits, verifying_key).await?;
 
     let mut synced: Vec<(ClientDownloadPlatform, CalVer)> = Vec::new();
     for slot in &options.platforms {
         let filename = slot.filename(&version_text);
-        let expected = if let Some(digest) = manifest
-            .as_ref()
-            .and_then(|manifest| Digest::in_manifest(manifest, &filename))
-        {
-            Ok(digest)
-        } else if *slot == android {
-            match &android_latest {
-                Some(bytes) => Digest::from_android_latest(bytes, version, &filename),
-                None => Err(anyhow::anyhow!(
-                    "neither manifest.json nor android-latest.json names a digest for this file"
-                )),
-            }
-        } else {
-            Err(anyhow::anyhow!(
-                "manifest.json names no digest for this file"
-            ))
-        };
+        let expected = Digest::in_manifest(&manifest, &filename)
+            .ok_or_else(|| anyhow::anyhow!("manifest.json names no digest for this file"));
         let outcome = match expected {
             Ok(expected) => {
                 sync_slot(
@@ -726,23 +650,36 @@ fn feed_release_tag(entry: &str, prefix: &str) -> Option<CalVer> {
     None
 }
 
-/// The release's manifest, or the reason it cannot be used.
-///
-/// The manifest signature is not verified here: the official key is not
-/// provisioned yet, and the digest check already binds the bytes to the
-/// manifest the same release published over the same HTTPS origin.
+/// Fetches and verifies the release's signed `manifest.json` against
+/// `manifest.json.sig` and `verifying_key`.
 async fn load_manifest(
     fetcher: &impl Fetcher,
     base: &str,
     version: &str,
     limits: Limits,
+    verifying_key: &VerifyingKey,
 ) -> Result<ReleaseManifest> {
-    let url = url(&format!("{base}/manifest.json"))?;
-    let Some(bytes) = fetcher.document(&url, limits.max_document_bytes).await? else {
+    let manifest_url = url(&format!("{base}/manifest.json"))?;
+    let Some(bytes) = fetcher
+        .document(&manifest_url, limits.max_document_bytes)
+        .await
+        .context("cannot read manifest.json")?
+    else {
         bail!("the upstream has no manifest.json for this release");
     };
+    let sig_url = url(&format!("{base}/manifest.json.sig"))?;
+    let Some(sig_bytes) = fetcher
+        .document(&sig_url, limits.max_document_bytes.min(MAX_SIGNATURE_BYTES))
+        .await
+        .context("cannot read manifest.json.sig")?
+    else {
+        bail!("the upstream has no manifest.json.sig for this release");
+    };
+    let signature = String::from_utf8(sig_bytes).context("manifest.json.sig is not UTF-8 text")?;
     let manifest = parse_manifest(&bytes)
         .map_err(|error| anyhow::anyhow!("manifest.json is malformed: {error}"))?;
+    verify_manifest(&manifest, &signature, verifying_key)
+        .map_err(|error| anyhow::anyhow!("manifest.json signature verification failed: {error}"))?;
     ensure!(
         manifest.version == version,
         "manifest.json names version {} rather than {version}",
@@ -1208,11 +1145,13 @@ mod tests {
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
 
-    use neha_crypto::release_manifest::ReleaseArtifact;
+    use neha_crypto::release_manifest::{ReleaseArtifact, SigningKey, sign_manifest};
     use serde_json::json;
 
     use super::*;
 
+    const TEST_SIGNING_SEED: [u8; 32] = [7_u8; 32];
+    const OTHER_SIGNING_SEED: [u8; 32] = [9_u8; 32];
     const UPSTREAM: &str = "https://github.com/suraciii/neha/releases";
     const VERSION: &str = "2026.12.1";
     const DMG: &str = "Neha-2026.12.1-mac-arm64.dmg";
@@ -1254,6 +1193,14 @@ mod tests {
   </entry>
 </feed>
 "#;
+
+    fn test_signing_key() -> SigningKey {
+        SigningKey::from_bytes(&TEST_SIGNING_SEED)
+    }
+
+    fn test_verifying_key() -> VerifyingKey {
+        test_signing_key().verifying_key()
+    }
 
     fn calver(text: &str) -> CalVer {
         CalVer::from_str(text).expect("a version")
@@ -1339,17 +1286,23 @@ mod tests {
                 }))
                 .expect("the Android feed"),
             );
+            let manifest = ReleaseManifest {
+                version: VERSION.to_owned(),
+                build_id: "abc123".to_owned(),
+                channel_version: 29,
+                min_channel_version: 27,
+                published_at: "2026-12-22T00:00:00Z".to_owned(),
+                artifacts,
+            };
+            let signature =
+                sign_manifest(&manifest, &test_signing_key()).expect("the manifest signature");
             files.insert(
                 Self::asset_path("manifest.json"),
-                serde_json::to_vec(&ReleaseManifest {
-                    version: VERSION.to_owned(),
-                    build_id: "abc123".to_owned(),
-                    channel_version: 29,
-                    min_channel_version: 27,
-                    published_at: "2026-12-22T00:00:00Z".to_owned(),
-                    artifacts,
-                })
-                .expect("the manifest"),
+                serde_json::to_vec(&manifest).expect("the manifest"),
+            );
+            files.insert(
+                Self::asset_path("manifest.json.sig"),
+                format!("{signature}\n").into_bytes(),
             );
             Self {
                 files,
@@ -1671,6 +1624,7 @@ mod tests {
             &options(dir.path(), "macos-arm64,android", false),
             &fetcher,
             Limits::default(),
+            &test_verifying_key(),
         )
         .await
         .expect("a sync");
@@ -1731,6 +1685,7 @@ mod tests {
             &options(dir.path(), "android", true),
             &fetcher,
             Limits::default(),
+            &test_verifying_key(),
         )
         .await
         .expect("a sync");
@@ -1780,6 +1735,7 @@ mod tests {
             &options(dir.path(), "macos-arm64,android", false),
             &fetcher,
             Limits::default(),
+            &test_verifying_key(),
         )
         .await
         .expect("a sync");
@@ -1866,6 +1822,7 @@ mod tests {
             &options(dir.path(), "android", false),
             &fetcher,
             Limits::default(),
+            &test_verifying_key(),
         )
         .await
         .expect("a sync");
@@ -1912,9 +1869,14 @@ mod tests {
                 }
                 _ => unreachable!("every case is covered"),
             }
-            let report = sync(&options(dir.path(), "android", false), &fetcher, limits)
-                .await
-                .expect("a sync reports per platform");
+            let report = sync(
+                &options(dir.path(), "android", false),
+                &fetcher,
+                limits,
+                &test_verifying_key(),
+            )
+            .await
+            .expect("a sync reports per platform");
             assert_eq!(
                 report.failed_slots,
                 [ClientDownloadPlatform::Android],
@@ -1955,28 +1917,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_slot_without_a_digest_is_skipped_and_android_falls_back_to_android_latest() {
+    async fn a_slot_without_a_digest_in_the_signed_manifest_is_skipped_without_falling_back_to_android_latest()
+     {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let fetcher = MemoryFetcher::release(&[EXE]);
         let report = sync(
             &options(dir.path(), "macos-arm64,android,windows-x64", false),
             &fetcher,
             Limits::default(),
+            &test_verifying_key(),
         )
         .await
         .expect("a sync");
         assert_eq!(
             listing(dir.path()),
-            [APK, EXE],
-            "an installer without a digest is never written"
+            [EXE],
+            "only the installer named in the signed manifest is written"
         );
-        assert_eq!(report.failed_slots, [ClientDownloadPlatform::MacosArm64]);
+        assert_eq!(
+            report.failed_slots,
+            [
+                ClientDownloadPlatform::MacosArm64,
+                ClientDownloadPlatform::Android
+            ]
+        );
         assert!(
-            fetcher
+            !fetcher
                 .requested()
                 .iter()
                 .any(|path| path.ends_with("android-latest.json")),
-            "Android consulted its second source of truth"
+            "sync must never consult unsigned android-latest.json"
         );
         let text = report.lines.join("\n");
         assert!(
@@ -1986,35 +1956,147 @@ mod tests {
             "{text}"
         );
         assert!(
-            !text.contains("android-latest.json is not published"),
+            text.contains(
+                "android      Neha-2026.12.1-release.apk  skipped: manifest.json names no digest"
+            ),
             "{text}"
         );
+    }
 
+    #[tokio::test]
+    async fn a_missing_manifest_signature_fails_closed_without_writing_any_installer() {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let mut fetcher = MemoryFetcher::release(&[EXE]);
-        fetcher.files.insert(
-            MemoryFetcher::asset_path("android-latest.json"),
-            serde_json::to_vec(&json!({
-                "version": "2026.12.0",
-                "apk": "Neha-2026.12.0-release.apk",
-                "size": 1,
-                "sha256": "ab".repeat(32),
-            }))
-            .expect("another release's feed"),
-        );
-        let report = sync(
-            &options(dir.path(), "android", false),
+        let earlier = "Neha-2026.11.1-release.apk";
+        fs::write(dir.path().join(earlier), "earlier").expect("an earlier installer");
+        let mut fetcher = MemoryFetcher::release(&ALL);
+        fetcher
+            .files
+            .remove(&MemoryFetcher::asset_path("manifest.json.sig"))
+            .expect("the signature fixture");
+
+        let error = sync(
+            &options(dir.path(), "macos-arm64,windows-x64,android", false),
             &fetcher,
             Limits::default(),
+            &test_verifying_key(),
         )
         .await
-        .expect("a sync");
-        assert_eq!(
-            report.failed_slots,
-            [ClientDownloadPlatform::Android],
-            "a feed for another release is not a digest for this one"
+        .expect_err("a missing manifest signature must fail closed");
+        assert!(
+            error.to_string().contains("manifest.json.sig"),
+            "error should name manifest.json.sig: {error}"
         );
-        assert!(listing(dir.path()).is_empty());
+        assert_eq!(
+            listing(dir.path()),
+            [earlier],
+            "nothing is written and earlier installers stay untouched"
+        );
+        assert!(
+            !fetcher
+                .requested()
+                .iter()
+                .any(|path| path.ends_with("android-latest.json")
+                    || path.ends_with(".dmg")
+                    || path.ends_with(".exe")
+                    || path.ends_with(".apk")),
+            "no installer or unsigned metadata may be requested after signature failure: {:?}",
+            fetcher.requested()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tampered_manifest_or_forged_signature_fails_closed_without_falling_back() {
+        let earlier = "Neha-2026.11.1-release.apk";
+        for case in [
+            "tampered-manifest",
+            "forged-signature",
+            "malformed-signature",
+            "version-mismatch",
+        ] {
+            let dir = tempfile::tempdir().expect("a temporary directory");
+            fs::write(dir.path().join(earlier), "earlier").expect("an earlier installer");
+            let mut fetcher = MemoryFetcher::release(&ALL);
+            match case {
+                "tampered-manifest" => {
+                    let bytes = fetcher
+                        .files
+                        .get(&MemoryFetcher::asset_path("manifest.json"))
+                        .expect("the manifest");
+                    let mut manifest = parse_manifest(bytes).expect("valid manifest");
+                    manifest
+                        .artifacts
+                        .get_mut("client/android")
+                        .expect("android entry")
+                        .sha256 = "00".repeat(32);
+                    fetcher.files.insert(
+                        MemoryFetcher::asset_path("manifest.json"),
+                        serde_json::to_vec(&manifest).expect("tampered manifest"),
+                    );
+                }
+                "forged-signature" => {
+                    let bytes = fetcher
+                        .files
+                        .get(&MemoryFetcher::asset_path("manifest.json"))
+                        .expect("the manifest");
+                    let manifest = parse_manifest(bytes).expect("valid manifest");
+                    let other_key = SigningKey::from_bytes(&OTHER_SIGNING_SEED);
+                    let forged = sign_manifest(&manifest, &other_key).expect("forged signature");
+                    fetcher.files.insert(
+                        MemoryFetcher::asset_path("manifest.json.sig"),
+                        forged.into_bytes(),
+                    );
+                }
+                "malformed-signature" => {
+                    fetcher.files.insert(
+                        MemoryFetcher::asset_path("manifest.json.sig"),
+                        b"not-a-valid-signature".to_vec(),
+                    );
+                }
+                "version-mismatch" => {
+                    let bytes = fetcher
+                        .files
+                        .get(&MemoryFetcher::asset_path("manifest.json"))
+                        .expect("the manifest");
+                    let mut manifest = parse_manifest(bytes).expect("valid manifest");
+                    manifest.version = "2026.12.0".to_owned();
+                    let signed =
+                        sign_manifest(&manifest, &test_signing_key()).expect("signed manifest");
+                    fetcher.files.insert(
+                        MemoryFetcher::asset_path("manifest.json"),
+                        serde_json::to_vec(&manifest).expect("manifest bytes"),
+                    );
+                    fetcher.files.insert(
+                        MemoryFetcher::asset_path("manifest.json.sig"),
+                        signed.into_bytes(),
+                    );
+                }
+                _ => unreachable!("every case is covered"),
+            }
+
+            let error = sync(
+                &options(dir.path(), "android,windows-x64", false),
+                &fetcher,
+                Limits::default(),
+                &test_verifying_key(),
+            )
+            .await
+            .expect_err("unverified manifest must fail closed");
+            assert_eq!(
+                listing(dir.path()),
+                [earlier],
+                "{case}: directory must stay untouched (error: {error})"
+            );
+            assert!(
+                !fetcher
+                    .requested()
+                    .iter()
+                    .any(|path| path.ends_with("android-latest.json")
+                        || path.ends_with(".exe")
+                        || path.ends_with(".apk")),
+                "{case}: must never fall back to android-latest.json or fetch installers: {:?}",
+                fetcher.requested()
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -2032,6 +2114,7 @@ mod tests {
             &options(dir.path(), "android", false),
             &fetcher,
             Limits::default(),
+            &test_verifying_key(),
         )
         .await
         .expect("a sync");

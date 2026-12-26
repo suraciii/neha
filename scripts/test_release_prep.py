@@ -63,9 +63,28 @@ Neha uses calendar versioning.
 """
 
 
-def write_fixture(root: Path, *, pubkey_rs: str = VALID_PUBKEY_RS, version: str = "2026.12.1") -> None:
+SAMPLE_CARGO_LOCK = """\
+version = 4
+
+[[package]]
+name = "neha"
+version = "2026.12.1"
+"""
+
+
+def write_fixture(
+    root: Path,
+    *,
+    pubkey_rs: str = VALID_PUBKEY_RS,
+    version: str = "2026.12.1",
+    lock_version: str | None = None,
+) -> None:
     (root / "Cargo.toml").write_text(
         SAMPLE_CARGO.replace("2026.12.1", version), encoding="utf-8"
+    )
+    (root / "Cargo.lock").write_text(
+        SAMPLE_CARGO_LOCK.replace("2026.12.1", lock_version or version),
+        encoding="utf-8",
     )
     android_pkg = root / "apps/android/package.json"
     android_pkg.parent.mkdir(parents=True, exist_ok=True)
@@ -76,6 +95,71 @@ def write_fixture(root: Path, *, pubkey_rs: str = VALID_PUBKEY_RS, version: str 
     manifest_rs.parent.mkdir(parents=True, exist_ok=True)
     manifest_rs.write_text(pubkey_rs, encoding="utf-8")
     (root / "CHANGELOG.md").write_text(SAMPLE_CHANGELOG, encoding="utf-8")
+
+
+def make_online_runner(
+    root: Path,
+    *,
+    head_sha: str = "a" * 40,
+    secrets: tuple[str, ...] = release_prep.REQUIRED_ONLINE_SECRETS,
+    variables: dict[str, str] | None = None,
+    compare_status: str = "identical",
+    remote_tag_exists: bool = False,
+    remote_tag_error: str | None = None,
+    ci_runs: list[dict[str, str]] | None = None,
+    release_view: subprocess.CompletedProcess[str] | None = None,
+):
+    runs_payload = (
+        [{"conclusion": "success", "event": "push"}] if ci_runs is None else ci_runs
+    )
+    vars_payload = [
+        {"name": name, "value": value} for name, value in (variables or {}).items()
+    ]
+
+    def fake_run(
+        cmd: list[str], *, cwd: Path = root, check: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[:3] == ["git", "status", "--porcelain"]:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cmd[:3] == ["git", "rev-parse", "--abbrev-ref"]:
+            return subprocess.CompletedProcess(cmd, 0, "main\n", "")
+        if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+            return subprocess.CompletedProcess(cmd, 0, f"{head_sha}\n", "")
+        if cmd[:4] == ["git", "rev-parse", "--verify", "--quiet"]:
+            if cmd[4] == "origin/main":
+                return subprocess.CompletedProcess(cmd, 0, f"{head_sha}\n", "")
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+        if cmd[:3] == ["gh", "secret", "list"]:
+            payload = [{"name": name} for name in secrets]
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+        if cmd[:3] == ["gh", "variable", "list"]:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(vars_payload), "")
+        if cmd[:2] == ["gh", "api"] and "/compare/main..." in cmd[2]:
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"status": compare_status}), ""
+            )
+        if cmd[:2] == ["gh", "api"] and "/git/ref/tags/" in cmd[2]:
+            if remote_tag_error is not None:
+                return subprocess.CompletedProcess(cmd, 1, "", remote_tag_error)
+            if remote_tag_exists:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"ref": "refs/tags/v2026.12.1"}), ""
+                )
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                json.dumps({"message": "Not Found", "status": "404"}),
+                "gh: Not Found (HTTP 404)",
+            )
+        if cmd[:3] == ["gh", "run", "list"]:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(runs_payload), "")
+        if cmd[:3] == ["gh", "release", "view"]:
+            if release_view is not None:
+                return release_view
+            return subprocess.CompletedProcess(cmd, 1, "", "release not found")
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    return fake_run
 
 
 class ReleasePrepTests(unittest.TestCase):
@@ -146,70 +230,161 @@ class ReleasePrepTests(unittest.TestCase):
             changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
             self.assertIn("## Unreleased\n\n## 2026.12.2 - 2026-12-26\n\n### Added\n\n- Offline Bot template sharing.", changelog)
 
+            with self.assertRaisesRegex(release_prep.PrepError, "Cargo.lock"):
+                release_prep.run_check(
+                    root=root, expected_version="2026.12.2", skip_git=True
+                )
+            (root / "Cargo.lock").write_text(
+                SAMPLE_CARGO_LOCK.replace("2026.12.1", "2026.12.2"),
+                encoding="utf-8",
+            )
             ok, warnings = release_prep.run_check(
                 root=root, expected_version="2026.12.2", skip_git=True
             )
             self.assertEqual(warnings, [])
             self.assertTrue(any("version (2026.12.2)" in line for line in ok))
+            self.assertTrue(any("Cargo.lock: neha 2026.12.2" in line for line in ok))
+
+    def test_cut_rejects_invalid_calendar_dates_and_is_atomic_on_error(self) -> None:
+        for bad_date in ("2026-02-30", "2026-13-45", "2026-2-5"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write_fixture(root, version="2026.12.1")
+                before_cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+                before_android = (root / "apps/android/package.json").read_text(encoding="utf-8")
+                before_changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+                with self.assertRaisesRegex(release_prep.PrepError, "date"):
+                    release_prep.run_cut(root, "2026.12.2", bad_date)
+                self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), before_cargo)
+                self.assertEqual(
+                    (root / "apps/android/package.json").read_text(encoding="utf-8"),
+                    before_android,
+                )
+                self.assertEqual(
+                    (root / "CHANGELOG.md").read_text(encoding="utf-8"),
+                    before_changelog,
+                )
+
+        # A CHANGELOG.md failure (missing Unreleased or empty bullets) leaves
+        # Cargo.toml and apps/android/package.json completely untouched.
+        for bad_changelog, pattern in (
+            ("# Changelog\n\n## 2026.12.0 - 2026-12-01\n\n- Old\n", "missing `## Unreleased`"),
+            ("# Changelog\n\n## Unreleased\n\n## 2026.12.0 - 2026-12-01\n\n- Old\n", "no entries"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write_fixture(root, version="2026.12.1")
+                (root / "CHANGELOG.md").write_text(bad_changelog, encoding="utf-8")
+                before_cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+                before_android = (root / "apps/android/package.json").read_text(encoding="utf-8")
+                with self.assertRaisesRegex(release_prep.PrepError, pattern):
+                    release_prep.run_cut(root, "2026.12.2", "2026-12-26")
+                self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), before_cargo)
+                self.assertEqual(
+                    (root / "apps/android/package.json").read_text(encoding="utf-8"),
+                    before_android,
+                )
+                self.assertEqual(
+                    (root / "CHANGELOG.md").read_text(encoding="utf-8"),
+                    bad_changelog,
+                )
+
+    def test_check_fails_when_cargo_lock_version_is_stale(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root, version="2026.12.2", lock_version="2026.12.1")
+            with self.assertRaisesRegex(
+                release_prep.PrepError,
+                "cargo metadata --format-version 1 > /dev/null",
+            ):
+                release_prep.run_check(root=root, skip_git=True)
 
     def test_online_check_verifies_secrets_ci_and_release_state(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write_fixture(root)
-
-            def fake_run(
-                cmd: list[str], *, cwd: Path = root, check: bool = True
-            ) -> subprocess.CompletedProcess[str]:
-                if cmd[:3] == ["git", "status", "--porcelain"]:
-                    return subprocess.CompletedProcess(cmd, 0, "", "")
-                if cmd[:3] == ["git", "rev-parse", "--abbrev-ref"]:
-                    return subprocess.CompletedProcess(cmd, 0, "main\n", "")
-                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
-                    return subprocess.CompletedProcess(cmd, 0, "a" * 40 + "\n", "")
-                if cmd[:4] == ["git", "rev-parse", "--verify", "--quiet"]:
-                    if cmd[4] == "origin/main":
-                        return subprocess.CompletedProcess(cmd, 0, "a" * 40 + "\n", "")
-                    return subprocess.CompletedProcess(cmd, 1, "", "")
-                if cmd[:3] == ["gh", "secret", "list"]:
-                    payload = [{"name": name} for name in release_prep.REQUIRED_ONLINE_SECRETS]
-                    return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-                if cmd[:3] == ["gh", "run", "list"]:
-                    return subprocess.CompletedProcess(
-                        cmd,
-                        0,
-                        json.dumps([{"conclusion": "success", "event": "push"}]),
-                        "",
-                    )
-                if cmd[:3] == ["gh", "release", "view"]:
-                    return subprocess.CompletedProcess(cmd, 1, "", "release not found")
-                raise AssertionError(f"unexpected command: {cmd}")
+            fake_run = make_online_runner(root)
 
             ok, warnings = release_prep.run_check(root=root, online=True, runner=fake_run)
             self.assertTrue(any("GitHub secrets" in line for line in ok))
+            self.assertTrue(any("GitHub main" in line for line in ok))
+            self.assertTrue(any("GitHub tag" in line for line in ok))
             self.assertTrue(any("GitHub CI" in line for line in ok))
             self.assertEqual(len(warnings), 1)
             self.assertIn("optional Desktop signing", warnings[0])
+
+    def test_online_check_rejects_head_ahead_or_diverged_from_remote_main(self) -> None:
+        for status in ("ahead", "diverged"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write_fixture(root)
+                fake_run = make_online_runner(root, compare_status=status)
+                with self.assertRaisesRegex(release_prep.PrepError, "not on remote main"):
+                    release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
+
+    def test_online_check_rejects_existing_remote_tag_and_unexpected_tag_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root)
+            fake_run = make_online_runner(root, remote_tag_exists=True)
+            with self.assertRaisesRegex(release_prep.PrepError, "already exists remotely"):
+                release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root)
+            fake_run = make_online_runner(root, remote_tag_error="HTTP 403: Forbidden")
+            with self.assertRaisesRegex(release_prep.PrepError, "could not inspect remote tag"):
+                release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
+
+    def test_online_check_escalates_missing_desktop_signing_when_required_by_vars(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root)
+            fake_run = make_online_runner(root, variables={"REQUIRE_WIN_SIGNING": "TRUE"})
+            with self.assertRaisesRegex(release_prep.PrepError, "REQUIRE_WIN_SIGNING=true"):
+                release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root)
+            fake_run = make_online_runner(
+                root,
+                secrets=(*release_prep.REQUIRED_ONLINE_SECRETS, "CSC_LINK", "CSC_KEY_PASSWORD"),
+                variables={"REQUIRE_MAC_SIGNING": "true"},
+            )
+            with self.assertRaisesRegex(release_prep.PrepError, "REQUIRE_MAC_SIGNING=true"):
+                release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
+
+        # When both variables are true and all corresponding secrets exist, check succeeds cleanly.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root)
+            fake_run = make_online_runner(
+                root,
+                secrets=(
+                    *release_prep.REQUIRED_ONLINE_SECRETS,
+                    *release_prep.OPTIONAL_DESKTOP_SECRETS,
+                ),
+                variables={"REQUIRE_WIN_SIGNING": "true", "REQUIRE_MAC_SIGNING": "true"},
+            )
+            _, warnings = release_prep.run_check(
+                root=root, skip_git=True, online=True, runner=fake_run
+            )
+            self.assertEqual(warnings, [])
 
     def test_online_check_rejects_schedule_and_pull_request_runs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write_fixture(root)
-
-            def fake_run(
-                cmd: list[str], *, cwd: Path = root, check: bool = True
-            ) -> subprocess.CompletedProcess[str]:
-                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
-                    return subprocess.CompletedProcess(cmd, 0, "b" * 40 + "\n", "")
-                if cmd[:3] == ["gh", "secret", "list"]:
-                    payload = [{"name": name} for name in release_prep.REQUIRED_ONLINE_SECRETS]
-                    return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-                if cmd[:3] == ["gh", "run", "list"]:
-                    payload = [
-                        {"conclusion": "success", "event": "schedule"},
-                        {"conclusion": "success", "event": "pull_request"},
-                    ]
-                    return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-                raise AssertionError(f"unexpected command: {cmd}")
+            fake_run = make_online_runner(
+                root,
+                head_sha="b" * 40,
+                ci_runs=[
+                    {"conclusion": "success", "event": "schedule"},
+                    {"conclusion": "success", "event": "pull_request"},
+                ],
+            )
 
             with self.assertRaisesRegex(release_prep.PrepError, "no passing main push/dispatch ci.yml"):
                 release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
@@ -218,25 +393,13 @@ class ReleasePrepTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write_fixture(root)
-
-            def fake_run(
-                cmd: list[str], *, cwd: Path = root, check: bool = True
-            ) -> subprocess.CompletedProcess[str]:
-                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
-                    return subprocess.CompletedProcess(cmd, 0, "c" * 40 + "\n", "")
-                if cmd[:3] == ["gh", "secret", "list"]:
-                    payload = [{"name": name} for name in release_prep.REQUIRED_ONLINE_SECRETS]
-                    return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-                if cmd[:3] == ["gh", "run", "list"]:
-                    return subprocess.CompletedProcess(
-                        cmd,
-                        0,
-                        json.dumps([{"conclusion": "success", "event": "push"}]),
-                        "",
-                    )
-                if cmd[:3] == ["gh", "release", "view"]:
-                    return subprocess.CompletedProcess(cmd, 1, "", "HTTP 401: Bad credentials")
-                raise AssertionError(f"unexpected command: {cmd}")
+            fake_run = make_online_runner(
+                root,
+                head_sha="c" * 40,
+                release_view=subprocess.CompletedProcess(
+                    ["gh", "release", "view"], 1, "", "HTTP 401: Bad credentials"
+                ),
+            )
 
             with self.assertRaisesRegex(release_prep.PrepError, "Bad credentials"):
                 release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
