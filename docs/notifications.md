@@ -29,10 +29,10 @@ A client that cannot subscribe through Web Push says why and offers no enable co
 | Insecure origin, including a `*.localhost` development address | Notifications need the Space's public HTTPS address |
 | The Electron desktop shell | The desktop app shows native notifications; the operating system controls them |
 | iPhone or iPad outside an installed Home Screen app | Add the current Space to the Home Screen and open it from there |
-| The Android app's system WebView | Open Notifications in the Android app's settings: install a UnifiedPush distributor, or open the Space in the browser and add it to the Home Screen |
+| The Android app's system WebView | Open Notifications in the Android app's settings: use built-in notifications or choose an installed UnifiedPush distributor, or open the Space in the browser and add it to the Home Screen |
 | A browser without Web Push | This browser cannot receive notifications |
 
-The Android app from [Use Neha on Android](android.md) runs the client in the system WebView, which has no browser Web Push. Open app settings from the Spaces list and choose Notifications: install a UnifiedPush distributor to enable native notifications per Space, or open the Space in the browser from its public HTTPS origin and add it to the Home Screen.
+The Android app from [Use Neha on Android](android.md) runs the client in the system WebView, which has no browser Web Push. Open app settings from the Spaces list and choose Notifications: for a Hosted HTTPS Space, built-in notifications work without installing anything, and any installed UnifiedPush distributor is offered alongside them in the method picker. You can also open the Space in the browser from its public HTTPS origin and add it to the Home Screen.
 
 ## Enable Web Push
 
@@ -121,6 +121,8 @@ device. A relay channel points at one device, belongs to the Account that
 created it, and is retired after thirty days without a stream or poll. Pushing
 to a channel does not count as activity, so a Space that keeps trying to reach
 an abandoned device cannot keep its channel alive.
+
+The Android app consumes this relay as its **Built-in notifications** transport: it creates one channel per Space from the Space's authenticated session, subscribes the Space to the returned `push_url`, and keeps one multiplexed stream per relay URL while real-time notifications are on. With real-time notifications off (battery-saving mode), the app polls and acknowledges messages about every 15 minutes through WorkManager instead. An account can hold at most five relay channels; turning notifications off or removing a Space deletes its channel and Space subscription. Installed UnifiedPush distributors remain available in the same method picker.
 
 The channel management routes live on the Host plane. A client calls
 `POST /api/push-relay/channels` on the root origin with its Host Session as a
@@ -218,7 +220,9 @@ Subscriptions and the VAPID signing key stay in the Space's database. The key is
 | --- | --- |
 | Notifications says the Space needs its public HTTPS address | Open the Space at its public HTTPS origin; a `*.localhost` or loopback address cannot subscribe. |
 | Notifications says the browser cannot receive them | The browser does not support Web Push; try a current Chrome, Edge, Firefox, or Safari. |
-| Notifications says to use UnifiedPush or Home Screen on Android | Open Notifications in the Android app's settings: enable UnifiedPush per Space (requires a UnifiedPush distributor), or open the Space in your browser and add it to the Home Screen. |
+| Notifications says to use UnifiedPush or Home Screen on Android | Open Notifications in the Android app's settings: enable built-in notifications per Space for a Hosted HTTPS Space, or pick an installed UnifiedPush distributor; for a Local or Direct Space without a distributor, open the Space in your browser and add it to the Home Screen. |
+| Built-in notifications show Sign in again or Reconnect needed | Sign in to that Space again in Neha, or turn its notifications off and on to replace an expired relay channel. |
+| Built-in notifications arrive late while Neha is in the background | Check that real-time notifications is on, and open the battery settings shortcut in Notifications to stop Android from optimizing Neha's background battery use. |
 | Notifications says the desktop app shows native notices | Expected: the Electron shell does not subscribe to Web Push. |
 | The desktop app shows no native notice | The window is focused, Mute applies to the Bot, Group, or whole Space, the app is not running, or the operating system blocks its notifications. |
 | A native notice opens the Chat but not a Card | A waiting notice opens the Chat; the request Card waits there. A completion notice opens its reply Message. |

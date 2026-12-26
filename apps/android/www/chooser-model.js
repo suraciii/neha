@@ -82,7 +82,30 @@
   function hasPush(pushInfo) {
     const distributors = Array.isArray(pushInfo?.distributors) ? pushInfo.distributors : [];
     const spaces = Array.isArray(pushInfo?.spaces) ? pushInfo.spaces : [];
-    return distributors.length > 0 && spaces.length > 0;
+    const builtIn = pushInfo?.builtIn?.available === true;
+    return spaces.length > 0 && (distributors.length > 0 || builtIn);
+  }
+
+  /** The transport selected for the next per-Space enable; null when none is offered. */
+  function selectedPushTransport(pushInfo) {
+    const distributors = Array.isArray(pushInfo?.distributors) ? pushInfo.distributors : [];
+    const builtIn = pushInfo?.builtIn?.available === true;
+    const chosen = pushInfo?.transport || pushInfo?.defaultDistributor || null;
+    if (chosen === "builtin" && builtIn) return "builtin";
+    if (chosen && chosen !== "builtin") {
+      if (distributors.some((dist) => dist?.pkg === chosen)) return chosen;
+    }
+    if (distributors.length > 0) return distributors[0].pkg;
+    if (builtIn) return "builtin";
+    return chosen && chosen !== "builtin" ? chosen : null;
+  }
+
+  /** Whether a Space can be turned on (or, when already on, turned off) with this transport. */
+  function pushSpaceAvailable(space, transport) {
+    if (!space || typeof space.origin !== "string") return false;
+    if (space.enabled === true) return true;
+    if (transport === "builtin") return space.builtInAvailable === true;
+    return typeof transport === "string" && transport.length > 0;
   }
 
   /**
@@ -201,6 +224,8 @@
   function pushStatusLabel(space, copy) {
     if (!space?.enabled) return copy.pushOff;
     if (space.status === "active") return copy.pushOn;
+    if (space.status === "signin_required") return copy.pushSigninRequired;
+    if (space.status === "reconnect_required") return copy.pushReconnectRequired;
     if (space.status === "failed") return copy.pushFailed;
     return copy.pushRegistering;
   }
@@ -230,6 +255,8 @@
     sameSavedState,
     retypeableOrigin,
     hasPush,
+    selectedPushTransport,
+    pushSpaceAvailable,
     showNotifications,
     browserPushSpace,
     formattedSize,

@@ -44,14 +44,20 @@
     <string name="media_permission_camera_microphone">相机和麦克风</string>
     <string name="file_chooser_camera_permission_denied">请允许相机权限以拍照。</string>
 
-    <!-- UnifiedPush notifications -->
+    <!-- Space 通知（内置 Push Relay 与 UnifiedPush） -->
     <string name="push_channel_name">Space 通知</string>
     <string name="push_channel_description">来自已连接 Space 的通知。</string>
-    <string name="push_permission_denied">请允许通知权限以开启 UnifiedPush。</string>
+    <string name="push_permission_denied">请允许通知权限以开启此 Space 的通知。</string>
     <string name="error_push_bundled_only">仅在 Neha 应用内可管理通知设置。</string>
     <string name="error_push_distributor_required">请先选择一个已安装的 UnifiedPush 分发器。</string>
     <string name="error_push_signin_required">请先登录这个 Space，再开启通知。</string>
     <string name="error_push_unavailable">暂时无法为此 Space 开启通知。</string>
+    <string name="error_push_builtin_unavailable">此 Space 无法使用内置通知。</string>
+    <string name="error_push_channel_limit">此账号的通知通道数量已达上限。请先关闭另一个 Space 的通知。</string>
+    <string name="push_service_channel_name">通知连接</string>
+    <string name="push_service_channel_description">保持后台通知接收。</string>
+    <string name="push_service_notification_title">Neha 通知已开启</string>
+    <string name="push_service_notification_text">正在接收 Space 通知。</string>
 
     <!-- Deep links and shared addresses -->
     <string name="deeplink_open_title">连接到这个 Space？</string>

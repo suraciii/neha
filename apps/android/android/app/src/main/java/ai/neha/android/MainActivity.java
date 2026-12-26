@@ -819,8 +819,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         final String mimeType;
         final String sharedText;
         try {
-            pushOrigin = intent.getStringExtra(UnifiedPushManager.EXTRA_PUSH_ORIGIN);
-            pushPath = intent.getStringExtra(UnifiedPushManager.EXTRA_PUSH_PATH);
+            pushOrigin = intent.getStringExtra(PushNotifications.EXTRA_PUSH_ORIGIN);
+            pushPath = intent.getStringExtra(PushNotifications.EXTRA_PUSH_PATH);
             action = intent.getAction();
             dataString = Intent.ACTION_VIEW.equals(action) ? intent.getDataString() : null;
             mimeType = Intent.ACTION_SEND.equals(action) ? intent.getType() : null;
@@ -1606,6 +1606,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             lastRequested = origin;
             lastSpaceUrl = SpaceBootstrap.isHandoffPath(url) ? origin + "/" : url;
             UnifiedPushManager.syncSessionIfNeeded(this, origin);
+            BuiltInPushManager.syncSessionIfNeeded(this, origin);
             SpaceList list = store.spaces();
             SpaceBootstrap bootstrap = list.bootstrapOf(origin);
             if (SpaceBootstrap.isConsolePage(origin, bootstrap, url)) {
@@ -1621,6 +1622,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                 if (store.replaceOrigin(origin, canonical)) lastRequested = canonical;
                 lastSpaceUrl = url;
                 UnifiedPushManager.syncSessionIfNeeded(this, canonical);
+                BuiltInPushManager.syncSessionIfNeeded(this, canonical);
             }
         }
     }

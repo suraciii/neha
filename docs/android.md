@@ -102,15 +102,33 @@ is visible only to the native shell and is not given to page scripts.
 A direct connection runs only while the app is in the foreground. Leaving the
 app for less than 20 seconds keeps it connected; after 20 seconds in the
 background the app stops the connection and releases its socket. Returning to the
-Space reconnects automatically. Neha does not run a permanent foreground service.
+Space reconnects automatically. The app never keeps the direct peer connection
+alive in the background.
 
-UnifiedPush works for direct Spaces too. Enabling notifications may open a short
-foreground connection to read the Space's push settings and register the
-installed distributor; the app stops that connection when the operation ends. If
-the distributor answers after the connection has stopped, Neha keeps the
-endpoint and finishes the subscription the next time you open that direct Space.
-Tapping a notification starts or wakes Neha and reconnects to that Space. As with
-Hosted Spaces, an installed UnifiedPush distributor is required.
+Notifications are separate from that connection. When built-in notifications are
+enabled and **Real-time notifications** is on, the app runs one foreground
+service with a quiet ongoing notification so a Hosted Space can deliver messages
+while Neha is in the background. Turning real-time notifications off removes the
+ongoing notification and checks for messages about every 15 minutes through
+WorkManager instead. Android may also delay background work when battery
+optimization is on for Neha; the Notifications panel shows that state and offers
+a shortcut to the system battery settings.
+
+Notification delivery converges on two transports behind one panel. For Hosted
+Spaces, the Android app creates a per-Space capability channel on the
+deployment's built-in Push Relay (the relay a Hosted deployment advertises as
+`relay_url` in `GET /api/push`) and multiplexes all Spaces that share one relay
+over one encrypted SSE stream. This needs no third-party app. If a UnifiedPush
+distributor such as ntfy or NextPush is installed, it is listed alongside
+**Built-in notifications (recommended)** and you can switch methods for a Space
+by turning its notifications off and on. Local loopback and Direct Spaces keep
+using UnifiedPush or browser Web Push; enabling UnifiedPush for a direct Space
+may open a short foreground connection to read the Space's push settings and
+register the installed distributor, and the app stops that connection when the
+operation ends. If the distributor answers after the connection has stopped,
+Neha keeps the endpoint and finishes the subscription the next time you open
+that direct Space. Tapping a notification from either transport starts or wakes
+Neha and opens that Space, reconnecting a direct Space in the foreground.
 
 ## What the app does
 
@@ -180,22 +198,36 @@ development build is `0.0.0-dev`.
 
 ## Notifications
 
-Android's system WebView has no browser Web Push, so the Android shell supports
-native push notifications via **UnifiedPush** (for example with ntfy or
-NextPush). Open app settings from the Spaces list and choose **Notifications**.
-When one or more UnifiedPush distributors are installed on the device, you can
-pick a distributor and enable notifications per Space. When none is installed,
-**Notifications** still explains the two options: install a distributor such as
-ntfy or NextPush and return, or open a saved public HTTPS Space in your browser
-to add it to the Home Screen and use Web Push. A first-run screen with no saved
-Space keeps opening **Version and updates** directly from the gear.
+Android's system WebView has no browser Web Push, so the Android shell delivers
+native notifications itself. Open app settings from the Spaces list and choose
+**Notifications**. For a saved Hosted HTTPS Space, **Built-in notifications
+(recommended)** is available with no extra app: choose **Notification method**
+and turn the Space on. When one or more UnifiedPush distributors (such as ntfy
+or NextPush) are installed, they appear in the same **Notification method**
+picker alongside built-in notifications, and you can enable any Space with
+whichever method is selected. Turning a Space off cleans up both its built-in
+subscription/channel and any UnifiedPush registration.
+
+**Real-time notifications** (on by default) keeps a quiet, minimum-importance
+ongoing notification while the app maintains the encrypted relay stream and
+reconnects automatically when the phone changes networks. Turning it off uses
+battery-saving mode: no ongoing notification, and the app polls and acknowledges
+messages about every 15 minutes through WorkManager. Built-in notifications
+require a Hosted Space whose deployment advertises a relay; Local loopback and
+Direct Spaces, or a device with no built-in relay, still explain the UnifiedPush
+and browser Home Screen paths when no other transport is available. A first-run
+screen with no saved Space keeps opening **Version and updates** directly from
+the gear.
 
 Each Space gets its own P-256 encryption keypair and authenticates incoming
 messages with RFC 8291 `aes128gcm` decryption before showing a body-free local
-notification. Removing a Space tries to unregister its subscription before
-signing out. Server-side Space, Bot, Group, and Board mute settings apply
-automatically. If you do not use UnifiedPush, you can also install the browser
-client on the Space's public HTTPS origin for Web Push.
+notification. Built-in relay channels are deleted and Space subscriptions are
+removed when you turn a Space off, remove it, or sign out; a rejected session
+(401/403) or an expired channel (410) is reported as **Sign in again** or
+**Reconnect needed** instead of retrying forever. Removing a Space tries to
+unregister subscriptions before signing out. Server-side Space, Bot, Group, and
+Board mute settings apply automatically. You can also install the browser client
+on the Space's public HTTPS origin for Web Push.
 
 ## Build it yourself
 

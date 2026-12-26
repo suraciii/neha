@@ -57,16 +57,26 @@ Space's session and a provider sign-in still work.
   `neha://open`, `neha://auth-done`, and plain-text `ACTION_SEND` shares
   carrying an `https://` URL. Unknown origins and `neha://join` codes always ask
   for confirmation in a native dialog before saving or redeeming.
-- **UnifiedPush notifications.** App settings offers a Notifications entry for
-  any saved Space. With an Android UnifiedPush distributor installed it shows a
-  distributor picker and per-Space push toggles; without one it explains how to
-  install a distributor or open a public HTTPS Space in the browser for Web
-  Push.
-  The shell generates per-Space P-256 keys,
-  decrypts RFC 8291 `aes128gcm` messages in pure Java 8, shows body-free local
+- **Built-in and UnifiedPush notifications.** App settings offers a Notifications
+  entry for any saved Space. A Hosted HTTPS Space uses built-in notifications by
+  default, with no third-party app: the shell creates a per-Space capability
+  channel on the deployment's advertised Push Relay, subscribes the Space to its
+  `push_url`, and multiplexes all Spaces sharing one relay over one HTTPS SSE
+  stream in a `remoteMessaging` foreground service with a quiet ongoing
+  notification. Turning **Real-time notifications** off stops the service and
+  falls back to a 15-minute WorkManager poll/ACK cadence. The panel reports
+  battery-optimization state and links to system battery settings. Installed
+  UnifiedPush distributors are listed alongside built-in notifications in the
+  method picker. Per-Space push toggles work with whichever method is selected;
+  Local loopback and Direct Spaces keep the UnifiedPush and browser Home Screen
+  guidance. The protocol parser, backoff, and ACK batching are pure Java 8
+  (`PushRelayProtocol`, `PushBackoff`); notification decryption/display is shared
+  with UnifiedPush in `PushNotifications`. The shell generates per-Space P-256
+  keys, decrypts RFC 8291 `aes128gcm` messages, shows body-free local
   notifications collapsed by `tag`, syncs subscriptions when Space session
-  cookies rotate, and cleans up subscriptions before `forget()`. With no saved
-  Space, the gear still opens Version and updates directly.
+  cookies rotate, marks 401/403/410 states for sign-in or reconnect instead of
+  retrying forever, and cleans up subscriptions/channels before `forget()`. With
+  no saved Space, the gear still opens Version and updates directly.
 - **Downloads** go through Android's `DownloadManager`, carrying the Space's
   cookie, so a File lands in the system Downloads folder.
 - **Offline** uses the bundled error page: `error.html` offers Try again and
@@ -188,10 +198,14 @@ origin change and saves the canonical address.
 
 ## Limits
 
-- Native push notifications require an installed UnifiedPush distributor (such
-  as ntfy or NextPush). Without one, the Notifications panel explains the
-  browser and distributor paths, and the installed browser client still
-  supports Web Push on a public HTTPS Space.
+- Built-in native push notifications require a Hosted HTTPS Space whose
+  deployment advertises a Push Relay (`relay_url` in `GET /api/push`). Local
+  loopback Spaces, Direct Spaces, and deployments without an advertised relay
+  still need an installed UnifiedPush distributor (such as ntfy or NextPush) or
+  the browser Home Screen path for Web Push. In real-time mode Android shows one
+  low-importance ongoing notification; some OEM battery managers may still delay
+  background delivery, and battery-saving mode trades immediacy for a ~15-minute
+  WorkManager cadence without an ongoing notification.
 - A shell update requires Android's package installer and the same signing key
   as the installed release. A signature mismatch cannot update in place; use
   the official Releases page.

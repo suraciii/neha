@@ -29,6 +29,8 @@
       sameSavedState,
       retypeableOrigin,
       hasPush: hasPushSupport,
+      selectedPushTransport,
+      pushSpaceAvailable,
       showNotifications: showNotificationsSupport,
       browserPushSpace,
       hasAvailableUpdate,
@@ -81,6 +83,11 @@
 
     const pushDistributorRow = doc.getElementById("push-distributor-row");
     const pushDistributorSelect = doc.getElementById("push-distributor");
+    const pushRealtimeRow = doc.getElementById("push-realtime-row");
+    const pushRealtime = doc.getElementById("push-realtime");
+    const pushBatteryRow = doc.getElementById("push-battery-row");
+    const pushBatteryText = doc.getElementById("push-battery-text");
+    const pushBatterySettings = doc.getElementById("push-battery-settings");
     const pushSpacesList = doc.getElementById("push-spaces");
     const pushNote = doc.getElementById("push-note");
     const pushGuide = doc.getElementById("push-guide");
@@ -178,18 +185,27 @@
           scanFallback: "请在 Neha 应用中打开此页面以扫描二维码。",
           connectFallback: "请在 Neha 应用中打开此页面以连接。",
           webOnlyNote: "此页面在 Neha 应用内运行。",
-          pushDistributor: "UnifiedPush 分发器",
+          pushTransport: "通知方式",
+          pushBuiltIn: "内置通知（推荐）",
           pushOn: "已开启",
           pushRegistering: "连接中…",
           pushFailed: "未连接",
           pushOff: "已关闭",
+          pushSigninRequired: "请重新登录",
+          pushReconnectRequired: "需重新连接",
+          pushUnavailable: "此 Space 不可用",
+          pushRealtime: "实时接收",
+          pushRealtimeHint:
+            "开启时显示一条低干扰的常驻通知，消息即时送达；关闭后改为每 15 分钟检查一次，不显示常驻通知。",
+          pushBatteryHint: "系统正在限制 Neha 的后台电池使用，可能延迟通知。",
+          pushBatteryAction: "电池优化设置",
           pushError: "无法更改通知设置。",
           pushGuideBrowser:
             "在系统浏览器中打开这个 Space，可添加到主屏幕并使用 Web Push。部分网络环境下浏览器推送可能不可用。",
           pushGuideBrowserAction: (label) => `在浏览器中打开 ${label}`,
           pushGuideLocalOnly: "已保存的 Space 是本机或直连地址，无法使用浏览器 Web Push。",
           pushGuideDistributor:
-            "也可以安装 UnifiedPush 分发器（例如 ntfy 或 NextPush），装好后返回这里即可选择分发器并按 Space 开启通知。",
+            "本机或直连 Space 无法使用内置通知，可安装 UnifiedPush 分发器（例如 ntfy 或 NextPush），装好后返回这里选择分发器并按 Space 开启通知。",
         }
       : {
           welcomeLede: "Connect your Space",
@@ -264,11 +280,21 @@
           scanFallback: "Open this screen in the Neha app to scan a QR code.",
           connectFallback: "Open this screen in the Neha app to connect.",
           webOnlyNote: "This screen runs inside the Neha app.",
-          pushDistributor: "UnifiedPush distributor",
+          pushTransport: "Notification method",
+          pushBuiltIn: "Built-in notifications (recommended)",
           pushOn: "On",
           pushRegistering: "Connecting…",
           pushFailed: "Failed",
           pushOff: "Off",
+          pushSigninRequired: "Sign in again",
+          pushReconnectRequired: "Reconnect needed",
+          pushUnavailable: "Not available for this Space",
+          pushRealtime: "Real-time notifications",
+          pushRealtimeHint:
+            "Keeps one quiet ongoing notification for instant delivery. Turn off to check every 15 minutes without an ongoing notification.",
+          pushBatteryHint:
+            "Android is limiting Neha's background battery use and may delay notifications.",
+          pushBatteryAction: "Battery settings",
           pushError: "The notification setting could not be changed.",
           pushGuideBrowser:
             "Open this Space in your browser to install it to the Home Screen and use Web Push. Browser push may be unavailable on some networks.",
@@ -276,7 +302,7 @@
           pushGuideLocalOnly:
             "Saved Spaces here are local or direct addresses, so they cannot use browser Web Push.",
           pushGuideDistributor:
-            "You can also install a UnifiedPush distributor such as ntfy or NextPush. Once installed, return here to pick it and enable notifications per Space.",
+            "Local or direct Spaces cannot use built-in notifications. Install a UnifiedPush distributor such as ntfy or NextPush, then return here to pick it and enable notifications per Space.",
         };
 
     let savedSpaces = [];
@@ -348,7 +374,10 @@
     writeText("settings-notifications-title", copy.notificationsTitle);
     writeText("update-beta-label", copy.beta);
     writeText("update-beta-hint", copy.betaHint);
-    writeText("push-distributor-label", copy.pushDistributor);
+    writeText("push-distributor-label", copy.pushTransport);
+    writeText("push-realtime-label", copy.pushRealtime);
+    writeText("push-realtime-hint", copy.pushRealtimeHint);
+    writeText("push-battery-settings", copy.pushBatteryAction);
     writeText("push-guide-browser", copy.pushGuideBrowser);
     writeText("push-guide-distributor", copy.pushGuideDistributor);
     writeText("manage-remove-label", copy.removeThisSpace);
@@ -944,6 +973,8 @@
       pushSpacesList.replaceChildren();
       if (!hasPush()) {
         pushDistributorRow.hidden = true;
+        pushRealtimeRow.hidden = true;
+        pushBatteryRow.hidden = true;
         if (pushFailed) {
           pushGuide.hidden = true;
           showPushMessage(copy.pushError);
@@ -954,17 +985,39 @@
       }
       pushGuide.hidden = true;
       pushDistributorRow.hidden = false;
-      const distributors = pushInfo.distributors;
-      const list = pushInfo.spaces;
+      const distributors = Array.isArray(pushInfo.distributors) ? pushInfo.distributors : [];
+      const builtIn = pushInfo.builtIn || {};
+      const builtInOffered = builtIn.available === true;
+      const list = Array.isArray(pushInfo.spaces) ? pushInfo.spaces : [];
       pushDistributorSelect.replaceChildren();
+      if (builtInOffered) {
+        const option = doc.createElement("option");
+        option.value = "builtin";
+        option.textContent = copy.pushBuiltIn;
+        pushDistributorSelect.append(option);
+      }
       for (const dist of distributors) {
         const option = doc.createElement("option");
         option.value = dist.pkg;
         option.textContent = dist.label || dist.pkg;
         pushDistributorSelect.append(option);
       }
-      if (pushInfo.defaultDistributor) pushDistributorSelect.value = pushInfo.defaultDistributor;
+      const selected = selectedPushTransport(pushInfo);
+      if (selected) pushDistributorSelect.value = selected;
       pushDistributorSelect.disabled = pushBusy;
+      const builtinActive =
+        selected === "builtin" ||
+        list.some((space) => space.enabled === true && space.transport === "builtin");
+      pushRealtimeRow.hidden = !builtInOffered || !builtinActive;
+      setSwitchState(pushRealtime, builtIn.realtime !== false);
+      pushRealtime.disabled = pushBusy;
+      const showBattery =
+        builtInOffered &&
+        builtinActive &&
+        builtIn.realtime !== false &&
+        builtIn.batteryOptimizationIgnored === false;
+      pushBatteryRow.hidden = !showBattery;
+      if (showBattery) pushBatteryText.textContent = copy.pushBatteryHint;
       for (const space of list) {
         const row = doc.createElement("li");
         row.className = "push-row";
@@ -975,7 +1028,8 @@
         checkbox.className = "toggle";
         checkbox.setAttribute("role", "switch");
         setSwitchState(checkbox, space.enabled === true);
-        checkbox.disabled = pushBusy;
+        const spaceAvailable = pushSpaceAvailable(space, selected);
+        checkbox.disabled = pushBusy || !spaceAvailable;
         checkbox.addEventListener("change", () => {
           const enabled = checkbox.checked === true;
           setSwitchState(checkbox, enabled);
@@ -989,7 +1043,7 @@
         label.append(checkbox, name);
         const status = doc.createElement("span");
         status.className = "push-status";
-        status.textContent = pushStatusLabel(space, copy);
+        status.textContent = spaceAvailable ? pushStatusLabel(space, copy) : copy.pushUnavailable;
         row.append(label, status);
         pushSpacesList.append(row);
       }
@@ -1053,9 +1107,8 @@
       hidePushMessage();
       pushBusy = true;
       try {
-        const distributor =
-          pushDistributorSelect?.value || pushInfo?.defaultDistributor || undefined;
-        pushInfo = await bridge.setPushEnabled({ origin, enabled, distributor });
+        const transport = selectedPushTransport(pushInfo) || undefined;
+        pushInfo = await bridge.setPushEnabled({ origin, enabled, transport });
       } catch (reason) {
         // The notification panel owns its own feedback: the address and version
         // panels are not on screen when this fails.
@@ -1070,18 +1123,53 @@
       if (pushBusy) return;
       const bridge = plugin();
       if (!bridge) return;
+      const transport = pushDistributorSelect.value;
       hidePushMessage();
       pushBusy = true;
       pushDistributorSelect.disabled = true;
       try {
-        pushInfo = await bridge.setPushDistributor({
-          distributor: pushDistributorSelect.value,
-        });
+        if (typeof bridge.setPushTransport === "function") {
+          pushInfo = await bridge.setPushTransport({ transport });
+        } else if (transport !== "builtin" && typeof bridge.setPushDistributor === "function") {
+          // Older shells only know external UnifiedPush distributors.
+          pushInfo = await bridge.setPushDistributor({ distributor: transport });
+        } else {
+          throw new Error(copy.pushError);
+        }
       } catch (reason) {
         showPushMessage(errorMessage(reason, copy.pushError));
       } finally {
         pushBusy = false;
         renderPush();
+      }
+    });
+
+    pushRealtime.addEventListener("change", async () => {
+      if (pushBusy) return;
+      const bridge = plugin();
+      if (!bridge || typeof bridge.setPushRealtime !== "function") return;
+      const enabled = pushRealtime.checked === true;
+      setSwitchState(pushRealtime, enabled);
+      hidePushMessage();
+      pushBusy = true;
+      try {
+        pushInfo = await bridge.setPushRealtime({ enabled });
+      } catch (reason) {
+        showPushMessage(errorMessage(reason, copy.pushError));
+      } finally {
+        pushBusy = false;
+        renderPush();
+      }
+    });
+
+    pushBatterySettings.addEventListener("click", async () => {
+      const bridge = plugin();
+      if (!bridge || typeof bridge.openBatterySettings !== "function") return;
+      hidePushMessage();
+      try {
+        await bridge.openBatterySettings();
+      } catch (reason) {
+        showPushMessage(errorMessage(reason, copy.pushError));
       }
     });
 
