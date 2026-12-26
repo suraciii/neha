@@ -1705,19 +1705,11 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
   },
   {
     path: "app/shell/Roster.css",
-    selector: ".roster__row",
+    selector: ".roster__row:not(.roster__row--primary)",
     prop: "min-height",
-    value: "56px",
+    value: "64px",
     media: ["(max-width: 900px)"],
     reason: "roster row hit area",
-  },
-  {
-    path: "app/shell/Roster.css",
-    selector: ".roster__row--primary",
-    prop: "min-height",
-    value: "56px",
-    media: ["(max-width: 900px)"],
-    reason: "primary roster row hit area",
   },
   {
     path: "app/shell/Roster.css",

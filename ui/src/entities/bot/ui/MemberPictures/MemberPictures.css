@@ -11,6 +11,7 @@
     --mp-size: 32px;
     --mp-gap: 2px;
     --mp-cell: calc((var(--mp-size) - var(--mp-gap)) / 2);
+    --mp-pair: calc(var(--mp-size) * 2 / 3);
     --mp-ground: var(--bg);
     display: grid;
     flex: none;
@@ -37,9 +38,8 @@
   }
 
   .member-pictures--pair {
-    grid-template-columns: repeat(2, var(--mp-cell));
-    grid-template-rows: 1fr;
-    gap: var(--mp-gap);
+    position: relative;
+    display: block;
   }
 
   .member-pictures--pair > * {
@@ -48,10 +48,27 @@
 
   /* Two classes so the composite beats the standalone Avatar/BotAvatar size. */
   .member-pictures.member-pictures--tiles > *,
-  .member-pictures.member-pictures--trio > *,
-  .member-pictures.member-pictures--pair > * {
+  .member-pictures.member-pictures--trio > * {
     width: var(--mp-cell);
     height: var(--mp-cell);
+  }
+
+  /* Two members sit as a diagonal pair, each two thirds of the tile, so both
+   faces stay legible inside the same fixed frame as a Bot picture. */
+  .member-pictures.member-pictures--pair > * {
+    position: absolute;
+    width: var(--mp-pair);
+    height: var(--mp-pair);
+  }
+
+  .member-pictures--pair > :first-child {
+    top: 0;
+    left: 0;
+  }
+
+  .member-pictures--pair > :last-child {
+    right: 0;
+    bottom: 0;
   }
 
   .member-pictures.member-pictures--single > *,

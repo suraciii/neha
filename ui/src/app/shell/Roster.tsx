@@ -12,7 +12,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { BotAvatar } from "@/entities/bot";
+import { BotAvatar, MemberPictures } from "@/entities/bot";
 import { type BoardMenuAction, boardMenuItems } from "@/pages/boards";
 import type { GroupAction } from "@/pages/chat";
 import type {
@@ -130,6 +130,8 @@ interface RosterProps {
   activeGroup?: Group | null;
   // What each Chat's latest Message says, and when it landed.
   previews: Record<string, Preview>;
+  // Unfinished composer text by Conversation, shown as a draft preview.
+  drafts?: Record<string, string>;
   // What each Chat is doing right now, from the Space and the record's events.
   statuses: Record<string, ChatStatus>;
   // A shell-owned note above the list, such as the home-screen hint a phone
@@ -765,6 +767,15 @@ export default function Roster(props: RosterProps) {
     }
     if (recorded && "error" in recorded) return t("roster.openChat");
     return t("roster.startChat", { name: bot.name });
+  }
+
+  // A Conversation's unfinished composer text, cleaned for the row's one-line
+  // preview. Empty text is no draft.
+  function draftOf(conversationId: string | null): string {
+    if (conversationId === null) return "";
+    const raw = props.drafts?.[conversationId];
+    if (raw === undefined || raw.trim() === "") return "";
+    return plainPreview(raw);
   }
 
   // When the latest Message landed, as the record wrote the time.
@@ -1415,7 +1426,14 @@ export default function Roster(props: RosterProps) {
                   const active = () =>
                     chatSurfaceActive() && chat() !== null && props.activeChat?.id === chat()?.id;
                   const preview = () => previewOf(bot, chat());
+                  const draft = () => draftOf(chat()?.id ?? null);
                   const time = () => timeOf(chat());
+                  const trailDot = () =>
+                    state().mark === "waiting"
+                      ? "waiting"
+                      : state().mark === "unread"
+                        ? "unread"
+                        : null;
                   const press = rowPressHandlers(
                     "bot",
                     () => bot.id,
@@ -1423,6 +1441,8 @@ export default function Roster(props: RosterProps) {
                   );
                   onCleanup(press.cancel);
                   const isPrimary = () => bot.primary === true && bot.owner === props.account.id;
+                  const previewHidden = () =>
+                    isPrimary() && !(props.mobile && (state().mark === "unread" || draft() !== ""));
                   let primaryRow: HTMLButtonElement | undefined;
                   const [rowEl, setRowEl] = createSignal<HTMLButtonElement>();
                   const peeked = () => isPrimary() && peek() === primaryRow;
@@ -1538,6 +1558,7 @@ export default function Roster(props: RosterProps) {
                             name={bot.name}
                             size={isPrimary() ? "lg" : "md"}
                             state={state().mark}
+                            showDot={isPrimary() || !props.mobile}
                             picture={bot.picture}
                           />
                           <Show when={isPrimary()}>
@@ -1573,31 +1594,86 @@ export default function Roster(props: RosterProps) {
                                 </Badge>
                               )}
                             </Show>
-                            <Show when={time()}>
-                              {(at) => <span class="roster__time">{at()}</span>}
+                            <Show when={!props.mobile}>
+                              <Show when={time()}>
+                                {(at) => <span class="roster__time">{at()}</span>}
+                              </Show>
                             </Show>
                           </span>
                           <Show
-                            when={state().text !== null}
+                            when={state().mark === "waiting"}
                             fallback={
-                              backgroundLabel(chat()) ? (
-                                <span class="roster__preview">{backgroundLabel(chat())}</span>
-                              ) : (
+                              <Show
+                                when={draft() !== ""}
+                                fallback={
+                                  <Show
+                                    when={state().text !== null}
+                                    fallback={
+                                      backgroundLabel(chat()) ? (
+                                        <span class="roster__preview">
+                                          {backgroundLabel(chat())}
+                                        </span>
+                                      ) : (
+                                        <span
+                                          class={
+                                            previewHidden()
+                                              ? "roster__preview sr-only"
+                                              : "roster__preview"
+                                          }
+                                        >
+                                          {preview()}
+                                        </span>
+                                      )
+                                    }
+                                  >
+                                    <span
+                                      class={`roster__state roster__state--${state().mark}`}
+                                      data-roster-state={state().mark}
+                                    >
+                                      {state().text}
+                                    </span>
+                                  </Show>
+                                }
+                              >
                                 <span
                                   class={
-                                    isPrimary() ? "roster__preview sr-only" : "roster__preview"
+                                    previewHidden() ? "roster__preview sr-only" : "roster__preview"
                                   }
                                 >
-                                  {preview()}
+                                  <span class="roster__draft-prefix" data-roster-draft>
+                                    {t("roster.draftPrefix")}
+                                  </span>
+                                  {draft()}
                                 </span>
-                              )
+                              </Show>
                             }
                           >
-                            <span class={`roster__state roster__state--${state().mark}`}>
+                            <span
+                              class="roster__state roster__state--waiting"
+                              data-roster-state="waiting"
+                            >
                               {state().text}
                             </span>
                           </Show>
                         </span>
+                        <Show when={props.mobile && !isPrimary()}>
+                          <Show when={time() || trailDot()}>
+                            <span class="roster__trail" data-roster-trail>
+                              <Show when={time()}>
+                                {(at) => <span class="roster__time">{at()}</span>}
+                              </Show>
+                              <Show when={trailDot()}>
+                                {(kind) => (
+                                  <span
+                                    class={`roster__dot roster__dot--trail roster__dot--${kind()}`}
+                                    data-roster-dot={kind()}
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </Show>
+                            </span>
+                          </Show>
+                        </Show>
                       </button>
                       <Popover
                         anchor={primaryRow}
@@ -1682,12 +1758,12 @@ export default function Roster(props: RosterProps) {
                           />
                         </div>
                       </Popover>
-                      <Show when={!peeked()}>
+                      <Show when={!peeked() && !props.mobile}>
                         <IconButton
                           icon="more"
                           label={t("notify.rowMenu", { name: bot.name })}
                           size="xs"
-                          class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
+                          class="roster__row-more"
                           data-bot-menu={bot.id}
                           ariaHasPopup="menu"
                           ariaExpanded={rowMenuFor("bot", bot.id) !== null}
@@ -1710,12 +1786,19 @@ export default function Roster(props: RosterProps) {
                         minWidth={200}
                         maxWidth={248}
                         label={t("notify.rowMenu", { name: bot.name })}
+                        class={props.mobile ? "roster-sheet" : undefined}
                         panelRef={(element) => {
                           element.id = `bot-menu-${bot.id}`;
                           element.dataset.botMenu = bot.id;
                           element.dataset.botMenuPanel = bot.id;
                         }}
                       >
+                        <Show when={props.mobile}>
+                          <span class="roster-sheet__head" role="presentation">
+                            <BotAvatar name={bot.name} size="sm" picture={bot.picture} />
+                            <span class="roster-sheet__name">{bot.name}</span>
+                          </span>
+                        </Show>
                         <MenuItem
                           icon="gear"
                           label={t(
@@ -1882,23 +1965,27 @@ export default function Roster(props: RosterProps) {
                           waitingOn={props.groupWaitingOn?.(group)}
                           onOpen={() => props.onGroup?.(group, entry())}
                           triggers={press.handlers}
+                          mobile={props.mobile}
+                          draft={draftOf(group.id)}
                         />
-                        <IconButton
-                          icon="more"
-                          label={t("group.more", { name: group.name })}
-                          size="xs"
-                          class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
-                          data-group-menu={group.id}
-                          ariaHasPopup="menu"
-                          ariaExpanded={menu() !== null}
-                          onClick={(event) => {
-                            if (menu() !== null) {
-                              closeRowMenu();
-                              return;
-                            }
-                            openRowMenu("group", group.id, event.currentTarget, null);
-                          }}
-                        />
+                        <Show when={!props.mobile}>
+                          <IconButton
+                            icon="more"
+                            label={t("group.more", { name: group.name })}
+                            size="xs"
+                            class="roster__row-more"
+                            data-group-menu={group.id}
+                            ariaHasPopup="menu"
+                            ariaExpanded={menu() !== null}
+                            onClick={(event) => {
+                              if (menu() !== null) {
+                                closeRowMenu();
+                                return;
+                              }
+                              openRowMenu("group", group.id, event.currentTarget, null);
+                            }}
+                          />
+                        </Show>
                         <MenuPanel
                           anchor={menu()?.anchor}
                           point={menu()?.point ?? null}
@@ -1909,11 +1996,23 @@ export default function Roster(props: RosterProps) {
                           minWidth={200}
                           maxWidth={248}
                           label={t("group.more", { name: group.name })}
+                          class={props.mobile ? "roster-sheet" : undefined}
                           panelRef={(element) => {
                             element.dataset.groupMenu = group.id;
                             element.dataset.groupMenuPanel = group.id;
                           }}
                         >
+                          <Show when={props.mobile}>
+                            <span class="roster-sheet__head" role="presentation">
+                              <MemberPictures
+                                group={group}
+                                bots={props.bots}
+                                users={props.users ?? []}
+                                size="sm"
+                              />
+                              <span class="roster-sheet__name">{group.name}</span>
+                            </span>
+                          </Show>
                           <Show when={canManageGroup(group, props.account)}>
                             <MenuItem
                               icon="gear"
@@ -2045,6 +2144,7 @@ export default function Roster(props: RosterProps) {
         minWidth={200}
         maxWidth={248}
         label={t("boards.more", { name: boardMenuBoard()?.name ?? "" })}
+        class={props.mobile ? "roster-sheet" : undefined}
         panelRef={(element) => {
           boardMenuPanel = element;
           const menu = rowMenu();
@@ -2054,6 +2154,14 @@ export default function Roster(props: RosterProps) {
           }
         }}
       >
+        <Show when={props.mobile && boardMenuBoard()}>
+          {(board) => (
+            <span class="roster-sheet__head" role="presentation">
+              <Icon name="columns" size="sm" />
+              <span class="roster-sheet__name">{board().name}</span>
+            </span>
+          )}
+        </Show>
         <Show when={boardMenuBoard()}>
           {(board) => (
             <For

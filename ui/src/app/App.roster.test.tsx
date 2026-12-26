@@ -352,29 +352,67 @@ describe("App roster", () => {
     await drain();
   });
 
-  it("keeps a visible, bordered … row action on a phone", async () => {
+  it("hides the … row action on a phone and opens the bottom sheet on a long press", async () => {
     mobile();
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
 
-    const more = rosterRow(view, "Scout").parentElement?.querySelector<HTMLButtonElement>(
-      ".roster__row-more",
-    );
-    if (!more) throw new Error("no phone row action");
-    expect(more.classList.contains("roster__row-more--always")).toBe(true);
-    expect(more.getAttribute("aria-label")).toBe("Actions for Scout");
+    const row = rosterRow(view, "Scout");
+    expect(row.parentElement?.querySelector("button[data-bot-menu]")).toBeNull();
 
-    // The action still opens the Bot's own menu on the phone.
-    flush(() => fireEvent.click(more));
-    await waitFor(() =>
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const press = new MouseEvent("pointerdown", { bubbles: true, clientX: 20, clientY: 20 });
+      Object.defineProperties(press, {
+        pointerId: { value: 1 },
+        pointerType: { value: "touch" },
+        isPrimary: { value: true },
+      });
+      fireEvent(row, press);
+      vi.advanceTimersByTime(499);
+      await drain();
+      expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull();
+
+      vi.advanceTimersByTime(1);
+      await drain();
+      const sheet = element<HTMLElement>(view, "[data-bot-menu-panel]");
+      expect(sheet.classList.contains("roster-sheet")).toBe(true);
+      expect(sheet.dataset.botMenuPanel).toBe(space.bot.id);
+      expect(sheet.querySelector('[role="presentation"]')?.textContent).toContain("Scout");
       expect(
-        view.baseElement.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`),
-      ).toBeTruthy(),
+        [...sheet.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) =>
+          item.textContent?.trim(),
+        ),
+      ).toContain("Bot settings");
+    } finally {
+      vi.useRealTimers();
+    }
+    await drain();
+  });
+
+  it("shows a phone Chat's draft in its roster row", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats = [space.chat, space.otherChat];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    const field = () => view.container.querySelector<HTMLTextAreaElement>("form textarea");
+    await waitFor(() => expect(field()).toBeTruthy());
+    await waitFor(() => expect(field()?.disabled).toBe(false));
+    flush(() =>
+      fireEvent.input(field()!, {
+        target: { value: "**Finish** the note\nnext" },
+      }),
     );
-    expect(
-      view.baseElement.querySelector(`[data-bot-menu-panel="${space.bot.id}"] [role="menuitem"]`)
-        ?.textContent,
-    ).toBe("Bot settings");
+    flush(() => fireEvent.click(button(view, "Back to Chats")));
+
+    const row = rosterRow(view, "Scout");
+    await waitFor(() =>
+      expect(row.querySelector("[data-roster-draft]")?.textContent).toBe("Draft: "),
+    );
+    expect(row.textContent).toContain("Draft: Finish the note next");
     await drain();
   });
 

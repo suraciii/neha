@@ -207,10 +207,14 @@ export default function RosterBoardsSection(props: {
                   }}
                 >
                   <span class="roster__avatar roster__board-avatar">
-                    <Icon name="columns" size="sm" />
-                    <Show when={dotKind()}>
+                    <Icon name="columns" size={props.mobile ? "md" : "sm"} />
+                    <Show when={!props.mobile && dotKind()}>
                       {(kind) => (
-                        <span class={`roster__dot roster__dot--${kind()}`} aria-hidden="true" />
+                        <span
+                          class={`roster__dot roster__dot--${kind()}`}
+                          data-roster-dot={kind()}
+                          aria-hidden="true"
+                        />
                       )}
                     </Show>
                   </span>
@@ -227,7 +231,7 @@ export default function RosterBoardsSection(props: {
                         </span>
                       </Show>
                     </span>
-                    <Show when={!active()}>
+                    <Show when={!active() || props.mobile}>
                       <Show
                         when={working(board.board)}
                         fallback={<span class="roster__preview">{subline(board)}</span>}
@@ -241,13 +245,24 @@ export default function RosterBoardsSection(props: {
                       </Show>
                     </Show>
                   </span>
+                  <Show when={props.mobile && dotKind()}>
+                    {(kind) => (
+                      <span class="roster__trail" data-roster-trail>
+                        <span
+                          class={`roster__dot roster__dot--trail roster__dot--${kind()}`}
+                          data-roster-dot={kind()}
+                          aria-hidden="true"
+                        />
+                      </span>
+                    )}
+                  </Show>
                 </button>
-                <Show when={menuEnabled()}>
+                <Show when={menuEnabled() && !props.mobile}>
                   <IconButton
                     icon="more"
                     label={t("boards.more", { name: board.name })}
                     size="xs"
-                    class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
+                    class="roster__row-more"
                     data-board-menu={board.board}
                     ariaHasPopup="menu"
                     ariaExpanded={menuOpen()}
