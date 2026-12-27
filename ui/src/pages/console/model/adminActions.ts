@@ -23,6 +23,7 @@ export interface AdminActionsDeps {
   setSpaces: (update: (current: Space[]) => Space[]) => void;
   setNotice: (message: string | null) => void;
   setError: (message: string | null) => void;
+  onAdminForbidden?: () => void;
 }
 
 export function createAdminActions(deps: AdminActionsDeps) {
@@ -72,7 +73,12 @@ export function createAdminActions(deps: AdminActionsDeps) {
       const value = await call<AdminSystemView>("GET", "/api/host/admin/system");
       if (generation === systemGeneration) setAdminSystem(value);
     } catch (reason) {
-      if (generation === systemGeneration) deps.setError(messageFor(reason));
+      if (generation === systemGeneration) {
+        deps.setError(messageFor(reason));
+        if (reason instanceof HostError && reason.status === 403) {
+          deps.onAdminForbidden?.();
+        }
+      }
     } finally {
       if (generation === systemGeneration) setLoadingSystem(false);
     }

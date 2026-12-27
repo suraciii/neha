@@ -766,13 +766,13 @@ export function hostAdminRoutes(options: HostAdminOptions = {}): HostRouteHandle
     default_model_id: null as string | null,
     updated_at: 1_700_000_000_000_000,
   };
-  const billingProviders = [
+  let billingProviders = [
     {
       id: "hp-1",
       name: "OpenAI Hosted",
       protocol: "chat_completions",
       base_url: "https://api.openai.com/v1",
-      vendor: "openai",
+      vendor: "openai" as string | null,
       enabled: true,
       created_at: 1_700_000_000_000_000,
       updated_at: 1_700_000_000_000_000,
@@ -989,11 +989,112 @@ export function hostAdminRoutes(options: HostAdminOptions = {}): HostRouteHandle
     }
     if (path === "/api/host/admin/providers/preview" && method === "POST") {
       return answer({
+        protocol: "chat_completions",
+        base_url: "https://gateway.example.test/v1",
+        discovery_mode: "live",
+        default_model: "atlas",
         models: [
-          { name: "atlas", display_name: "Atlas" },
-          { name: "borealis", display_name: "Borealis" },
+          {
+            name: "atlas",
+            display_name: "Atlas",
+            context_limit: 128000,
+            max_output: 8192,
+            reads_images: false,
+            tools: true,
+            pricing: null,
+          },
+          {
+            name: "borealis",
+            display_name: "Borealis",
+            context_limit: 128000,
+            max_output: 8192,
+            reads_images: false,
+            tools: true,
+            pricing: null,
+          },
         ],
       });
+    }
+    if (path === "/api/host/admin/providers/test" && method === "POST") {
+      return answer({
+        ok: true,
+        status: "ok",
+        model_count: 2,
+        models: ["atlas", "borealis"],
+        latency_ms: 12,
+      });
+    }
+    if (
+      path.startsWith("/api/host/admin/providers/") &&
+      path.endsWith("/refresh") &&
+      method === "POST"
+    ) {
+      const id = decodeURIComponent(
+        path.slice("/api/host/admin/providers/".length, -"/refresh".length),
+      );
+      const provider = billingProviders.find((entry) => entry.id === id);
+      return answer({ provider, models: billingModels, added_count: 1 });
+    }
+    if (
+      path.startsWith("/api/host/admin/providers/") &&
+      path.endsWith("/models") &&
+      method === "POST"
+    ) {
+      const id = decodeURIComponent(
+        path.slice("/api/host/admin/providers/".length, -"/models".length),
+      );
+      const body = JSON.parse(String(init?.body)) as {
+        name: string;
+        display_name?: string;
+        pricing?: { input: number; output: number };
+        published?: boolean;
+      };
+      const created = {
+        id: `hm-${billingModels.length + 1}`,
+        provider_id: id,
+        provider_name: billingProviders.find((entry) => entry.id === id)?.name ?? "Deployment",
+        name: body.name,
+        display_name: body.display_name ?? null,
+        context_limit: 128000,
+        max_output: 8192,
+        reads_images: false,
+        tools: true,
+        pricing: body.pricing ?? null,
+        published: body.published === true,
+        is_default: false,
+        created_at: 1,
+        updated_at: 1,
+      };
+      billingModels = [...billingModels, created];
+      return answer({ model: created });
+    }
+    if (path.startsWith("/api/host/admin/providers/") && method === "PATCH") {
+      const id = decodeURIComponent(path.slice("/api/host/admin/providers/".length));
+      const body = JSON.parse(String(init?.body)) as {
+        name?: string;
+        base_url?: string;
+        protocol?: string;
+        metadata_vendor?: string | null;
+        enabled?: boolean;
+      };
+      billingProviders = billingProviders.map((entry) =>
+        entry.id === id
+          ? {
+              ...entry,
+              ...(body.name !== undefined ? { name: body.name } : {}),
+              ...(body.base_url !== undefined ? { base_url: body.base_url } : {}),
+              ...(body.protocol !== undefined ? { protocol: body.protocol } : {}),
+              ...(body.metadata_vendor !== undefined ? { vendor: body.metadata_vendor } : {}),
+              ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+            }
+          : entry,
+      );
+      return answer({ provider: billingProviders.find((entry) => entry.id === id) });
+    }
+    if (path.startsWith("/api/host/admin/models/") && method === "DELETE") {
+      const id = decodeURIComponent(path.slice("/api/host/admin/models/".length));
+      billingModels = billingModels.filter((entry) => entry.id !== id);
+      return new Response(null, { status: 204 });
     }
     if (path.startsWith("/api/host/admin/models/") && method === "PATCH") {
       const id = decodeURIComponent(path.slice("/api/host/admin/models/".length));

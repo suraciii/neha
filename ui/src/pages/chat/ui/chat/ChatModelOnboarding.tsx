@@ -55,6 +55,7 @@ export interface ChatModelOnboardingProps {
 // compact bubble, whose one action is the composer's own Model chooser.
 export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
   const [personalOpen, setPersonalOpen] = createSignal(false);
+  const [spaceByokOpen, setSpaceByokOpen] = createSignal(false);
   const [rechecking, setRechecking] = createSignal(false);
   const [stillMissing, setStillMissing] = createSignal(false);
   let recheckGeneration = 0;
@@ -83,7 +84,9 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
   // ProviderConnectForm renders its own inline alert when mounted and visible;
   // only draw the outer banner for a workspace read failure (which hides the
   // form) or when no inline form is mounted.
-  const formMounted = () => canConnectSpace() || (canConnectPersonal() && personalOpen());
+  const spaceFormVisible = () =>
+    canConnectSpace() && (props.deploymentCreditBlocked !== true || spaceByokOpen());
+  const formMounted = () => spaceFormVisible() || (canConnectPersonal() && personalOpen());
 
   const checking = () => rechecking() || props.providerBusy === true;
 
@@ -280,24 +283,41 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
             </Banner>
           </Show>
           <Show when={canConnectSpace()}>
-            <div class="chat-onboarding__flow" hidden={props.readFailed}>
-              <ProviderConnectForm
-                vendors={props.vendors}
-                vendorsLoading={props.vendorsLoading}
-                busy={props.providerBusy || props.readFailed === true}
-                failure={props.providerError}
-                onConnect={(input) => props.onConnectVendor?.(input) ?? Promise.resolve(false)}
-                onProvider={(input) => props.onProvider?.(input) ?? Promise.resolve(false)}
-                onPreviewProvider={props.onPreviewProvider}
-                onTestProvider={props.onTestProvider}
-                onCancel={() => {}}
-                cancelInCustom={false}
-                submitLabel={t("setup.connect")}
-                compact
-                onboarding
-                showCancel={false}
-              />
-            </div>
+            <Show
+              when={spaceFormVisible()}
+              fallback={
+                <div class="chat-onboarding__actions">
+                  <Button
+                    variant="quiet"
+                    data-onboarding-space-byok-toggle
+                    onClick={() => setSpaceByokOpen(true)}
+                  >
+                    {t("chat.onboarding.connectOwnSpace")}
+                  </Button>
+                </div>
+              }
+            >
+              <div class="chat-onboarding__flow" hidden={props.readFailed}>
+                <ProviderConnectForm
+                  vendors={props.vendors}
+                  vendorsLoading={props.vendorsLoading}
+                  busy={props.providerBusy || props.readFailed === true}
+                  failure={props.providerError}
+                  onConnect={(input) => props.onConnectVendor?.(input) ?? Promise.resolve(false)}
+                  onProvider={(input) => props.onProvider?.(input) ?? Promise.resolve(false)}
+                  onPreviewProvider={props.onPreviewProvider}
+                  onTestProvider={props.onTestProvider}
+                  onCancel={() => {
+                    if (props.deploymentCreditBlocked === true) setSpaceByokOpen(false);
+                  }}
+                  cancelInCustom={props.deploymentCreditBlocked === true}
+                  submitLabel={t("setup.connect")}
+                  compact
+                  onboarding
+                  showCancel={props.deploymentCreditBlocked === true}
+                />
+              </div>
+            </Show>
           </Show>
 
           <Show when={canConnectPersonal()}>

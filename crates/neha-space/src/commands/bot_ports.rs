@@ -1221,6 +1221,7 @@ impl QuotaSeams<'_> {
         scope: ProviderScope,
         model_name: &str,
         model_priced: bool,
+        model_free: bool,
         acting: Id,
         now: Timestamp,
         in_group: bool,
@@ -1232,8 +1233,8 @@ impl QuotaSeams<'_> {
         let worker_runtime = self
             .worker_runtime
             .map(|worker| worker as &dyn neha_record::billing::BillingNotifier);
-        if let Err(refusal) =
-            neha_record::billing::check_quota_allowed(neha_record::billing::QuotaCheckContext {
+        if let Err(refusal) = neha_record::billing::check_quota_allowed_for_model(
+            neha_record::billing::QuotaCheckContext {
                 store,
                 delegated_models: delegated,
                 space_id,
@@ -1246,8 +1247,10 @@ impl QuotaSeams<'_> {
                 acting_user: acting,
                 skip_when_low_budget: false,
                 now,
-            })
-            .await
+            },
+            model_free,
+        )
+        .await
         {
             return Err(BotError::invalid_argument(
                 neha_bot::run::quota_refusal_text(refusal, in_group),
@@ -1269,7 +1272,15 @@ impl QuotaSeams<'_> {
             let local_model = bot_model_id.and_then(|model_id| {
                 let model = state.models.get(&model_id)?;
                 let provider = state.providers.get(&model.provider)?;
-                Some((provider.scope, model.name.clone(), model.pricing.is_some()))
+                Some((
+                    provider.scope,
+                    model.name.clone(),
+                    model.pricing.is_some(),
+                    model
+                        .pricing
+                        .as_ref()
+                        .is_some_and(neha::usage::ModelPricing::is_free),
+                ))
             });
             (bot_model_id, local_model)
         };
@@ -1291,7 +1302,7 @@ impl QuotaSeams<'_> {
                 }
             }
         };
-        let target: Option<(ProviderScope, String, bool)> = if let Some(local) = local_model {
+        let target: Option<(ProviderScope, String, bool, bool)> = if let Some(local) = local_model {
             Some(local)
         } else if let Some(selected_id) = bot_model_id {
             deployment.as_ref().and_then(|catalog| {
@@ -1304,6 +1315,10 @@ impl QuotaSeams<'_> {
                             ProviderScope::Deployment,
                             model.name.clone(),
                             model.pricing.is_some(),
+                            model
+                                .pricing
+                                .as_ref()
+                                .is_some_and(neha::usage::ModelPricing::is_free),
                         )
                     })
             })
@@ -1319,7 +1334,15 @@ impl QuotaSeams<'_> {
                 let local = effective.and_then(|id| {
                     let model = state.models.get(&id)?;
                     let provider = state.providers.get(&model.provider)?;
-                    Some((provider.scope, model.name.clone(), model.pricing.is_some()))
+                    Some((
+                        provider.scope,
+                        model.name.clone(),
+                        model.pricing.is_some(),
+                        model
+                            .pricing
+                            .as_ref()
+                            .is_some_and(neha::usage::ModelPricing::is_free),
+                    ))
                 });
                 (effective, local, state.default_model().is_some())
             };
@@ -1334,6 +1357,10 @@ impl QuotaSeams<'_> {
                     ProviderScope::Deployment,
                     model.name.clone(),
                     model.pricing.is_some(),
+                    model
+                        .pricing
+                        .as_ref()
+                        .is_some_and(neha::usage::ModelPricing::is_free),
                 ))
             } else if effective_default.is_none()
                 && !has_space_default
@@ -1348,12 +1375,17 @@ impl QuotaSeams<'_> {
                     ProviderScope::Deployment,
                     model.map_or_else(String::new, |m| m.name.clone()),
                     model.is_none_or(|m| m.pricing.is_some()),
+                    model.is_some_and(|m| {
+                        m.pricing
+                            .as_ref()
+                            .is_some_and(neha::usage::ModelPricing::is_free)
+                    }),
                 ))
             } else {
                 None
             }
         };
-        let (scope, model_name, model_priced) = target?;
+        let (scope, model_name, model_priced, model_free) = target?;
         let (space_id, delegated) = match self.delegated_models {
             Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
             None => (None, None),
@@ -1364,8 +1396,8 @@ impl QuotaSeams<'_> {
             .worker_runtime
             .or(meter_worker.as_deref())
             .map(|worker| worker as &dyn neha_record::billing::BillingNotifier);
-        if let Err(refusal) =
-            neha_record::billing::check_quota_allowed(neha_record::billing::QuotaCheckContext {
+        if let Err(refusal) = neha_record::billing::check_quota_allowed_for_model(
+            neha_record::billing::QuotaCheckContext {
                 store: record.as_ref(),
                 delegated_models: delegated,
                 space_id,
@@ -1378,8 +1410,10 @@ impl QuotaSeams<'_> {
                 acting_user: work.creator,
                 skip_when_low_budget: false,
                 now,
-            })
-            .await
+            },
+            model_free,
+        )
+        .await
         {
             return Some(neha_bot::run::quota_refusal_text(refusal, in_group));
         }
@@ -1500,6 +1534,7 @@ impl BotQuotaPort for CommandPlane {
         scope: ProviderScope,
         model_name: &'a str,
         model_priced: bool,
+        model_free: bool,
         acting: Id,
         now: Timestamp,
         in_group: bool,
@@ -1511,6 +1546,7 @@ impl BotQuotaPort for CommandPlane {
                     scope,
                     model_name,
                     model_priced,
+                    model_free,
                     acting,
                     now,
                     in_group,
@@ -1550,6 +1586,7 @@ impl BotQuotaPort for crate::commands::CommandContext<'_> {
         scope: ProviderScope,
         model_name: &'a str,
         model_priced: bool,
+        model_free: bool,
         acting: Id,
         now: Timestamp,
         in_group: bool,
@@ -1561,6 +1598,7 @@ impl BotQuotaPort for crate::commands::CommandContext<'_> {
                     scope,
                     model_name,
                     model_priced,
+                    model_free,
                     acting,
                     now,
                     in_group,

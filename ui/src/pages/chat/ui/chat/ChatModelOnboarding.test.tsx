@@ -287,7 +287,7 @@ describe("ChatModelOnboarding first-run language switch", () => {
     expect(select).not.toBeNull();
   });
 
-  it("shows an Open Billing link beside inline BYOK setup when Deployment credit is blocked", () => {
+  it("shows an Open Credits link and keeps BYOK behind a secondary toggle when Deployment credit is blocked", () => {
     const view = render(() => (
       <ChatModelOnboarding
         bot={bot}
@@ -308,5 +308,13 @@ describe("ChatModelOnboarding first-run language switch", () => {
     expect(view.container.textContent).toContain("No Credits are active on this Account yet.");
     const link = view.getByRole<HTMLAnchorElement>("link", { name: "Open Credits" });
     expect(link.getAttribute("href")).toBe("https://neha.example/console/billing");
+    // BYOK form stays collapsed behind a calm secondary toggle until requested.
+    expect(view.container.querySelector("form")).toBeNull();
+    const toggle = element<HTMLButtonElement>(
+      view.container,
+      "[data-onboarding-space-byok-toggle]",
+    );
+    flush(() => fireEvent.click(toggle));
+    expect(view.container.querySelector("form")).not.toBeNull();
   });
 });

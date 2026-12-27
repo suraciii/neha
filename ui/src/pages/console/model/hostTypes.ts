@@ -15,13 +15,16 @@ import type {
   AdminAddProviderRequest,
   AdminCatalogVendor,
   AdminCreditsOverview,
+  AdminModelDeclaration,
   AdminModelView,
   AdminPreviewModelView,
   AdminPreviewProviderRequest,
   AdminProviderView,
   AdminSpaceView,
   AdminSystemView,
+  AdminTestProviderDraftRequest,
   AdminUpdateModelRequest,
+  AdminUpdateProviderRequest,
   AdminUsageSummary,
   AdminWebSearchKeyRequest,
   AdminWebSearchUpdate,
@@ -87,7 +90,10 @@ export type {
   AdminPluginSettingsView,
   AdminPreviewModelsResponse,
   AdminProviderCreatedResponse,
+  AdminProviderRefreshedResponse,
   AdminProvidersResponse,
+  AdminProviderTestResponse,
+  AdminProviderUpdatedResponse,
   AdminSpacesResponse,
   BillingConfigResponse,
   CreatedSpaceResponse,
@@ -115,6 +121,12 @@ export type {
 };
 
 export type AdminAddProviderInput = AdminAddProviderRequest;
+
+export type AdminUpdateProviderInput = AdminUpdateProviderRequest;
+
+export type AdminTestProviderDraftInput = AdminTestProviderDraftRequest;
+
+export type AdminAddModelInput = AdminModelDeclaration;
 
 export type AdminPreviewProviderInput = AdminPreviewProviderRequest;
 

@@ -787,21 +787,34 @@ describe("ConsoleApp administration", () => {
     );
   });
 
-  it("fetches hosted Provider Models and connects only the selected ones", async () => {
+  it("fetches hosted Provider Models via ProviderConnectForm and connects only the selected ones", async () => {
     window.history.replaceState(null, "", "/admin");
     const fetchSpy = mockHostApi({ account: operator, admin: {} });
     const view = render(() => <ConsoleApp />);
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Models" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Models" })));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Custom endpoint" })));
+    await waitFor(() =>
+      expect(buttonByText(view.baseElement, "Add Deployment Provider")).toBeTruthy(),
+    );
     flush(() =>
-      fireEvent.input(inputBySelector(view.baseElement, 'input[name="deployment_provider_url"]'), {
+      fireEvent.click(
+        required(buttonByText(view.baseElement, "Add Deployment Provider"), "Add Provider button"),
+      ),
+    );
+    await waitFor(() => expect(buttonByText(view.baseElement, "Custom endpoint")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.baseElement, "Custom endpoint"), "Custom endpoint button"),
+      ),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(view.baseElement, 'input[name="base_url"]'), {
         target: { value: "https://gateway.example.test/v1" },
       }),
     );
     flush(() =>
-      fireEvent.input(inputBySelector(view.baseElement, 'input[name="deployment_provider_key"]'), {
+      fireEvent.input(inputBySelector(view.baseElement, 'input[name="api_key"]'), {
         target: { value: "sk-custom-secret" },
       }),
     );
@@ -810,13 +823,22 @@ describe("ConsoleApp administration", () => {
         required(buttonByText(view.baseElement, "Fetch available models"), "fetch button"),
       ),
     );
-    await waitFor(() => expect(view.getByLabelText("atlas")).toBeTruthy());
-    flush(() => fireEvent.click(view.getByLabelText("atlas")));
-    flush(() =>
-      fireEvent.click(
-        required(buttonByText(view.baseElement, "Connect Provider"), "connect button"),
-      ),
+    await waitFor(() => expect(view.getByText("Atlas")).toBeTruthy());
+    // Uncheck Borealis so only Atlas is sent in selected_models.
+    const checkboxes = Array.from(
+      view.baseElement.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
     );
+    const borealisBox = checkboxes.find((box) =>
+      box.closest("label")?.textContent?.includes("Borealis"),
+    );
+    if (borealisBox?.checked) {
+      flush(() => fireEvent.click(borealisBox));
+    }
+    const submitBtn = required(
+      view.baseElement.querySelector<HTMLButtonElement>('form button[type="submit"]'),
+      "connect submit button",
+    );
+    flush(() => fireEvent.click(submitBtn));
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
         "/api/host/admin/providers",
@@ -829,11 +851,185 @@ describe("ConsoleApp administration", () => {
     const body = JSON.parse(String(addCall?.[1]?.body)) as {
       discover?: boolean;
       selected_models?: string[];
+      publish_all_priced?: boolean;
       models?: unknown;
     };
     expect(body.discover).toBe(true);
     expect(body.selected_models).toEqual(["atlas"]);
+    expect(body.publish_all_priced).toBe(true);
     expect(body.models).toBeUndefined();
+  });
+
+  it("reconciles a cross-tab switch to a non-Operator Account after an admin 403", async () => {
+    window.history.replaceState(null, "", "/console/admin/models");
+    let currentAccount: TestAccount = operator;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") {
+        return new Response(
+          JSON.stringify({
+            initialized: true,
+            ux_mode: "multi",
+            address_mode: "subdomain",
+            require_email: true,
+            email_delivery: false,
+            email_otp_enabled: false,
+            passkey_enabled: false,
+            root_origin: "https://neha.bot",
+            domain: "neha.bot",
+            external_providers: [],
+            account: currentAccount,
+            console: {
+              default_section: "spaces",
+              spaces: { visible: true, can_create: true },
+              invitations: { received: false, can_join_by_link: true, pending_count: 0 },
+              account: {
+                credentials: true,
+                email: true,
+                external_identities: false,
+                sessions: true,
+                devices: true,
+              },
+              ...(currentAccount.is_operator
+                ? {
+                    administration: {
+                      accounts: true,
+                      admission: true,
+                      account_invitations: true,
+                      spaces: true,
+                      models: true,
+                      plugins: true,
+                      credits: true,
+                      hosted_compute: false,
+                      system: true,
+                    },
+                  }
+                : {}),
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (path === "/api/host/spaces") {
+        return new Response(JSON.stringify({ spaces: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (path === "/api/host/admin/providers" || path === "/api/host/admin/models") {
+        // Simulate another tab having signed into a non-Operator Account.
+        currentAccount = member;
+        return new Response(
+          JSON.stringify({
+            code: "forbidden",
+            message: "only an Operator manages Deployment Providers",
+          }),
+          { status: 403, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (path === "/api/host/admin/catalog") {
+        return new Response(JSON.stringify({ vendors: [] }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const view = render(() => <ConsoleApp />);
+    // After the 403 triggers config reconciliation, the stale Operator UI must
+    // clear and display the real non-Operator session instead of sticking on
+    // "only an Operator manages Deployment Providers".
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Operator access required"));
+    expect(view.baseElement.textContent).not.toContain(
+      "only an Operator manages Deployment Providers",
+    );
+  });
+
+  it("lets an Operator edit, refresh, and add models on a connected Deployment Provider card", async () => {
+    window.history.replaceState(null, "", "/console/admin/models");
+    const fetchSpy = mockHostApi({
+      account: operator,
+      admin: {},
+    });
+
+    const view = render(() => <ConsoleApp />);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("OpenAI Hosted"));
+    expect(view.baseElement.textContent).toContain("GPT-4o mini");
+
+    // Edit the provider protocol and name inline.
+    flush(() => fireEvent.click(required(buttonByText(view.baseElement, "Edit"), "Edit button")));
+    flush(() =>
+      fireEvent.input(inputBySelector(view.baseElement, 'input[name="edit_provider_name"]'), {
+        target: { value: "Primary Gateway" },
+      }),
+    );
+    flush(() =>
+      fireEvent.change(
+        required(
+          view.baseElement.querySelector<HTMLSelectElement>(
+            'select[name="edit_provider_protocol"]',
+          ),
+          "protocol select",
+        ),
+        { target: { value: "openai_responses" } },
+      ),
+    );
+    flush(() => fireEvent.click(required(buttonByText(view.baseElement, "Save"), "Save button")));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/providers/hp-1",
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+    await waitFor(() => {
+      const btn = buttonByText(view.baseElement, "Refresh models") as HTMLButtonElement | undefined;
+      expect(btn).toBeTruthy();
+      expect(btn?.disabled).toBe(false);
+    });
+
+    // Refresh models on the provider card.
+    flush(() =>
+      fireEvent.click(required(buttonByText(view.baseElement, "Refresh models"), "Refresh button")),
+    );
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/providers/hp-1/refresh",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    await waitFor(() => {
+      const btn = buttonByText(view.baseElement, "Add model") as HTMLButtonElement | undefined;
+      expect(btn).toBeTruthy();
+      expect(btn?.disabled).toBe(false);
+    });
+
+    // Add a free published model manually to the connected provider card.
+    flush(() =>
+      fireEvent.click(required(buttonByText(view.baseElement, "Add model"), "Add model button")),
+    );
+    flush(() =>
+      fireEvent.input(
+        inputBySelector(view.baseElement, 'input[name="add_deployment_model_name"]'),
+        { target: { value: "deepseek-chat" } },
+      ),
+    );
+    const freeBox = required(
+      view.baseElement.querySelector<HTMLInputElement>('input[name="add_deployment_model_free"]'),
+      "Free checkbox",
+    );
+    flush(() => fireEvent.click(freeBox));
+    const addForm = required(freeBox.closest("form"), "Add model form");
+    flush(() => fireEvent.submit(addForm));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/providers/hp-1/models",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
   });
 
   it("grants 100,000 Account credits with an audit note and displays the ledger in Credits", async () => {

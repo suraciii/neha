@@ -325,6 +325,10 @@ pub async fn resume_pending_with_billing(
                 provider.scope,
                 &model.name,
                 model.pricing.is_some(),
+                model
+                    .pricing
+                    .as_ref()
+                    .is_some_and(neha::usage::ModelPricing::is_free),
                 run.acting,
                 now,
                 is_group,

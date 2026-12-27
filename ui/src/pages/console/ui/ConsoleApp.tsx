@@ -274,12 +274,14 @@ export default function ConsoleApp() {
     setSpaces,
     setNotice,
     setError,
+    onAdminForbidden: () => reconcileOperatorSession(),
   });
   const adminBilling = createAdminBillingActions({
     busy,
     withBusy,
     setNotice,
     setError,
+    onAdminForbidden: () => reconcileOperatorSession(),
   });
 
   const singleSpace = () => config()?.ux_mode === "single";
@@ -556,9 +558,16 @@ export default function ConsoleApp() {
    * Account switch, or a newer refresh is discarded instead of writing the old
    * Account or Console capabilities back into the page. Returns null for that
    * stale answer.
+   *
+   * When the read belongs to the current session (`generation`, `epoch`, and
+   * `activeAccountId` all still match) and the browser cookie now names a
+   * different Account (for example after signing in on another tab), the
+   * Console drops the previous Account's data and adopts the authoritative
+   * Account instead of staying stuck on stale Operator views.
    */
   async function refreshConfig(
     expectedAccountId: string | null = activeAccountId,
+    options?: { settleOnSwitch?: boolean },
   ): Promise<Config | null> {
     const generation = ++configGeneration;
     const epoch = configEpoch;
@@ -579,13 +588,53 @@ export default function ConsoleApp() {
       return null;
     }
     if (expectedAccountId !== null && nextAccountId !== expectedAccountId) {
-      spacesGeneration += 1;
-      setSpacesLoaded(false);
-      return null;
+      // Callers that did not opt into adopting a cross-tab switch (such as
+      // email verification or invite join) rely on `null` to detect that their
+      // session was superseded and abort their own completion path.
+      if (!options?.settleOnSwitch) return null;
+      clearConsoleData();
+      setError(null);
+      setNotice(null);
+      setConfig(value);
+      activeAccountId = nextAccountId;
+      syncReturnSpace(activeAccountId);
+      const entry = consoleEntryTarget(value);
+      if (entry !== null && window.location.pathname !== entry) {
+        replaceConsoleHistory(entry);
+      }
+      syncRoute();
+      void loadAccountData().catch(() => undefined);
+      return value;
     }
     setConfig(value);
     activeAccountId = nextAccountId;
     return value;
+  }
+
+  // An Operator tab whose browser cookie was replaced in another tab (or whose
+  // Operator role changed) receives 403 on admin endpoints. Re-read config once
+  // so the UI follows the real session instead of staying stuck on stale admin
+  // chrome.
+  let reconcilingForbidden = false;
+  function reconcileOperatorSession(): void {
+    if (reconcilingForbidden || !isOperator()) return;
+    const previousId = activeAccountId;
+    reconcilingForbidden = true;
+    void (async () => {
+      try {
+        const fresh = await refreshConfig(previousId, { settleOnSwitch: true });
+        if (fresh !== null && capabilitiesOf(fresh)?.administration == null) {
+          resetAdminActions();
+          adminBilling.resetAdminBilling();
+          resetInvitations();
+          setError(null);
+        }
+      } catch {
+        // Leave the original error visible when the config probe itself fails.
+      } finally {
+        reconcilingForbidden = false;
+      }
+    })();
   }
 
   // After the Account verifies its email, the capability counts and the
@@ -657,6 +706,7 @@ export default function ConsoleApp() {
     switch (tab) {
       case "invitations":
         if (administration.account_invitations) requests.push(loadInvitations());
+        if (administration.models) void adminBilling.peekAdminModels();
         break;
       case "accounts":
         if (administration.accounts) requests.push(loadAdminAccounts());
@@ -689,6 +739,9 @@ export default function ConsoleApp() {
       await Promise.all(requests);
     } catch (reason) {
       setError(errorText(reason));
+      if (reason instanceof HostError && reason.status === 403 && isOperator()) {
+        reconcileOperatorSession();
+      }
     }
   }
 
@@ -1144,6 +1197,14 @@ export default function ConsoleApp() {
       );
       if (reason instanceof HostError && reason.code === "freeze_incomplete") {
         void loadAdminAccounts().catch(() => undefined);
+      }
+      if (
+        reason instanceof HostError &&
+        reason.status === 403 &&
+        section() === "admin" &&
+        isOperator()
+      ) {
+        reconcileOperatorSession();
       }
     } finally {
       setBusy(false);

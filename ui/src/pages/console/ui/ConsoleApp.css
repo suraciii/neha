@@ -900,6 +900,95 @@
     gap: var(--sp-2);
   }
 
+  .host__provider-list {
+    display: grid;
+    gap: var(--sp-4);
+  }
+
+  .host__provider-card {
+    display: grid;
+    gap: var(--sp-4);
+  }
+
+  .host__provider-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+
+  .host__provider-identity {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .host__provider-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .host__provider-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .host__provider-subform {
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
+
+  .host__provider-checks {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-4);
+  }
+
+  .host__provider-models {
+    border-top: 1px solid var(--line);
+    padding-top: var(--sp-2);
+  }
+
+  .host__readiness-body {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
+  .host__readiness-form {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .host__readiness-input {
+    max-width: 240px;
+  }
+
+  .host__invite-readiness {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+  }
+
+  .host__invite-readiness p {
+    margin: 0;
+    flex: 1 1 240px;
+  }
+
   /* Save and Test share one action row, aligned with the Settings fold; both
      wrap instead of overflowing on a phone. */
   .host__web-search-actions {
