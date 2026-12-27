@@ -5785,6 +5785,7 @@ mod compaction {
             provider_scope: neha::usage::ProviderScope::Space,
             protocol: ProviderProtocol::OpenAiResponses,
             thinking: None,
+            run_thinking: None,
             reads_images: true,
             context_window: 0,
             model_max_output: 4_096,

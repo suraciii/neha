@@ -50,6 +50,10 @@ pub const DEFAULT_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_secs(15),
 ];
 
+/// Default coalescing window when a Subagent finishes while sibling `Running`
+/// or `Queued` Subagents are still active in the same Thread.
+pub const DEFAULT_DELIVERY_BATCH_WINDOW: Duration = Duration::from_millis(1_500);
+
 /// Fast retry delays for test fixtures exercising recoverable record failures.
 #[cfg(any(test, feature = "test-support"))]
 pub const FAST_RETRY_DELAYS_FOR_TEST: [Duration; 4] = [
@@ -170,6 +174,9 @@ pub struct RunQueue {
     drain_idle: Notify,
     /// Per-instance retry backoff schedule for recoverable store failures.
     retry_delays: Mutex<[Duration; 4]>,
+    /// Short coalescing window used when a Subagent finishes while sibling
+    /// `Running`/`Queued` Subagents are still active in the same Thread.
+    delivery_batch_window: Mutex<Duration>,
     /// Instance-scoped Subagent child-pump iteration counter for tests.
     #[cfg(any(test, feature = "test-support"))]
     child_iterations: AtomicU64,
@@ -573,6 +580,7 @@ impl RunQueue {
             active_work: Mutex::new(0),
             drain_idle: Notify::new(),
             retry_delays: Mutex::new(retry_delays),
+            delivery_batch_window: Mutex::new(DEFAULT_DELIVERY_BATCH_WINDOW),
             #[cfg(any(test, feature = "test-support"))]
             child_iterations: AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]
@@ -580,6 +588,22 @@ impl RunQueue {
             #[cfg(any(test, feature = "test-support"))]
             reconcile_finished: AtomicU64::new(0),
         }
+    }
+
+    fn delivery_batch_window(&self) -> Duration {
+        *self
+            .delivery_batch_window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Overrides the concurrent Subagent delivery batching window on this queue.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_delivery_batch_window_for_test(&self, window: Duration) {
+        *self
+            .delivery_batch_window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = window;
     }
 
     fn retry_delays(&self) -> [Duration; 4] {
@@ -4450,6 +4474,19 @@ pub async fn subagents_pending(
 /// The pump calls this on every main-lane pass; a crash between a child's end
 /// and its delivery append is healed by the next start's wake.
 async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), BotError> {
+    let candidates = load_waking_delivery_candidates(deps, bot).await?;
+    for child in waking_deliveries(candidates) {
+        enqueue_delivery_inner(deps, bot, &child, false).await?;
+    }
+    Ok(())
+}
+
+/// Loads all terminal, undelivered, non-cancelled Subagent Runs of `bot`
+/// whose container and Bot are still alive.
+async fn load_waking_delivery_candidates(
+    deps: &RunDeps,
+    bot: Id,
+) -> Result<Vec<(RunView, Option<Id>)>, BotError> {
     let children = deps
         .plane
         .store
@@ -4500,10 +4537,114 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), BotError> {
         };
         candidates.push((child, thread));
     }
-    for child in waking_deliveries(candidates) {
-        enqueue_delivery(deps, bot, &child).await?;
+    Ok(candidates)
+}
+
+/// Returns whether `child`'s `(bot, chat, acting, thread)` scope should pause
+/// briefly before queuing a parent wake: `true` only when no parent/delivery
+/// Run is already active in that scope and a sibling Subagent is actively
+/// `Running` or `Queued` (excluding `Waiting` siblings blocked on humans).
+fn should_wait_for_delivery_batch(deps: &RunDeps, bot: Id, child: &RunView) -> bool {
+    let Ok(state) = deps.plane.state.read() else {
+        return false;
+    };
+    state_should_wait_for_delivery_batch(&state, bot, child)
+}
+
+fn state_should_wait_for_delivery_batch(
+    state: &neha_record::state::State,
+    bot: Id,
+    child: &RunView,
+) -> bool {
+    let thread = state.run_thread_id(child);
+    let mut has_active_sibling = false;
+    for other in state.runs.values() {
+        if other.id == child.id
+            || other.bot != bot
+            || other.chat != child.chat
+            || other.acting != child.acting
+            || state.run_thread_id(other) != thread
+        {
+            continue;
+        }
+        if other.subagent.is_none() && other.status.is_active() {
+            // A parent or delivery Run is already active/queued in this scope
+            // and will read this finished child without needing a new wake.
+            return false;
+        }
+        if other.subagent.is_some()
+            && matches!(other.status, RunStatus::Running | RunStatus::Queued)
+        {
+            has_active_sibling = true;
+        }
     }
-    Ok(())
+    has_active_sibling
+}
+
+/// Waits up to `window` for active sibling Subagents in `child`'s Thread to
+/// finish so their results batch into one parent wake, returning early as soon
+/// as no active sibling remains (or a sibling pauses on human input, or a
+/// parent/delivery Run starts) and returning `false` immediately on stop/drain.
+async fn wait_for_delivery_batch(
+    deps: &RunDeps,
+    bot: Id,
+    child: &RunView,
+    window: Duration,
+) -> bool {
+    let mut stop = deps.plane.runs.stop.subscribe();
+    let mut drain = deps.plane.runs.drain.subscribe();
+    if *stop.borrow() || *drain.borrow() || deps.is_closed() {
+        return false;
+    }
+    let mut events = deps.plane.events.subscribe();
+    if !should_wait_for_delivery_batch(deps, bot, child) {
+        return true;
+    }
+    let deadline = tokio::time::sleep(window);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.changed() => {
+                if *stop.borrow() {
+                    return false;
+                }
+            }
+            _ = drain.changed() => {
+                if *drain.borrow() {
+                    return false;
+                }
+            }
+            _ = &mut deadline => return true,
+            event = events.recv() => {
+                match event {
+                    Ok(event)
+                        if matches!(
+                            event.kind,
+                            EventKind::RunFinished
+                                | EventKind::RunWaiting
+                                | EventKind::ApprovalRequested
+                                | EventKind::QuestionRequested
+                                | EventKind::VaultRequested
+                                | EventKind::RunQueued
+                                | EventKind::RunStarted
+                        ) =>
+                    {
+                        if !should_wait_for_delivery_batch(deps, bot, child) {
+                            return true;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if !should_wait_for_delivery_batch(deps, bot, child) {
+                            return true;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return true,
+                }
+            }
+        }
+    }
 }
 
 /// Returns the children that can wake a delivery.
@@ -4650,6 +4791,15 @@ async fn resolve_delivery_origin_automation(
 }
 
 async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<(), BotError> {
+    enqueue_delivery_inner(deps, bot, child, true).await
+}
+
+async fn enqueue_delivery_inner(
+    deps: &RunDeps,
+    bot: Id,
+    child: &RunView,
+    allow_batch_wait: bool,
+) -> Result<(), BotError> {
     let carried_origin_automation = child.origin_automation;
     // The pump selected this Run before it worked it, so its local view still
     // says what it said then. The record holds how it ended.
@@ -4668,6 +4818,20 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     deps.plane
         .runs
         .wake_queued_subagents(deps, bot, child.subagent);
+    // When parallel sibling Subagents are actively running or queued in the
+    // same Thread (and no parent/delivery Run is already active), pause
+    // briefly before acquiring the Bot gate so siblings finishing within the
+    // window coalesce into one parent delivery wake. Reconciliation sweeps
+    // pass `allow_batch_wait = false` so they never head-of-line block.
+    let batch_window = deps.plane.runs.delivery_batch_window();
+    if allow_batch_wait
+        && child.status != RunStatus::Cancelled
+        && !batch_window.is_zero()
+        && should_wait_for_delivery_batch(deps, bot, child)
+        && !wait_for_delivery_batch(deps, bot, child, batch_window).await
+    {
+        return Ok(());
+    }
     let _admit = deps.plane.runs.admit(bot).await;
     let _gate = deps.plane.runs.gate(bot).await;
     let Some((current, current_from_hot)) = load_delivery_child(deps, child.id).await? else {
@@ -6497,6 +6661,76 @@ mod delivery_guard_tests {
             delivery_needed(&state, bot, &child, &[user.id], &[]),
             "a cancelled queued Run must not starve the fallback delivery"
         );
+    }
+
+    #[test]
+    fn active_sibling_batch_check_matches_running_or_queued_and_excludes_waiting() {
+        let bot = Id::new();
+        let mut finished = view(Id::new(), Some(Id::new()), RunStatus::Succeeded);
+        finished.bot = bot;
+        let chat = finished.chat;
+        let acting = finished.acting;
+
+        let mut state = neha_record::state::State::default();
+        state.runs.insert(finished.id, finished.clone());
+
+        // Solo finished subagent never waits.
+        assert!(!state_should_wait_for_delivery_batch(
+            &state, bot, &finished
+        ));
+
+        // A sibling blocked on human Approval/Question (`Waiting`) must not trigger the batch wait.
+        let mut waiting_sibling = view(Id::new(), Some(Id::new()), RunStatus::Waiting);
+        waiting_sibling.bot = bot;
+        waiting_sibling.chat = chat;
+        waiting_sibling.acting = acting;
+        state.runs.insert(waiting_sibling.id, waiting_sibling);
+        assert!(!state_should_wait_for_delivery_batch(
+            &state, bot, &finished
+        ));
+
+        // A sibling in a different Chat must not trigger the batch wait.
+        let mut other_chat_sibling = view(Id::new(), Some(Id::new()), RunStatus::Running);
+        other_chat_sibling.bot = bot;
+        other_chat_sibling.acting = acting;
+        state.runs.insert(other_chat_sibling.id, other_chat_sibling);
+        assert!(!state_should_wait_for_delivery_batch(
+            &state, bot, &finished
+        ));
+
+        // A `Running` sibling in the same `(bot, chat, acting, thread)` triggers the batch window.
+        let mut running_sibling = view(Id::new(), Some(Id::new()), RunStatus::Running);
+        running_sibling.bot = bot;
+        running_sibling.chat = chat;
+        running_sibling.acting = acting;
+        state
+            .runs
+            .insert(running_sibling.id, running_sibling.clone());
+        assert!(state_should_wait_for_delivery_batch(&state, bot, &finished));
+
+        // If a parent or delivery Run is already active in this scope, no wait is needed.
+        let mut active_parent = view(Id::new(), None, RunStatus::Queued);
+        active_parent.bot = bot;
+        active_parent.chat = chat;
+        active_parent.acting = acting;
+        state.runs.insert(active_parent.id, active_parent.clone());
+        assert!(!state_should_wait_for_delivery_batch(
+            &state, bot, &finished
+        ));
+        state.runs.remove(&active_parent.id);
+
+        // Once that sibling turns `Queued`, it still counts; once `Succeeded`, the wait ends.
+        running_sibling.status = RunStatus::Queued;
+        state
+            .runs
+            .insert(running_sibling.id, running_sibling.clone());
+        assert!(state_should_wait_for_delivery_batch(&state, bot, &finished));
+
+        running_sibling.status = RunStatus::Succeeded;
+        state.runs.insert(running_sibling.id, running_sibling);
+        assert!(!state_should_wait_for_delivery_batch(
+            &state, bot, &finished
+        ));
     }
 
     #[test]

@@ -3929,6 +3929,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             provider_scope: neha::usage::ProviderScope::Space,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
             thinking: None,
+            run_thinking: None,
             reads_images: true,
             context_window: 0,
             model_max_output: 100,
@@ -3942,6 +3943,8 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         external_taint: false,
         instruction: neha_bot::run::InstructionState::default(),
         web_search: None,
+        visible_text_seen: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        steer_preempt_debounce: neha_bot::run::journal::DEFAULT_STEER_PREEMPT_DEBOUNCE,
     };
     let action = Id::new();
     recorder

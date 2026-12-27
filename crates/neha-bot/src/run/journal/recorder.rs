@@ -180,6 +180,11 @@ fn space_served_without_approval(tool: &str) -> bool {
         || neha_loop::tools::is_skill_save(tool)
 }
 
+/// Default debounce window before a newly arrived user Steer preempts an
+/// in-flight Model attempt that has not yet streamed visible text.
+pub const DEFAULT_STEER_PREEMPT_DEBOUNCE: std::time::Duration =
+    std::time::Duration::from_millis(1_200);
+
 /// Records the steps and actions of one run.
 pub struct RunRecorder<'a, 'b> {
     pub log: RunLog<'a>,
@@ -242,6 +247,12 @@ pub struct RunRecorder<'a, 'b> {
     /// A recorder that does not drive a conversational Model loop leaves it
     /// `None`; the loop then keeps the plan the Run started with.
     pub web_search: Option<RunWebSearchRefresh>,
+    /// Set to `true` by the Model adapter once the current in-flight attempt
+    /// emits its first non-empty visible text increment.
+    pub visible_text_seen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// How long to coalesce rapid follow-up Steers before preempting an
+    /// in-flight Pre-Text Model attempt.
+    pub steer_preempt_debounce: std::time::Duration,
 }
 
 impl RunRecorder<'_, '_> {
@@ -932,8 +943,12 @@ impl Recorder for RunRecorder<'_, '_> {
         &mut self,
         messages: &[LoopMessage],
         reads_images: bool,
+        already_seen: &[Id],
     ) -> Result<Vec<neha_loop::Steer>, LoopError> {
-        let inputs = self.steer_inputs().await?;
+        let mut inputs = self.steer_inputs().await?;
+        if !already_seen.is_empty() {
+            inputs.retain(|(steer, _)| !already_seen.contains(&steer.message));
+        }
         let subagent = self
             .log
             .state()
@@ -985,6 +1000,68 @@ impl Recorder for RunRecorder<'_, '_> {
             steers.push(steer);
         }
         Ok(steers)
+    }
+
+    async fn wait_for_steer_preemption(&self, already_seen: &[Id]) {
+        let has_new_steer = || {
+            self.log.state().read().is_ok_and(|state| {
+                state
+                    .unconsumed_steers(self.log.run)
+                    .iter()
+                    .any(|id| !already_seen.contains(id))
+            })
+        };
+        let mut events = self.log.events().subscribe();
+        if !has_new_steer() {
+            let run_str = self.log.run.to_string();
+            loop {
+                match events.recv().await {
+                    Ok(event) => {
+                        if event.kind == EventKind::RunSteered
+                            && event.data.get("run").and_then(Value::as_str)
+                                == Some(run_str.as_str())
+                            && has_new_steer()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if has_new_steer() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        std::future::pending::<()>().await;
+                        return;
+                    }
+                }
+            }
+        }
+        if !self.steer_preempt_debounce.is_zero() {
+            tokio::time::sleep(self.steer_preempt_debounce).await;
+        }
+        // If the Model started streaming visible reply text before or during
+        // the debounce window, let the attempt finish uninterrupted instead of
+        // discarding a nearly-done answer.
+        if self
+            .visible_text_seen
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    fn note_steer_preemption(&self, step: u32, estimated_input_tokens: u64) {
+        tracing::info!(
+            target: "neha::runs",
+            event = "run.steer.preempted",
+            run_id = %self.log.run,
+            step,
+            model = %self.model_name,
+            protocol = ?self.compactor.protocol,
+            preempted_unbilled_estimate = estimated_input_tokens,
+            "preempted in-flight Model attempt before visible text for a new user Steer"
+        );
     }
 
     async fn deliveries(&mut self) -> Result<Vec<neha_loop::Delivery>, LoopError> {

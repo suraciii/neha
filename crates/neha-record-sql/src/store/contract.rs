@@ -11913,6 +11913,290 @@ async fn memories_and_vault_uses_read_every_row_past_one_batch<F: ContractFixtur
     assert_eq!(uses, expected_entries);
 }
 
+/// `user_removed_memories` returns only User-deleted entries in the exact
+/// `(bot, scope, scope_id, acting)` scope, excludes Bot-initiated `forget`
+/// removals, and clears a tombstone when the User explicitly re-adds the same
+/// text later.
+async fn user_removed_memories_isolates_scope_ignores_bot_forgets_and_clears_on_readd<
+    F: ContractFixture,
+>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let other_user = Id::new();
+    let bot = Id::new();
+    let other_bot = Id::new();
+    let group = Id::new();
+    let other_group = Id::new();
+
+    let add_draft = |memory: Id,
+                     target_bot: Id,
+                     kind: &str,
+                     scope: &str,
+                     scope_id: Option<Id>,
+                     acting: Id,
+                     text: &str| {
+        EventDraft::new(
+            EventKind::MemoryAdded,
+            Author::Bot(target_bot),
+            json!({
+                "memory": memory,
+                "bot": target_bot,
+                "kind": kind,
+                "scope": scope,
+                "scope_id": scope_id,
+                "author": if kind == "note" { target_bot } else { acting },
+                "author_bot": kind == "note",
+                "acting": acting,
+                "source": Id::new(),
+                "source_kind": "run",
+                "text": text,
+                "replaces": [],
+            }),
+        )
+        .acting(acting)
+    };
+
+    let m_user_del_1 = Id::new();
+    let m_user_del_2 = Id::new();
+    let m_bot_forget = Id::new();
+    let m_other_bot = Id::new();
+    let m_other_user = Id::new();
+    let m_other_group = Id::new();
+    let m_readded_old = Id::new();
+    let m_readded_new = Id::new();
+
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "tombstones:seed",
+            vec![
+                add_draft(
+                    m_user_del_1,
+                    bot,
+                    "rule",
+                    "owner",
+                    None,
+                    owner,
+                    "Always write multiple-choice questions",
+                ),
+                add_draft(
+                    m_user_del_2,
+                    bot,
+                    "note",
+                    "owner",
+                    None,
+                    owner,
+                    "Prefers dark blue decks",
+                ),
+                add_draft(
+                    m_bot_forget,
+                    bot,
+                    "note",
+                    "owner",
+                    None,
+                    owner,
+                    "Expired travel note",
+                ),
+                add_draft(
+                    m_other_bot,
+                    other_bot,
+                    "rule",
+                    "owner",
+                    None,
+                    owner,
+                    "Other bot deleted rule",
+                ),
+                add_draft(
+                    m_other_user,
+                    bot,
+                    "rule",
+                    "user",
+                    Some(other_user),
+                    other_user,
+                    "Other user deleted rule",
+                ),
+                add_draft(
+                    m_other_group,
+                    bot,
+                    "note",
+                    "group",
+                    Some(other_group),
+                    owner,
+                    "Other group deleted note",
+                ),
+                add_draft(
+                    m_readded_old,
+                    bot,
+                    "rule",
+                    "owner",
+                    None,
+                    owner,
+                    "Use metric units",
+                ),
+                // User explicitly deletes m_user_del_1, m_readded_old, then m_user_del_2.
+                EventDraft::new(
+                    EventKind::MemoryRemoved,
+                    Author::User(owner),
+                    json!({"memory": m_user_del_1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MemoryRemoved,
+                    Author::User(owner),
+                    json!({"memory": m_readded_old}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MemoryRemoved,
+                    Author::User(owner),
+                    json!({"memory": m_user_del_2}),
+                )
+                .acting(owner),
+                // Bot self-forget must NOT create a tombstone.
+                EventDraft::new(
+                    EventKind::MemoryRemoved,
+                    Author::Bot(bot),
+                    json!({"memory": m_bot_forget}),
+                )
+                .acting(owner),
+                // Other scopes/bots deleted by User must stay isolated.
+                EventDraft::new(
+                    EventKind::MemoryRemoved,
+                    Author::User(owner),
+                    json!({"memory": m_other_bot}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MemoryRemoved,
+                    Author::User(other_user),
+                    json!({"memory": m_other_user}),
+                )
+                .acting(other_user),
+                EventDraft::new(
+                    EventKind::MemoryRemoved,
+                    Author::User(owner),
+                    json!({"memory": m_other_group}),
+                )
+                .acting(owner),
+                // Re-adding "use  metric units" later supersedes the tombstone.
+                add_draft(
+                    m_readded_new,
+                    bot,
+                    "rule",
+                    "owner",
+                    None,
+                    owner,
+                    "  use  METRIC units ",
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let reader = fixture.store.reader();
+    let owner_tombstones = reader
+        .user_removed_memories(bot, neha::memory::MemoryScope::Owner, None, owner, 20)
+        .await
+        .unwrap();
+    assert_eq!(
+        owner_tombstones,
+        vec![
+            "Prefers dark blue decks".to_owned(),
+            "Always write multiple-choice questions".to_owned(),
+        ]
+    );
+
+    // Unrelated group sees none of the owner or other-group deletions.
+    let group_tombstones = reader
+        .user_removed_memories(
+            bot,
+            neha::memory::MemoryScope::Group,
+            Some(group),
+            owner,
+            20,
+        )
+        .await
+        .unwrap();
+    assert!(group_tombstones.is_empty());
+
+    // Container-shared scopes (Group and Board) share User-deleted Rules and
+    // Notes across members, so member B sees tombstones created by member A.
+    let board = Id::new();
+    let m_group_rule = Id::new();
+    let m_board_note = Id::new();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "tombstones:shared-containers",
+            vec![
+                add_draft(
+                    m_group_rule,
+                    bot,
+                    "rule",
+                    "group",
+                    Some(group),
+                    owner,
+                    "Group uses Friday deploys",
+                ),
+                add_draft(
+                    m_board_note,
+                    bot,
+                    "note",
+                    "board",
+                    Some(board),
+                    owner,
+                    "Board tracks Q4 milestones",
+                ),
+                EventDraft::new(
+                    EventKind::MemoryRemoved,
+                    Author::User(owner),
+                    json!({"memory": m_group_rule}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MemoryRemoved,
+                    Author::User(owner),
+                    json!({"memory": m_board_note}),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let group_rule_for_other_member = reader
+        .user_removed_memories(
+            bot,
+            neha::memory::MemoryScope::Group,
+            Some(group),
+            other_user,
+            20,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        group_rule_for_other_member,
+        vec!["Group uses Friday deploys".to_owned()]
+    );
+
+    let board_note_for_other_member = reader
+        .user_removed_memories(
+            bot,
+            neha::memory::MemoryScope::Board,
+            Some(board),
+            other_user,
+            20,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        board_note_for_other_member,
+        vec!["Board tracks Q4 milestones".to_owned()]
+    );
+}
+
 /// Thread and Vault-request reads cross the per-statement row bound without
 /// truncating or reordering any row.
 async fn threads_and_vault_requests_read_every_row_past_one_batch<F: ContractFixture>() {
@@ -14366,6 +14650,9 @@ macro_rules! contract_tests {
             contract_case!(page_windows_walk_every_page_once);
 
             contract_case!(memories_and_vault_uses_read_every_row_past_one_batch);
+            contract_case!(
+                user_removed_memories_isolates_scope_ignores_bot_forgets_and_clears_on_readd
+            );
 
             contract_case!(threads_and_vault_requests_read_every_row_past_one_batch);
 

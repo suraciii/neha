@@ -653,6 +653,31 @@ impl StoreReader {
             .memory_count()
     }
 
+    /// Reads recent memory texts explicitly deleted by a User (`Author::User`)
+    /// in one `(bot, scope, scope_id, acting)` scope, newest first.
+    ///
+    /// Used by silent compaction memory flushes so user-deleted memories are
+    /// not resurrected from older chat history.
+    pub async fn user_removed_memories(
+        &self,
+        bot: Id,
+        scope: neha::memory::MemoryScope,
+        scope_id: Option<Id>,
+        acting: Id,
+        limit: usize,
+    ) -> Result<Vec<String>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::UserRemovedMemories {
+                bot,
+                scope,
+                scope_id,
+                acting,
+                limit,
+            })
+            .await?
+            .removed_memory_texts()
+    }
+
     /// Counts each Bot's active Owner-scoped Memory entries for `owner`.
     ///
     /// One grouped read answers every Bot the User owns, so a Bot list never

@@ -259,10 +259,10 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: REMEMBER.to_owned(),
             description:
-                "Remember one thing for a later run. The conversation decides the scope, so do \
-                          not name one. A `rule` is a lasting instruction from the User's words; \
-                          a `note` is data the Bot noticed. Keep credentials in the Vault, never \
-                          in memory. This changes nothing on the Computer and needs no approval."
+                "Remember one lasting rule or durable fact for future runs (conversation decides \
+                 scope). Distill corrections into reusable rules; skip one-off task needs or \
+                 temporary pitfalls; use YYYY-MM-DD for dated notes; keep secrets in Vault. No \
+                 approval."
                     .to_owned(),
             parameters: json!({
                 "type": "object",

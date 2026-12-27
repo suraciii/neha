@@ -603,6 +603,11 @@ pub struct PrivateModelCall<'a> {
     /// changes instead of waiting for its guard poll; `abort` stays
     /// authoritative for the outcome.
     pub abort_watch: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Set to `true` as soon as the in-flight attempt streams any non-empty
+    /// visible reply text, and reset to `false` if the client retries the
+    /// attempt. Used by Pre-Text Steer preemption to avoid interrupting an
+    /// attempt that has already begun emitting reply text.
+    pub visible_text_seen: Option<Arc<AtomicBool>>,
     /// The usage meter that gates and bills the call.
     pub meter: Option<Arc<dyn UsageMeter>>,
 }

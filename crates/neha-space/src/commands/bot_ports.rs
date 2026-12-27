@@ -1485,6 +1485,18 @@ impl BotModelPort for BareModelClient {
             if let Some(meter) = &call.meter {
                 model = model.with_usage_meter(Arc::clone(meter));
             }
+            if let Some(flag) = &call.visible_text_seen {
+                let (delta_flag, restart_flag) = (Arc::clone(flag), Arc::clone(flag));
+                model = model
+                    .with_text_delta(Some(Arc::new(move |delta_text| {
+                        if !delta_text.trim().is_empty() {
+                            delta_flag.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                    })))
+                    .with_text_restart(Some(Arc::new(move || {
+                        restart_flag.store(false, std::sync::atomic::Ordering::Release);
+                    })));
+            }
             neha_loop::Model::complete(&model, request).await
         })
     }
@@ -2038,10 +2050,35 @@ impl BotModelPort for PlaneModel {
                 model = model.with_usage_meter(Arc::clone(meter));
             }
             // Only a Run step whose Chat has an open voice conversation
-            // streams its text; every other call keeps the non-streaming
-            // request, byte for byte, and reads nothing here.
-            let request = match call.chat.and_then(|chat| self.plane.voice.sink(chat)) {
-                Some(sink) => {
+            // streams its text aloud; Pre-Text Steer preemption still observes
+            // the first non-empty visible text increment without changing the
+            // prompt style or wire behavior.
+            let voice_sink = call.chat.and_then(|chat| self.plane.voice.sink(chat));
+            let visible_text_seen = call.visible_text_seen.clone();
+            let request = match (voice_sink, visible_text_seen) {
+                (Some(sink), Some(flag)) => {
+                    let (delta, restart) = (Arc::clone(&sink), Arc::clone(&sink));
+                    let (delta_flag, restart_flag) = (Arc::clone(&flag), flag);
+                    let run = call.run;
+                    model = model
+                        .with_text_delta(Some(Arc::new(move |delta_text| {
+                            let seen = if !delta_text.trim().is_empty() {
+                                delta_flag.store(true, std::sync::atomic::Ordering::Release);
+                                true
+                            } else {
+                                delta_flag.load(std::sync::atomic::Ordering::Acquire)
+                            };
+                            if seen {
+                                (delta.delta)(run, delta_text);
+                            }
+                        })))
+                        .with_text_restart(Some(Arc::new(move || {
+                            restart_flag.store(false, std::sync::atomic::Ordering::Release);
+                            (restart.restart)(run);
+                        })));
+                    with_voice_style(request)
+                }
+                (Some(sink), None) => {
                     let (delta, restart) = (Arc::clone(&sink), Arc::clone(&sink));
                     let run = call.run;
                     model = model
@@ -2051,7 +2088,20 @@ impl BotModelPort for PlaneModel {
                         .with_text_restart(Some(Arc::new(move || (restart.restart)(run))));
                     with_voice_style(request)
                 }
-                None => request,
+                (None, Some(flag)) => {
+                    let (delta_flag, restart_flag) = (Arc::clone(&flag), flag);
+                    model = model
+                        .with_text_delta(Some(Arc::new(move |delta_text| {
+                            if !delta_text.trim().is_empty() {
+                                delta_flag.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                        })))
+                        .with_text_restart(Some(Arc::new(move || {
+                            restart_flag.store(false, std::sync::atomic::Ordering::Release);
+                        })));
+                    request
+                }
+                (None, None) => request,
             };
             neha_loop::Model::complete(&model, request).await
         })

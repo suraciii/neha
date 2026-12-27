@@ -363,6 +363,16 @@ pub enum ReadRequest {
     Memory {
         memory: Id,
     },
+    /// Recent memory texts explicitly deleted by a User (`Author::User`) in
+    /// one `(bot, scope, scope_id, acting)` scope, newest first, so silent
+    /// compaction flushes do not resurrect them.
+    UserRemovedMemories {
+        bot: Id,
+        scope: neha::memory::MemoryScope,
+        scope_id: Option<Id>,
+        acting: Id,
+        limit: usize,
+    },
     VaultRequest {
         request: Id,
     },
@@ -482,6 +492,7 @@ pub enum ReadResponse {
     Approvals(Vec<crate::state::ApprovalView>),
     ApprovalsByRun(HashMap<Id, crate::state::ApprovalView>),
     Memories(Vec<crate::state::MemoryView>),
+    RemovedMemoryTexts(Vec<String>),
     MemoryCount(u64),
     Memory(Box<Option<crate::state::MemoryView>>),
     OwnerMemoryCounts(HashMap<Id, u32>),
@@ -589,6 +600,7 @@ impl ReadResponse {
             (approvals, Approvals, Vec<crate::state::ApprovalView>, "Approvals"),
             (approvals_by_run, ApprovalsByRun, HashMap<Id, crate::state::ApprovalView>, "latest Approvals by Run"),
             (memories, Memories, Vec<crate::state::MemoryView>, "Memories"),
+            (removed_memory_texts, RemovedMemoryTexts, Vec<String>, "removed Memory texts"),
             (memory_count, MemoryCount, u64, "MemoryCount"),
             (owner_memory_counts, OwnerMemoryCounts, HashMap<Id, u32>, "Owner Memory counts"),
             (vault_requests, VaultRequests, Vec<crate::state::VaultRequestView>, "Vault requests"),

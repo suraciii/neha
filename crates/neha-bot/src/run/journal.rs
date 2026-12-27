@@ -61,7 +61,7 @@ pub use mcp::{
 };
 #[cfg(feature = "test-support")]
 pub use pause::{memory_pause, subagent_pause};
-pub use recorder::{RunRecorder, deliveries_in_thread};
+pub use recorder::{DEFAULT_STEER_PREEMPT_DEBOUNCE, RunRecorder, deliveries_in_thread};
 pub use state::{ActionIdentity, CallIndex, InstructionState, TrustedMcp};
 pub use subagents::{subagent_id, subagent_run_id};
 

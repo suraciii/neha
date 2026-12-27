@@ -701,6 +701,25 @@ impl<'a> RunLog<'a> {
             .unwrap_or_default()
     }
 
+    /// Reads recent memory texts explicitly deleted by a User in this Run's
+    /// writable memory scope so silent compaction flushes do not resurrect them.
+    pub async fn removed_memory_tombstones(&self) -> Vec<String> {
+        let scope_info = {
+            let Ok(state) = self.state().read() else {
+                return Vec::new();
+            };
+            let Some(owner) = state.bots.get(&self.bot).map(|bot| bot.owner) else {
+                return Vec::new();
+            };
+            crate::memory::conversation_scope(&state, self.acting, self.chat, owner)
+        };
+        self.store()
+            .reader()
+            .user_removed_memories(self.bot, scope_info.0, scope_info.1, self.acting, 20)
+            .await
+            .unwrap_or_default()
+    }
+
     /// Writes the notes a compaction's silent turn found.
     ///
     /// A note is the Bot's own record entry, written for the User it acts for:
@@ -715,19 +734,47 @@ impl<'a> RunLog<'a> {
         mcp_catalog: &str,
     ) {
         let messages = self.flushed_conversation(conversation, mcp_catalog).await;
-        self.write_flushed_notes(compactor.flush(&messages, tools).await)
-            .await;
+        let tombstones = self.removed_memory_tombstones().await;
+        self.write_flushed_notes_with_tombstones(
+            compactor
+                .flush_with_tombstones(&messages, tools, &tombstones)
+                .await,
+            &tombstones,
+        )
+        .await;
     }
 
     /// Writes the notes one silent turn found, in the scope the conversation
     /// decides, and merges the notes each one replaces.
     pub async fn write_flushed_notes(&self, notes: Vec<FlushedNote>) {
+        let tombstones = self.removed_memory_tombstones().await;
+        self.write_flushed_notes_with_tombstones(notes, &tombstones)
+            .await;
+    }
+
+    /// Writes silent-flush notes while deterministically skipping any entry
+    /// whose normalized text matches a User-deleted tombstone in this scope.
+    pub async fn write_flushed_notes_with_tombstones(
+        &self,
+        notes: Vec<FlushedNote>,
+        tombstones: &[String],
+    ) {
         if self.admit_write(true).await.is_err() {
             // An inactive member must not get silent compaction notes; the
             // compaction itself may still finish.
             return;
         }
+        let blocked: std::collections::HashSet<String> = tombstones
+            .iter()
+            .map(|text| neha::memory::normalize_memory_match_key(text))
+            .filter(|text| !text.is_empty())
+            .collect();
         for note in notes {
+            if !blocked.is_empty()
+                && blocked.contains(&neha::memory::normalize_memory_match_key(&note.text))
+            {
+                continue;
+            }
             let _write = self.locks().approvals().await;
             let reader = self.store().reader();
             let Ok(entries) = memory_entries_for_call(&reader, self.bot, &note.replaces).await

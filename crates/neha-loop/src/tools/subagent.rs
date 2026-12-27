@@ -22,10 +22,10 @@ pub fn subagent_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: SUBAGENT_SPAWN.to_owned(),
-            description: "Start a background Subagent on a long task. It works in its own \
-                          isolated context while this Conversation stays responsive. It cannot \
-                          talk to the User; its final answer comes back to you. Tell it exactly \
-                          what to do and what to write to the shared workspace."
+            description: "Start a background Subagent on long/parallel work (reports to you, \
+                          never the User). Pass exact goals, draft paths, and workspace outputs. \
+                          On an unrelated short question mid-run in a 1:1 Chat (not SSH, Screen, \
+                          or nearly done), delegate remaining heavy work and answer directly."
                 .to_owned(),
             parameters: json!({
                 "type": "object",

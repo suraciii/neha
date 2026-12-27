@@ -439,6 +439,8 @@ pub(crate) async fn finish_quiet_run(
         external_taint: taint.external,
         instruction: InstructionState::default(),
         web_search: None,
+        visible_text_seen: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        steer_preempt_debounce: neha_bot::run::journal::DEFAULT_STEER_PREEMPT_DEBOUNCE,
     };
     let arguments = json!({"command": command});
     let parsed = neha_loop::tools::action(neha_loop::tools::SHELL, &arguments.to_string())
