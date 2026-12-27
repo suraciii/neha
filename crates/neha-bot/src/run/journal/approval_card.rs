@@ -338,16 +338,58 @@ fn approval_requested_value(
     Ok(value)
 }
 
+/// The refusal returned when an unattended Run already had an Approval expire
+/// and tries to open another approval-gated card in the same Run.
+pub const UNATTENDED_EXPIRED_APPROVAL_REFUSAL: &str = "An approval request already expired \
+    without an answer in this unattended run. Do not call more approval-gated actions; \
+    summarize the current status and what still needs confirmation, then end your turn.";
+
+/// Refuses a second approval card in an unattended Run after one already
+/// expired, preventing a loop of repeated 30-minute expiring cards while the
+/// User is away.
+async fn unattended_expired_approval_refusal(
+    log: &RunLog<'_>,
+) -> Result<Option<String>, LoopError> {
+    let unattended = {
+        let state = log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let Some(run) = state.runs.get(&log.run) else {
+            return Ok(None);
+        };
+        !state.attended_for_management(run)
+    };
+    if !unattended {
+        return Ok(None);
+    }
+    let approvals = log
+        .store()
+        .reader()
+        .approvals_for_run(log.run)
+        .await
+        .map_err(|error| LoopError::Record(error.to_string()))?;
+    if approvals.iter().any(|approval| approval.expired) {
+        return Ok(Some(UNATTENDED_EXPIRED_APPROVAL_REFUSAL.to_owned()));
+    }
+    Ok(None)
+}
+
 /// Appends one approval request card for a Model call.
 ///
 /// Every card writer goes through the typed [`ApprovalRequested`] record, so
 /// the fields one site forgets cannot differ from the ones another site writes.
+/// Returns `Ok(Some(refusal))` without writing a card when an unattended Run
+/// already had an approval expire.
 pub(super) async fn record_approval_requested(
     log: &RunLog<'_>,
     redactor: Option<&dyn ReasoningRedactor>,
     card: ApprovalCardCall<'_>,
     draft: ApprovalCardDraft,
-) -> Result<(), LoopError> {
+) -> Result<Option<String>, LoopError> {
+    if let Some(refusal) = unattended_expired_approval_refusal(log).await? {
+        return Ok(Some(refusal));
+    }
     let arguments = approval_arguments(redactor, &draft, card.call).await;
     let requested = ApprovalRequested {
         approval: Id::new(),
@@ -391,7 +433,8 @@ pub(super) async fn record_approval_requested(
     };
     let data = approval_requested_value(&requested, card.handoff)?;
     log.append(vec![log.bot_draft(EventKind::ApprovalRequested, data)])
-        .await
+        .await?;
+    Ok(None)
 }
 
 /// How one caller treats a missing reviewer and a reviewer failure.

@@ -3773,4 +3773,40 @@ describe("App Groups", () => {
       expect(file.getAttribute("href")).toMatch(/^\/api\/files\/gf[1-4]$/);
     }
   });
+
+  it("names the sole subscribed Bot in the Group composer placeholder", async () => {
+    const soloSubscribedGroup: Group = {
+      ...groupFixture(),
+      members: [
+        { member: { kind: "user", id: "u1" }, added_by: "u1", role: "manage" },
+        {
+          member: { kind: "bot", id: "b1" },
+          added_by: "u1",
+          role: "post",
+          subscription: "new_threads",
+        },
+      ],
+    };
+    await openGroup([], soloSubscribedGroup);
+    const input = await waitFor(() => screen.getByRole("combobox", { name: "Message Scout…" }));
+    expect(input.getAttribute("placeholder")).toBe("Message Scout…");
+  });
+
+  it("keeps the generic Group composer placeholder when not a sole subscribed Bot", async () => {
+    const mentionsOnlyGroup: Group = {
+      ...groupFixture(),
+      members: [
+        { member: { kind: "user", id: "u1" }, added_by: "u1", role: "manage" },
+        {
+          member: { kind: "bot", id: "b1" },
+          added_by: "u1",
+          role: "post",
+          subscription: "mentions",
+        },
+      ],
+    };
+    await openGroup([], mentionsOnlyGroup);
+    const input = await waitFor(() => screen.getByRole("combobox", { name: "Message…" }));
+    expect(input.getAttribute("placeholder")).toBe("Message…");
+  });
 });

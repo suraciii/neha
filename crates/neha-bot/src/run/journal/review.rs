@@ -111,7 +111,7 @@ impl RunRecorder<'_, '_> {
             AutoReviewOutcome::Ask {
                 reason,
                 review_unavailable,
-            } => {
+            } => Ok(Some(
                 self.write_review_card(
                     step,
                     call,
@@ -121,11 +121,8 @@ impl RunRecorder<'_, '_> {
                     reason.as_deref(),
                     review_unavailable,
                 )
-                .await?;
-                Ok(Some(neha_loop::Authorization::Wait(
-                    neha_loop::Dispatched::default(),
-                )))
-            }
+                .await?,
+            )),
         }
     }
 
@@ -172,7 +169,7 @@ impl RunRecorder<'_, '_> {
             AutoReviewOutcome::Ask {
                 reason,
                 review_unavailable,
-            } => {
+            } => Ok(Some(
                 self.write_review_card(
                     step,
                     call,
@@ -182,11 +179,8 @@ impl RunRecorder<'_, '_> {
                     reason.as_deref(),
                     review_unavailable,
                 )
-                .await?;
-                Ok(Some(neha_loop::Authorization::Wait(
-                    neha_loop::Dispatched::default(),
-                )))
-            }
+                .await?,
+            )),
         }
     }
 
@@ -202,7 +196,7 @@ impl RunRecorder<'_, '_> {
         handoff: bool,
         reason: Option<&str>,
         review_unavailable: bool,
-    ) -> Result<(), LoopError> {
+    ) -> Result<neha_loop::Authorization, LoopError> {
         let (bot, computer, path_style) = {
             let state = self
                 .log
@@ -236,7 +230,7 @@ impl RunRecorder<'_, '_> {
                 Vec::new(),
             )
         };
-        record_approval_requested(
+        if let Some(refusal) = record_approval_requested(
             &self.log,
             self.reasoning_redactor,
             ApprovalCardCall {
@@ -249,8 +243,13 @@ impl RunRecorder<'_, '_> {
             },
             draft,
         )
-        .await?;
+        .await?
+        {
+            return Ok(neha_loop::Authorization::Refuse(refusal));
+        }
 
-        Ok(())
+        Ok(neha_loop::Authorization::Wait(
+            neha_loop::Dispatched::default(),
+        ))
     }
 }

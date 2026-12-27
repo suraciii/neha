@@ -532,7 +532,7 @@ impl RunRecorder<'_, '_> {
             review_reason,
             review_unavailable,
         );
-        record_approval_requested(
+        if let Some(refusal) = record_approval_requested(
             &self.log,
             self.reasoning_redactor,
             ApprovalCardCall {
@@ -545,7 +545,10 @@ impl RunRecorder<'_, '_> {
             },
             draft,
         )
-        .await?;
+        .await?
+        {
+            return Ok(neha_loop::Authorization::Refuse(refusal));
+        }
         Ok(neha_loop::Authorization::Wait(
             neha_loop::Dispatched::default(),
         ))
@@ -1550,7 +1553,7 @@ impl Recorder for RunRecorder<'_, '_> {
                         ),
                     )
                 };
-                record_approval_requested(
+                if let Some(refusal) = record_approval_requested(
                     &self.log,
                     self.reasoning_redactor,
                     ApprovalCardCall {
@@ -1563,7 +1566,10 @@ impl Recorder for RunRecorder<'_, '_> {
                     },
                     draft,
                 )
-                .await?;
+                .await?
+                {
+                    return Ok(neha_loop::Authorization::Refuse(refusal));
+                }
                 if let Some(claim) = claim {
                     claim.keep();
                 }
@@ -2271,10 +2277,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     reason.as_deref(),
                     review_unavailable,
                 )
-                .await?;
-                Ok(neha_loop::Authorization::Wait(
-                    neha_loop::Dispatched::default(),
-                ))
+                .await
             }
             AutoReviewOutcome::Allow { .. } => Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),

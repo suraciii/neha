@@ -1376,6 +1376,73 @@ async fn an_unattended_approval_expires_without_executing_and_the_run_continues(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unattended_run_refuses_further_approvals_after_one_expires() {
+    let mut fixture = fixture(vec![
+        tool("shell", json!({"command": "printf %s \"$NEHA_BOT_TOKEN\""})),
+        hold("Source done."),
+        tool("shell", json!({"command": "first-gated"})),
+        tool("shell", json!({"command": "second-gated"})),
+        text("Stopped asking after the first approval expired."),
+    ])
+    .await;
+    let (_group, _target, run, requested) =
+        unattended(&mut fixture, ("shell", json!({"command": "first-gated"}))).await;
+    let approval: Id = serde_json::from_value(requested.data["approval"].clone()).unwrap();
+    fixture.clock.advance(Duration::from_secs(31 * 60));
+    let expired = next_event(&mut fixture.events, EventKind::ApprovalExpired, Some(run)).await;
+    assert_eq!(expired.data["approval"], json!(approval));
+    let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
+    assert_eq!(finished.data["status"], "succeeded");
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::ApprovalRequested
+                && event.data["run"] == json!(run))
+            .count(),
+        1,
+        "a second approval card must never open in the same unattended run after one expired"
+    );
+    let projected = fixture
+        .running
+        .test_fields()
+        .store
+        .reader()
+        .run_by_id(run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        projected
+            .actions
+            .iter()
+            .all(|action| action.status != neha::record::ActionStatus::Succeeded),
+        "neither gated shell command should succeed: {:?}",
+        projected.actions
+    );
+    assert!(
+        projected.actions.iter().any(|action| {
+            action.tool == "shell"
+                && action.status == neha::record::ActionStatus::Failed
+                && action
+                    .error
+                    .as_deref()
+                    .is_some_and(|err| err.contains("already expired"))
+        }),
+        "the second gated call must be refused after the first approval expired: {:?}",
+        projected.actions
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unattended_question_expires_and_returns_expired_to_the_loop() {
     let mut fixture = fixture(vec![
         tool("shell", json!({"command": "printf %s \"$NEHA_BOT_TOKEN\""})),

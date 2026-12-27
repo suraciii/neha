@@ -867,10 +867,23 @@ export default function Composer(props: ComposerProps) {
       if (!props.stopping && !props.submitting) props.onStop?.();
     }
   }
+  const singleSubscribedGroupBot = () => {
+    const group = props.group;
+    if (!group) return null;
+    const bots = group.members.filter((entry) => entry.member.kind === "bot");
+    if (bots.length !== 1 || bots[0]?.subscription !== "new_threads") return null;
+    const id = bots[0].member.id;
+    return props.bots?.find((bot) => bot.id === id)?.name ?? null;
+  };
   const fieldLabel = () => {
     if (props.modelBlockedPlaceholder) return props.modelBlockedPlaceholder;
     if (props.placeholder) return props.placeholder;
-    if (props.group) return t("group.composer.newThread");
+    if (props.group) {
+      const botName = singleSubscribedGroupBot();
+      return botName
+        ? t("group.composer.newThreadBot", { name: botName })
+        : t("group.composer.newThread");
+    }
     if (!props.bot)
       return t(props.mobile ? "chat.placeholder.ask.empty" : "chat.placeholder.empty");
     if (status.myQuestionWaiting()) return t("chat.placeholder.question", { name: props.bot.name });

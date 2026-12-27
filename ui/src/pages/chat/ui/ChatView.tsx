@@ -1656,33 +1656,6 @@ export default function ChatView(props: ChatViewProps) {
   // delivered; only the upload failure belongs to the composer. A Group keeps
   // the shared Banner path.
   const composerOwnsError = () => !props.group && composer.sendFailure() === "upload";
-  // Only the composer-owned error is kept out of the Banner. A failed workspace
-  // read still shows its own retry Banner.
-  const bannerError = () => (composerOwnsError() ? null : shownError());
-  // When the Space reports a sync/subscription error or the conversation has
-  // not loaded, offer a lossless cache-clearing reload directly on the banner.
-  const [reloadingApp, setReloadingApp] = createSignal(false);
-  const [reloadAppFailed, setReloadAppFailed] = createSignal(false);
-  const canReloadFromBanner = () =>
-    !props.readFailed &&
-    bannerError() !== null &&
-    (!props.conversationLoaded || props.syncError === true);
-  createEffect(
-    () => [props.conversationId, props.error, canReloadFromBanner()] as const,
-    () => {
-      setReloadAppFailed(false);
-    },
-  );
-  async function reloadFromBanner(): Promise<void> {
-    if (reloadingApp()) return;
-    setReloadingApp(true);
-    setReloadAppFailed(false);
-    const started = await (props.onReloadApp ?? resetAndReloadApp)();
-    if (!started) {
-      setReloadingApp(false);
-      setReloadAppFailed(true);
-    }
-  }
   const [exportBusy, setExportBusy] = createSignal(false);
   const [exportStatus, setExportStatus] = createSignal<string | null>(null);
   const [exportError, setExportError] = createSignal<string | null>(null);
@@ -2607,6 +2580,8 @@ export default function ChatView(props: ChatViewProps) {
     const computer = props.computer;
     return computer !== null && !computer.online && isThisMachineComputer(computer);
   });
+  const localLinkConnected = () =>
+    localLink()?.phase === "connected" && localLink()?.message === null;
   // A refusal that named this machine's Local Computer is stale once the
   // shell reports it connected or the refreshed Computer list says it is
   // online. Remember the dismissed sentence so a later drop does not revive
@@ -2634,6 +2609,33 @@ export default function ChatView(props: ChatViewProps) {
     dismissedOfflineError = null;
     return error;
   };
+  // Only the composer-owned error is kept out of the Banner. A failed workspace
+  // read still shows its own retry Banner.
+  const bannerError = () => (composerOwnsError() ? null : shownError());
+  // When the Space reports a sync/subscription error or the conversation has
+  // not loaded, offer a lossless cache-clearing reload directly on the banner.
+  const [reloadingApp, setReloadingApp] = createSignal(false);
+  const [reloadAppFailed, setReloadAppFailed] = createSignal(false);
+  const canReloadFromBanner = () =>
+    !props.readFailed &&
+    bannerError() !== null &&
+    (!props.conversationLoaded || props.syncError === true);
+  createEffect(
+    () => [props.conversationId, props.error, canReloadFromBanner()] as const,
+    () => {
+      setReloadAppFailed(false);
+    },
+  );
+  async function reloadFromBanner(): Promise<void> {
+    if (reloadingApp()) return;
+    setReloadingApp(true);
+    setReloadAppFailed(false);
+    const started = await (props.onReloadApp ?? resetAndReloadApp)();
+    if (!started) {
+      setReloadingApp(false);
+      setReloadAppFailed(true);
+    }
+  }
   const canReconnectLocal = () =>
     localSpacePage() && typeof spacePageBridge()?.retryLocalComputer === "function";
   // Only a Chat failure that names this computer gets the reconnect surface;
@@ -2651,8 +2653,6 @@ export default function ChatView(props: ChatViewProps) {
     );
   });
   const showReconnectBanner = () => chatBlockedByThisComputer() && canReconnectLocal();
-  const localLinkConnected = () =>
-    localLink()?.phase === "connected" && localLink()?.message === null;
   const localLinkConnecting = () => {
     const link = localLink();
     return link !== null && link.message === null && LOCAL_CONNECTING_PHASES.has(link.phase);

@@ -210,12 +210,12 @@ pub fn is_safe_session_id(value: &str) -> bool {
 /// Returns the coding agent a command line drives, if any.
 ///
 /// The recognition skips the wrappers starters commonly put in front of the
-/// program (`env`, `npx`, `pnpm exec`, `cd ... &&`) and accepts absolute or
-/// Windows-shimmed paths, matching the Background Processes panel.
+/// program (`env`, `npx`, `pnpm exec`, `cd ... &&`, and `bash -c '...'` /
+/// `sh -c '...'`) and accepts absolute or Windows-shimmed paths, matching the
+/// Background Processes panel.
 #[must_use]
 pub fn detect_coding_agent_command(command: &str) -> Option<CodingAgentKind> {
-    let tokens = tokenize_command(first_command_line(command));
-    let index = executable_index(&tokens);
+    let (tokens, index) = resolved_command_tokens(command);
     match normalized_command_name(tokens.get(index)).as_str() {
         "dsh" => Some(CodingAgentKind::Dsh),
         "pi" => Some(CodingAgentKind::Pi),
@@ -234,8 +234,7 @@ pub fn detect_coding_agent_command(command: &str) -> Option<CodingAgentKind> {
 /// copied session identifier.
 #[must_use]
 pub fn extract_session_id_from_command(kind: CodingAgentKind, command: &str) -> Option<String> {
-    let tokens = tokenize_command(first_command_line(command));
-    let index = executable_index(&tokens);
+    let (tokens, index) = resolved_command_tokens(command);
     if index >= tokens.len() {
         return None;
     }
@@ -626,11 +625,11 @@ fn executable_index(tokens: &[CommandToken]) -> usize {
             index += 2;
             continue;
         }
-        if name == "cd" {
-            // `cd <dir> && <command>` or `cd <dir>; <command>`: the directory
-            // and the separator are not part of the command that names the
-            // tool. With no such separator, cd is the only command on the
-            // line, so the directory is not a program.
+        if matches!(name.as_str(), "cd" | "export" | "unset" | "set" | "umask") {
+            // `cd <dir> && <command>` or `set -o pipefail; <command>`: prelude
+            // builtins before `&&` or `;` are not the program that names the
+            // tool. With no separator, the builtin is the only command on the
+            // line, so its arguments are not a program.
             let mut separator = index + 1;
             while separator < tokens.len() {
                 let candidate = &tokens[separator];
@@ -654,6 +653,157 @@ fn executable_index(tokens: &[CommandToken]) -> usize {
     index
 }
 
+const MAX_SHELL_UNWRAP_DEPTH: usize = 3;
+
+/// Returns the embedded script when `tokens[index..]` invokes a POSIX shell
+/// with `-c` (including combined short switches such as `-lc`, `-ec`, or
+/// `-co pipefail`, `+o` switches, and `--` before the script operand).
+fn shell_c_script(tokens: &[CommandToken], index: usize) -> Option<&str> {
+    let name = normalized_command_name(tokens.get(index));
+    if !matches!(
+        name.as_str(),
+        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh"
+    ) {
+        return None;
+    }
+    let mut cursor = index + 1;
+    let mut saw_c = false;
+    while cursor < tokens.len() {
+        let token = &tokens[cursor];
+        if is_command_separator(token) {
+            return None;
+        }
+        if token.quoted {
+            break;
+        }
+        if token.value == "--" {
+            cursor += 1;
+            break;
+        }
+        if token.value == "-o" || token.value == "+o" {
+            cursor += 2;
+            continue;
+        }
+        if token.value.starts_with("--") {
+            cursor += 1;
+            continue;
+        }
+        if (token.value.starts_with('-') || token.value.starts_with('+')) && token.value.len() > 1 {
+            let prefix = token.value.as_bytes()[0];
+            let flags = &token.value[1..];
+            if !flags.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+                return None;
+            }
+            if prefix == b'-' && flags.contains('c') {
+                saw_c = true;
+            }
+            // A short option cluster ending with `o` (such as `-euo pipefail`
+            // or `-co pipefail`) consumes the following token as its option name.
+            cursor += if flags.ends_with('o') { 2 } else { 1 };
+            continue;
+        }
+        break;
+    }
+    if !saw_c {
+        return None;
+    }
+    let script = tokens.get(cursor)?;
+    if is_command_separator(script) {
+        return None;
+    }
+    Some(script.value.as_str())
+}
+
+/// Splits `text` into logical command lines, keeping newlines inside single or
+/// double quotes intact while splitting on unquoted newlines.
+fn logical_command_lines(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut quote: Option<u8> = None;
+    let mut start = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quote {
+            Some(b'\'') => {
+                if byte == b'\'' {
+                    quote = None;
+                }
+            }
+            Some(b'"') => {
+                if byte == b'\\' && index + 1 < bytes.len() {
+                    index += 2;
+                    continue;
+                }
+                if byte == b'"' {
+                    quote = None;
+                }
+            }
+            Some(_) => {}
+            None => match byte {
+                b'\'' | b'"' => quote = Some(byte),
+                b'\n' => {
+                    let trimmed = text[start..index].trim_end_matches('\r').trim();
+                    if !trimmed.is_empty() {
+                        lines.push(trimmed);
+                    }
+                    start = index + 1;
+                }
+                _ => {}
+            },
+        }
+        index += 1;
+    }
+    let tail = text[start..].trim_end_matches('\r').trim();
+    if !tail.is_empty() {
+        lines.push(tail);
+    }
+    lines
+}
+
+/// Returns the first non-blank logical command line, keeping newlines inside
+/// quotes while skipping leading whitespace-only lines.
+fn first_logical_command_line(command: &str) -> &str {
+    logical_command_lines(command)
+        .into_iter()
+        .next()
+        .unwrap_or("")
+}
+
+/// Tokenizes a command's headline and unwraps `sh`/`bash`/`zsh` `-c '...'`
+/// wrappers (including after `cd ... &&` or `env ...`) so detection, session
+/// id extraction, and prompt extraction all see the inner coding-agent command.
+fn resolved_command_tokens(command: &str) -> (Vec<CommandToken>, usize) {
+    let mut tokens = tokenize_command(first_logical_command_line(command));
+    let mut index = executable_index(&tokens);
+    for _ in 0..MAX_SHELL_UNWRAP_DEPTH {
+        let Some(script) = shell_c_script(&tokens, index) else {
+            break;
+        };
+        // A multi-line `-c` script may start with prelude lines like
+        // `set -euo pipefail` before the coding-agent line; walk quote-aware
+        // logical lines until one resolves past prelude builtins.
+        let mut next = None;
+        for line in logical_command_lines(script) {
+            if line.starts_with('#') {
+                continue;
+            }
+            let inner = tokenize_command(line);
+            let inner_index = executable_index(&inner);
+            if inner_index < inner.len() {
+                next = Some((inner, inner_index));
+                break;
+            }
+        }
+        let Some((inner, inner_index)) = next else {
+            break;
+        };
+        tokens = inner;
+        index = inner_index;
+    }
+    (tokens, index)
+}
+
 // The command's headline: its first non-blank line, trimmed, with the offset
 // just past that line. A recorded command may be preceded by a blank line and
 // may carry a heredoc body; neither is part of the executable line.
@@ -673,10 +823,6 @@ fn command_headline(command: &str) -> (&str, usize) {
         offset = line_end + 1;
     }
     ("", command.len())
-}
-
-fn first_command_line(command: &str) -> &str {
-    command_headline(command).0
 }
 
 // The next argument after one of these is prompt text, not another option.
@@ -1181,8 +1327,7 @@ fn scan_opencode_prompt(args: &[CommandToken]) -> Option<(String, bool)> {
 }
 
 fn extract_positional_prompt(kind: CodingAgentKind, full_command: &str) -> Option<(String, bool)> {
-    let tokens = tokenize_command(first_command_line(full_command));
-    let index = executable_index(&tokens);
+    let (tokens, index) = resolved_command_tokens(full_command);
     if index >= tokens.len() {
         return None;
     }
@@ -4429,6 +4574,95 @@ mod tests {
             assert_eq!(
                 extract_prompt_from_command(CodingAgentKind::Agy, raw, None).as_deref(),
                 Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn shell_c_wrappers_and_preludes_resolve_coding_agents() {
+        let cases = [
+            (
+                "bash -c 'dsh --profile headless --session-id ses_123 \"fix the build\"'",
+                CodingAgentKind::Dsh,
+                Some("ses_123"),
+                Some("fix the build"),
+            ),
+            (
+                "cd /data/workspaces/wt && bash -c 'dsh --profile headless --session-id s-42 \"ship PR\"'",
+                CodingAgentKind::Dsh,
+                Some("s-42"),
+                Some("ship PR"),
+            ),
+            (
+                "sh -lc 'set -o pipefail; export FOO=1; agy --conversation conv-9 -p \"review diff\"'",
+                CodingAgentKind::Agy,
+                Some("conv-9"),
+                Some("review diff"),
+            ),
+            (
+                "bash -euo pipefail -c 'set -e\n# prelude\ncodex exec resume r-7 \"check tests\"'",
+                CodingAgentKind::Codex,
+                Some("r-7"),
+                Some("check tests"),
+            ),
+            (
+                "bash -c -- 'dsh --session-id s-dash \"after double dash\"'",
+                CodingAgentKind::Dsh,
+                Some("s-dash"),
+                Some("after double dash"),
+            ),
+            (
+                "bash -co pipefail 'dsh --session-id s-co \"combined co flag\"'",
+                CodingAgentKind::Dsh,
+                Some("s-co"),
+                Some("combined co flag"),
+            ),
+            (
+                "bash +o posix -c 'dsh --session-id s-plus \"plus option\"'",
+                CodingAgentKind::Dsh,
+                Some("s-plus"),
+                Some("plus option"),
+            ),
+            (
+                "   \t\nbash -c 'dsh --session-id s-multi \"line 1\nline 2\"'",
+                CodingAgentKind::Dsh,
+                Some("s-multi"),
+                Some("line 1\nline 2"),
+            ),
+        ];
+        for (command, expected_kind, expected_session, expected_prompt) in cases {
+            assert_eq!(
+                detect_coding_agent_command(command),
+                Some(expected_kind),
+                "expected {expected_kind:?} for: {command}"
+            );
+            if let Some(session) = expected_session {
+                assert_eq!(
+                    extract_session_id_from_command(expected_kind, command).as_deref(),
+                    Some(session),
+                    "expected session id for: {command}"
+                );
+            }
+            if let Some(prompt) = expected_prompt {
+                assert_eq!(
+                    extract_prompt_from_command(expected_kind, command, None).as_deref(),
+                    Some(prompt),
+                    "expected prompt for: {command}"
+                );
+            }
+        }
+
+        // Plain shell commands that merely mention an agent name as an argument stay unrecognized.
+        for non_agent in [
+            "bash -c 'echo dsh'",
+            "sh -c 'ps aux | grep dsh'",
+            "bash -c 'set -e'",
+            "cd /tmp",
+        ] {
+            assert_eq!(
+                detect_coding_agent_command(non_agent),
+                None,
+                "should not match non-agent command: {non_agent}"
             );
         }
     }

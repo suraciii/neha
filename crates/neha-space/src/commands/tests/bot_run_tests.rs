@@ -2427,6 +2427,70 @@ mod approval {
     }
 
     #[tokio::test]
+    async fn minimal_prompts_solo_process_wake_allows_readonly_without_first_use_trap() {
+        use neha::record::{ApprovalMode, RunOrigin};
+
+        let panel = panel_with("local", false, None).await;
+        set_mode(&panel, ApprovalMode::NeverAsk);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.origin = RunOrigin::ProcessEvent;
+        }
+
+        for (tool, arguments) in [
+            ("read_file", json!({"path": "notes.txt"})),
+            ("list_files", json!({"path": "."})),
+            ("shell", json!({"command": "ls -la"})),
+        ] {
+            assert!(
+                matches!(panel.plan(tool, arguments), ApprovalPlan::Allow(_)),
+                "Minimal prompts solo ProcessEvent wake must not trap read-only {tool} in FirstUseLocal"
+            );
+        }
+
+        // Mutations on an unattended ProcessEvent wake stay gated.
+        for (tool, arguments) in [
+            (
+                "write_file",
+                json!({"path": "notes.txt", "content": "mutate"}),
+            ),
+            ("shell", json!({"command": "cargo test"})),
+        ] {
+            assert!(
+                matches!(panel.plan(tool, arguments), ApprovalPlan::Wait(_)),
+                "mutating {tool} on an unattended ProcessEvent wake must still require approval"
+            );
+        }
+
+        // Declared-read-only Skill scripts vouch only for taint, never machine consent.
+        let skill = add_script_skill(&panel, "email", "mail-read.sh", false, true, false, true);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .script_runs
+            .insert((panel.bot.id, panel.acting, skill, "mail-read.sh".to_owned()));
+        let script_card = wait_card(panel.plan(
+            "run_skill_script",
+            json!({"skill": "email", "script": "mail-read.sh", "arguments": ["folders"]}),
+        ));
+        assert_eq!(script_card.reason, ApprovalReason::FirstUseLocal);
+
+        // Explicit Ask rules still override Minimal prompts on read-only commands.
+        write_shell_rule_for(&panel, panel.computer, RuleEffect::Ask, "ls");
+        let ask_card = wait_card(panel.plan("shell", json!({"command": "ls -la"})));
+        assert_eq!(ask_card.reason, ApprovalReason::Rule);
+
+        // Standard mode still asks FirstUseLocal on the same unattended ProcessEvent wake.
+        set_mode(&panel, ApprovalMode::Standard);
+        let std_card = wait_card(panel.plan("read_file", json!({"path": "notes.txt"})));
+        assert_eq!(std_card.reason, ApprovalReason::FirstUseLocal);
+    }
+
+    #[tokio::test]
     async fn an_explicit_ask_rule_matches_only_the_call_it_covers() {
         let panel = panel_with("local", false, None).await;
         write_shell_rule_for(&panel, panel.computer, RuleEffect::Ask, "rm");

@@ -1732,6 +1732,7 @@ const app: Record<AppKey, string> = {
   "group.aria": "群组 {name}",
   "group.botDeleted": "{name}（已删除）",
   "group.composer.newThread": "发消息…",
+  "group.composer.newThreadBot": "发消息给 {name}…",
   "group.composer.groupDraft": "群组草稿",
   "group.composer.writeGroup": "写群消息",
   "group.composer.groupAria": "返回群组并编辑群消息",

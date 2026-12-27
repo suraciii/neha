@@ -525,4 +525,42 @@ describe("ViewCard images", () => {
     expect(view.container.querySelector(".view-card__image-unavailable")).toBeNull();
     expect(view.container.querySelectorAll(".view-card__image-btn")).toHaveLength(1);
   });
+
+  it("marks only short plain detail rows inline for narrow containers", () => {
+    const view = render(() => (
+      <ViewCard
+        card={cardOf({
+          title: "Weather",
+          body: [
+            { kind: "detail", label: "温度", value: "14°C / 8°C" },
+            { kind: "detail", label: "Wind", value: "NE 12 km/h" },
+            { kind: "detail", label: "With note", value: "Short", note: "Extra context" },
+            {
+              kind: "detail",
+              label: "Forecast link",
+              value: "Open",
+              url: "https://example.com/weather",
+            },
+            {
+              kind: "detail",
+              label: "Summary",
+              value: "A long descriptive forecast sentence that should stack on mobile screens",
+            },
+          ],
+        })}
+        files={{}}
+      />
+    ));
+
+    const rowOf = (label: string) => {
+      const el = screen.getByText(label).parentElement?.parentElement;
+      if (!el) throw new Error(`missing row for ${label}`);
+      return el;
+    };
+    expect(rowOf("温度").classList.contains("view-card__detail--inline")).toBe(true);
+    expect(rowOf("Wind").classList.contains("view-card__detail--inline")).toBe(true);
+    expect(rowOf("With note").classList.contains("view-card__detail--inline")).toBe(false);
+    expect(rowOf("Forecast link").classList.contains("view-card__detail--inline")).toBe(false);
+    expect(rowOf("Summary").classList.contains("view-card__detail--inline")).toBe(false);
+  });
 });

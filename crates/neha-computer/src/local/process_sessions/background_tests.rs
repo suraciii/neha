@@ -162,11 +162,11 @@ async fn background_quotas_hold_per_owner_per_bot_and_in_total() {
             background("bot-1", "run-1", "owner-1", "sleep 30"),
         )
         .await
-        .expect_err("a fifth session for one owner is refused");
+        .expect_err("a session past the per-owner bound is refused");
     assert!(refused.contains("conversation"), "{refused}");
 
     // Another member of the same shared Bot still has room.
-    for _ in 0..2 {
+    for _ in 0..(super::MAX_BACKGROUND_PER_BOT - super::MAX_BACKGROUND_PER_OWNER_PER_BOT) {
         manager
             .start_now(
                 &runtime,
@@ -184,7 +184,7 @@ async fn background_quotas_hold_per_owner_per_bot_and_in_total() {
         .expect_err("the Bot's background bound is refused");
     assert!(refused.contains("background sessions"), "{refused}");
 
-    // Two of the Bot's eight slots stay free for its Run-bound sessions.
+    // Two of the Bot's slots stay free for its Run-bound sessions.
     manager
         .start_now(&runtime, request("bot-1", "run-1", "sleep 30"))
         .await
@@ -197,7 +197,10 @@ async fn background_quotas_hold_per_owner_per_bot_and_in_total() {
         .start_now(&runtime, request("bot-1", "run-3", "sleep 30"))
         .await
         .expect_err("the Bot's total bound is refused");
-    assert!(refused.contains("8 sessions"), "{refused}");
+    assert!(
+        refused.contains(&format!("{} sessions", super::MAX_SESSIONS_PER_BOT)),
+        "{refused}"
+    );
     assert_eq!(manager.shutdown_and_wait().await, 0);
 }
 
@@ -1570,7 +1573,7 @@ async fn capacity_pressure_keeps_another_owners_retained_exit() {
         );
     }
     let mut exited = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..(super::MAX_BACKGROUND_PER_BOT - super::MAX_BACKGROUND_PER_OWNER_PER_BOT) {
         exited.push(
             manager
                 .start_now(
@@ -1585,7 +1588,7 @@ async fn capacity_pressure_keeps_another_owners_retained_exit() {
         wait_for_background_exit(&manager, &started.session).await;
     }
     assert_eq!(running.len(), super::MAX_BACKGROUND_PER_OWNER_PER_BOT);
-    // The Bot's background slots are full: four live and two retained exits.
+    // The Bot's background slots are full: one owner's live slots and another's retained exits.
     let refused = manager
         .start_now(
             &runtime,

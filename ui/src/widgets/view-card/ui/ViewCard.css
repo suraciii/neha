@@ -408,12 +408,23 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
-    .view-card__detail {
+    .view-card__detail:not(.view-card__detail--inline) {
       grid-template-columns: minmax(0, 1fr);
       gap: var(--gap-detail);
     }
 
-    .view-card__detail .detail-row__value {
+    .view-card__detail--inline {
+      grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+      column-gap: var(--gap-group);
+      align-items: baseline;
+    }
+
+    .view-card__row > .view-card__detail.view-card__detail--inline {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--gap-detail);
+    }
+
+    .view-card__detail:not(.view-card__detail--inline) .detail-row__value {
       justify-self: start;
       text-align: start;
     }

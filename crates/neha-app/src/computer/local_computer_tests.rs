@@ -2592,9 +2592,10 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
     daemon.await.unwrap();
 }
 
-/// One Bot keeps at most eight sessions on a Computer.
+/// One Bot keeps at most `MAX_SESSIONS_PER_BOT` sessions on a Computer.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_ninth_process_session_is_refused() {
+async fn a_session_past_the_per_bot_limit_is_refused() {
+    let limit = u64::try_from(neha_computer::local::MAX_SESSIONS_PER_BOT).unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let bot = Id::new();
     let (_folder, runtimes) = managed_bot(workspace.path(), bot);
@@ -2603,7 +2604,7 @@ async fn a_ninth_process_session_is_refused() {
         let bot = bot.to_string();
         async move {
             let mut socket = accept_space(listener).await;
-            for id in 1..=8 {
+            for id in 1..=limit {
                 send_space_frame(
                     &mut socket,
                     HostFrame::ProcessStart {
@@ -2648,7 +2649,7 @@ async fn a_ninth_process_session_is_refused() {
                     watch_max_secs: None,
                     max_ttl_secs: None,
                     unwatched_idle_ttl_secs: None,
-                    id: 9,
+                    id: limit + 1,
                     bot: bot.clone(),
                     bot_folder: None,
                     ensure_shared: false,
@@ -2669,11 +2670,11 @@ async fn a_ninth_process_session_is_refused() {
             match next_space_answer(&mut socket).await {
                 DeviceFrame::Failed { message, .. } => {
                     assert!(
-                        message.contains("8 sessions"),
+                        message.contains(&format!("{limit} sessions")),
                         "the refusal names the bound: {message}"
                     );
                 }
-                other => panic!("the ninth session must be refused, got {other:?}"),
+                other => panic!("the session past the limit must be refused, got {other:?}"),
             }
             let _ = socket.close(None).await;
         }

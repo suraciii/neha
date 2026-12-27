@@ -2697,11 +2697,11 @@ async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain
     let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
     rt.plane = Some(&space.plane);
 
-    // 1. Running background process refuses `wait_for_exit: true` and `wait_ms > 15s` immediately.
+    // 1. Running background process refuses `wait_for_exit: true` and clamps `wait_ms > 15s`.
     let bg_cmd = if cfg!(windows) {
-        "Write-Output 'bg'; Start-Sleep -Seconds 20"
+        "Write-Output 'bg'; Start-Sleep -Milliseconds 150; Write-Output 'tick'; Start-Sleep -Seconds 20"
     } else {
-        "echo bg; sleep 20"
+        "echo bg; sleep 0.15; echo tick; sleep 20"
     };
     let bg_start = rt
         .run_process(
@@ -2747,7 +2747,11 @@ async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain
             .contains("wait_for_exit")
     );
 
-    let long_wait_denied = rt
+    let mut clamped = neha_loop::tools::MAX_BACKGROUND_PROCESS_WAIT_MS + 1;
+    super::process::clamp_background_process_read_wait(&mut clamped);
+    assert_eq!(clamped, neha_loop::tools::MAX_BACKGROUND_PROCESS_WAIT_MS);
+
+    let long_wait_clamped = rt
         .run_process(
             None,
             neha_computer::ProcessCall::Read {
@@ -2762,13 +2766,9 @@ async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain
             },
         )
         .await;
-    assert_eq!(long_wait_denied.status, neha_computer::ActionStatus::Failed);
-    assert!(
-        long_wait_denied
-            .error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("15000")
+    assert_eq!(
+        long_wait_clamped.status,
+        neha_computer::ActionStatus::Succeeded
     );
 
     // 2. Once recorded as Exited, a read passing wait_for_exit/long wait/watch disarms cleanly.
