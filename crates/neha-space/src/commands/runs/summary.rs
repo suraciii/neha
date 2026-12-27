@@ -113,7 +113,7 @@ pub(crate) fn for_action(
     let summary = match action.server {
         Some(server) => mcp_summary(state, server, &action.tool, Some(&action.arguments)),
         None => model_intent(&action.tool, &action.arguments)
-            .or_else(|| builtin_summary(state, action, process_labels, complete_output)),
+            .or_else(|| builtin_summary(state, action, process_labels)),
     };
     let result_hint = result_hint_for(
         action.server,
@@ -218,7 +218,6 @@ fn builtin_summary(
     state: &State,
     action: &ActionView,
     process_labels: &ProcessLabels,
-    complete_output: Option<&str>,
 ) -> Option<String> {
     let arguments = &action.arguments;
     match action.tool.as_str() {
