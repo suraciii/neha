@@ -429,6 +429,18 @@ describe("the Android Console back contract", () => {
     );
     expect(androidSaysRoot()).toBe(false);
   });
+
+  it("treats an open Run details card as an in-app step", () => {
+    history.replaceState(
+      {
+        nehaDialog: true,
+        nehaRunDetails: "run-1",
+        nehaRunDetailsSession: "s",
+      },
+      "",
+    );
+    expect(androidSaysRoot()).toBe(false);
+  });
 });
 
 describe("the host shell's root handoff to the Console", () => {

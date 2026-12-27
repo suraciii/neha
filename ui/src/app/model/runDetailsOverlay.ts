@@ -2,6 +2,7 @@ import { createSignal, onCleanup } from "solid-js";
 import type { PlanPeekSource } from "@/pages/chat";
 
 interface HistoryState {
+  nehaDialog?: unknown;
   nehaRunDetails?: unknown;
   nehaRunDetailsSession?: unknown;
   [key: string]: unknown;
@@ -45,14 +46,24 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   function markerState(run: string): HistoryState {
     return {
       ...((history.state ?? {}) as HistoryState),
+      nehaDialog: true,
       nehaRunDetails: run,
       nehaRunDetailsSession: session,
     };
+  }
+  function hasOtherDialogMarker(state: HistoryState): boolean {
+    return Object.entries(state).some(
+      ([key, value]) => key !== "nehaDialog" && key.startsWith("neha") && value === true,
+    );
   }
   function withoutRunDetails(): HistoryState {
     const state = { ...((history.state ?? {}) as HistoryState) };
     delete state.nehaRunDetails;
     delete state.nehaRunDetailsSession;
+    // The Android shell reads nehaDialog to keep an overlay over the root from
+    // counting as the root. Run details owns it only while no other dialog
+    // marker still needs it on the entry.
+    if (!hasOtherDialogMarker(state)) delete state.nehaDialog;
     return state;
   }
   const initial = recordedRun();
