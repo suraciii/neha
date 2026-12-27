@@ -111,11 +111,37 @@ export default function DialogShell(props: DialogShellProps) {
     },
   );
 
+  let mounted = false;
+  let inertApplied = false;
+  let covered: HTMLElement[] = [];
+
+  function releaseCovered() {
+    for (const element of covered) element.inert = false;
+    covered = [];
+    inertApplied = false;
+  }
+
+  function syncInert(enabled: boolean) {
+    if (enabled === inertApplied) return;
+    releaseCovered();
+    if (!enabled) return;
+    const host = layer?.parentElement;
+    if (!layer || !host) return;
+    for (const child of Array.from(host.children)) {
+      if (child === layer) break;
+      if (!(child instanceof HTMLElement) || child.inert) continue;
+      child.inert = true;
+      covered.push(child);
+    }
+    inertApplied = true;
+  }
+
   // A modal takes the keyboard when it opens and gives it back to the control
   // that opened it when it closes. `onSettled` runs once the Portal has
   // inserted the layer into document.body, so `.focus()` and sibling `inert`
   // both act on connected elements.
   onSettled(() => {
+    mounted = true;
     const focusInitial = () => {
       if (panel?.isConnected && !panel.contains(document.activeElement)) {
         (props.initialFocus?.() ?? firstFocusable(panel) ?? panel).focus({
@@ -125,17 +151,10 @@ export default function DialogShell(props: DialogShellProps) {
     };
     focusInitial();
     queueMicrotask(focusInitial);
-    const covered: HTMLElement[] = [];
-    const host = layer?.parentElement;
-    if (props.inertSiblings && layer && host) {
-      for (const child of Array.from(host.children)) {
-        if (child === layer || !(child instanceof HTMLElement) || child.inert) continue;
-        child.inert = true;
-        covered.push(child);
-      }
-    }
+    syncInert(props.inertSiblings === true);
     return () => {
-      for (const element of covered) element.inert = false;
+      mounted = false;
+      releaseCovered();
       const target =
         typeof props.restoreFocus === "function"
           ? props.restoreFocus()
@@ -145,6 +164,13 @@ export default function DialogShell(props: DialogShellProps) {
       if (target?.isConnected) target.focus();
     };
   });
+
+  createEffect(
+    () => props.inertSiblings === true,
+    (enabled) => {
+      if (mounted) syncInert(enabled);
+    },
+  );
 
   createEffect(
     () => [props.busy, props.escapeLayer] as const,

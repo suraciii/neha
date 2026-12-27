@@ -10,6 +10,7 @@ import {
   For,
   onCleanup,
   Show,
+  untrack,
 } from "solid-js";
 import { FileLightbox } from "@/entities/file";
 import type {
@@ -313,8 +314,14 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   const [lightbox, setLightbox] = createSignal<{ src: string; name: string } | null>(null);
   const [stopping, setStopping] = createSignal(false);
   const [stopError, setStopError] = createSignal(false);
-  const [conversation, setConversation] = createSignal<ProcessConversationTarget | null>(null);
-  const [activeSheet, setActiveSheet] = createSignal<DetailTarget | null>(null);
+  const [conversation, setConversation] = createSignal<{
+    target: ProcessConversationTarget;
+    replaceHistory: boolean;
+  } | null>(null);
+  const [activeSheet, setActiveSheet] = createSignal<{
+    target: DetailTarget;
+    replaceHistory: boolean;
+  } | null>(null);
   const [approvalCard, setApprovalCard] = createSignal<ApprovalCard | null>(null);
 
   let body: HTMLDivElement | undefined;
@@ -323,6 +330,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   let closeButton: HTMLButtonElement | undefined;
   let openerRow: HTMLElement | undefined;
   let sheetStepBack: (() => boolean) | undefined;
+  let reusableSheetStep = false;
   let generation = 0;
   let approvalGeneration = 0;
   const actionOrder = new Map<string, number>();
@@ -410,8 +418,24 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     return { step, action: found };
   }
 
+  function hasRecordedSheetStep(): boolean {
+    return untrack(
+      () =>
+        activeSheet() !== null &&
+        narrow() &&
+        (history.state as { nehaRunDetailSheet?: unknown } | null)?.nehaRunDetailSheet === true,
+    );
+  }
+
+  function consumeSheetReplaceHistory(): boolean {
+    const replaceHistory = reusableSheetStep || hasRecordedSheetStep();
+    reusableSheetStep = false;
+    return replaceHistory;
+  }
+
   async function loadInitial(run = props.run, focus = props.focusAction?.trim() || null) {
     const gen = ++generation;
+    if (hasRecordedSheetStep()) reusableSheetStep = true;
     resetForRun();
     setLoading(true);
     let focused: { step: number; action: TraceAction } | null = null;
@@ -453,7 +477,10 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
           if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
           else if (body) body.scrollTop = Math.max(0, row.offsetTop - body.offsetTop);
         }
-        setActiveSheet({ kind: "action", step: target.step, action: target.action });
+        setActiveSheet({
+          target: { kind: "action", step: target.step, action: target.action },
+          replaceHistory: consumeSheetReplaceHistory(),
+        });
       });
     }
   }
@@ -797,21 +824,24 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   };
 
   function openSheet(target: DetailTarget, opener?: HTMLElement) {
-    if (sameDetailTarget(activeSheet(), target)) return;
+    if (sameDetailTarget(activeSheet()?.target ?? null, target)) return;
     if (opener) openerRow = opener;
-    setActiveSheet(target);
+    setActiveSheet({ target, replaceHistory: consumeSheetReplaceHistory() });
   }
 
   function closeSheet() {
+    reusableSheetStep = false;
     setActiveSheet(null);
   }
 
-  function openConversation(target: ProcessConversationTarget) {
+  function openConversation(target: ProcessConversationTarget, replaceHistory: boolean) {
+    reusableSheetStep = false;
     setActiveSheet(null);
-    setConversation(target);
+    setConversation({ target, replaceHistory });
   }
 
   function openApproval(approval: string) {
+    reusableSheetStep = false;
     setActiveSheet(null);
     props.onClose();
     // A phone closes the Run drawer asynchronously (history.back → popstate),
@@ -842,7 +872,14 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     setLightbox({ src, name });
   }
 
+  const clearReusableSheetStep = () => {
+    reusableSheetStep = false;
+  };
+  window.addEventListener("popstate", clearReusableSheetStep);
+
   onCleanup(() => {
+    window.removeEventListener("popstate", clearReusableSheetStep);
+    reusableSheetStep = false;
     generation += 1;
     approvalGeneration += 1;
   });
@@ -1527,13 +1564,13 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         </div>
       </DialogShell>
       <Show when={activeSheet()} keyed>
-        {(target) => (
+        {(sheet) => (
           <Show when={trace()}>
             {(shown) => (
               <RunDetailSheet
                 run={props.run}
                 commands={props.commands}
-                target={target}
+                target={sheet.target}
                 trace={shown()}
                 approvalCard={approvalCard()}
                 cache={detailCache}
@@ -1541,6 +1578,12 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                 opener={() => openerRow}
                 stepBackRef={(fn) => {
                   sheetStepBack = fn;
+                }}
+                replaceHistory={sheet.replaceHistory}
+                onDismissOverlay={() => {
+                  if (lightbox() === null) return false;
+                  setLightbox(null);
+                  return true;
                 }}
                 onClose={closeSheet}
                 onOpenConversation={openConversation}
@@ -1562,15 +1605,15 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         )}
       </Show>
       <Show when={conversation()} keyed>
-        {(target) => (
+        {(entry) => (
           <CodingConversationView
             commands={props.commands}
-            computer={target.computer}
-            sessionId={target.sessionId}
-            focusProcessSessionId={target.sessionId}
-            seed={target.item}
+            computer={entry.target.computer}
+            sessionId={entry.target.sessionId}
+            focusProcessSessionId={entry.target.sessionId}
+            seed={entry.target.item}
             mobile={narrow()}
-            replaceHistory
+            replaceHistory={entry.replaceHistory}
             hasParent
             restoreFocus={() => openerRow}
             onBack={() => setConversation(null)}

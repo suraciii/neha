@@ -1,4 +1,4 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 
 interface HistoryState {
   [key: string]: unknown;
@@ -129,13 +129,17 @@ export function createHistoryDialog({
   }
 
   // Drop the marker without stepping back, for a surface change that leaves
-  // this dialog's entry behind. A navigation that replaces the entry itself
+  // this dialog's entry behind. Returns true when this dialog owned a recorded
+  // history step on the current entry, so a successor knows whether to reuse
+  // that entry or push its own. A navigation that replaces the entry itself
   // uses dismiss() instead.
-  function leave(): void {
-    if (disposed) return;
+  function leave(): boolean {
+    if (disposed) return false;
+    const hadRecorded = recorded();
     setOpen(false);
     baseState = null;
-    if (recorded()) history.replaceState(withoutMarker(), "");
+    if (hadRecorded) history.replaceState(withoutMarker(), "");
+    return hadRecorded;
   }
 
   // The caller's navigation replaces this dialog's history entry itself. Hide
@@ -164,6 +168,20 @@ export function createHistoryDialog({
     setOpen(next);
     if (wasOpen && !next) onClose?.();
   }
+
+  // A dialog opened on a wide window gains its phone step when the window
+  // narrows, so system Back closes it before the surface beneath it.
+  createEffect(
+    () => isMobile(),
+    (mobile) => {
+      if (!mobile) return;
+      untrack(() => {
+        if (disposed || closing || !open() || recorded()) return;
+        baseState = { ...((history.state ?? {}) as HistoryState) };
+        history.pushState(markedState(baseState), "");
+      });
+    },
+  );
 
   window.addEventListener("popstate", onPopState);
   onCleanup(() => {

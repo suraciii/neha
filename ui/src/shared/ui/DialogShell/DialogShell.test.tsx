@@ -244,4 +244,28 @@ describe("DialogShell", () => {
     flush(() => fireEvent.pointerDown(layer));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("updates sibling inertness when inertSiblings toggles and releases it before restoring focus", async () => {
+    const behind = document.createElement("button");
+    behind.textContent = "Behind";
+    document.body.append(behind);
+    behind.focus();
+    const [inert, setInert] = createSignal(true);
+    const view = render(() => (
+      <DialogShell title="Modal" closeLabel="Close" inertSiblings={inert()} onClose={() => {}}>
+        <p>Body</p>
+      </DialogShell>
+    ));
+    await waitFor(() => expect(behind.inert).toBe(true));
+
+    flush(() => setInert(false));
+    expect(behind.inert).toBe(false);
+
+    flush(() => setInert(true));
+    expect(behind.inert).toBe(true);
+
+    view.unmount();
+    expect(behind.inert).toBe(false);
+    expect(document.activeElement).toBe(behind);
+  });
 });
