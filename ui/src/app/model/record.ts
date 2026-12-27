@@ -121,6 +121,12 @@ export interface RecordFeedDeps {
   onSpaceSettings?: (settings: SpaceSettings) => void;
 }
 
+function creditGateSignature(quotaStatus: QuotaStatusResult | null | undefined): string {
+  const credit = quotaStatus?.deployment_credit;
+  if (!credit) return "none";
+  return `${credit.suspended ? 1 : 0}:${credit.global_paused ? 1 : 0}:${credit.exhausted ? 1 : 0}`;
+}
+
 export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   const {
     commands,
@@ -175,6 +181,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   let workspaceLoad = 0;
   let workspaceRead = false;
   let quotaGeneration = 0;
+  let lastCreditGate: string | null = null;
   let flagsSession = 0;
   let flagsVersion = 0;
   let inFlightLabWrites = 0;
@@ -323,15 +330,19 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
             if (clearSyncError) clearSyncError();
             else updateShell({ syncError: false });
             // A mid-session resumed snapshot may have missed ephemeral Computer
-            // notices, mute updates, or feature flag changes while disconnected.
-            // On initial page boot, `loadWorkspace()` and `startFollowing()`
-            // already read those fresh over this newly-opened socket.
+            // notices, mute updates, feature flag changes, or Deployment credit
+            // transitions while disconnected. On initial page boot,
+            // `loadWorkspace()` and `startFollowing()` already read those fresh
+            // over this newly-opened socket.
             if (resumed && !isInitialWorkspaceSnapshot) {
               void refreshAfterResume();
               if (mutesLoadedThisSession) {
                 void Promise.all([loadMutes(), loadReadState?.()]);
               }
-              if (wasInitialHandled) void loadFeatureFlags();
+              if (wasInitialHandled) {
+                void loadFeatureFlags();
+                void refreshQuotaStatus();
+              }
             }
           },
           onEvent: (event) => {
@@ -409,9 +420,26 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
 
   async function refreshQuotaStatus(): Promise<void> {
     const gen = ++quotaGeneration;
+    const loadGen = workspaceLoad;
     try {
       const quotaStatus = await commands.command("quota_status");
-      if (gen !== quotaGeneration) return;
+      if (gen !== quotaGeneration || loadGen !== workspaceLoad) return;
+      const nextGate = creditGateSignature(quotaStatus);
+      const prevGate = lastCreditGate;
+      if (prevGate !== null && prevGate !== nextGate) {
+        try {
+          const models = await commands.command("model_list");
+          if (gen !== quotaGeneration || loadGen !== workspaceLoad) return;
+          lastCreditGate = nextGate;
+          updateShell({ quotaStatus, models });
+          return;
+        } catch {
+          if (gen !== quotaGeneration || loadGen !== workspaceLoad) return;
+          updateShell({ quotaStatus });
+          return;
+        }
+      }
+      lastCreditGate = nextGate;
       updateShell({ quotaStatus });
     } catch {
       // Older Spaces or transient failures keep the last known quota snapshot.
@@ -453,11 +481,12 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         ]);
       if (generation !== workspaceLoad) return;
       if (spaceSettings !== null) onSpaceSettings?.(spaceSettings);
-      updateShell(
-        quotaRead.ok && quotaGen === quotaGeneration
-          ? { providers, models, quotaStatus: quotaRead.value }
-          : { providers, models },
-      );
+      if (quotaRead.ok && quotaGen === quotaGeneration) {
+        lastCreditGate = creditGateSignature(quotaRead.value);
+        updateShell({ providers, models, quotaStatus: quotaRead.value });
+      } else {
+        updateShell({ providers, models });
+      }
       void loadFeatureFlags();
       const orderedBots = orderBots(bots);
       const orderedChats = [...chats].sort((left, right) => left.id.localeCompare(right.id));
@@ -651,6 +680,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     workspaceLoad += 1;
     workspaceRead = false;
     quotaGeneration += 1;
+    lastCreditGate = null;
     flagsSession += 1;
     flagsVersion += 1;
     inFlightLabWrites = 0;

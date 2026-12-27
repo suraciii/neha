@@ -1366,7 +1366,7 @@ impl QuotaSeams<'_> {
                 && !has_space_default
                 && let Some(catalog) = deployment.as_ref()
                 && catalog.default_model_id.is_some()
-                && catalog.ever_funded
+                && (catalog.ever_funded || catalog.default_is_free())
             {
                 let model = catalog
                     .default_model_id
@@ -1954,7 +1954,7 @@ impl PlaneModel {
                         })?;
                     let catalog = delegated.catalog(space_id, subject).await.ok();
                     let dep_id = catalog
-                        .filter(|c| c.funded || c.ever_funded)
+                        .filter(|c| c.funded || c.ever_funded || c.default_is_free())
                         .and_then(|c| c.default_model_id);
                     let runtime = match dep_id {
                         Some(id) => delegated.resolve_runtime(space_id, id).await.ok().flatten(),

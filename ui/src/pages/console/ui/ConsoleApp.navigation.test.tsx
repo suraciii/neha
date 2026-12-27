@@ -88,7 +88,7 @@ describe("Console navigation", () => {
   });
 
   it("moves an earlier address to its Console section and keeps its query", async () => {
-    window.history.replaceState(null, "", "/account?oauth_pending=wait-1");
+    window.history.replaceState(null, "", "/account?tab=security");
     mockHostApi({ account, auth: { consoleCapabilities: consoleCapabilitiesOf() } });
     const view = render(() => <ConsoleApp />);
 
@@ -96,7 +96,7 @@ describe("Console navigation", () => {
       expect(view.getByRole("heading", { name: "Account & security" })).toBeTruthy(),
     );
     expect(window.location.pathname).toBe("/console/account");
-    expect(window.location.search).toBe("?oauth_pending=wait-1");
+    expect(window.location.search).toBe("?tab=security");
   });
 
   it("moves Your Spaces and Administration to their Console addresses", async () => {

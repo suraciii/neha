@@ -246,6 +246,8 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
   const Unavailable = () => {
     const blockedDeployment = () =>
       props.deploymentModelBlocked === true && creditNotice() !== "none";
+    const suppressed = () =>
+      props.deploymentModelBlocked === true && props.quotaBannerShown === true;
     const showFallbackCreditLinks = () =>
       blockedDeployment() && props.quotaBannerShown !== true && hasCreditLinks();
     const unavailableText = () => {
@@ -254,57 +256,60 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
       return t("chat.onboarding.unavailable", { name: props.bot.name });
     };
     return (
-      <div
-        ref={(element) => {
-          rootEl = element;
-        }}
-        tabindex={-1}
-        class={`chat-onboarding${props.hasMessages ? " chat-onboarding--inline" : " chat-onboarding--empty"}`}
-        data-chat-onboarding={props.readiness}
-      >
-        <Show when={!props.hasMessages}>
-          <div class="chat-onboarding__locale" data-onboarding-locale>
-            <LocaleSwitch />
-          </div>
-        </Show>
-        <div class="chat-onboarding__turn">
-          <div class="chat-onboarding__body">
-            <div class="chat-onboarding__bubble">
-              <p class="chat-onboarding__greeting">{unavailableText()}</p>
+      <Show when={!suppressed()}>
+        <div
+          ref={(element) => {
+            rootEl = element;
+          }}
+          tabindex={-1}
+          class={`chat-onboarding${props.hasMessages ? " chat-onboarding--inline" : " chat-onboarding--empty"}`}
+          data-chat-onboarding={props.readiness}
+        >
+          <Show when={!props.hasMessages}>
+            <div class="chat-onboarding__locale" data-onboarding-locale>
+              <LocaleSwitch />
             </div>
-            <Show
-              when={
-                (props.account.is_admin && props.onOpenModelsSettings) || showFallbackCreditLinks()
-              }
-              fallback={
-                <Show when={!props.account.is_admin && !blockedDeployment()}>
-                  <p class="chat-onboarding__note" role="status">
-                    {t("chat.onboarding.contactAdmin")}
-                  </p>
-                </Show>
-              }
-            >
-              <div class="chat-onboarding__actions">
-                <Show when={props.account.is_admin && props.onOpenModelsSettings}>
-                  <Button data-onboarding-open-models onClick={props.onOpenModelsSettings}>
-                    {t("chat.onboarding.openModels")}
-                  </Button>
-                </Show>
-                <Show when={showFallbackCreditLinks() && props.billingUrl}>
-                  {(url) => (
-                    <Button variant="link" size="sm" href={url()}>
-                      {t("chat.quotaBanner.openBilling")}
-                    </Button>
-                  )}
-                </Show>
-                <Show when={showFallbackCreditLinks() && props.billingSupportUrl}>
-                  {(url) => <CreditSupportLink href={url()} label={creditSupportLabel()} />}
-                </Show>
+          </Show>
+          <div class="chat-onboarding__turn">
+            <div class="chat-onboarding__body">
+              <div class="chat-onboarding__bubble">
+                <p class="chat-onboarding__greeting">{unavailableText()}</p>
               </div>
-            </Show>
+              <Show
+                when={
+                  (props.account.is_admin && props.onOpenModelsSettings) ||
+                  showFallbackCreditLinks()
+                }
+                fallback={
+                  <Show when={!props.account.is_admin && !blockedDeployment()}>
+                    <p class="chat-onboarding__note" role="status">
+                      {t("chat.onboarding.contactAdmin")}
+                    </p>
+                  </Show>
+                }
+              >
+                <div class="chat-onboarding__actions">
+                  <Show when={props.account.is_admin && props.onOpenModelsSettings}>
+                    <Button data-onboarding-open-models onClick={props.onOpenModelsSettings}>
+                      {t("chat.onboarding.openModels")}
+                    </Button>
+                  </Show>
+                  <Show when={showFallbackCreditLinks() && props.billingUrl}>
+                    {(url) => (
+                      <Button variant="link" size="sm" href={url()}>
+                        {t("chat.quotaBanner.openBilling")}
+                      </Button>
+                    )}
+                  </Show>
+                  <Show when={showFallbackCreditLinks() && props.billingSupportUrl}>
+                    {(url) => <CreditSupportLink href={url()} label={creditSupportLabel()} />}
+                  </Show>
+                </div>
+              </Show>
+            </div>
           </div>
         </div>
-      </div>
+      </Show>
     );
   };
 

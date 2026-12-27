@@ -1690,4 +1690,48 @@ describe("ModelSection read states", () => {
     expect(maxOutInput.placeholder).toBe("");
     expect(view.queryByRole("button", { name: "Auto" })).toBeNull();
   });
+
+  it("omits the credit meter for 0-grant Accounts when globally paused or suspended and shows the status badge", () => {
+    const depProvider: Provider = {
+      id: "dep",
+      protocol: "openai_responses",
+      base_url: "https://dep.example/v1",
+      vendor: null,
+      scope: "deployment",
+    };
+    const freeDep: Model = {
+      ...model("dm-free", "Mini Free", "dep", { pricing: { input: 0, output: 0 } }),
+      scope: "deployment",
+    };
+    const baseCredit: AccountCreditSummary = {
+      granted_micro_usd: 0,
+      spent_micro_usd: 0,
+      compute_spent_micro_usd: 0,
+      model_spent_micro_usd: 0,
+      remaining_micro_usd: 0,
+      low_credit: false,
+      exhausted: true,
+      suspended: false,
+      global_paused: false,
+    };
+
+    const paused = renderSection({
+      providers: [depProvider],
+      models: [freeDep],
+      deploymentCredit: { ...baseCredit, global_paused: true },
+    });
+    expect(paused.queryByRole("meter")).toBeNull();
+    expect(paused.getByText(/paused/i)).toBeTruthy();
+    expect(paused.queryByText(/Free models available/i)).toBeNull();
+    cleanup();
+
+    const suspended = renderSection({
+      providers: [depProvider],
+      models: [freeDep],
+      deploymentCredit: { ...baseCredit, suspended: true },
+    });
+    expect(suspended.queryByRole("meter")).toBeNull();
+    expect(suspended.getByText(/suspended/i)).toBeTruthy();
+    expect(suspended.queryByText(/Free models available/i)).toBeNull();
+  });
 });

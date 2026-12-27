@@ -3022,3 +3022,144 @@ async fn zero_credit_account_falls_back_to_free_deployment_model_even_when_defau
         "funded Account must use the Operator's configured paid default model"
     );
 }
+
+#[tokio::test]
+async fn never_funded_free_model_user_gets_deployment_paused_refusal_during_global_pause() {
+    use neha::record::{EventKind, RunFinished, RunStatus};
+    use neha::surface::{BotCreate, CommandCall, MessageSend};
+
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+
+    // 1. Operator publishes a Free (0-credit) tool-capable Deployment Model.
+    let created = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Free Tier Gateway",
+                "protocol": "chat_completions",
+                "base_url": "https://free-tier.example.test/v1",
+                "api_key": "sk-free-tier",
+                "discover": false,
+                "models": [
+                    {
+                        "name": "mini-free",
+                        "display_name": "Mini Free",
+                        "pricing": { "input": 0, "output": 0 },
+                        "tools": true,
+                        "published": true
+                    }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+
+    // 2. A never-funded ($0 granted) Account creates a Space with no local BYOK Provider.
+    let (_member, member_cookie) = fixture.account_cookie("free-paused@example.com", 2).await;
+    let space_resp = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({ "name": "Free Paused Space" }),
+        )
+        .await;
+    assert_eq!(space_resp.status(), StatusCode::OK);
+    let space_id: Id = space_resp.json::<Value>().await.unwrap()["space"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let server = fixture
+        ._running
+        .space_server_for_test(space_id)
+        .await
+        .expect("space open");
+    let owner_local = server
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("space owner");
+
+    // 3. Operator globally pauses managed Models.
+    let paused = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "managed_models_paused": true }),
+        )
+        .await;
+    assert_eq!(paused.status(), StatusCode::OK);
+
+    // 4. Create a Bot that follows the Space default (`model: None`) and send a Message while globally paused.
+    let created_bot = execute_test_command(
+        &server,
+        &owner_local,
+        CommandCall::BotCreate(BotCreate {
+            name: "PausedFreeBot".to_owned(),
+            description: None,
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await
+    .expect("bot created");
+    let chat_id: Id =
+        serde_json::from_value(created_bot["chat"]["id"].clone()).expect("bot chat id");
+
+    let mut events = neha_space::server::test_support::subscribe_events_for_test(&server);
+    execute_test_command(
+        &server,
+        &owner_local,
+        CommandCall::MessageSend(MessageSend {
+            chat: chat_id,
+            text: "Hello while paused".to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        }),
+    )
+    .await
+    .expect("message queued");
+    neha_space::server::test_support::wake_runtime_for_test(&server);
+
+    let expected = neha::billing::QuotaRefusal::DeploymentPaused.message();
+    let failed_reason = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    if event.kind == EventKind::RunFinished
+                        && let Ok(finished) = serde_json::from_value::<RunFinished>(event.data)
+                        && finished.status == RunStatus::Failed
+                    {
+                        return finished.error.unwrap_or_default();
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(err) => panic!("event stream closed before RunFinished(Failed): {err}"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for RunFinished(Failed)");
+
+    assert_eq!(
+        failed_reason, expected,
+        "never-funded Free-Model user must receive DeploymentPaused refusal during global pause, not 'no default Model'"
+    );
+}

@@ -203,6 +203,10 @@ export function botPersonalModelDisabled(
 export interface DeploymentCreditGate {
   /** Global pause or Account suspension: blocks ALL Deployment Models, including Free. */
   hardBlocked: boolean;
+  /** Account is suspended by the Operator: blocks ALL Deployment Models, including Free. */
+  suspended: boolean;
+  /** Deployment managed Models are globally paused: blocks ALL Deployment Models, including Free. */
+  globalPaused: boolean;
   /** Zero remaining balance (not hardBlocked): blocks ONLY paid Deployment Models. */
   paidBlocked: boolean;
 }
@@ -210,10 +214,16 @@ export interface DeploymentCreditGate {
 export function deploymentCreditGateOf(
   credit: AccountCreditSummary | null | undefined,
 ): DeploymentCreditGate {
-  if (!credit) return { hardBlocked: false, paidBlocked: false };
-  const hardBlocked = credit.suspended || credit.global_paused;
+  if (!credit) {
+    return { hardBlocked: false, suspended: false, globalPaused: false, paidBlocked: false };
+  }
+  const suspended = credit.suspended;
+  const globalPaused = credit.global_paused;
+  const hardBlocked = suspended || globalPaused;
   return {
     hardBlocked,
+    suspended,
+    globalPaused,
     paidBlocked: !hardBlocked && credit.exhausted,
   };
 }
@@ -240,7 +250,12 @@ function normalizeCreditGate(
   deploymentCredit: boolean | DeploymentCreditGate,
 ): DeploymentCreditGate {
   if (typeof deploymentCredit === "boolean") {
-    return { hardBlocked: deploymentCredit, paidBlocked: deploymentCredit };
+    return {
+      hardBlocked: deploymentCredit,
+      suspended: false,
+      globalPaused: deploymentCredit,
+      paidBlocked: deploymentCredit,
+    };
   }
   return deploymentCredit;
 }

@@ -71,7 +71,13 @@ export default function DefaultModel(props: {
         if (!entry.tools) {
           parts.push(t("settings.models.setDefault.noTools"));
         } else if (isDeploymentModelBlocked(entry, gate)) {
-          parts.push(gate.hardBlocked ? t("bot.model.paused") : t("bot.model.needsCredits"));
+          parts.push(
+            gate.suspended
+              ? t("bot.model.suspended")
+              : gate.globalPaused
+                ? t("bot.model.paused")
+                : t("bot.model.needsCredits"),
+          );
         } else if (isFreeDeploymentModel(entry)) {
           parts.push(t("bot.model.free"));
         }

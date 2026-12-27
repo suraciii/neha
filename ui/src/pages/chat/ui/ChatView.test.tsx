@@ -332,6 +332,7 @@ interface Overrides {
   onDeclineCredential?: ChatViewProps["onDeclineCredential"];
   onAllowAll?: ChatViewProps["onAllowAll"];
   error?: string | null;
+  billingUrl?: string | null;
   readFailed?: boolean;
   syncError?: boolean;
   onRetryWorkspace?: () => void;
@@ -428,6 +429,7 @@ function view(overrides: Overrides = {}) {
     onFocused: overrides.onFocused ?? (() => undefined),
     deciding: null,
     error: overrides.error ?? null,
+    billingUrl: overrides.billingUrl,
     readFailed: overrides.readFailed ?? false,
     onRetryWorkspace: overrides.onRetryWorkspace,
     syncError: overrides.syncError,
@@ -8232,5 +8234,147 @@ describe("ChatView phone Group composer", () => {
     flush(() => fireEvent.input(input, { target: { value: "First line\nSecond line" } }));
     await waitFor(() => expect(form().classList.contains("composer--multiline")).toBe(true));
     expect(form().classList.contains("composer--composed")).toBe(true);
+  });
+});
+
+describe("ChatView Group credit banners and inline Unavailable deduplication", () => {
+  const zeroCredit = {
+    granted_micro_usd: 0,
+    spent_micro_usd: 0,
+    compute_spent_micro_usd: 0,
+    model_spent_micro_usd: 0,
+    remaining_micro_usd: 0,
+    low_credit: false,
+    exhausted: true,
+    suspended: false,
+    global_paused: false,
+  };
+
+  const depProvider: Provider = {
+    id: "dep",
+    protocol: "openai_responses",
+    base_url: "https://dep.example/v1",
+    vendor: null,
+    scope: "deployment",
+  };
+
+  const freeDepModel: Model = {
+    ...chatModel("dm-free", "Mini Free", true),
+    provider: "dep",
+    scope: "deployment",
+    pricing: { input: 0, output: 0 },
+  };
+
+  const paidDepModel: Model = {
+    ...chatModel("dm-paid", "Pro Paid", false),
+    provider: "dep",
+    scope: "deployment",
+    pricing: { input: 2_500_000, output: 10_000_000 },
+  };
+
+  const spaceModel: Model = {
+    ...chatModel("sm-1", "Space GPT", true),
+    provider: "p1",
+    scope: "space",
+  };
+
+  function quotaCommands(deploymentCredit: typeof zeroCredit): Commands {
+    return {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: null,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            deployment_credit: deploymentCredit,
+          };
+        }
+        if (name === "group_threads_list" || name === "task_list") return [];
+        return {};
+      }),
+    } as unknown as Commands;
+  }
+
+  it("stays quiet in a Group Chat at 0 credits when Group Bots resolve to a Free Deployment Model", async () => {
+    const screen = view({
+      conversationId: "g1",
+      bot: () => null,
+      group: testGroup(),
+      bots: [{ ...bot, model: null }],
+      providers: [depProvider],
+      models: [freeDepModel, paidDepModel],
+      commands: quotaCommands(zeroCredit),
+    });
+    await Promise.resolve();
+    flush();
+    expect(screen.container.querySelector(".chat__quota-banner")).toBeNull();
+  });
+
+  it("stays quiet in a Group Chat on a BYOK Space Provider even when Deployment Models exist", async () => {
+    const screen = view({
+      conversationId: "g1",
+      bot: () => null,
+      group: testGroup(),
+      bots: [{ ...bot, model: null }],
+      providers: [...modelProviders, depProvider],
+      models: [spaceModel, { ...freeDepModel, is_default: false }, paidDepModel],
+      commands: quotaCommands({ ...zeroCredit, global_paused: true }),
+    });
+    await Promise.resolve();
+    flush();
+    expect(screen.container.querySelector(".chat__quota-banner")).toBeNull();
+  });
+
+  it("shows the Deployment banner in a Group Chat when a Group Bot is pinned to a blocked paid Deployment Model", async () => {
+    const screen = view({
+      conversationId: "g1",
+      bot: () => null,
+      group: testGroup(),
+      bots: [{ ...bot, model: "dm-paid" }],
+      providers: [depProvider],
+      models: [freeDepModel, paidDepModel],
+      commands: quotaCommands(zeroCredit),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+        t("chat.quotaBanner.creditUnfundedAdmin"),
+      ),
+    );
+  });
+
+  it("suppresses the duplicate inline Unavailable card while the top quota banner is shown and reveals it on dismiss", async () => {
+    const paidDefault: Model = { ...paidDepModel, is_default: true };
+    const screen = view({
+      bot: { ...bot, model: "dm-paid" },
+      providers: [depProvider],
+      models: [paidDefault],
+      messages: [message("m1", "user", "2026-01-01T00:00:00.000Z", "Hello")],
+      billingUrl: "https://neha.example/console/billing",
+      onOpenModelsSettings: vi.fn(),
+      commands: quotaCommands(zeroCredit),
+    });
+
+    await waitFor(() => expect(screen.container.querySelector(".chat__quota-banner")).toBeTruthy());
+    // While the top quota banner is visible, the inline Unavailable card stays suppressed.
+    expect(screen.container.querySelector('[data-chat-onboarding="model_unavailable"]')).toBeNull();
+
+    // Dismissing the top banner reveals the inline Unavailable card as the single fallback voice.
+    flush(() =>
+      fireEvent.click(screen.getByRole("button", { name: t("chat.quotaBanner.dismiss") })),
+    );
+    await waitFor(() =>
+      expect(
+        screen.container.querySelector('[data-chat-onboarding="model_unavailable"]'),
+      ).toBeTruthy(),
+    );
+    expect(screen.getByRole("button", { name: t("chat.onboarding.openModels") })).toBeTruthy();
+    expect(screen.getByRole("link", { name: t("chat.quotaBanner.openBilling") })).toBeTruthy();
   });
 });

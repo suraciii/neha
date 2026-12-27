@@ -458,4 +458,66 @@ describe("ChatModelOnboarding first-run language switch", () => {
     expect(view.queryByRole("link", { name: "Open Credits" })).toBeNull();
     expect(view.getByRole("status").textContent).toContain("Space Admin");
   });
+
+  it("suppresses the inline Unavailable card while the top quota banner is shown and renders fallback links once dismissed", () => {
+    const credit = {
+      granted_micro_usd: 5_000_000,
+      spent_micro_usd: 5_000_000,
+      compute_spent_micro_usd: 0,
+      model_spent_micro_usd: 5_000_000,
+      remaining_micro_usd: 0,
+      low_credit: false,
+      exhausted: true,
+      suspended: false,
+      global_paused: false,
+    };
+    const suppressed = render(() => (
+      <ChatModelOnboarding
+        bot={bot}
+        readiness="model_unavailable"
+        account={account(true)}
+        privateOwnBot
+        allowPersonalProviders
+        hasMessages={true}
+        vendors={[]}
+        hasDeploymentModels
+        deploymentModelBlocked={true}
+        quotaBannerShown={true}
+        deploymentCredit={credit}
+        billingUrl="https://neha.example/console/billing"
+        providerBusy={false}
+        providerError={null}
+        onOpenModelsSettings={() => {}}
+      />
+    ));
+    expect(
+      suppressed.container.querySelector('[data-chat-onboarding="model_unavailable"]'),
+    ).toBeNull();
+    cleanup();
+
+    const fallback = render(() => (
+      <ChatModelOnboarding
+        bot={bot}
+        readiness="model_unavailable"
+        account={account(true)}
+        privateOwnBot
+        allowPersonalProviders
+        hasMessages={true}
+        vendors={[]}
+        hasDeploymentModels
+        deploymentModelBlocked={true}
+        quotaBannerShown={false}
+        deploymentCredit={credit}
+        billingUrl="https://neha.example/console/billing"
+        providerBusy={false}
+        providerError={null}
+        onOpenModelsSettings={() => {}}
+      />
+    ));
+    expect(
+      fallback.container.querySelector('[data-chat-onboarding="model_unavailable"]'),
+    ).toBeTruthy();
+    expect(fallback.getByRole("button", { name: "Open Models settings" })).toBeTruthy();
+    expect(fallback.getByRole("link", { name: "Open Credits" })).toBeTruthy();
+  });
 });

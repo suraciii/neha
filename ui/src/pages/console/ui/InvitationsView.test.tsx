@@ -60,6 +60,7 @@ function renderView(
     invitations?: Partial<ConsoleInvitationsCapability>;
     emailDelivery?: boolean;
     hasExternalProviders?: boolean;
+    hasEmail?: boolean;
     onJoin?: (url: string) => void;
     onOpenAccount?: () => void;
     onPendingCount?: (count: number, accountId?: string) => void;
@@ -73,6 +74,7 @@ function renderView(
       rootOrigin={window.location.origin}
       emailDelivery={options.emailDelivery}
       hasExternalProviders={options.hasExternalProviders}
+      hasEmail={options.hasEmail}
       accountId={options.accountId}
       onJoin={options.onJoin ?? (() => {})}
       onOpenAccount={options.onOpenAccount}
@@ -490,7 +492,56 @@ describe("InvitationsView received inbox", () => {
 
     const prompt = await view.findByRole("alert");
     expect(prompt.textContent).toContain("This deployment cannot verify email addresses");
+    expect(prompt.textContent).not.toContain("Use an invitation link below");
     expect(view.queryByRole("link", { name: /Account & security/ })).toBeNull();
+  });
+
+  it("mentions the link form below only when can_join_by_link is true", async () => {
+    mockApi(() =>
+      jsonAnswer(
+        { code: "email_unverified", message: "verify your email before reading invitations" },
+        403,
+      ),
+    );
+    const view = renderView({
+      invitations: { pending_count: 0, can_join_by_link: true },
+      emailDelivery: false,
+      hasExternalProviders: false,
+    });
+
+    const prompt = await view.findByRole("alert");
+    expect(prompt.textContent).toContain("Use an invitation link below");
+  });
+
+  it("omits the Account & security dead-end for email-less Accounts and respects can_join_by_link", async () => {
+    mockApi(() =>
+      jsonAnswer(
+        { code: "email_unverified", message: "verify your email before reading invitations" },
+        403,
+      ),
+    );
+    const noLink = renderView({
+      invitations: { pending_count: 0, can_join_by_link: false },
+      emailDelivery: true,
+      hasExternalProviders: true,
+      hasEmail: false,
+    });
+    const noLinkPrompt = await noLink.findByRole("alert");
+    expect(noLinkPrompt.textContent).toContain("This Account has no email address");
+    expect(noLinkPrompt.textContent).not.toContain("Use an invitation link below");
+    expect(noLink.queryByRole("link", { name: /Account & security/ })).toBeNull();
+    cleanup();
+
+    const withLink = renderView({
+      invitations: { pending_count: 0, can_join_by_link: true },
+      emailDelivery: true,
+      hasExternalProviders: true,
+      hasEmail: false,
+    });
+    const withLinkPrompt = await withLink.findByRole("alert");
+    expect(withLinkPrompt.textContent).toContain("This Account has no email address");
+    expect(withLinkPrompt.textContent).toContain("Use an invitation link below");
+    expect(withLink.queryByRole("link", { name: /Account & security/ })).toBeNull();
   });
 
   it("shows the server message on a failed read and retries the inbox", async () => {

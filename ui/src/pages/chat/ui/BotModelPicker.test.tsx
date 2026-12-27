@@ -1319,5 +1319,36 @@ describe("BotModelPicker", () => {
       flush(() => fireEvent.click(settingsBtn));
       expect(onOpenModelsSettings).toHaveBeenCalledTimes(1);
     });
+
+    it("distinguishes Suspended from Paused badges and hides Open Credits when hardBlocked", async () => {
+      renderPicker({
+        variant: "pill",
+        model: "dm-free",
+        models: [freeDep, paidDep],
+        providers: [depProvider],
+        deploymentCredit: { ...zeroCredit, suspended: true },
+        billingUrl: "https://neha.example/console/billing",
+      });
+      const suspendedSurface = await open();
+      const suspendedPopover = within(suspendedSurface);
+      expect(suspendedPopover.getAllByText("Suspended").length).toBeGreaterThan(0);
+      expect(suspendedPopover.queryByText("Paused")).toBeNull();
+      expect(suspendedPopover.queryByRole("link", { name: "Open Credits" })).toBeNull();
+      cleanup();
+
+      renderPicker({
+        variant: "pill",
+        model: "dm-free",
+        models: [freeDep, paidDep],
+        providers: [depProvider],
+        deploymentCredit: { ...zeroCredit, global_paused: true },
+        billingUrl: "https://neha.example/console/billing",
+      });
+      const pausedSurface = await open();
+      const pausedPopover = within(pausedSurface);
+      expect(pausedPopover.getAllByText("Paused").length).toBeGreaterThan(0);
+      expect(pausedPopover.queryByText("Suspended")).toBeNull();
+      expect(pausedPopover.queryByRole("link", { name: "Open Credits" })).toBeNull();
+    });
   });
 });

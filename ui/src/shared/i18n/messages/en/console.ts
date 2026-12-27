@@ -395,6 +395,12 @@ const console = {
   "console.invitations.received.unverified.externalAction": "Open Account & security",
   "console.invitations.received.unverified.unavailable":
     "This deployment cannot verify email addresses, so direct invitations are unavailable. Use an invitation link below to join a Space.",
+  "console.invitations.received.unverified.unavailableNoLink":
+    "This deployment cannot verify email addresses, so direct invitations are unavailable.",
+  "console.invitations.received.unverified.noEmail":
+    "This Account has no email address, so direct invitations are unavailable. Use an invitation link below to join a Space.",
+  "console.invitations.received.unverified.noEmailNoLink":
+    "This Account has no email address, so direct invitations are unavailable.",
   "console.invitations.title": "Invitations",
   "console.billing.balance.detail": "{spent} spent of {granted} granted",
   "console.billing.balance.exhausted": "Your Account Credits are used up.",

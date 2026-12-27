@@ -535,6 +535,7 @@ const app: Record<AppKey, string> = {
   "bot.model.free": "免费",
   "bot.model.needsCredits": "需积分",
   "bot.model.paused": "已暂停",
+  "bot.model.suspended": "已停用",
   "bot.model.scope.deployment": "部署模型",
   "bot.model.scope.personal": "个人模型",
   "bot.model.scope.space": "Space 模型",

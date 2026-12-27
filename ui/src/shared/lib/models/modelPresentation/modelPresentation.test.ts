@@ -408,7 +408,12 @@ describe("Bot model readiness", () => {
       suspended: false,
       global_paused: false,
     });
-    expect(zeroBalanceGate).toEqual({ hardBlocked: false, paidBlocked: true });
+    expect(zeroBalanceGate).toEqual({
+      hardBlocked: false,
+      suspended: false,
+      globalPaused: false,
+      paidBlocked: true,
+    });
     expect(isFreeDeploymentModel(freeModel)).toBe(true);
     expect(isFreeDeploymentModel(paidModel)).toBe(false);
     expect(isDeploymentModelBlocked(freeModel, zeroBalanceGate)).toBe(false);
@@ -445,10 +450,34 @@ describe("Bot model readiness", () => {
       suspended: false,
       global_paused: true,
     });
-    expect(pausedGate).toEqual({ hardBlocked: true, paidBlocked: false });
+    expect(pausedGate).toEqual({
+      hardBlocked: true,
+      suspended: false,
+      globalPaused: true,
+      paidBlocked: false,
+    });
     expect(isDeploymentModelBlocked(freeModel, pausedGate)).toBe(true);
     expect(
       botModelReadiness({ model: null }, [freeModel, paidModel], [depProvider], true, pausedGate),
     ).toBe("needs_setup");
+
+    const suspendedGate = deploymentCreditGateOf({
+      granted_micro_usd: 10_000_000,
+      spent_micro_usd: 0,
+      compute_spent_micro_usd: 0,
+      model_spent_micro_usd: 0,
+      remaining_micro_usd: 10_000_000,
+      low_credit: false,
+      exhausted: true,
+      suspended: true,
+      global_paused: false,
+    });
+    expect(suspendedGate).toEqual({
+      hardBlocked: true,
+      suspended: true,
+      globalPaused: false,
+      paidBlocked: false,
+    });
+    expect(isDeploymentModelBlocked(freeModel, suspendedGate)).toBe(true);
   });
 });

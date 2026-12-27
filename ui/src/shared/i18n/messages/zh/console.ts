@@ -378,6 +378,12 @@ const console: Record<ConsoleKey, string> = {
   "console.invitations.received.unverified.externalAction": "前往账号与安全",
   "console.invitations.received.unverified.unavailable":
     "当前部署未启用邮箱验证，无法查看直接发送的邀请。请使用下方的邀请链接加入 Space。",
+  "console.invitations.received.unverified.unavailableNoLink":
+    "当前部署未启用邮箱验证，无法查看直接发送的邀请。",
+  "console.invitations.received.unverified.noEmail":
+    "当前账号没有邮箱地址，无法查看直接发送的邀请。请使用下方的邀请链接加入 Space。",
+  "console.invitations.received.unverified.noEmailNoLink":
+    "当前账号没有邮箱地址，无法查看直接发送的邀请。",
   "console.invitations.title": "邀请",
   "console.billing.balance.detail": "已使用 {spent} / 已发放 {granted}",
   "console.billing.balance.exhausted": "你的账号积分已用完。",
