@@ -287,7 +287,7 @@ describe("ChatModelOnboarding first-run language switch", () => {
     expect(select).not.toBeNull();
   });
 
-  it("shows an Open Credits link and keeps BYOK behind a secondary toggle when Deployment credit is blocked", () => {
+  it("keeps BYOK open immediately with a quiet credit link for a zero-grant user (J4)", () => {
     const view = render(() => (
       <ChatModelOnboarding
         bot={bot}
@@ -297,7 +297,18 @@ describe("ChatModelOnboarding first-run language switch", () => {
         allowPersonalProviders
         hasMessages={false}
         vendors={[]}
-        deploymentCreditBlocked
+        hasDeploymentModels
+        deploymentCredit={{
+          granted_micro_usd: 0,
+          spent_micro_usd: 0,
+          compute_spent_micro_usd: 0,
+          model_spent_micro_usd: 0,
+          remaining_micro_usd: 0,
+          low_credit: false,
+          exhausted: true,
+          suspended: false,
+          global_paused: false,
+        }}
         billingUrl="https://neha.example/console/billing"
         providerBusy={false}
         providerError={null}
@@ -305,16 +316,146 @@ describe("ChatModelOnboarding first-run language switch", () => {
         onProvider={async () => true}
       />
     ));
-    expect(view.container.textContent).toContain("No Credits are active on this Account yet.");
+    // ProviderConnectForm is open immediately without hiding behind a secondary toggle.
+    expect(view.container.querySelector("form")).not.toBeNull();
+    // No alarming credit banner for a never-funded (0/0) account; only a quiet secondary link.
+    expect(view.queryByRole("status")).toBeNull();
+    expect(view.getByText(/Or add Account Credits/i)).toBeTruthy();
     const link = view.getByRole<HTMLAnchorElement>("link", { name: "Open Credits" });
     expect(link.getAttribute("href")).toBe("https://neha.example/console/billing");
-    // BYOK form stays collapsed behind a calm secondary toggle until requested.
-    expect(view.container.querySelector("form")).toBeNull();
-    const toggle = element<HTMLButtonElement>(
-      view.container,
-      "[data-onboarding-space-byok-toggle]",
-    );
-    flush(() => fireEvent.click(toggle));
+  });
+
+  it("shows a single info banner and keeps BYOK open when granted credits are exhausted (J5)", () => {
+    const view = render(() => (
+      <ChatModelOnboarding
+        bot={bot}
+        readiness="needs_setup"
+        account={account(true)}
+        privateOwnBot
+        allowPersonalProviders
+        hasMessages={false}
+        vendors={[]}
+        hasDeploymentModels
+        deploymentCredit={{
+          granted_micro_usd: 5_000_000,
+          spent_micro_usd: 5_000_000,
+          compute_spent_micro_usd: 0,
+          model_spent_micro_usd: 5_000_000,
+          remaining_micro_usd: 0,
+          low_credit: false,
+          exhausted: true,
+          suspended: false,
+          global_paused: false,
+        }}
+        billingUrl="https://neha.example/console/billing"
+        providerBusy={false}
+        providerError={null}
+        onConnectVendor={async () => true}
+        onProvider={async () => true}
+      />
+    ));
+    expect(view.getByRole("status").textContent).toContain("Your Account Credits are used up.");
     expect(view.container.querySelector("form")).not.toBeNull();
+    const link = view.getByRole<HTMLAnchorElement>("link", { name: "Open Credits" });
+    expect(link.getAttribute("href")).toBe("https://neha.example/console/billing");
+  });
+
+  it("uses standalone copy without a leading Or for a 0/0 Member who cannot connect a personal model", () => {
+    const view = render(() => (
+      <ChatModelOnboarding
+        bot={bot}
+        readiness="needs_setup"
+        account={account(false)}
+        privateOwnBot={false}
+        allowPersonalProviders={false}
+        hasMessages={false}
+        vendors={[]}
+        hasDeploymentModels
+        deploymentCredit={{
+          granted_micro_usd: 0,
+          spent_micro_usd: 0,
+          compute_spent_micro_usd: 0,
+          model_spent_micro_usd: 0,
+          remaining_micro_usd: 0,
+          low_credit: false,
+          exhausted: true,
+          suspended: false,
+          global_paused: false,
+        }}
+        billingUrl="https://neha.example/console/billing"
+        providerBusy={false}
+        providerError={null}
+      />
+    ));
+    expect(view.getByText(/No Account Credits have been granted yet/i)).toBeTruthy();
+    expect(view.queryByText(/Or add Account Credits/i)).toBeNull();
+    expect(view.getByRole("link", { name: "Open Credits" })).toBeTruthy();
+  });
+
+  it("suppresses the duplicate credit banner inside inline onboarding when messages already exist", () => {
+    const view = render(() => (
+      <ChatModelOnboarding
+        bot={bot}
+        readiness="needs_setup"
+        account={account(true)}
+        privateOwnBot
+        allowPersonalProviders
+        hasMessages={true}
+        quotaBannerShown={true}
+        vendors={[]}
+        hasDeploymentModels
+        deploymentCredit={{
+          granted_micro_usd: 5_000_000,
+          spent_micro_usd: 5_000_000,
+          compute_spent_micro_usd: 0,
+          model_spent_micro_usd: 5_000_000,
+          remaining_micro_usd: 0,
+          low_credit: false,
+          exhausted: true,
+          suspended: false,
+          global_paused: false,
+        }}
+        billingUrl="https://neha.example/console/billing"
+        providerBusy={false}
+        providerError={null}
+        onConnectVendor={async () => true}
+        onProvider={async () => true}
+      />
+    ));
+    expect(view.queryByRole("status")).toBeNull();
+    expect(view.container.querySelector("form")).not.toBeNull();
+  });
+
+  it("does not blame Deployment credits when a non-Deployment Model is unavailable", () => {
+    const view = render(() => (
+      <ChatModelOnboarding
+        bot={bot}
+        readiness="model_unavailable"
+        account={account(false)}
+        privateOwnBot={false}
+        allowPersonalProviders={false}
+        hasMessages={true}
+        vendors={[]}
+        hasDeploymentModels
+        deploymentModelBlocked={false}
+        deploymentCredit={{
+          granted_micro_usd: 0,
+          spent_micro_usd: 0,
+          compute_spent_micro_usd: 0,
+          model_spent_micro_usd: 0,
+          remaining_micro_usd: 0,
+          low_credit: false,
+          exhausted: true,
+          suspended: false,
+          global_paused: false,
+        }}
+        billingUrl="https://neha.example/console/billing"
+        providerBusy={false}
+        providerError={null}
+      />
+    ));
+    expect(view.getByText(/model isn't available/i)).toBeTruthy();
+    expect(view.queryByRole("link", { name: "Open Credits" })).toBeNull();
+    expect(view.getByRole("status").textContent).toContain("Space Admin");
   });
 });

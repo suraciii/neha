@@ -93,12 +93,7 @@ export function hasEffectiveFreeDefaultModel(
   models: readonly AdminModelView[],
   providers: readonly AdminProviderView[],
 ): boolean {
-  const published = activePublishedModels(models, providers);
-  const pinnedDefault = published.find((model) => model.is_default && model.tools);
-  if (pinnedDefault) {
-    return pinnedDefault.pricing !== null && pricingIsFree(pinnedDefault.pricing);
-  }
-  return published.some(
+  return activePublishedModels(models, providers).some(
     (model) => model.tools && model.pricing !== null && pricingIsFree(model.pricing),
   );
 }

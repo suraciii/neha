@@ -4360,12 +4360,12 @@ describe("ChatView", () => {
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain("$9.00"),
     );
-    const dismiss = screen.container.querySelector<HTMLButtonElement>(".chat__quota-dismiss");
+    const dismiss = screen.getByRole<HTMLButtonElement>("button", { name: "Dismiss" });
     expect(dismiss).toBeTruthy();
-    expect(dismiss?.classList.contains("icon-btn")).toBe(true);
-    expect(dismiss?.classList.contains("icon-btn--xs")).toBe(true);
-    expect(dismiss?.getAttribute("aria-label")).toBe("Dismiss");
-    if (dismiss) fireEvent.click(dismiss);
+    expect(dismiss.classList.contains("icon-btn")).toBe(true);
+    expect(dismiss.classList.contains("icon-btn--xs")).toBe(true);
+    expect(dismiss.getAttribute("aria-label")).toBe("Dismiss");
+    fireEvent.click(dismiss);
     await waitFor(() => expect(screen.container.querySelector(".chat__quota-banner")).toBeNull());
   });
 
@@ -4770,7 +4770,284 @@ describe("ChatView", () => {
     expect(link?.getAttribute("href")).toBe("https://example.com/credits");
     expect(link?.getAttribute("target")).toBe("_blank");
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
-    expect(banner?.querySelector(".chat__quota-dismiss")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+  });
+
+  it("keeps a Free Deployment Model quiet and ready at zero credits (J1/J2)", async () => {
+    const freeModel: Model = {
+      ...chatModel("m-free", "GPT-4o mini", true),
+      scope: "deployment",
+      pricing: { input: 0, output: 0 },
+    };
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 0,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 0,
+              spent_micro_usd: 0,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 0,
+              remaining_micro_usd: 0,
+              suspended: false,
+              global_paused: false,
+              low_credit: false,
+              exhausted: true,
+            },
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      models: [freeModel],
+      messages: [],
+    });
+    await Promise.resolve();
+    flush();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.getByRole("textbox")).toBeTruthy();
+  });
+
+  it("suppresses the top quota banner on an empty Space first-run welcome (Single Voice)", async () => {
+    const paidModel: Model = {
+      ...chatModel("m-paid", "GPT-4o", false),
+      scope: "deployment",
+      pricing: { input: 2_500_000, output: 10_000_000 },
+    };
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 0,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 0,
+              spent_micro_usd: 0,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 0,
+              remaining_micro_usd: 0,
+              suspended: false,
+              global_paused: false,
+              low_credit: false,
+              exhausted: true,
+            },
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      models: [paidModel],
+      providers: [{ ...modelProviders[0]!, scope: "deployment" }],
+      messages: [],
+    });
+    await Promise.resolve();
+    flush();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  });
+
+  it("offers Switch model in the quota banner when a Free Deployment Model can replace a pinned paid one (J6a)", async () => {
+    const paidModel: Model = {
+      ...chatModel("m-paid", "GPT-4o", false),
+      scope: "deployment",
+      pricing: { input: 2_500_000, output: 10_000_000 },
+    };
+    const freeModel: Model = {
+      ...chatModel("m-free", "GPT-4o mini", true),
+      scope: "deployment",
+      pricing: { input: 0, output: 0 },
+    };
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 0,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 10_000_000,
+              spent_micro_usd: 10_000_000,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 10_000_000,
+              remaining_micro_usd: 0,
+              suspended: false,
+              global_paused: false,
+              low_credit: false,
+              exhausted: true,
+            },
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      bot: { ...bot, model: "m-paid" },
+      models: [paidModel, freeModel],
+      onBotModel: vi.fn(async () => true),
+      messages: [message("hello", "user", "2026-01-01T00:00:00Z", "msg1")],
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Switch model" })).toBeTruthy());
+  });
+
+  it("shows paused rather than exhausted when global_paused drops the default Deployment Model (J7)", async () => {
+    const paidModel: Model = {
+      ...chatModel("m-paid", "GPT-4o", false),
+      scope: "deployment",
+      pricing: { input: 2_500_000, output: 10_000_000 },
+    };
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 0,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 10_000_000,
+              spent_micro_usd: 10_000_000,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 10_000_000,
+              remaining_micro_usd: 0,
+              suspended: false,
+              global_paused: true,
+              low_credit: false,
+              exhausted: true,
+            },
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      models: [paidModel],
+      providers: [{ ...modelProviders[0]!, scope: "deployment" }],
+      messages: [message("hello", "user", "2026-01-01T00:00:00Z", "msg1")],
+    });
+    await waitFor(() => expect(screen.getByText(/Deployment Models are paused/i)).toBeTruthy());
+    expect(screen.queryByText(/Your Account Credits are used up/i)).toBeNull();
+  });
+
+  it("uses compute-only credit wording when a Free Deployment Model runs on an owned billed Computer (J8)", async () => {
+    const freeModel: Model = {
+      ...chatModel("m-free", "GPT-4o mini", true),
+      scope: "deployment",
+      pricing: { input: 0, output: 0 },
+    };
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 0,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 10_000_000,
+              spent_micro_usd: 10_000_000,
+              compute_spent_micro_usd: 10_000_000,
+              model_spent_micro_usd: 0,
+              remaining_micro_usd: 0,
+              suspended: false,
+              global_paused: false,
+              low_credit: false,
+              exhausted: true,
+            },
+          };
+        }
+        if (name === "computer_capabilities") {
+          return {
+            hosted_computers: true,
+            limit: 3,
+            used: 1,
+            space_limit: 5,
+            space_used: 1,
+            always_on: false,
+            compute_supported: true,
+            compute_rate_micro_usd_per_hour: 60_000,
+            compute_paused: false,
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      models: [freeModel],
+      computer: { ...computer, kind: "hosted" },
+      messages: [message("hello", "user", "2026-01-01T00:00:00Z", "msg1")],
+    });
+    await waitFor(() =>
+      expect(screen.getByText(t("chat.quotaBanner.computeExhausted"))).toBeTruthy(),
+    );
+    expect(screen.queryByText(/switch to your own model/i)).toBeNull();
+    cleanup();
+
+    // A 0-credit user on a Free Deployment Model still sees another User's drained Hosted Computer banner.
+    const sharedDrained = view({
+      commands,
+      models: [freeModel],
+      computer: {
+        ...computer,
+        kind: "hosted",
+        owner: "u2",
+        draining_reason:
+          "this Bot's Hosted Computer cannot run because its owner's Deployment credit is exhausted; ask the Computer's owner or run on a Local Computer",
+      },
+      messages: [message("hello", "user", "2026-01-01T00:00:00Z", "msg1")],
+    });
+    await waitFor(() =>
+      expect(
+        sharedDrained.getByText(t("chat.quotaBanner.computeOwnerCredit"), { exact: false }),
+      ).toBeTruthy(),
+    );
   });
 
   it("does not offer a personal Model when the Space does not allow one", async () => {

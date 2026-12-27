@@ -27,6 +27,7 @@ import type {
   ProviderScope,
   QuestionDecision,
   QuestionView,
+  QuotaStatusResult,
   RunActivity,
   RunProgress,
   RunWait,
@@ -93,6 +94,11 @@ export interface ChatViewProps {
   vendorsLoading?: boolean;
   // Direct Console Billing URL on Hosted multi-Space deployments.
   billingUrl?: string | null;
+  // Shared workspace quota status read once on boot and refreshed on workspace
+  // recheck or Run completion. Undefined falls back to view-local reads.
+  quotaStatus?: QuotaStatusResult | null;
+  // Re-reads quota status after a Run finishes without refiring workspace lists.
+  onRefreshQuotaStatus?: () => Promise<void>;
   // The Space's Groups, so a Bot in one is not offered a Personal Model.
   groups?: Group[];
   // The Boards the reader can see, so a Page shared through a Board names it.

@@ -23,6 +23,7 @@ import type {
   ProviderProtocol,
   ProviderScope,
   ProviderTestResult,
+  QuotaStatusResult,
   RunActivity,
   RunWait,
   SpaceSettings,
@@ -103,6 +104,8 @@ export interface ChatShellPorts {
     recheck: () => Promise<void>;
     models: Accessor<Model[]>;
     providers: Accessor<Provider[]>;
+    quotaStatus?: Accessor<QuotaStatusResult | null>;
+    refreshQuotaStatus?: () => Promise<void>;
     spaceSettings?: Accessor<SpaceSettings | null>;
   };
 

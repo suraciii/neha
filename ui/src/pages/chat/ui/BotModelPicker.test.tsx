@@ -1,7 +1,13 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
+import type {
+  AccountCreditSummary,
+  CatalogVendor,
+  Model,
+  Provider,
+  ThinkingLevel,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { resetTooltipModality } from "@/shared/ui/Tooltip";
@@ -156,6 +162,8 @@ function renderPicker(
     onOpenPersonalModelsSettings?: () => void;
     models?: Model[] | (() => Model[]);
     providers?: Provider[];
+    deploymentCredit?: AccountCreditSummary | null;
+    billingUrl?: string | null;
     handle?: () => ModelPickerHandle | undefined;
   } = {},
 ) {
@@ -168,6 +176,8 @@ function renderPicker(
       models={currentModels()}
       providers={options.providers ?? providers}
       vendors={vendors}
+      deploymentCredit={options.deploymentCredit}
+      billingUrl={options.billingUrl}
       privateBot={options.privateBot}
       allowPersonalProviders={options.allowPersonalProviders}
       model={modelId()}
@@ -1225,6 +1235,89 @@ describe("BotModelPicker", () => {
       renderPicker({ variant: "pill", model: "solo", thinking: "high", models: solo });
       expect(trigger().classList.contains("bot-model__trigger--compact")).toBe(false);
       expect(trigger().textContent).toContain("Solo Model · High");
+    });
+  });
+
+  describe("Deployment credit gating", () => {
+    const depProvider: Provider = {
+      id: "dep",
+      name: "Hosted",
+      protocol: "openai_responses",
+      base_url: "https://dep.example/v1",
+      vendor: null,
+      scope: "deployment",
+    };
+    const freeDep: Model = {
+      ...model("dm-free", "gpt-4o-mini", "dep", { display: "GPT-4o mini", isDefault: true }),
+      scope: "deployment",
+      pricing: { input: 0, output: 0 },
+    };
+    const paidDep: Model = {
+      ...model("dm-paid", "gpt-4o", "dep", { display: "GPT-4o" }),
+      scope: "deployment",
+      pricing: { input: 2_500_000, output: 10_000_000 },
+    };
+    const zeroCredit: AccountCreditSummary = {
+      granted_micro_usd: 0,
+      spent_micro_usd: 0,
+      compute_spent_micro_usd: 0,
+      model_spent_micro_usd: 0,
+      remaining_micro_usd: 0,
+      low_credit: false,
+      exhausted: true,
+      suspended: false,
+      global_paused: false,
+    };
+
+    it("keeps Free Deployment Models selectable and disables paid ones with Open Credits link", async () => {
+      const onModel = vi.fn();
+      renderPicker({
+        variant: "pill",
+        model: "dm-paid",
+        models: [freeDep, paidDep],
+        providers: [depProvider],
+        deploymentCredit: zeroCredit,
+        billingUrl: "https://neha.example/console/billing",
+        onModel,
+      });
+      // Pinned paid model with a free alternative enters Choose model state.
+      expect(trigger().textContent).toBe("Choose model");
+      const surface = await open();
+      const popover = within(surface);
+      expect(popover.getByText("Free")).toBeTruthy();
+      expect(popover.getByText("Needs credits")).toBeTruthy();
+      const creditsLink = popover.getByRole<HTMLAnchorElement>("link", { name: "Open Credits" });
+      expect(creditsLink.getAttribute("href")).toBe("https://neha.example/console/billing");
+
+      const freeRadio = popover.getByRole<HTMLInputElement>("radio", { name: /GPT-4o mini/ });
+      const paidRadio = popover.getByRole<HTMLInputElement>("radio", { name: /GPT-4o(?! mini)/ });
+      expect(freeRadio.disabled).toBe(false);
+      expect(paidRadio.disabled).toBe(true);
+
+      flush(() => fireEvent.click(freeRadio));
+      expect(onModel).toHaveBeenCalledWith("dm-free");
+    });
+
+    it("shows the settings exit beneath disabled Deployment Models when none are selectable", async () => {
+      const onOpenModelsSettings = vi.fn();
+      const paidDefault: Model = { ...paidDep, is_default: true };
+      renderPicker({
+        variant: "pill",
+        model: "",
+        models: [paidDefault],
+        providers: [depProvider],
+        deploymentCredit: zeroCredit,
+        isAdmin: true,
+        onOpenModelsSettings,
+      });
+      const surface = await open();
+      const popover = within(surface);
+      expect(popover.getByText("Needs credits")).toBeTruthy();
+      // Follow Space default must not appear when the Space default itself is credit-blocked.
+      expect(popover.queryByRole("switch", { name: "Follow Space default" })).toBeNull();
+      const settingsBtn = popover.getByRole("button", { name: "Open Models settings" });
+      flush(() => fireEvent.click(settingsBtn));
+      expect(onOpenModelsSettings).toHaveBeenCalledTimes(1);
     });
   });
 });

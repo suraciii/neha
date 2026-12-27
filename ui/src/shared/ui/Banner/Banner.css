@@ -54,9 +54,11 @@
 
   .banner__action {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
-    flex: none;
-    gap: var(--sp-2);
+    flex: 0 1 auto;
+    max-width: 100%;
+    gap: var(--sp-1) var(--sp-2);
   }
 
   .banner__dismiss {

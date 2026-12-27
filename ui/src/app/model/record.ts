@@ -15,6 +15,7 @@ import type {
   LabFlagView,
   Model,
   Provider,
+  QuotaStatusResult,
   RecordEvent,
   SpaceSettings,
 } from "@/shared/api";
@@ -34,6 +35,8 @@ export interface RecordFeed {
   queueCalibrate(): void;
   /** Reads the six workspace lists, coalescing overlapping reads. */
   loadWorkspace(selectTarget?: boolean): Promise<void>;
+  /** Re-reads quota and Deployment credit state without refetching workspace lists. */
+  refreshQuotaStatus(): Promise<void>;
   /** Reads the caller's feature-flag snapshot when the Space supports it. */
   loadFeatureFlags(): Promise<void>;
   /** Refreshes feature flags after a live Labs or role event, coalescing with in-flight saves. */
@@ -60,6 +63,7 @@ export interface RecordFeedDeps {
     error?: unknown;
     models?: Model[];
     providers?: Provider[];
+    quotaStatus?: QuotaStatusResult | null;
     readFailed?: boolean;
     syncError?: boolean;
     workspace?: "opening" | "ready" | "failed";
@@ -170,6 +174,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   // Space was never read.
   let workspaceLoad = 0;
   let workspaceRead = false;
+  let quotaGeneration = 0;
   let flagsSession = 0;
   let flagsVersion = 0;
   let inFlightLabWrites = 0;
@@ -402,6 +407,17 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       });
   }
 
+  async function refreshQuotaStatus(): Promise<void> {
+    const gen = ++quotaGeneration;
+    try {
+      const quotaStatus = await commands.command("quota_status");
+      if (gen !== quotaGeneration) return;
+      updateShell({ quotaStatus });
+    } catch {
+      // Older Spaces or transient failures keep the last known quota snapshot.
+    }
+  }
+
   async function loadWorkspace(selectTarget = true): Promise<void> {
     if (workspaceLoading) {
       workspaceAgain = true;
@@ -410,25 +426,38 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     }
     workspaceLoading = true;
     const generation = ++workspaceLoad;
+    const quotaGen = ++quotaGeneration;
     updateShell({ busy: true, error: null, readFailed: false });
     try {
-      const [providers, models, bots, chats, groups, users, spaceSettings] = await Promise.all([
-        commands.command("provider_list"),
-        commands.command("model_list"),
-        commands.command("bot_list"),
-        commands.command("chat_list"),
-        commands.command("group_list"),
-        // The Space's Users name the owner of a Bot this User does not own, so
-        // the roster reads them with the Bots it lists.
-        commands.command("user_list"),
-        // Read Space settings with the workspace snapshot so the shell adopts
-        // the server's authoritative `solo_local` flag on boot. A refused read
-        // must not block booting the workspace.
-        commands.command("space_settings").catch(() => null),
-      ]);
+      const [providers, models, bots, chats, groups, users, spaceSettings, quotaRead] =
+        await Promise.all([
+          commands.command("provider_list"),
+          commands.command("model_list"),
+          commands.command("bot_list"),
+          commands.command("chat_list"),
+          commands.command("group_list"),
+          // The Space's Users name the owner of a Bot this User does not own, so
+          // the roster reads them with the Bots it lists.
+          commands.command("user_list"),
+          // Read Space settings with the workspace snapshot so the shell adopts
+          // the server's authoritative `solo_local` flag on boot. A refused read
+          // must not block booting the workspace.
+          commands.command("space_settings").catch(() => null),
+          // Read quota status alongside the workspace snapshot so Roster, Chat,
+          // and Bot settings share one authoritative credit view and `Check again`
+          // sees fresh Deployment credits without adding a second startup RPC.
+          commands.command("quota_status").then(
+            (value) => ({ ok: true as const, value }),
+            () => ({ ok: false as const }),
+          ),
+        ]);
       if (generation !== workspaceLoad) return;
       if (spaceSettings !== null) onSpaceSettings?.(spaceSettings);
-      updateShell({ providers, models });
+      updateShell(
+        quotaRead.ok && quotaGen === quotaGeneration
+          ? { providers, models, quotaStatus: quotaRead.value }
+          : { providers, models },
+      );
       void loadFeatureFlags();
       const orderedBots = orderBots(bots);
       const orderedChats = [...chats].sort((left, right) => left.id.localeCompare(right.id));
@@ -621,6 +650,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   function resetSession(): void {
     workspaceLoad += 1;
     workspaceRead = false;
+    quotaGeneration += 1;
     flagsSession += 1;
     flagsVersion += 1;
     inFlightLabWrites = 0;
@@ -650,6 +680,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     handleRecordEvent,
     queueCalibrate,
     loadWorkspace,
+    refreshQuotaStatus,
     loadFeatureFlags,
     refreshFeatureFlags,
     setLabFlag,

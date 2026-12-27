@@ -17,6 +17,7 @@ import { type BoardMenuAction, boardMenuItems } from "@/pages/boards";
 import type { GroupAction } from "@/pages/chat";
 import type {
   Account,
+  AccountCreditSummary,
   AttentionEntry,
   BoardView,
   Bot,
@@ -62,7 +63,7 @@ import {
 } from "@/shared/lib/domain";
 import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
-import { botModelReadiness } from "@/shared/lib/models";
+import { botModelReadiness, deploymentCreditGateOf } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
@@ -189,6 +190,10 @@ interface RosterProps {
   // normal preview. Omitted while the workspace is still opening.
   models?: Model[];
   providers?: Provider[];
+  // The Account's Deployment credit status from the shared workspace snapshot,
+  // so blocked paid Deployment Models match the Chat readiness state while Free
+  // Deployment Models stay ready at zero credits.
+  deploymentCredit?: AccountCreditSummary | null;
   // The live Space policy allowing Personal Models. Absent keeps the
   // pre-policy reading, where a private Bot may use one.
   allowPersonalProviders?: boolean;
@@ -724,6 +729,7 @@ export default function Roster(props: RosterProps) {
       props.models,
       props.providers ?? [],
       props.allowPersonalProviders,
+      deploymentCreditGateOf(props.deploymentCredit),
     );
     if (readiness === "needs_setup") {
       return { tone: "attention" as const, mark: "waiting" as const, text: t("roster.needsModel") };

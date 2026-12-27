@@ -544,4 +544,73 @@ describe("In-chat Primary Bot onboarding", () => {
       space.refuse = {};
     }
   });
+
+  it("refreshes quota_status from Check again and unlocks a zero-credit paid Deployment Space in place (J4)", async () => {
+    seedPreSetupNeha();
+    space.providers = [
+      {
+        id: "dep-1",
+        name: "Hosted OpenAI",
+        protocol: "openai_responses",
+        base_url: "https://dep.example/v1",
+        vendor: null,
+        scope: "deployment",
+      },
+    ];
+    space.models = [
+      {
+        id: "dm-paid",
+        provider: "dep-1",
+        name: "gpt-4o",
+        display_name: "GPT-4o",
+        context_limit: 128_000,
+        max_output: 16_384,
+        reads_images: false,
+        thinks: false,
+        tools: true,
+        thinking: null,
+        thinking_levels: [],
+        is_default: false,
+        scope: "deployment",
+        pricing: { input: 2_500_000, output: 10_000_000 },
+      },
+    ];
+    space.deploymentCredit = {
+      granted_micro_usd: 0,
+      spent_micro_usd: 0,
+      compute_spent_micro_usd: 0,
+      model_spent_micro_usd: 0,
+      remaining_micro_usd: 0,
+      low_credit: false,
+      exhausted: true,
+      suspended: false,
+      global_paused: false,
+    };
+
+    const view = renderApp();
+    // Opens welcome card directly with the BYOK form open and NO top quota banner.
+    await waitFor(() => expect(view.getByText(/Or add Account Credits/i)).toBeTruthy());
+    expect(view.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(view.getByRole("button", { name: "Check again" })).toBeTruthy();
+
+    // Operator grants credits in Console; user returns and clicks Check again.
+    const quotaReadsBefore = space.asked.filter((name) => name === "quota_status").length;
+    space.deploymentCredit = {
+      ...space.deploymentCredit,
+      granted_micro_usd: 5_000_000,
+      remaining_micro_usd: 5_000_000,
+      exhausted: false,
+    };
+    space.models = [{ ...space.models[0]!, is_default: true }];
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Check again" })));
+
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "quota_status").length).toBeGreaterThan(
+        quotaReadsBefore,
+      ),
+    );
+    await waitFor(() => expect(view.getByRole("textbox")).toBeTruthy());
+    expect(view.queryByText(/Or add Account Credits/i)).toBeNull();
+  });
 });

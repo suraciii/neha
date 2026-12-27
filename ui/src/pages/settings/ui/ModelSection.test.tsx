@@ -485,8 +485,34 @@ describe("the default Model card", () => {
     expect(spent.querySelector<HTMLElement>(".meter__fill")?.style.width).toBe("100%");
   });
 
-  it("keeps a zero grant as a full, spent credit bar", () => {
+  it("shows a calm zero-grant state without a danger meter and notes Free Models when available", () => {
+    const depProvider: Provider = {
+      id: "dep-1",
+      name: "Hosted",
+      protocol: "openai_responses",
+      base_url: "https://dep.example/v1",
+      vendor: null,
+      scope: "deployment",
+    };
+    const freeDepModel: Model = {
+      id: "dm-free",
+      name: "gpt-4o-mini",
+      display_name: "GPT-4o mini",
+      provider: "dep-1",
+      context_limit: 128_000,
+      max_output: 16_384,
+      reads_images: false,
+      thinks: false,
+      tools: true,
+      thinking: null,
+      thinking_levels: [],
+      is_default: true,
+      scope: "deployment",
+      pricing: { input: 0, output: 0 },
+    };
     const view = renderSection({
+      providers: [depProvider],
+      models: [freeDepModel],
       deploymentCredit: {
         granted_micro_usd: 0,
         spent_micro_usd: 0,
@@ -499,11 +525,29 @@ describe("the default Model card", () => {
         global_paused: false,
       },
     });
-    const meter = view.container.querySelector<HTMLElement>(".model-credit__meter");
-    if (!meter) throw new Error("no zero-grant credit meter");
-    expect(meter.getAttribute("aria-valuemax")).toBe("100");
-    expect(meter.getAttribute("aria-valuenow")).toBe("100");
-    expect(meter.className).toContain("meter--danger");
+    expect(view.queryByRole("progressbar")).toBeNull();
+    expect(view.getByText(/No Credits granted yet/)).toBeTruthy();
+    expect(view.getByText("Free Models available")).toBeTruthy();
+
+    cleanup();
+    const exhaustedWithFree = renderSection({
+      providers: [depProvider],
+      models: [freeDepModel],
+      deploymentCredit: {
+        granted_micro_usd: 10_000_000,
+        spent_micro_usd: 10_000_000,
+        compute_spent_micro_usd: 0,
+        model_spent_micro_usd: 10_000_000,
+        remaining_micro_usd: 0,
+        low_credit: false,
+        exhausted: true,
+        suspended: false,
+        global_paused: false,
+      },
+    });
+    expect(exhaustedWithFree.getByRole("progressbar")).toBeTruthy();
+    expect(exhaustedWithFree.getByText("Exhausted")).toBeTruthy();
+    expect(exhaustedWithFree.getByText("Free Deployment Models remain available.")).toBeTruthy();
   });
 
   it("offers the configured Operator credit link only while the balance needs attention", () => {

@@ -275,25 +275,43 @@ fn build_delegated_catalog(
     }
     let is_free_model =
         |model: &HostModelRecord| model.pricing.as_ref().is_some_and(ModelPricing::is_free);
-    let default_model_id = config
-        .default_model_id
-        .filter(|id| published.iter().any(|model| model.id == *id && model.tools))
-        .or_else(|| {
-            (!has_positive_credit)
-                .then(|| {
-                    published
-                        .iter()
-                        .find(|model| model.tools && is_free_model(model))
-                        .map(|model| model.id)
-                })
-                .flatten()
-        })
-        .or_else(|| {
-            published
-                .iter()
-                .find(|model| model.tools)
-                .map(|model| model.id)
-        });
+    let is_free_tool_model = |model: &HostModelRecord| model.tools && is_free_model(model);
+    let default_model_id = if has_positive_credit {
+        config
+            .default_model_id
+            .filter(|id| published.iter().any(|model| model.id == *id && model.tools))
+            .or_else(|| {
+                published
+                    .iter()
+                    .find(|model| model.tools)
+                    .map(|model| model.id)
+            })
+    } else {
+        config
+            .default_model_id
+            .filter(|id| {
+                published
+                    .iter()
+                    .any(|model| model.id == *id && is_free_tool_model(model))
+            })
+            .or_else(|| {
+                published
+                    .iter()
+                    .find(|model| is_free_tool_model(model))
+                    .map(|model| model.id)
+            })
+            .or_else(|| {
+                config
+                    .default_model_id
+                    .filter(|id| published.iter().any(|model| model.id == *id && model.tools))
+            })
+            .or_else(|| {
+                published
+                    .iter()
+                    .find(|model| model.tools)
+                    .map(|model| model.id)
+            })
+    };
     let default_is_free = default_model_id
         .and_then(|id| published.iter().find(|model| model.id == id))
         .is_some_and(is_free_model);
@@ -2630,29 +2648,42 @@ mod web_search_tests {
                     prop_assert_eq!(enabled_map.get(&model.provider_id), Some(&true));
                 }
 
-                // Default model selection: configured default if returned & tool-capable,
-                // else for an Account without positive credit the first free tool-capable
-                // model if any, else first returned tool-capable model, else None.
+                // Default model selection:
+                // - Positive credit: configured default if returned & tool-capable, else first tool-capable model.
+                // - Zero credit: configured default if returned & free tool-capable, else first free tool-capable
+                //   model if any, else configured default if tool-capable, else first tool-capable model.
                 let has_positive_credit = credit
                     .as_ref()
                     .is_some_and(|c| !c.suspended && c.granted_micro_usd > c.spent_micro_usd);
                 let is_free_model = |m: &HostModelRecord| {
                     m.pricing.as_ref().is_some_and(ModelPricing::is_free)
                 };
-                let expected_default = default_model_id
-                    .filter(|id| catalog.models.iter().any(|m| m.id == *id && m.tools))
-                    .or_else(|| {
-                        (!has_positive_credit)
-                            .then(|| {
-                                catalog
-                                    .models
-                                    .iter()
-                                    .find(|m| m.tools && is_free_model(m))
-                                    .map(|m| m.id)
-                            })
-                            .flatten()
-                    })
-                    .or_else(|| catalog.models.iter().find(|m| m.tools).map(|m| m.id));
+                let is_free_tool_model = |m: &HostModelRecord| m.tools && is_free_model(m);
+                let expected_default = if has_positive_credit {
+                    default_model_id
+                        .filter(|id| catalog.models.iter().any(|m| m.id == *id && m.tools))
+                        .or_else(|| catalog.models.iter().find(|m| m.tools).map(|m| m.id))
+                } else {
+                    default_model_id
+                        .filter(|id| {
+                            catalog
+                                .models
+                                .iter()
+                                .any(|m| m.id == *id && is_free_tool_model(m))
+                        })
+                        .or_else(|| {
+                            catalog
+                                .models
+                                .iter()
+                                .find(|m| is_free_tool_model(m))
+                                .map(|m| m.id)
+                        })
+                        .or_else(|| {
+                            default_model_id
+                                .filter(|id| catalog.models.iter().any(|m| m.id == *id && m.tools))
+                        })
+                        .or_else(|| catalog.models.iter().find(|m| m.tools).map(|m| m.id))
+                };
                 prop_assert_eq!(catalog.default_model_id, expected_default);
 
                 // Funding flags are active only when the catalog exposes at least one model.

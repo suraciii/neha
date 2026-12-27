@@ -5,6 +5,9 @@ import { setLocale } from "@/shared/i18n";
 import {
   botModelReadiness,
   botPersonalModelDisabled,
+  deploymentCreditGateOf,
+  isDeploymentModelBlocked,
+  isFreeDeploymentModel,
   modelLabel,
   modelNeedsSource,
   modelSourceLabel,
@@ -372,5 +375,80 @@ describe("Bot model readiness", () => {
     expect(
       botModelReadiness({ model: "dm1" }, [deploymentModel], [deploymentProvider], true, true),
     ).toBe("model_unavailable");
+  });
+
+  it("distinguishes Free Deployment Models from paid ones under zero credits vs hard pauses", () => {
+    const depProvider: Provider = {
+      ...provider("dep", "https://dep.example/v1"),
+      scope: "deployment",
+    };
+    const freeModel = model({
+      id: "dm-free",
+      provider: "dep",
+      is_default: true,
+      scope: "deployment",
+      pricing: { input: 0, output: 0 },
+    });
+    const paidModel = model({
+      id: "dm-paid",
+      provider: "dep",
+      is_default: false,
+      scope: "deployment",
+      pricing: { input: 2_500_000, output: 10_000_000 },
+    });
+
+    const zeroBalanceGate = deploymentCreditGateOf({
+      granted_micro_usd: 0,
+      spent_micro_usd: 0,
+      compute_spent_micro_usd: 0,
+      model_spent_micro_usd: 0,
+      remaining_micro_usd: 0,
+      low_credit: false,
+      exhausted: true,
+      suspended: false,
+      global_paused: false,
+    });
+    expect(zeroBalanceGate).toEqual({ hardBlocked: false, paidBlocked: true });
+    expect(isFreeDeploymentModel(freeModel)).toBe(true);
+    expect(isFreeDeploymentModel(paidModel)).toBe(false);
+    expect(isDeploymentModelBlocked(freeModel, zeroBalanceGate)).toBe(false);
+    expect(isDeploymentModelBlocked(paidModel, zeroBalanceGate)).toBe(true);
+    // Free default stays ready at 0 credits; pinned paid model is unavailable.
+    expect(
+      botModelReadiness(
+        { model: null },
+        [freeModel, paidModel],
+        [depProvider],
+        true,
+        zeroBalanceGate,
+      ),
+    ).toBe("ready");
+    expect(
+      botModelReadiness(
+        { model: "dm-paid" },
+        [freeModel, paidModel],
+        [depProvider],
+        true,
+        zeroBalanceGate,
+      ),
+    ).toBe("model_unavailable");
+
+    // Global pause / suspension hard-blocks even Free Deployment Models.
+    const pausedGate = deploymentCreditGateOf({
+      granted_micro_usd: 10_000_000,
+      spent_micro_usd: 0,
+      compute_spent_micro_usd: 0,
+      model_spent_micro_usd: 0,
+      remaining_micro_usd: 10_000_000,
+      low_credit: false,
+      exhausted: true,
+      suspended: false,
+      global_paused: true,
+    });
+    expect(pausedGate).toEqual({ hardBlocked: true, paidBlocked: false });
+    expect(isDeploymentModelBlocked(freeModel, pausedGate)).toBe(true);
+    expect(
+      botModelReadiness({ model: null }, [freeModel, paidModel], [depProvider], true, pausedGate),
+    ).toBe("needs_setup");
   });
 });

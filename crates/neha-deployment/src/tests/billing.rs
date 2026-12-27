@@ -94,6 +94,11 @@ async fn deployment_providers_account_credits_metering_and_initial_credit_anti_a
         .unwrap()
         .parse()
         .unwrap();
+    let free_model_id: Id = models.iter().find(|m| m["name"] == "hosted-free").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     // First published tool-capable Model became the Deployment recommended default.
     assert_eq!(
         models.iter().find(|m| m["name"] == "hosted-pro").unwrap()["is_default"],
@@ -471,26 +476,53 @@ async fn deployment_providers_account_credits_metering_and_initial_credit_anti_a
         .await;
     assert!(check.is_ok(), "resumed funded Account must be allowed");
 
-    // 11. Unfunded Account (`$0` credit) catalog reports `funded = false, ever_funded = false`,
-    //     whereas a funded Account reports `funded = true, ever_funded = true`. A suspended funded
-    //     Account reports `funded = false, ever_funded = true` so preflight still resolves Deployment
-    //     scope and returns the actionable quota refusal instead of "no default Model".
+    // 11. When a published Free tool-capable Model exists, an unfunded (`$0`) Account falls back
+    //     to that Free Model (`funded = true, ever_funded = false`). When only priced Models are
+    //     published, the unfunded Account reports `funded = false, ever_funded = false`, whereas a
+    //     funded Account reports `funded = true, ever_funded = true` and a suspended funded
+    //     Account reports `funded = false, ever_funded = true` so preflight still resolves
+    //     Deployment scope and returns the actionable quota refusal instead of "no default Model".
     let funded_catalog = hosting
         .catalog(space_b_id, owner_subject.clone())
         .await
         .expect("funded catalog");
     assert!(funded_catalog.funded);
     assert!(funded_catalog.ever_funded);
-    assert!(funded_catalog.default_model_id.is_some());
+    assert_eq!(funded_catalog.default_model_id, Some(pro_model_id));
     let unfunded_space_id = Id::new();
-    let unfunded_catalog = hosting
+    let unfunded_with_free = hosting
         .catalog(unfunded_space_id, None)
         .await
-        .expect("unfunded catalog");
+        .expect("unfunded catalog with free model");
     assert!(
-        !unfunded_catalog.funded && !unfunded_catalog.ever_funded,
-        "Account with $0 credit must be neither funded nor ever_funded"
+        unfunded_with_free.funded && !unfunded_with_free.ever_funded,
+        "Account with $0 credit must fall back to the published Free tool Model"
     );
+    assert_eq!(unfunded_with_free.default_model_id, Some(free_model_id));
+    fixture
+        .patch(
+            &format!("/api/host/admin/models/{free_model_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "published": false }),
+        )
+        .await;
+    let unfunded_paid_only = hosting
+        .catalog(unfunded_space_id, None)
+        .await
+        .expect("unfunded paid-only catalog");
+    assert!(
+        !unfunded_paid_only.funded && !unfunded_paid_only.ever_funded,
+        "Account with $0 credit and no published Free Model must be neither funded nor ever_funded"
+    );
+    fixture
+        .patch(
+            &format!("/api/host/admin/models/{free_model_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "published": true }),
+        )
+        .await;
     fixture
         .patch(
             &format!("/api/host/admin/credits/{}", member.id),
@@ -2854,4 +2886,139 @@ async fn operator_add_model_on_disabled_provider_does_not_adopt_default() {
         .await
         .unwrap();
     assert_eq!(listed["config"]["default_model_id"], json!(null));
+}
+
+#[tokio::test]
+async fn zero_credit_account_falls_back_to_free_deployment_model_even_when_default_is_paid() {
+    use neha_space::seam::DelegatedModels;
+
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+
+    // 1. Operator publishes a paid model (becomes default) AND a Free (0-credit) tool-capable model.
+    let created = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Mixed Tier Gateway",
+                "protocol": "chat_completions",
+                "base_url": "https://mixed.example.test/v1",
+                "api_key": "sk-mixed-secret",
+                "discover": false,
+                "models": [
+                    {
+                        "name": "pro-paid",
+                        "display_name": "Pro Paid",
+                        "pricing": { "input": 2000000, "output": 8000000 },
+                        "tools": true,
+                        "published": true
+                    },
+                    {
+                        "name": "mini-free",
+                        "display_name": "Mini Free",
+                        "pricing": { "input": 0, "output": 0 },
+                        "tools": true,
+                        "published": true
+                    }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created_body: Value = created.json().await.unwrap();
+    let models = created_body["models"].as_array().unwrap();
+    let paid_id: Id = models.iter().find(|m| m["name"] == "pro-paid").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let free_id: Id = models.iter().find(|m| m["name"] == "mini-free").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Explicitly pin the paid model as Operator's Deployment default.
+    let pinned = fixture
+        .patch(
+            &format!("/api/host/admin/models/{paid_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "is_default": true }),
+        )
+        .await;
+    assert_eq!(pinned.status(), StatusCode::OK);
+
+    // 2. An invited 0-credit user creates a Space and automatically receives the Free model
+    //    as default (`funded = true`) instead of being blocked on the paid default.
+    let (member, member_cookie) = fixture.account_cookie("mixed-zero@example.com", 2).await;
+    let space_resp = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({ "name": "Mixed Tier Space" }),
+        )
+        .await;
+    assert_eq!(space_resp.status(), StatusCode::OK);
+    let space_id: Id = space_resp.json::<Value>().await.unwrap()["space"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let server = fixture
+        ._running
+        .space_server_for_test(space_id)
+        .await
+        .expect("space open");
+    let owner_local = server
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("space owner");
+    let owner_subject = server
+        .identity
+        .delegated_subject(owner_local.id)
+        .await
+        .expect("delegated subject");
+    let hosting = Arc::clone(&fixture._running.hosting);
+
+    let catalog_zero = hosting
+        .catalog(space_id, owner_subject.clone())
+        .await
+        .expect("catalog at 0 credits");
+    assert!(
+        catalog_zero.funded,
+        "0-credit Account must be funded when a published Free tool-capable Deployment Model exists"
+    );
+    assert_eq!(
+        catalog_zero.default_model_id,
+        Some(free_id),
+        "0-credit Account must fall back to the Free tool-capable model even when Operator default is paid"
+    );
+
+    // 3. Once the Operator grants credits, the Account automatically resumes the paid Operator default.
+    let granted = fixture
+        .post(
+            &format!("/api/host/admin/credits/{}/grant", member.id),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "amount_micro_usd": 5_000_000, "note": "welcome credits" }),
+        )
+        .await;
+    assert_eq!(granted.status(), StatusCode::OK);
+
+    let catalog_funded = hosting
+        .catalog(space_id, owner_subject)
+        .await
+        .expect("catalog after grant");
+    assert!(catalog_funded.funded);
+    assert_eq!(
+        catalog_funded.default_model_id,
+        Some(paid_id),
+        "funded Account must use the Operator's configured paid default model"
+    );
 }

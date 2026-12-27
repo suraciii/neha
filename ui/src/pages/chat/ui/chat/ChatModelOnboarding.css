@@ -17,6 +17,30 @@
     inset-inline-end: var(--chat-gutter);
   }
 
+  .chat-welcome__credit-alt {
+    display: grid;
+    gap: var(--sp-1);
+    justify-items: center;
+    margin-top: var(--sp-2);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    text-align: center;
+  }
+
+  .chat-welcome__credit-text {
+    margin: 0;
+    max-width: 44ch;
+  }
+
+  .chat-welcome__credit-links {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: var(--sp-1) var(--sp-3);
+  }
+
   @media (max-width: 900px) {
     /* A phone's first-run welcome moves the same language choice to the Chat
        header as a globe; the card keeps its full-name corner control on the

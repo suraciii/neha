@@ -1,6 +1,6 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { Account, Bot, CatalogVendor } from "@/shared/api";
+import type { Account, AccountCreditSummary, Bot, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { BotModelReadiness } from "@/shared/lib/models";
 import Banner from "@/shared/ui/Banner";
@@ -13,6 +13,8 @@ import ProviderConnectForm, {
   type ProviderConnectInput,
 } from "@/widgets/provider-connect";
 import "./ChatModelOnboarding.css";
+
+type CreditNoticeKind = "none" | "unfunded" | "exhausted" | "paused" | "suspended";
 
 export interface ChatModelOnboardingProps {
   bot: Bot;
@@ -28,7 +30,11 @@ export interface ChatModelOnboardingProps {
   hasMessages: boolean;
   vendors: CatalogVendor[];
   vendorsLoading?: boolean;
-  deploymentCreditBlocked?: boolean;
+  deploymentCredit?: AccountCreditSummary | null;
+  hasDeploymentModels?: boolean;
+  /** Whether the Bot's unavailable Model is a credit/pause-blocked Deployment Model. */
+  deploymentModelBlocked?: boolean;
+  quotaBannerShown?: boolean;
   billingUrl?: string | null;
   billingSupportUrl?: string | null;
   providerBusy: boolean;
@@ -55,7 +61,6 @@ export interface ChatModelOnboardingProps {
 // compact bubble, whose one action is the composer's own Model chooser.
 export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
   const [personalOpen, setPersonalOpen] = createSignal(false);
-  const [spaceByokOpen, setSpaceByokOpen] = createSignal(false);
   const [rechecking, setRechecking] = createSignal(false);
   const [stillMissing, setStillMissing] = createSignal(false);
   let recheckGeneration = 0;
@@ -84,9 +89,87 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
   // ProviderConnectForm renders its own inline alert when mounted and visible;
   // only draw the outer banner for a workspace read failure (which hides the
   // form) or when no inline form is mounted.
-  const spaceFormVisible = () =>
-    canConnectSpace() && (props.deploymentCreditBlocked !== true || spaceByokOpen());
-  const formMounted = () => spaceFormVisible() || (canConnectPersonal() && personalOpen());
+  const formMounted = () => canConnectSpace() || (canConnectPersonal() && personalOpen());
+
+  const creditNotice = (): CreditNoticeKind => {
+    const credit = props.deploymentCredit;
+    if (!credit || props.hasDeploymentModels !== true) return "none";
+    if (credit.suspended) return "suspended";
+    if (credit.global_paused) return "paused";
+    if (credit.exhausted) {
+      return credit.granted_micro_usd === 0 ? "unfunded" : "exhausted";
+    }
+    return "none";
+  };
+
+  const creditSupportLabel = (): string | undefined => {
+    const kind = creditNotice();
+    if (kind === "paused" || kind === "suspended") return t("credit.contactOperator");
+    return undefined;
+  };
+
+  const creditBannerText = (): string => {
+    const admin = props.account.is_admin;
+    switch (creditNotice()) {
+      case "suspended":
+        return t(
+          admin ? "chat.onboarding.creditSuspendedAdmin" : "chat.onboarding.creditSuspendedMember",
+        );
+      case "paused":
+        return t(
+          admin ? "chat.onboarding.creditPausedAdmin" : "chat.onboarding.creditPausedMember",
+        );
+      case "exhausted":
+        return t(
+          admin ? "chat.onboarding.creditExhaustedAdmin" : "chat.onboarding.creditExhaustedMember",
+        );
+      case "unfunded":
+        return t(
+          admin ? "chat.quotaBanner.creditUnfundedAdmin" : "chat.onboarding.creditUnfundedMember",
+        );
+      default:
+        return "";
+    }
+  };
+
+  const unavailableCreditText = (): string => {
+    const admin = props.account.is_admin;
+    switch (creditNotice()) {
+      case "suspended":
+        return t(
+          admin
+            ? "chat.quotaBanner.creditSuspendedAdmin"
+            : "chat.quotaBanner.creditSuspendedMember",
+        );
+      case "paused":
+        return t(
+          admin ? "chat.quotaBanner.creditPausedAdmin" : "chat.quotaBanner.creditPausedMember",
+        );
+      case "exhausted":
+        return t(
+          admin
+            ? "chat.quotaBanner.creditExhaustedAdmin"
+            : "chat.quotaBanner.creditExhaustedMember",
+        );
+      case "unfunded":
+        return t(
+          admin ? "chat.quotaBanner.creditUnfundedAdmin" : "chat.onboarding.creditUnfundedMember",
+        );
+      default:
+        return "";
+    }
+  };
+
+  const showWelcomeCreditBanner = () => {
+    if (props.readFailed === true || props.hasMessages) return false;
+    const kind = creditNotice();
+    return kind === "exhausted" || kind === "paused" || kind === "suspended";
+  };
+
+  const showWelcomeUnfundedAlt = () =>
+    props.readFailed !== true && !props.hasMessages && creditNotice() === "unfunded";
+
+  const hasCreditLinks = () => Boolean(props.billingUrl || props.billingSupportUrl);
 
   const checking = () => rechecking() || props.providerBusy === true;
 
@@ -160,51 +243,70 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
     else props.onRetryWorkspace?.();
   };
 
-  const Unavailable = () => (
-    <div
-      ref={(element) => {
-        rootEl = element;
-      }}
-      tabindex={-1}
-      class={`chat-onboarding${props.hasMessages ? " chat-onboarding--inline" : " chat-onboarding--empty"}`}
-      data-chat-onboarding={props.readiness}
-    >
-      <Show when={!props.hasMessages}>
-        <div class="chat-onboarding__locale" data-onboarding-locale>
-          <LocaleSwitch />
-        </div>
-      </Show>
-      <div class="chat-onboarding__turn">
-        <div class="chat-onboarding__body">
-          <div class="chat-onboarding__bubble">
-            <p class="chat-onboarding__greeting">
-              {props.personalModelDisabled
-                ? t("chat.onboarding.personalDisabledNoSpace")
-                : t("chat.onboarding.unavailable", { name: props.bot.name })}
-            </p>
+  const Unavailable = () => {
+    const blockedDeployment = () =>
+      props.deploymentModelBlocked === true && creditNotice() !== "none";
+    const showFallbackCreditLinks = () =>
+      blockedDeployment() && props.quotaBannerShown !== true && hasCreditLinks();
+    const unavailableText = () => {
+      if (props.personalModelDisabled) return t("chat.onboarding.personalDisabledNoSpace");
+      if (blockedDeployment()) return unavailableCreditText();
+      return t("chat.onboarding.unavailable", { name: props.bot.name });
+    };
+    return (
+      <div
+        ref={(element) => {
+          rootEl = element;
+        }}
+        tabindex={-1}
+        class={`chat-onboarding${props.hasMessages ? " chat-onboarding--inline" : " chat-onboarding--empty"}`}
+        data-chat-onboarding={props.readiness}
+      >
+        <Show when={!props.hasMessages}>
+          <div class="chat-onboarding__locale" data-onboarding-locale>
+            <LocaleSwitch />
           </div>
-          <Show
-            when={props.account.is_admin && props.onOpenModelsSettings}
-            fallback={
-              <Show when={!props.account.is_admin}>
-                <p class="chat-onboarding__note" role="status">
-                  {t("chat.onboarding.contactAdmin")}
-                </p>
-              </Show>
-            }
-          >
-            <div class="chat-onboarding__actions">
-              <Show when={props.account.is_admin && props.onOpenModelsSettings}>
-                <Button data-onboarding-open-models onClick={props.onOpenModelsSettings}>
-                  {t("chat.onboarding.openModels")}
-                </Button>
-              </Show>
+        </Show>
+        <div class="chat-onboarding__turn">
+          <div class="chat-onboarding__body">
+            <div class="chat-onboarding__bubble">
+              <p class="chat-onboarding__greeting">{unavailableText()}</p>
             </div>
-          </Show>
+            <Show
+              when={
+                (props.account.is_admin && props.onOpenModelsSettings) || showFallbackCreditLinks()
+              }
+              fallback={
+                <Show when={!props.account.is_admin && !blockedDeployment()}>
+                  <p class="chat-onboarding__note" role="status">
+                    {t("chat.onboarding.contactAdmin")}
+                  </p>
+                </Show>
+              }
+            >
+              <div class="chat-onboarding__actions">
+                <Show when={props.account.is_admin && props.onOpenModelsSettings}>
+                  <Button data-onboarding-open-models onClick={props.onOpenModelsSettings}>
+                    {t("chat.onboarding.openModels")}
+                  </Button>
+                </Show>
+                <Show when={showFallbackCreditLinks() && props.billingUrl}>
+                  {(url) => (
+                    <Button variant="link" size="sm" href={url()}>
+                      {t("chat.quotaBanner.openBilling")}
+                    </Button>
+                  )}
+                </Show>
+                <Show when={showFallbackCreditLinks() && props.billingSupportUrl}>
+                  {(url) => <CreditSupportLink href={url()} label={creditSupportLabel()} />}
+                </Show>
+              </div>
+            </Show>
+          </div>
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const NeedsSetup = () => (
     <div
@@ -256,9 +358,10 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
             </Banner>
           </Show>
 
-          <Show when={props.readFailed !== true && props.deploymentCreditBlocked === true}>
+          <Show when={showWelcomeCreditBanner()}>
             <Banner
-              tone="info"
+              tone={creditNotice() === "paused" ? "warning" : "info"}
+              role="status"
               class="chat-welcome__banner"
               action={
                 <>
@@ -270,54 +373,34 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
                     )}
                   </Show>
                   <Show when={props.billingSupportUrl}>
-                    {(url) => <CreditSupportLink href={url()} />}
+                    {(url) => <CreditSupportLink href={url()} label={creditSupportLabel()} />}
                   </Show>
                 </>
               }
             >
-              {t(
-                props.account.is_admin
-                  ? "chat.onboarding.creditNeededAdmin"
-                  : "chat.onboarding.creditNeededMember",
-              )}
+              {creditBannerText()}
             </Banner>
           </Show>
+
           <Show when={canConnectSpace()}>
-            <Show
-              when={spaceFormVisible()}
-              fallback={
-                <div class="chat-onboarding__actions">
-                  <Button
-                    variant="quiet"
-                    data-onboarding-space-byok-toggle
-                    onClick={() => setSpaceByokOpen(true)}
-                  >
-                    {t("chat.onboarding.connectOwnSpace")}
-                  </Button>
-                </div>
-              }
-            >
-              <div class="chat-onboarding__flow" hidden={props.readFailed}>
-                <ProviderConnectForm
-                  vendors={props.vendors}
-                  vendorsLoading={props.vendorsLoading}
-                  busy={props.providerBusy || props.readFailed === true}
-                  failure={props.providerError}
-                  onConnect={(input) => props.onConnectVendor?.(input) ?? Promise.resolve(false)}
-                  onProvider={(input) => props.onProvider?.(input) ?? Promise.resolve(false)}
-                  onPreviewProvider={props.onPreviewProvider}
-                  onTestProvider={props.onTestProvider}
-                  onCancel={() => {
-                    if (props.deploymentCreditBlocked === true) setSpaceByokOpen(false);
-                  }}
-                  cancelInCustom={props.deploymentCreditBlocked === true}
-                  submitLabel={t("setup.connect")}
-                  compact
-                  onboarding
-                  showCancel={props.deploymentCreditBlocked === true}
-                />
-              </div>
-            </Show>
+            <div class="chat-onboarding__flow" hidden={props.readFailed}>
+              <ProviderConnectForm
+                vendors={props.vendors}
+                vendorsLoading={props.vendorsLoading}
+                busy={props.providerBusy || props.readFailed === true}
+                failure={props.providerError}
+                onConnect={(input) => props.onConnectVendor?.(input) ?? Promise.resolve(false)}
+                onProvider={(input) => props.onProvider?.(input) ?? Promise.resolve(false)}
+                onPreviewProvider={props.onPreviewProvider}
+                onTestProvider={props.onTestProvider}
+                onCancel={() => {}}
+                cancelInCustom={false}
+                submitLabel={t("setup.connect")}
+                compact
+                onboarding
+                showCancel={false}
+              />
+            </div>
           </Show>
 
           <Show when={canConnectPersonal()}>
@@ -363,6 +446,30 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
                 />
               </div>
             </Show>
+          </Show>
+
+          <Show when={showWelcomeUnfundedAlt()}>
+            <div class="chat-welcome__credit-alt">
+              <p class="chat-welcome__credit-text">
+                {canConnectSpace() || canConnectPersonal()
+                  ? t("chat.onboarding.creditAlt")
+                  : t("chat.onboarding.creditUnfundedMember")}
+              </p>
+              <Show when={hasCreditLinks()}>
+                <div class="chat-welcome__credit-links">
+                  <Show when={props.billingUrl}>
+                    {(url) => (
+                      <Button variant="link" size="sm" href={url()}>
+                        {t("chat.quotaBanner.openBilling")}
+                      </Button>
+                    )}
+                  </Show>
+                  <Show when={props.billingSupportUrl}>
+                    {(url) => <CreditSupportLink href={url()} />}
+                  </Show>
+                </div>
+              </Show>
+            </div>
           </Show>
 
           <Show

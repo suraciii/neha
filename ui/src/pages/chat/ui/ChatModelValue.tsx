@@ -10,9 +10,21 @@ import {
   createUniqueId,
   Show,
 } from "solid-js";
-import type { Account, Bot, CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
+import type {
+  Account,
+  AccountCreditSummary,
+  Bot,
+  CatalogVendor,
+  Model,
+  Provider,
+  ThinkingLevel,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { modelSourceLabel } from "@/shared/lib/models";
+import {
+  deploymentCreditGateOf,
+  isDeploymentModelBlocked,
+  modelSourceLabel,
+} from "@/shared/lib/models";
 import Icon from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
@@ -25,6 +37,8 @@ export default function ChatModelValue(props: {
   models: Model[];
   providers: Provider[];
   vendors: CatalogVendor[];
+  deploymentCredit?: AccountCreditSummary | null;
+  billingUrl?: string | null;
   // Whether this Bot is strictly private (owner_only and not in any Group).
   // A Personal Model is usable only from such a Bot.
   privateBot?: boolean;
@@ -147,7 +161,13 @@ export default function ChatModelValue(props: {
   // A read-only reader still needs the reason the value cannot run. The Space
   // may withhold its Model list from them, in which case there is nothing to
   // name; when the list is there, state the pause.
-  const currentAvailability = (): "paused" | "disabled" | "personalDisabled" | null => {
+  const currentAvailability = ():
+    | "paused"
+    | "disabled"
+    | "personalDisabled"
+    | "needsCredits"
+    | "deploymentPaused"
+    | null => {
     const model =
       current().model === ""
         ? props.models.find((known) => known.is_default)
@@ -156,9 +176,14 @@ export default function ChatModelValue(props: {
     const provider = props.providers.find((known) => known.id === model.provider);
     if (provider !== undefined && provider.enabled === false) return "paused";
     if (model.overrides?.enabled === false) return "disabled";
-    return (model.scope ?? "space") === "personal" && props.allowPersonalProviders === false
-      ? "personalDisabled"
-      : null;
+    if ((model.scope ?? "space") === "personal" && props.allowPersonalProviders === false) {
+      return "personalDisabled";
+    }
+    const gate = deploymentCreditGateOf(props.deploymentCredit);
+    if (isDeploymentModelBlocked(model, gate)) {
+      return gate.hardBlocked ? "deploymentPaused" : "needsCredits";
+    }
+    return null;
   };
 
   // A Bot that follows the default Model runs at the Space's resolved level. A
@@ -180,14 +205,34 @@ export default function ChatModelValue(props: {
     props.models.some((known) => known.is_default) &&
     currentAvailability() === null;
 
-  const readOnlyHint = () =>
-    currentAvailability() === "paused"
-      ? t("bot.model.paused.hint")
-      : currentAvailability() === "disabled"
-        ? t("bot.model.disabled.hint")
-        : currentAvailability() === "personalDisabled"
-          ? t("bot.model.personalDisabled.empty")
-          : t("bot.model.ownerOnly");
+  const readOnlyHint = () => {
+    const mark = currentAvailability();
+    if (mark === "paused") return t("bot.model.paused.hint");
+    if (mark === "disabled") return t("bot.model.disabled.hint");
+    if (mark === "personalDisabled") return t("bot.model.personalDisabled.empty");
+    if (mark === "deploymentPaused") {
+      return t(
+        props.deploymentCredit?.suspended === true && props.deploymentCredit?.global_paused !== true
+          ? "chat.quotaBanner.creditSuspendedMember"
+          : "chat.quotaBanner.creditPausedMember",
+      );
+    }
+    if (mark === "needsCredits") {
+      return t(
+        props.deploymentCredit?.granted_micro_usd === 0
+          ? "chat.quotaBanner.creditUnfundedMember"
+          : "chat.quotaBanner.creditExhaustedMember",
+      );
+    }
+    return t("bot.model.ownerOnly");
+  };
+
+  const availabilityLabel = (mark: NonNullable<ReturnType<typeof currentAvailability>>) => {
+    if (mark === "paused") return t("settings.providers.paused");
+    if (mark === "deploymentPaused") return t("bot.model.paused");
+    if (mark === "needsCredits") return t("bot.model.needsCredits");
+    return t("model.disabled");
+  };
 
   // The button's visible text (or its sr-only replacement when compact) is
   // exactly this pair, so folding the visible capsule on a phone must not
@@ -195,9 +240,7 @@ export default function ChatModelValue(props: {
   const readOnlyName = () => {
     const mark = currentAvailability();
     if (mark === null) return value();
-    return `${value()} · ${
-      mark === "paused" ? t("settings.providers.paused") : t("model.disabled")
-    }`;
+    return `${value()} · ${availabilityLabel(mark)}`;
   };
 
   // The value names the Provider only when another Provider offers a Model with
@@ -328,7 +371,7 @@ export default function ChatModelValue(props: {
                 {(mark) => (
                   <span class="chat-model__mark">
                     {" · "}
-                    {mark() === "paused" ? t("settings.providers.paused") : t("model.disabled")}
+                    {availabilityLabel(mark())}
                   </span>
                 )}
               </Show>
@@ -366,6 +409,8 @@ export default function ChatModelValue(props: {
           models={props.models}
           providers={props.providers}
           vendors={props.vendors}
+          deploymentCredit={props.deploymentCredit}
+          billingUrl={props.billingUrl}
           privateBot={props.privateBot}
           allowPersonalProviders={props.allowPersonalProviders !== false}
           model={current().model}

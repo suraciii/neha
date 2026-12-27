@@ -426,8 +426,9 @@
 
   .model-credit__line {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-1) var(--sp-2);
     color: var(--ink-3);
     font-size: var(--text-sm);
   }

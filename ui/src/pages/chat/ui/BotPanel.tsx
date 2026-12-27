@@ -16,6 +16,7 @@ import {
 import { BotAvatar, BotPictureDialog, describePicture } from "@/entities/bot";
 import type {
   Account,
+  AccountCreditSummary,
   AutomationView,
   BoardView,
   Bot,
@@ -293,6 +294,10 @@ interface BotPanelProps {
   models: Model[];
   // The Providers those Models belong to, so the Model chooser groups by them.
   providers: Provider[];
+  // The Account's Deployment credit status and Console Billing link, so the
+  // Model chooser marks Free vs credit-blocked Deployment Models consistently.
+  deploymentCredit?: AccountCreditSummary | null;
+  billingUrl?: string | null;
   // Whether the Space policy allows Personal Models. A false policy removes
   // them from the Model chooser instead of letting a pick fail at the Space.
   allowPersonalProviders?: boolean;
@@ -2039,6 +2044,8 @@ export default function BotPanel(props: BotPanelProps) {
                             models={props.models}
                             providers={props.providers}
                             vendors={props.vendors}
+                            deploymentCredit={props.deploymentCredit}
+                            billingUrl={props.billingUrl}
                             allowPersonalProviders={props.allowPersonalProviders}
                             privateBot={bot().access.kind === "owner_only" && !props.inGroup}
                             model={draft().model}
