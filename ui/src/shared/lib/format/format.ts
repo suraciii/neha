@@ -232,7 +232,9 @@ function compactDigits(scaled: number): number {
 }
 
 function compactScaled(scaled: number): string {
-  return scaled.toFixed(compactDigits(scaled)).replace(/\.?0+$/, "");
+  const digits = compactDigits(scaled);
+  const fixed = scaled.toFixed(digits);
+  return digits === 0 ? fixed : fixed.replace(/\.?0+$/, "");
 }
 
 function compactNumber(value: number): string {

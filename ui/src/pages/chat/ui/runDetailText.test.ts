@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ActionDetail, ApprovalCard, TraceAction } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
+  actionErrorDetail,
   actionErrorLine,
   actionHeadline,
   actionStatusLabel,
@@ -107,19 +108,43 @@ describe("argumentText", () => {
       ),
     ).toBe(content);
   });
-});
 
-describe("actionErrorLine", () => {
-  it("joins the exit code and first error line", () => {
+  it("does not unwrap shell or write_file arguments for MCP tools with colliding names", () => {
+    const shellArgs = '{"command":"printf hi","extra":1}';
     expect(
-      actionErrorLine(
+      argumentText(
         action({
-          status: "failed",
-          exit_code: 101,
-          error: "mismatched types in read.rs\nmore detail",
+          tool: "shell",
+          server: "mcp-1",
+          arguments: { text: shellArgs, inlined: true, bytes: shellArgs.length },
         }),
       ),
-    ).toBe("exit 101 · mismatched types in read.rs");
+    ).toBe(shellArgs);
+
+    expect(
+      argumentText(action({ tool: "write_file", server: "mcp-1" }), {
+        action: "a1",
+        tool: "write_file",
+        arguments: { path: "big.txt", content: "hello" },
+        output: "ok",
+        truncated: false,
+        omitted_bytes: 0,
+      }),
+    ).toBe('{\n  "path": "big.txt",\n  "content": "hello"\n}');
+  });
+});
+
+describe("actionErrorLine and actionErrorDetail", () => {
+  it("keeps actionErrorLine single-line while actionErrorDetail preserves newlines and escapes controls", () => {
+    const failed = action({
+      status: "failed",
+      exit_code: 101,
+      error: "mismatched types in read.rs\n\u202emore detail\u0007",
+    });
+    expect(actionErrorLine(failed)).toBe("exit 101 · mismatched types in read.rs");
+    expect(actionErrorDetail(failed)).toBe(
+      "exit 101 · mismatched types in read.rs\n\\u{202e}more detail\\u{7}",
+    );
   });
 
   it("localizes a queue-exhausted error and prefers detail fields", () => {
@@ -195,5 +220,17 @@ describe("approvalTargetText", () => {
       '{\n  "path": "notes.txt"\n}',
     );
     expect(approvalTargetText(null)).toBe("");
+  });
+
+  it("escapes control and bidi characters in argument fallbacks", () => {
+    expect(approvalTargetText(card({ summary: "", arguments: "echo \u202ehi\u0007" }))).toBe(
+      "echo \\u{202e}hi\\u{7}",
+    );
+    expect(approvalTargetText(card({ summary: "", arguments: { command: "rm \u202e-rf" } }))).toBe(
+      "rm \\u{202e}-rf",
+    );
+    expect(approvalTargetText(card({ summary: "", arguments: { path: "a\u202eb" } }))).toBe(
+      '{\n  "path": "a\\u{202e}b"\n}',
+    );
   });
 });

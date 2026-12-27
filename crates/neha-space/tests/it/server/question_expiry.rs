@@ -1443,6 +1443,193 @@ async fn an_unattended_run_refuses_further_approvals_after_one_expires() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unattended_run_refuses_further_waits_and_subagents_after_a_question_expires() {
+    let mut fixture = fixture(vec![
+        tool("shell", json!({"command": "printf %s \"$NEHA_BOT_TOKEN\""})),
+        hold("Source done."),
+        tool("ask_user", json!({"text": "Continue unattended?"})),
+        tool("ask_user", json!({"text": "Ask again?"})),
+        tool(
+            "request_credential",
+            json!({
+                "kind": "secret",
+                "name": "deploy-key",
+                "label": "Deploy key",
+                "purpose": "Deploy",
+            }),
+        ),
+        tool("shell", json!({"command": "gated-after-question"})),
+        tool(
+            "subagent_spawn",
+            json!({"title": "Helper", "prompt": "Ask the user for me"}),
+        ),
+        text("Stopped after the unattended question expired."),
+    ])
+    .await;
+    let (_group, _target, run, _requested) = unattended(
+        &mut fixture,
+        ("ask_user", json!({"text": "Continue unattended?"})),
+    )
+    .await;
+    fixture.clock.advance(Duration::from_secs(31 * 60));
+    next_event(&mut fixture.events, EventKind::QuestionExpired, Some(run)).await;
+    let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
+    assert_eq!(finished.data["status"], "succeeded");
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::QuestionRequested
+                && event.data["run"] == json!(run))
+            .count(),
+        1,
+        "a second Question must not open after one expired"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |event| event.kind == EventKind::VaultRequested && event.data["run"] == json!(run)
+            )
+            .count(),
+        0,
+        "a Vault request must not open after a Question expired"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::ApprovalRequested
+                && event.data["run"] == json!(run))
+            .count(),
+        0,
+        "an Approval card must not open after a Question expired"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::RunQueued
+                && event.data["subagent_parent"] == json!(run))
+            .count(),
+        0,
+        "a Subagent must not spawn after a Question expired"
+    );
+    let last_request = fixture.recorded.lock().unwrap().last().cloned().unwrap();
+    let refused_count = last_request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| {
+            message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("already expired"))
+        })
+        .count();
+    assert_eq!(
+        refused_count, 4,
+        "all four follow-up calls (ask_user, request_credential, shell, subagent_spawn) must receive the expired-wait refusal"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unattended_run_refuses_further_waits_after_a_vault_request_expires() {
+    let mut fixture = fixture(vec![
+        tool("shell", json!({"command": "printf %s \"$NEHA_BOT_TOKEN\""})),
+        hold("Source done."),
+        tool(
+            "request_credential",
+            json!({
+                "kind": "secret",
+                "name": "first-key",
+                "label": "First key",
+                "purpose": "Auth",
+            }),
+        ),
+        tool(
+            "request_credential",
+            json!({
+                "kind": "secret",
+                "name": "second-key",
+                "label": "Second key",
+                "purpose": "Retry auth",
+            }),
+        ),
+        tool("ask_user", json!({"text": "Should I retry?"})),
+        text("Stopped after the credential request expired."),
+    ])
+    .await;
+    let (_group, _target, run, _requested) = unattended(
+        &mut fixture,
+        (
+            "request_credential",
+            json!({
+                "kind": "secret",
+                "name": "first-key",
+                "label": "First key",
+                "purpose": "Auth",
+            }),
+        ),
+    )
+    .await;
+    fixture.clock.advance(Duration::from_secs(31 * 60));
+    next_event(&mut fixture.events, EventKind::CredentialExpired, Some(run)).await;
+    let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
+    assert_eq!(finished.data["status"], "succeeded");
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |event| event.kind == EventKind::VaultRequested && event.data["run"] == json!(run)
+            )
+            .count(),
+        1,
+        "a second Vault request must not open after one expired"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::QuestionRequested
+                && event.data["run"] == json!(run))
+            .count(),
+        0,
+        "a Question must not open after a Vault request expired"
+    );
+    let last_request = fixture.recorded.lock().unwrap().last().cloned().unwrap();
+    let refused_count = last_request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| {
+            message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("already expired"))
+        })
+        .count();
+    assert_eq!(
+        refused_count, 2,
+        "both follow-up calls (request_credential and ask_user) must receive the expired-wait refusal"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unattended_question_expires_and_returns_expired_to_the_loop() {
     let mut fixture = fixture(vec![
         tool("shell", json!({"command": "printf %s \"$NEHA_BOT_TOKEN\""})),
@@ -2229,7 +2416,7 @@ async fn a_mixed_question_then_approval_resumes_once_across_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_expired_previous_step_keeps_its_skip_when_the_next_question_resumes_after_restart() {
+async fn an_expired_previous_step_keeps_its_skip_when_the_run_resumes_after_restart() {
     let mut fixture = fixture(vec![
         tool("shell", json!({"command": "warmup"})),
         text("Warm done."),
@@ -2237,6 +2424,9 @@ async fn an_expired_previous_step_keeps_its_skip_when_the_next_question_resumes_
         hold("Source done."),
         tool("shell", json!({"command": "expired-action"})),
         tool("ask_user", json!({"text": "Continue?"})),
+        // Parked before restart so Step 2's refused `ask_user` commits its
+        // `RunStep` skip and Step 3 restarts cleanly from recovery.
+        hold("Interrupted before restart."),
         tool("shell", json!({"command": "run-once"})),
         text("Recovered both steps."),
     ])
@@ -2266,25 +2456,29 @@ async fn an_expired_previous_step_keeps_its_skip_when_the_next_question_resumes_
     );
     fixture.clock.advance(Duration::from_secs(31 * 60));
     next_event(&mut fixture.events, EventKind::ApprovalExpired, Some(run)).await;
-    let question_event =
-        next_event(&mut fixture.events, EventKind::QuestionRequested, Some(run)).await;
-    let question: Id = serde_json::from_value(question_event.data["question"].clone()).unwrap();
-    let (reached, _release) = neha_space::test_support::server::pause_work_for_test(target);
-    neha_space::test_support::server::wake_for_test(&fixture.running, target);
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
-        .await
-        .unwrap();
-    decide_question(
-        &mut fixture,
-        question,
-        QuestionAnswer::Answered {
-            text: "Yes".to_owned(),
-            option: None,
-            options: None,
-            answers: None,
-        },
-    )
-    .await;
+    // Wait until Step 2 (`ask_user`) has been refused, its `RunStep` skip has
+    // committed, and Step 3's Provider request has reached the held gate.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let arrived = fixture.recorded.lock().unwrap().iter().any(|request| {
+                request["messages"].as_array().is_some_and(|messages| {
+                    messages.iter().any(|message| {
+                        message["role"] == "tool"
+                            && message["content"]
+                                .as_str()
+                                .is_some_and(|text| text.contains("already expired"))
+                    })
+                })
+            });
+            if arrived {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Step 2's refused ask_user reaches Step 3 before restart");
+    let pre_restart_requests = fixture.recorded.lock().unwrap().len();
     let mut fixture = restart_fixture_pausing(fixture, Some(target)).await;
     let HostFrame::Action { id, action, .. } =
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -2306,6 +2500,33 @@ async fn an_expired_previous_step_keeps_its_skip_when_the_next_question_resumes_
             command: "run-once".to_owned()
         }
     );
+    // The post-restart Step 3 Provider request must replay Step 2's durable
+    // refusal text rather than failing recovery or inventing a fallback.
+    {
+        let recorded = fixture.recorded.lock().unwrap();
+        let replayed_request = recorded
+            .get(pre_restart_requests)
+            .expect("the restarted run sends Step 3 to the Provider");
+        let tool_texts: Vec<&str> = replayed_request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .filter_map(|message| message["content"].as_str())
+            .collect();
+        assert!(
+            tool_texts
+                .iter()
+                .any(|text| text.contains("already expired")),
+            "post-restart replay must carry Step 2's refusal: {tool_texts:?}"
+        );
+        assert!(
+            tool_texts
+                .iter()
+                .all(|text| !text.contains("the Question has no recorded answer")),
+            "post-restart replay must not fall back to missing-answer wording: {tool_texts:?}"
+        );
+    }
     reply_action(
         &mut fixture.local.device,
         id,
@@ -2315,6 +2536,23 @@ async fn an_expired_previous_step_keeps_its_skip_when_the_next_question_resumes_
     .await;
     next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     {
+        let events = fixture
+            .running
+            .test_fields()
+            .store
+            .events_from(Seq::ZERO, 100_000)
+            .await
+            .unwrap()
+            .events;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.kind == EventKind::QuestionRequested
+                    && event.data["run"] == json!(run))
+                .count(),
+            0,
+            "the follow-up ask_user stays refused across restart after an approval expired"
+        );
         let projected = fixture
             .running
             .test_fields()

@@ -495,6 +495,14 @@ fn tokenize_command(line: &str) -> Vec<CommandToken> {
             continue;
         }
         match character {
+            '\\' if characters.get(index + 1) == Some(&'\n') => {
+                index += 2;
+            }
+            '\\' if characters.get(index + 1) == Some(&'\r')
+                && characters.get(index + 2) == Some(&'\n') =>
+            {
+                index += 3;
+            }
             '\'' | '"' => {
                 quote = Some(character);
                 quoted = true;
@@ -680,10 +688,6 @@ fn shell_c_script(tokens: &[CommandToken], index: usize) -> Option<&str> {
             cursor += 1;
             break;
         }
-        if token.value == "-o" || token.value == "+o" {
-            cursor += 2;
-            continue;
-        }
         if token.value.starts_with("--") {
             cursor += 1;
             continue;
@@ -697,9 +701,18 @@ fn shell_c_script(tokens: &[CommandToken], index: usize) -> Option<&str> {
             if prefix == b'-' && flags.contains('c') {
                 saw_c = true;
             }
-            // A short option cluster ending with `o` (such as `-euo pipefail`
-            // or `-co pipefail`) consumes the following token as its option name.
-            cursor += if flags.ends_with('o') { 2 } else { 1 };
+            // Each `o` in a short option cluster (such as `-o pipefail`,
+            // `+o posix`, `-oc pipefail`, `-eoc pipefail`, or
+            // `-oo pipefail errexit`) consumes one following token as its
+            // option name.
+            let option_args = flags.bytes().filter(|&byte| byte == b'o').count();
+            for offset in 1..=option_args {
+                let arg = tokens.get(cursor + offset)?;
+                if is_command_separator(arg) {
+                    return None;
+                }
+            }
+            cursor += 1 + option_args;
             continue;
         }
         break;
@@ -742,6 +755,32 @@ fn logical_command_lines(text: &str) -> Vec<&str> {
             Some(_) => {}
             None => match byte {
                 b'\'' | b'"' => quote = Some(byte),
+                b'#' if index == start
+                    || matches!(
+                        bytes[index - 1],
+                        b' ' | b'\t' | b'\r' | b'\n' | b';' | b'&' | b'|'
+                    ) =>
+                {
+                    while index < bytes.len() && bytes[index] != b'\n' {
+                        index += 1;
+                    }
+                    continue;
+                }
+                b'\\' => {
+                    if bytes.get(index + 1) == Some(&b'\n') {
+                        index += 2;
+                        continue;
+                    }
+                    if bytes.get(index + 1) == Some(&b'\r') && bytes.get(index + 2) == Some(&b'\n')
+                    {
+                        index += 3;
+                        continue;
+                    }
+                    if matches!(bytes.get(index + 1), Some(b'\'' | b'"' | b'\\')) {
+                        index += 2;
+                        continue;
+                    }
+                }
                 b'\n' => {
                     let trimmed = text[start..index].trim_end_matches('\r').trim();
                     if !trimmed.is_empty() {
@@ -4665,5 +4704,117 @@ mod tests {
                 "should not match non-agent command: {non_agent}"
             );
         }
+    }
+
+    #[test]
+    fn shell_c_combined_o_flags_consume_option_names_and_reject_separators() {
+        for (command, expected_session, expected_prompt) in [
+            (
+                "bash -oc pipefail 'dsh --session-id s-oc \"oc flag\"'",
+                "s-oc",
+                "oc flag",
+            ),
+            (
+                "sh -eoc pipefail 'dsh --session-id s-eoc \"eoc flag\"'",
+                "s-eoc",
+                "eoc flag",
+            ),
+            (
+                "bash -oo pipefail errexit -c 'dsh --session-id s-oo \"oo flag\"'",
+                "s-oo",
+                "oo flag",
+            ),
+        ] {
+            assert_eq!(
+                detect_coding_agent_command(command),
+                Some(CodingAgentKind::Dsh),
+                "expected Dsh for: {command}"
+            );
+            assert_eq!(
+                extract_session_id_from_command(CodingAgentKind::Dsh, command).as_deref(),
+                Some(expected_session),
+                "expected session id for: {command}"
+            );
+            assert_eq!(
+                extract_prompt_from_command(CodingAgentKind::Dsh, command, None).as_deref(),
+                Some(expected_prompt),
+                "expected prompt for: {command}"
+            );
+        }
+
+        for invalid in [
+            "bash -oc && dsh --session-id s-bad \"invalid\"",
+            "bash -o && dsh --session-id s-bad2 \"invalid\"",
+        ] {
+            assert_eq!(
+                detect_coding_agent_command(invalid),
+                None,
+                "should not unwrap invalid option syntax: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn logical_command_lines_handle_comments_escapes_continuations_and_windows_paths() {
+        // A `#` comment with an apostrophe must not swallow the next line as a single-quoted string.
+        let commented = "bash -c \"set -e # don't quote\ndsh --session-id s-cmt ok\"";
+        assert_eq!(
+            detect_coding_agent_command(commented),
+            Some(CodingAgentKind::Dsh)
+        );
+        assert_eq!(
+            extract_session_id_from_command(CodingAgentKind::Dsh, commented).as_deref(),
+            Some("s-cmt")
+        );
+
+        // Unquoted backslash continuations (LF and CRLF) keep one logical command without emitting `\`.
+        for (command, expected_session, expected_prompt) in [
+            (
+                "bash -c 'dsh \\\n  --session-id s-lf \"continued lf\"'",
+                "s-lf",
+                "continued lf",
+            ),
+            (
+                "bash -c 'dsh \\\r\n  --session-id s-crlf \"continued crlf\"'",
+                "s-crlf",
+                "continued crlf",
+            ),
+        ] {
+            assert_eq!(
+                detect_coding_agent_command(command),
+                Some(CodingAgentKind::Dsh),
+                "expected Dsh for: {command}"
+            );
+            assert_eq!(
+                extract_session_id_from_command(CodingAgentKind::Dsh, command).as_deref(),
+                Some(expected_session),
+            );
+            assert_eq!(
+                extract_prompt_from_command(CodingAgentKind::Dsh, command, None).as_deref(),
+                Some(expected_prompt),
+            );
+        }
+
+        // Escaped quotes outside quotes do not enter quote mode, while `\\` before `"` does.
+        assert_eq!(
+            logical_command_lines("set -e # can't\nexport X=\\'1\ndsh --session-id s-esc"),
+            vec!["set -e # can't", "export X=\\'1", "dsh --session-id s-esc"]
+        );
+        assert_eq!(
+            logical_command_lines("echo \\\\ \"line1\nline2\"\ndsh"),
+            vec!["echo \\\\ \"line1\nline2\"", "dsh"]
+        );
+
+        // Windows paths with backslashes remain intact.
+        let win = r#"C:\tools\agy.exe --resume r-win -p "check build""#;
+        assert_eq!(detect_coding_agent_command(win), Some(CodingAgentKind::Agy));
+        assert_eq!(
+            extract_session_id_from_command(CodingAgentKind::Agy, win).as_deref(),
+            Some("r-win")
+        );
+        assert_eq!(
+            extract_prompt_from_command(CodingAgentKind::Agy, win, None).as_deref(),
+            Some("check build")
+        );
     }
 }

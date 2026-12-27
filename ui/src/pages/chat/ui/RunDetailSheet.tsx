@@ -45,10 +45,11 @@ import DialogShell from "@/shared/ui/DialogShell";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import RunStatusMark from "@/shared/ui/RunStatusMark";
+import { LoadingState } from "@/shared/ui/Spinner";
 import WebSources from "@/shared/ui/WebSources";
 import { ViewConversationButton } from "@/widgets/background-processes";
 import {
-  actionErrorLine,
+  actionErrorDetail,
   actionHeadline,
   actionStatusLabel,
   approvalTargetText,
@@ -60,7 +61,7 @@ import "./RunDetailSheet.css";
 
 export type DetailTarget =
   | { kind: "reasoning"; step: number; reasoning?: TraceReasoning }
-  | { kind: "web"; step: number; activity: WebActivityRecord }
+  | { kind: "web"; step: number; index: number; activity: WebActivityRecord }
   | { kind: "action"; step: number; action: TraceAction }
   | { kind: "usage" }
   | { kind: "approval"; approval: string };
@@ -82,6 +83,7 @@ export interface RunDetailSheetProps {
   // Session memory of process_start session lookups, keyed by run + computer + session.
   processCache?: Map<string, BackgroundProcessItem | null>;
   opener?: () => HTMLElement | undefined;
+  stepBackRef?: (fn: (() => boolean) | undefined) => void;
   onClose: () => void;
   onOpenConversation: (target: ProcessConversationTarget) => void;
   onOpenApproval: (approval: string) => void;
@@ -95,6 +97,7 @@ interface Chip {
 }
 
 const ERROR_LINE = /^\s*(?:error(?:\[|:|\b)|fatal(?:\[|:|\b)|panicked\b|test result: FAILED)/i;
+const MAX_HIGHLIGHTED_LINES = 1_000;
 
 function keyFor(run: string, target: DetailTarget): string | null {
   if (target.kind === "action") return `${run}:action:${target.action.action}`;
@@ -109,8 +112,8 @@ function matchesTarget(target: DetailTarget, value: RunItemDetailResult | undefi
   return false;
 }
 
-function normalizedLines(text: string): string[] {
-  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+function normalizeLineEndings(text: string): string {
+  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }
 
 function shareLabel(value: number, total: number): string {
@@ -123,23 +126,12 @@ function percentLabel(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
 }
 
-function DetailSkeleton() {
-  return (
-    <div class="run-detail-sheet__skeleton" role="status" aria-label={t("common.loading")}>
-      <span class="run-detail-sheet__skeleton-bar" aria-hidden="true" />
-      <span class="run-detail-sheet__skeleton-bar" aria-hidden="true" />
-      <span class="run-detail-sheet__skeleton-bar" aria-hidden="true" />
-      <span class="run-detail-sheet__skeleton-bar" aria-hidden="true" />
-    </div>
-  );
-}
-
 function CodeLines(props: { lines: string[] }) {
   return (
     <For each={props.lines}>
       {(line, index) => (
         <>
-          <Show when={index() > 0}>{"\n"}</Show>
+          {index() > 0 ? "\n" : ""}
           {ERROR_LINE.test(line) ? <span class="run-detail-sheet__line--error">{line}</span> : line}
         </>
       )}
@@ -148,15 +140,27 @@ function CodeLines(props: { lines: string[] }) {
 }
 
 function OutputBlock(props: { text: string; full: boolean; slice: TextSlice }) {
-  const fullLines = createMemo(() => normalizedLines(props.text));
+  const normalizedFullText = createMemo(() => (props.full ? normalizeLineEndings(props.text) : ""));
+  const fullLines = createMemo(() => {
+    if (!props.full || props.slice.totalLines > MAX_HIGHLIGHTED_LINES) return null;
+    const lines = normalizedFullText().split("\n");
+    return lines.length > MAX_HIGHLIGHTED_LINES ? null : lines;
+  });
   return (
     <div class="run-detail-sheet__output">
       <Show
         when={!props.full && props.slice.windowed}
         fallback={
-          <pre class="run-detail-sheet__pre">
-            <CodeLines lines={props.full ? fullLines() : props.slice.head} />
-          </pre>
+          <Show
+            when={props.full && fullLines() === null}
+            fallback={
+              <pre class="run-detail-sheet__pre">
+                <CodeLines lines={props.full ? (fullLines() ?? []) : props.slice.head} />
+              </pre>
+            }
+          >
+            <pre class="run-detail-sheet__pre">{normalizedFullText()}</pre>
+          </Show>
         }
       >
         <pre class="run-detail-sheet__pre">
@@ -294,10 +298,12 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   };
   const headline = () =>
     actionTarget ? actionHeadline(actionTarget.action) : { lead: null, body: null, hint: null };
+  const isBuiltin = (tool: string) =>
+    actionTarget?.action.server == null && actionTarget?.action.tool === tool;
   // Only the tool that loads a Skill body is meta-only; a Skill script call is
   // an ordinary action whose output is the script's result.
-  const isSkill = () => actionTarget?.action.tool === "skill";
-  const isShell = () => actionTarget?.action.tool === "shell";
+  const isSkill = () => isBuiltin("skill");
+  const isShell = () => isBuiltin("shell");
   const outputText = (): string => {
     if (!actionTarget) return "";
     const loaded = actionDetail();
@@ -306,7 +312,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   };
   const argument = (): string =>
     actionTarget ? argumentText(actionTarget.action, actionDetail()) : "";
-  const errorLine = (): string => {
+  const errorDetailText = (): string => {
     if (!actionTarget) return "";
     const current = actionTarget.action;
     const loaded = actionDetail();
@@ -318,7 +324,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
       status === "timed_out" ||
       (error !== undefined && error.trim() !== "") ||
       (exit !== undefined && exit !== 0);
-    return failed ? actionErrorLine(current, loaded) : "";
+    return failed ? actionErrorDetail(current, loaded) : "";
   };
   const outputSlice = createMemo(() => sliceHeadTail(outputText()));
   const argumentSlice = createMemo(() => sliceHeadTail(argument()));
@@ -333,13 +339,13 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   };
   const skillName = (): string => skillFacts().name;
   const skillExtras = (): [string, string][] => skillFacts().extras;
-  const displayErrorLine = (): string => {
-    const line = errorLine();
-    if (line === "") return "";
+  const displayErrorText = (): string => {
+    const text = errorDetailText();
+    if (text === "") return "";
     const exit = exitCode();
     if (exit !== undefined && exit !== 0) {
       const label = t("runDetails.exit", { code: exit });
-      let rest = line;
+      let rest = text;
       if (rest.startsWith(label))
         rest = rest
           .slice(label.length)
@@ -349,8 +355,9 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
       // The shell's generic exit message repeats the exit chip with no detail.
       if (new RegExp(`^the command exited with code ${exit}\\.?$`, "i").test(rest)) return "";
     }
-    return line;
+    return text;
   };
+  const errorSlice = createMemo(() => sliceHeadTail(displayErrorText()));
   const truncated = (): boolean =>
     actionDetail()?.truncated ?? actionTarget?.action.truncated ?? false;
   const omitted = (): number =>
@@ -367,7 +374,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
       : [];
   const conversationComputer = () => actionTarget?.action.computer?.trim() ?? "";
   const processSession = (): string | null => {
-    if (actionTarget?.action.tool !== "process_start") return null;
+    if (!actionTarget || !isBuiltin("process_start")) return null;
     if (conversationComputer() === "") return null;
     const loaded = actionDetail();
     if (loaded) {
@@ -717,6 +724,8 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     return true;
   }
 
+  props.stepBackRef?.(stepBack);
+
   function showFull() {
     setFull(true);
     queueMicrotask(() => backButton?.focus());
@@ -740,6 +749,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   }
 
   async function runCopy(feedback: ReturnType<typeof createCopyFeedback>, value: string) {
+    setAnnouncement("");
     const outcome = await feedback.copy(value);
     if (outcome === "copied") setAnnouncement(t("common.copied"));
     else if (outcome === "failed") setAnnouncement(t("common.copyFailed"));
@@ -756,7 +766,15 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     if (!actionTarget || isSkill() || full()) return false;
     const output = outputSlice();
     const args = argumentSlice();
-    return output.windowed || output.clipped || args.windowed || args.clipped;
+    const error = errorSlice();
+    return (
+      output.windowed ||
+      output.clipped ||
+      args.windowed ||
+      args.clipped ||
+      error.windowed ||
+      error.clipped
+    );
   };
   const footerVisible = () => !webTarget;
 
@@ -1009,7 +1027,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   }
 
   function dragStartHandler(event: PointerEvent) {
-    if (full() || dragStart !== null) return;
+    if (!narrow() || full() || dragStart !== null) return;
     const eventTarget = event.target;
     if (!(eventTarget instanceof Element)) return;
     if (!eventTarget.closest(".dialog__head") || eventTarget.closest("button")) return;
@@ -1039,6 +1057,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   onCleanup(() => {
     generation += 1;
     conversationGeneration += 1;
+    props.stepBackRef?.(undefined);
     panel?.removeEventListener("pointerdown", dragStartHandler);
     stopDrag();
     if (panel) panel.style.transform = "";
@@ -1172,7 +1191,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
       <div class="run-detail-sheet__body" ref={bodyRef}>
         <Show when={actionTarget}>
           <Show when={waiting()}>
-            <DetailSkeleton />
+            <LoadingState class="run-detail-sheet__loading" label={t("common.loading")} />
           </Show>
           <Show when={failed()}>
             <div class="run-detail-sheet__error" role="alert">
@@ -1183,6 +1202,27 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
             </div>
           </Show>
           <Show when={!waiting() && !failed()}>
+            <Show when={displayErrorText() !== ""}>
+              <Show
+                when={!full() && errorSlice().windowed}
+                fallback={
+                  <p class="run-detail-sheet__error-line" role="note">
+                    {full() ? displayErrorText() : errorSlice().head.join("\n")}
+                  </p>
+                }
+              >
+                <div class="run-detail-sheet__output" role="note">
+                  <p class="run-detail-sheet__error-line">{errorSlice().head.join("\n")}</p>
+                  <p class="run-detail-sheet__omitted">
+                    {t("runDetails.omittedLines", {
+                      count: errorSlice().omittedLines,
+                      bytes: byteSize(errorSlice().omittedBytes),
+                    })}
+                  </p>
+                  <p class="run-detail-sheet__error-line">{errorSlice().tail.join("\n")}</p>
+                </div>
+              </Show>
+            </Show>
             <Show when={isSkill() && !full()}>
               <dl class="run-detail-sheet__facts">
                 <Show when={skillName() !== ""}>
@@ -1240,18 +1280,38 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                   );
                 }}
               </Show>
-              <Show when={displayErrorLine() !== ""}>
-                <p class="run-detail-sheet__error-line" role="note">
-                  {displayErrorLine()}
-                </p>
-              </Show>
               <Show when={isShell() && argument().trim() !== ""}>
-                <div class="run-detail-sheet__command">
-                  <span class="run-detail-sheet__prompt" aria-hidden="true">
-                    $
-                  </span>
-                  <span class="run-detail-sheet__command-text">{argument()}</span>
-                </div>
+                <Show
+                  when={!full() && argumentSlice().windowed}
+                  fallback={
+                    <div class="run-detail-sheet__command">
+                      <span class="run-detail-sheet__prompt" aria-hidden="true">
+                        $
+                      </span>
+                      <span class="run-detail-sheet__command-text">
+                        {full() ? argument() : argumentSlice().head.join("\n")}
+                      </span>
+                    </div>
+                  }
+                >
+                  <div class="run-detail-sheet__output">
+                    <div class="run-detail-sheet__command">
+                      <span class="run-detail-sheet__prompt" aria-hidden="true">
+                        $
+                      </span>
+                      <span class="run-detail-sheet__command-text">
+                        {argumentSlice().head.join("\n")}
+                      </span>
+                    </div>
+                    <p class="run-detail-sheet__omitted">
+                      {t("runDetails.omittedLines", {
+                        count: argumentSlice().omittedLines,
+                        bytes: byteSize(argumentSlice().omittedBytes),
+                      })}
+                    </p>
+                    <pre class="run-detail-sheet__pre">{argumentSlice().tail.join("\n")}</pre>
+                  </div>
+                </Show>
               </Show>
               <Show when={!isShell() && argument().trim() !== ""}>
                 <section class="run-detail-sheet__section">
@@ -1264,13 +1324,6 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                   <h3 class="run-detail-sheet__label">{t("runDetails.output")}</h3>
                   <OutputBlock text={outputText()} full={full()} slice={outputSlice()} />
                 </section>
-              </Show>
-              <Show when={truncated() || omitted() > 0}>
-                <p class="run-detail-sheet__note">
-                  {omitted() > 0
-                    ? t("runDetails.truncated", { bytes: byteSize(omitted()) })
-                    : t("runDetails.truncatedNoBytes")}
-                </p>
               </Show>
               <Show when={webSources().length > 0}>
                 <section class="run-detail-sheet__section">
@@ -1304,6 +1357,13 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                 </button>
               </Show>
             </Show>
+            <Show when={truncated() || omitted() > 0}>
+              <p class="run-detail-sheet__note">
+                {omitted() > 0
+                  ? t("runDetails.truncated", { bytes: byteSize(omitted()) })
+                  : t("runDetails.truncatedNoBytes")}
+              </p>
+            </Show>
           </Show>
         </Show>
 
@@ -1315,7 +1375,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
           </Show>
           <Show when={reasoningProvided()}>
             <Show when={waiting()}>
-              <DetailSkeleton />
+              <LoadingState class="run-detail-sheet__loading" label={t("common.loading")} />
             </Show>
             <Show when={failed()}>
               <div class="run-detail-sheet__error" role="alert">

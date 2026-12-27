@@ -292,11 +292,7 @@ function sameDetailTarget(current: DetailTarget | null, next: DetailTarget): boo
     return current.step === next.step;
   }
   if (current.kind === "web" && next.kind === "web") {
-    return (
-      current.step === next.step &&
-      current.activity.kind === next.activity.kind &&
-      webActivityTarget(current.activity) === webActivityTarget(next.activity)
-    );
+    return current.step === next.step && current.index === next.index;
   }
   if (current.kind === "approval" && next.kind === "approval") {
     return current.approval === next.approval;
@@ -326,6 +322,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   let backButton: HTMLButtonElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
   let openerRow: HTMLElement | undefined;
+  let sheetStepBack: (() => boolean) | undefined;
   let generation = 0;
   let approvalGeneration = 0;
   const actionOrder = new Map<string, number>();
@@ -354,18 +351,24 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     detailCache.clear();
     processCache.clear();
     openerRow = undefined;
+    sheetStepBack = undefined;
     laterProbeStep = null;
     laterCursorStep = null;
   }
 
   // A live row that asked for one action: read back as far as the action
-  // lives, bring its row into view, and open its detail card.
-  async function locateFocus(gen: number, focus: string, initial: RunTraceResult) {
+  // lives, and return its step and action so the caller can scroll to it and
+  // open its detail card once the list has rendered.
+  async function locateFocus(
+    gen: number,
+    focus: string,
+    initial: RunTraceResult,
+  ): Promise<{ step: number; action: TraceAction } | null> {
     let current = initial;
     let earlierCursor = initial.next_action_cursor;
     const seen = new Set<string>();
     while (findAction(current, focus) === undefined) {
-      if (gen !== generation) return;
+      if (gen !== generation) return null;
       const edge = firstStep(current.steps);
       if (edge === undefined) break;
       if (earlierCursor === undefined && !current.has_earlier) break;
@@ -383,7 +386,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
           direction: "backward",
           limit: PAGE_SIZE,
         });
-        if (gen !== generation) return;
+        if (gen !== generation) return null;
         recordActionOrder(actionOrder, next, "backward", {
           step_cursor: stepCursor,
           ...(requestActionCursor === undefined ? {} : { action_cursor: requestActionCursor }),
@@ -399,29 +402,19 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         if (gen === generation) setPaging(null);
       }
     }
-    if (gen !== generation) return;
+    if (gen !== generation) return null;
     const found = findAction(current, focus);
-    if (found === undefined) return;
+    if (found === undefined) return null;
     const step = stepOfAction(current, focus);
-    if (step === null) return;
-    queueMicrotask(() => {
-      if (gen !== generation) return;
-      const row = [...(body?.querySelectorAll<HTMLElement>("[data-action]") ?? [])].find(
-        (element) => element.dataset.action === focus,
-      );
-      if (row) {
-        openerRow = row.querySelector<HTMLElement>("button") ?? row;
-        if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
-        else if (body) body.scrollTop = Math.max(0, row.offsetTop - body.offsetTop);
-      }
-      setActiveSheet({ kind: "action", step, action: found });
-    });
+    if (step === null) return null;
+    return { step, action: found };
   }
 
   async function loadInitial(run = props.run, focus = props.focusAction?.trim() || null) {
     const gen = ++generation;
     resetForRun();
     setLoading(true);
+    let focused: { step: number; action: TraceAction } | null = null;
     try {
       const next = await props.commands.command("run_trace", {
         run,
@@ -442,11 +435,26 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         next.has_later && edgeStep !== undefined && edgeStep.omitted_actions > 0
           ? edgeStep.step
           : null;
-      if (focus !== null) await locateFocus(gen, focus, next);
+      if (focus !== null) focused = await locateFocus(gen, focus, next);
     } catch {
       if (gen !== generation) return;
     } finally {
       if (gen === generation) setLoading(false);
+    }
+    if (gen === generation && focused !== null) {
+      const target = focused;
+      queueMicrotask(() => {
+        if (gen !== generation) return;
+        const row = [...(body?.querySelectorAll<HTMLElement>("[data-action]") ?? [])].find(
+          (element) => element.dataset.action === target.action.action,
+        );
+        if (row) {
+          openerRow = row.querySelector<HTMLElement>("button") ?? row;
+          if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
+          else if (body) body.scrollTop = Math.max(0, row.offsetTop - body.offsetTop);
+        }
+        setActiveSheet({ kind: "action", step: target.step, action: target.action });
+      });
     }
   }
 
@@ -504,7 +512,9 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     },
   );
 
-  function captureAnchor(): { selector: string; offset: number } | null {
+  type ScrollAnchor = { kind: "action" | "step"; value: string; offset: number };
+
+  function captureAnchor(): ScrollAnchor | null {
     const panel = body;
     if (!panel) return null;
     const bounds = panel.getBoundingClientRect();
@@ -513,30 +523,41 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     // on a Step's separator or on an action, whichever is the first on screen.
     const candidates = [
       ...panel.querySelectorAll<HTMLElement>("[data-action], .run-details__step-sep"),
-    ].map((element) => ({
-      element,
-      selector:
-        element.dataset.action !== undefined
-          ? `[data-action="${element.dataset.action}"]`
-          : `[data-step-title="${element.dataset.stepTitle}"]`,
-    }));
+    ].flatMap<{ element: HTMLElement; kind: "action" | "step"; value: string }>((element) => {
+      if (element.dataset.action !== undefined) {
+        return [{ element, kind: "action", value: element.dataset.action }];
+      }
+      if (element.dataset.stepTitle !== undefined) {
+        return [{ element, kind: "step", value: element.dataset.stepTitle }];
+      }
+      return [];
+    });
     const first = candidates.find((candidate) => {
       const rect = candidate.element.getBoundingClientRect();
       return rect.bottom > bounds.top && rect.top < bounds.bottom;
     });
     if (!first) return null;
     return {
-      selector: first.selector,
+      kind: first.kind,
+      value: first.value,
       offset: first.element.getBoundingClientRect().top - bounds.top,
     };
   }
 
-  function restoreAnchor(anchor: { selector: string; offset: number } | null) {
+  function restoreAnchor(anchor: ScrollAnchor | null) {
     if (!anchor) return;
     queueMicrotask(() => {
       const panel = body;
-      const target = panel?.querySelector<HTMLElement>(anchor.selector);
-      if (!panel || !target) return;
+      if (!panel) return;
+      const target =
+        anchor.kind === "action"
+          ? [...panel.querySelectorAll<HTMLElement>("[data-action]")].find(
+              (element) => element.dataset.action === anchor.value,
+            )
+          : [...panel.querySelectorAll<HTMLElement>(".run-details__step-sep")].find(
+              (element) => element.dataset.stepTitle === anchor.value,
+            );
+      if (!target) return;
       const nextOffset = target.getBoundingClientRect().top - panel.getBoundingClientRect().top;
       panel.scrollTop += nextOffset - anchor.offset;
     });
@@ -931,6 +952,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         onClose={props.onClose}
         onBackdrop={() => {
           if (activeSheet() !== null) {
+            if (sheetStepBack && !sheetStepBack()) return false;
             setActiveSheet(null);
             return false;
           }
@@ -1002,7 +1024,12 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                               {t("runDetails.glanceCalls")}
                             </span>
                             <span class="run-details__glance-value">
-                              {t("runDetails.calls", { count: shown().run.action_count })}
+                              {t(
+                                shown().run.action_count === 1
+                                  ? "runDetails.calls.one"
+                                  : "runDetails.calls",
+                                { count: shown().run.action_count },
+                              )}
                             </span>
                           </div>
                         </Show>
@@ -1301,7 +1328,12 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                               class="run-details__row"
                                               onClick={(event) =>
                                                 openSheet(
-                                                  { kind: "web", step: row.step, activity },
+                                                  {
+                                                    kind: "web",
+                                                    step: row.step,
+                                                    index: row.index,
+                                                    activity,
+                                                  },
                                                   event.currentTarget,
                                                 )
                                               }
@@ -1507,6 +1539,9 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                 cache={detailCache}
                 processCache={processCache}
                 opener={() => openerRow}
+                stepBackRef={(fn) => {
+                  sheetStepBack = fn;
+                }}
                 onClose={closeSheet}
                 onOpenConversation={openConversation}
                 onOpenApproval={openApproval}
@@ -1535,6 +1570,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
             focusProcessSessionId={target.sessionId}
             seed={target.item}
             hasParent
+            restoreFocus={() => openerRow}
             onBack={() => setConversation(null)}
             onClose={() => {
               setConversation(null);

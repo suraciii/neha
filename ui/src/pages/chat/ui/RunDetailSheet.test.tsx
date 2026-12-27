@@ -228,7 +228,7 @@ afterEach(() => {
 });
 
 describe("RunDetailSheet", () => {
-  it("opens with its head and chips, shows a skeleton while loading, then renders detail", async () => {
+  it("opens with its head and chips, shows a loading spinner while loading, then renders detail", async () => {
     const gate = deferred<RunItemDetailResult>();
     const h = setup(
       {
@@ -250,7 +250,9 @@ describe("RunDetailSheet", () => {
     );
     const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
     expect(within(dialog).getByText("exit 101")).toBeTruthy();
-    expect(within(dialog).getByRole("status", { name: "Loading…" })).toBeTruthy();
+    const status = within(dialog).getByRole("status");
+    expect(status.textContent).toContain("Loading…");
+    expect(status.classList.contains("loading-state")).toBe(true);
     expect(within(dialog).queryByText("recovered output")).toBeNull();
     expect(h.detailCalls()).toHaveLength(1);
 
@@ -266,7 +268,7 @@ describe("RunDetailSheet", () => {
       },
     });
     await waitFor(() => expect(within(dialog).getByText("recovered output")).toBeTruthy());
-    expect(within(dialog).queryByRole("status", { name: "Loading…" })).toBeNull();
+    expect(within(dialog).queryByRole("status")).toBeNull();
     expect(within(dialog).getAllByText("cargo test -p neha").length).toBeGreaterThan(0);
 
     h.close();
@@ -274,7 +276,7 @@ describe("RunDetailSheet", () => {
     h.open();
     const reopened = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
     expect(within(reopened).getByText("recovered output")).toBeTruthy();
-    expect(within(reopened).queryByRole("status", { name: "Loading…" })).toBeNull();
+    expect(within(reopened).queryByRole("status")).toBeNull();
     expect(h.detailCalls()).toHaveLength(1);
   });
 
@@ -473,7 +475,7 @@ describe("RunDetailSheet", () => {
       },
     );
     const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
-    expect(within(dialog).getByRole("status", { name: "Loading…" })).toBeTruthy();
+    expect(within(dialog).getByRole("status").textContent).toContain("Loading…");
     expect(h.detailCalls().map((call) => call.args)).toEqual([
       { run: "r1", target: { kind: "step", step: 3 } },
     ]);
@@ -870,6 +872,7 @@ describe("RunDetailSheet", () => {
       {
         kind: "web",
         step: 2,
+        index: 0,
         activity: {
           kind: "search",
           queries: ["lisbon weather"],
@@ -1057,42 +1060,44 @@ describe("RunDetailSheet", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("closes on a downward drag beyond 80px and snaps back below it", async () => {
-    const h = setup({ kind: "usage" });
-    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
-    const heading = within(dialog).getByRole("heading", { name: "Model and usage" });
-    const down = (y: number) =>
-      new MouseEvent("pointerdown", {
-        bubbles: true,
-        clientX: 100,
-        clientY: y,
-        button: 0,
-      });
-    const move = (y: number) =>
-      new MouseEvent("pointermove", { bubbles: true, clientX: 100, clientY: y });
-    const up = (y: number) =>
-      new MouseEvent("pointerup", { bubbles: true, clientX: 100, clientY: y });
+  it("closes on a downward drag beyond 80px on narrow viewports and snaps back below it", async () => {
+    const restore = stubNarrowViewport();
+    try {
+      const h = setup({ kind: "usage" });
+      const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+      const heading = within(dialog).getByRole("heading", { name: "Model and usage" });
+      const down = (y: number) =>
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          clientX: 100,
+          clientY: y,
+          button: 0,
+        });
+      const move = (y: number) =>
+        new MouseEvent("pointermove", { bubbles: true, clientX: 100, clientY: y });
+      const up = (y: number) =>
+        new MouseEvent("pointerup", { bubbles: true, clientX: 100, clientY: y });
 
-    heading.dispatchEvent(down(100));
-    window.dispatchEvent(move(150));
-    window.dispatchEvent(up(150));
-    expect(h.onClose).not.toHaveBeenCalled();
-    expect(dialog.style.transform).toBe("");
+      heading.dispatchEvent(down(100));
+      window.dispatchEvent(move(150));
+      window.dispatchEvent(up(150));
+      expect(h.onClose).not.toHaveBeenCalled();
+      expect(dialog.style.transform).toBe("");
 
-    heading.dispatchEvent(down(100));
-    window.dispatchEvent(move(220));
-    expect(dialog.style.transform).toBe("translateY(120px)");
-    window.dispatchEvent(up(220));
-    await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
+      heading.dispatchEvent(down(100));
+      window.dispatchEvent(move(220));
+      expect(dialog.style.transform).toBe("translateY(120px)");
+      window.dispatchEvent(up(220));
+      await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
+    } finally {
+      restore();
+    }
   });
 
-  it("captures the pointer and resets without closing when a touch drag is cancelled", async () => {
+  it("ignores touch drags on wide viewports", async () => {
     const h = setup({ kind: "usage" });
     const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
     const heading = within(dialog).getByRole("heading", { name: "Model and usage" });
-    const capture = vi.fn();
-    const release = vi.fn();
-    Object.assign(dialog, { setPointerCapture: capture, releasePointerCapture: release });
     const touch = (type: string, y: number) => {
       const event = new MouseEvent(type, {
         bubbles: true,
@@ -1101,21 +1106,223 @@ describe("RunDetailSheet", () => {
         clientY: y,
         button: 0,
       });
-      Object.defineProperty(event, "pointerId", { value: 7 });
+      Object.defineProperty(event, "pointerId", { value: 3 });
       Object.defineProperty(event, "pointerType", { value: "touch" });
       Object.defineProperty(event, "isPrimary", { value: true });
       return event;
     };
     heading.dispatchEvent(touch("pointerdown", 100));
-    expect(capture).toHaveBeenCalledWith(7);
-    window.dispatchEvent(touch("pointermove", 220));
-    expect(dialog.style.transform).toBe("translateY(120px)");
-    window.dispatchEvent(touch("pointercancel", 220));
+    window.dispatchEvent(touch("pointermove", 240));
     expect(dialog.style.transform).toBe("");
-    expect(release).toHaveBeenCalledWith(7);
+    window.dispatchEvent(touch("pointerup", 240));
     expect(h.onClose).not.toHaveBeenCalled();
-    window.dispatchEvent(touch("pointerup", 220));
-    expect(h.onClose).not.toHaveBeenCalled();
+  });
+
+  it("captures the pointer and resets without closing when a touch drag is cancelled", async () => {
+    const restore = stubNarrowViewport();
+    try {
+      const h = setup({ kind: "usage" });
+      const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+      const heading = within(dialog).getByRole("heading", { name: "Model and usage" });
+      const capture = vi.fn();
+      const release = vi.fn();
+      Object.assign(dialog, { setPointerCapture: capture, releasePointerCapture: release });
+      const touch = (type: string, y: number) => {
+        const event = new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: 100,
+          clientY: y,
+          button: 0,
+        });
+        Object.defineProperty(event, "pointerId", { value: 7 });
+        Object.defineProperty(event, "pointerType", { value: "touch" });
+        Object.defineProperty(event, "isPrimary", { value: true });
+        return event;
+      };
+      heading.dispatchEvent(touch("pointerdown", 100));
+      expect(capture).toHaveBeenCalledWith(7);
+      window.dispatchEvent(touch("pointermove", 220));
+      expect(dialog.style.transform).toBe("translateY(120px)");
+      window.dispatchEvent(touch("pointercancel", 220));
+      expect(dialog.style.transform).toBe("");
+      expect(release).toHaveBeenCalledWith(7);
+      expect(h.onClose).not.toHaveBeenCalled();
+      window.dispatchEvent(touch("pointerup", 220));
+      expect(h.onClose).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it("renders full output above 1,000 lines as a single text node while keeping highlights at or below the cap", async () => {
+    const huge = Array.from({ length: 1_200 }, (_, i) =>
+      i === 500 ? "error: boom at 500" : `line ${i + 1}`,
+    ).join("\n");
+    const first = setup({
+      kind: "action",
+      step: 1,
+      action: action({ output: text(huge, true, huge.length) }),
+    });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "View full text" }));
+    await waitFor(() => expect(dialog.textContent).toContain("error: boom at 500"));
+    const hugePre = dialog.querySelector("pre");
+    expect(hugePre?.childElementCount).toBe(0);
+    first.close();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    cleanup();
+
+    const moderate = Array.from({ length: 250 }, (_, i) =>
+      i === 100 ? "error: boom at 100" : `line ${i + 1}`,
+    ).join("\n");
+    setup({
+      kind: "action",
+      step: 1,
+      action: action({ output: text(moderate, true, moderate.length) }),
+    });
+    const secondDialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    fireEvent.click(within(secondDialog).getByRole("button", { name: "View full text" }));
+    await waitFor(() => expect(secondDialog.textContent).toContain("error: boom at 100"));
+    const moderatePre = secondDialog.querySelector("pre");
+    const errorSpans = moderatePre?.querySelectorAll("span") ?? [];
+    expect(errorSpans).toHaveLength(1);
+    expect(errorSpans[0]?.textContent).toBe("error: boom at 100");
+  });
+
+  it("preserves multi-line errors, slices huge errors, and shows errors and truncation for skill actions", async () => {
+    const longError = Array.from({ length: 220 }, (_, i) => `err line ${i + 1}`).join("\n");
+    const first = setup({
+      kind: "action",
+      step: 1,
+      action: action({
+        status: "failed",
+        exit_code: 2,
+        error: longError,
+        output: text(""),
+      }),
+    });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(dialog.textContent).toContain("err line 1\nerr line 2");
+    expect(dialog.textContent).toContain("err line 220");
+    expect(dialog.textContent).not.toContain("err line 110");
+    expect(within(dialog).getByText(/204 lines omitted/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "View full text" }));
+    await waitFor(() => expect(dialog.textContent).toContain("err line 110"));
+    first.close();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    cleanup();
+
+    setup({
+      kind: "action",
+      step: 1,
+      action: action({
+        tool: "skill",
+        status: "failed",
+        summary: "coding",
+        error: "skill failed\nsecond line",
+        truncated: true,
+        omitted_bytes: 64,
+        arguments: text('{"name":"coding"}'),
+        output: text(undefined, false, 128),
+      }),
+    });
+    const skillDialog = await waitFor(() => screen.getByRole("dialog", { name: /Skill/ }));
+    expect(skillDialog.textContent).toContain("skill failed\nsecond line");
+    expect(within(skillDialog).getByText("Output truncated; 64 B omitted.")).toBeTruthy();
+  });
+
+  it("clips long single-line shell commands and windows heredoc shell commands in summary mode", async () => {
+    const longLine = `echo ${"a".repeat(220)}`;
+    const first = setup({
+      kind: "action",
+      step: 1,
+      action: action({
+        arguments: text(JSON.stringify({ command: longLine })),
+        output: text("ok"),
+      }),
+    });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(dialog.textContent).not.toContain(longLine);
+    expect(dialog.textContent).toContain("…");
+    fireEvent.click(within(dialog).getByRole("button", { name: "View full text" }));
+    await waitFor(() => expect(dialog.textContent).toContain(longLine));
+    first.close();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    cleanup();
+
+    const heredoc = [
+      "cat <<'EOF' > out.txt",
+      ...Array.from({ length: 220 }, (_, i) => `body ${i + 1}`),
+      "EOF",
+    ].join("\n");
+    setup({
+      kind: "action",
+      step: 1,
+      action: action({
+        arguments: text(JSON.stringify({ command: heredoc })),
+        output: text("ok"),
+      }),
+    });
+    const secondDialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(secondDialog.textContent).toContain("cat <<'EOF' > out.txt");
+    expect(secondDialog.textContent).not.toContain("body 110");
+    expect(within(secondDialog).getByText(/206 lines omitted/)).toBeTruthy();
+    fireEvent.click(within(secondDialog).getByRole("button", { name: "View full text" }));
+    await waitFor(() => expect(secondDialog.textContent).toContain("body 110"));
+  });
+
+  it("does not treat MCP tools with built-in names as shell, skill, or process_start", async () => {
+    const h = setup({
+      kind: "action",
+      step: 1,
+      action: action({
+        tool: "skill",
+        server: "mcp-1",
+        summary: "mcp-1: skill",
+        arguments: text('{"name":"remote"}'),
+        output: text("remote output"),
+      }),
+    });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /mcp-1: skill/ }));
+    expect(within(dialog).getByText("remote output")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Load and view full text" })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Copy" })).toBeTruthy();
+    expect(h.detailCalls()).toHaveLength(0);
+  });
+
+  it("clears and re-announces the live region on consecutive copies", async () => {
+    const firstCopy = deferred<void>();
+    const secondCopy = deferred<void>();
+    let copyCount = 0;
+    const writeText = vi.fn(() => {
+      copyCount += 1;
+      return copyCount === 1 ? firstCopy.promise : secondCopy.promise;
+    });
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      setup({ kind: "usage" }, { trace: runTrace({ usage: USAGE }) });
+      const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+      const live = dialog.querySelector('[aria-live="polite"]');
+      if (!live) throw new Error("missing live region");
+      const copyButton = within(dialog).getByRole("button", { name: "Copy stats" });
+
+      fireEvent.click(copyButton);
+      firstCopy.resolve();
+      await waitFor(() => expect(live.textContent).toBe("Copied"));
+
+      fireEvent.click(copyButton);
+      await waitFor(() => expect(live.textContent).toBe(""));
+      secondCopy.resolve();
+      await waitFor(() => expect(live.textContent).toBe("Copied"));
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   it("shows step and source chips on a web/action sheet and renders localized labels", async () => {

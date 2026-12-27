@@ -538,6 +538,9 @@ pub enum VaultAnswer {
 pub enum QuestionAnswer {
     /// The Space answered the call; the text is what the Model reads.
     Answered(String),
+    /// The Space refused the call without recording a Question event; the loop
+    /// records the refusal in the step's `skipped` list so replay recovers it.
+    Refused(String),
     /// The User must answer the Question first.
     Wait,
 }
@@ -1960,6 +1963,15 @@ where
                     match recorder.question(step, &call.recorded).await? {
                         QuestionAnswer::Answered(text) => {
                             observe_record_success(&mut repeat_streak, &call, step, &text);
+                            messages.push(Message::tool_result(call.recorded.call, text));
+                            continue;
+                        }
+                        QuestionAnswer::Refused(text) => {
+                            skipped.push(neha::record::SkippedCall {
+                                call: call.recorded.call.clone(),
+                                text: text.clone(),
+                                index: Some(index as u32),
+                            });
                             messages.push(Message::tool_result(call.recorded.call, text));
                             continue;
                         }

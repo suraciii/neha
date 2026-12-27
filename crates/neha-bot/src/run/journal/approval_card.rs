@@ -15,7 +15,8 @@ use neha::record::{
     SkippedCall,
 };
 use neha_loop::{LoopError, RecordedCall as LoopCall};
-use neha_record::state::ApprovalView;
+use neha_record::state::{ApprovalView, SharedState};
+use neha_record::store::StoreReader;
 use serde_json::{Value, json};
 
 use crate::run::auto_review::{self, ApprovalGate, ReviewDecision};
@@ -338,39 +339,76 @@ fn approval_requested_value(
     Ok(value)
 }
 
-/// The refusal returned when an unattended Run already had an Approval expire
-/// and tries to open another approval-gated card in the same Run.
-pub const UNATTENDED_EXPIRED_APPROVAL_REFUSAL: &str = "An approval request already expired \
-    without an answer in this unattended run. Do not call more approval-gated actions; \
-    summarize the current status and what still needs confirmation, then end your turn.";
+/// The refusal returned when an unattended Run already had a human wait
+/// (Approval, Question, or Vault credential request) expire and tries to open
+/// another wait or delegate to a Subagent in the same Run.
+pub const UNATTENDED_EXPIRED_WAIT_REFUSAL: &str = "A confirmation or prompt already expired \
+    without an answer in this unattended run. Do not call more approval-gated actions, \
+    ask the user, request credentials, or start subagents; summarize the current status \
+    and what still needs confirmation, then end your turn.";
 
-/// Refuses a second approval card in an unattended Run after one already
-/// expired, preventing a loop of repeated 30-minute expiring cards while the
-/// User is away.
-async fn unattended_expired_approval_refusal(
+/// Refuses another human wait (Approval, Question, Vault request) or Subagent
+/// delegation in an unattended Run after any wait already expired in this Run
+/// or its direct parent Run, preventing repeated 30-minute expiring waits while
+/// the User is away.
+pub(super) async fn unattended_expired_wait_refusal(
     log: &RunLog<'_>,
 ) -> Result<Option<String>, LoopError> {
-    let unattended = {
-        let state = log
-            .state()
+    unattended_expired_wait_refusal_in(log.state(), &log.store().reader(), log.run).await
+}
+
+async fn unattended_expired_wait_refusal_in(
+    state: &SharedState,
+    reader: &StoreReader,
+    run_id: Id,
+) -> Result<Option<String>, LoopError> {
+    let (run_ids, has_expired_question) = {
+        let state = state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        let Some(run) = state.runs.get(&log.run) else {
+        let Some(run) = state.runs.get(&run_id) else {
             return Ok(None);
         };
-        !state.attended_for_management(run)
+        if state.attended_for_management(run) {
+            return Ok(None);
+        }
+        let mut run_ids = vec![run_id];
+        if let Some(parent) = run.subagent_parent
+            && parent != run_id
+        {
+            run_ids.push(parent);
+        }
+        let has_expired_question = state
+            .questions
+            .values()
+            .any(|question| run_ids.contains(&question.run) && question.expired);
+        (run_ids, has_expired_question)
     };
-    if !unattended {
-        return Ok(None);
+    if has_expired_question {
+        return Ok(Some(UNATTENDED_EXPIRED_WAIT_REFUSAL.to_owned()));
     }
-    let approvals = log
-        .store()
-        .reader()
-        .approvals_for_run(log.run)
+    let questions = reader
+        .questions_for_runs(&run_ids)
         .await
         .map_err(|error| LoopError::Record(error.to_string()))?;
-    if approvals.iter().any(|approval| approval.expired) {
-        return Ok(Some(UNATTENDED_EXPIRED_APPROVAL_REFUSAL.to_owned()));
+    if questions.iter().any(|question| question.expired) {
+        return Ok(Some(UNATTENDED_EXPIRED_WAIT_REFUSAL.to_owned()));
+    }
+    for &id in &run_ids {
+        let approvals = reader
+            .approvals_for_run(id)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
+        if approvals.iter().any(|approval| approval.expired) {
+            return Ok(Some(UNATTENDED_EXPIRED_WAIT_REFUSAL.to_owned()));
+        }
+    }
+    let vault_requests = reader
+        .vault_requests_for_runs(&run_ids)
+        .await
+        .map_err(|error| LoopError::Record(error.to_string()))?;
+    if vault_requests.iter().any(|request| request.expired) {
+        return Ok(Some(UNATTENDED_EXPIRED_WAIT_REFUSAL.to_owned()));
     }
     Ok(None)
 }
@@ -380,14 +418,14 @@ async fn unattended_expired_approval_refusal(
 /// Every card writer goes through the typed [`ApprovalRequested`] record, so
 /// the fields one site forgets cannot differ from the ones another site writes.
 /// Returns `Ok(Some(refusal))` without writing a card when an unattended Run
-/// already had an approval expire.
+/// already had a wait expire.
 pub(super) async fn record_approval_requested(
     log: &RunLog<'_>,
     redactor: Option<&dyn ReasoningRedactor>,
     card: ApprovalCardCall<'_>,
     draft: ApprovalCardDraft,
 ) -> Result<Option<String>, LoopError> {
-    if let Some(refusal) = unattended_expired_approval_refusal(log).await? {
+    if let Some(refusal) = unattended_expired_wait_refusal(log).await? {
         return Ok(Some(refusal));
     }
     let arguments = approval_arguments(redactor, &draft, card.call).await;
@@ -1014,5 +1052,378 @@ mod tests {
             "execution keeps its original arguments"
         );
         assert!(redactor.seen().is_empty());
+    }
+
+    struct FakeWaitReader {
+        approvals: Vec<neha_record::state::ApprovalView>,
+        vault_requests: Vec<neha_record::state::VaultRequestView>,
+        questions: Vec<neha_record::state::QuestionView>,
+    }
+
+    impl neha_record::store::ReadBackend for FakeWaitReader {
+        fn events_from(
+            &self,
+            _cursor: neha::seq::Seq,
+            _limit: usize,
+        ) -> futures_util::future::BoxFuture<
+            '_,
+            Result<neha_record::store::EventPage, neha_record::store::StoreError>,
+        > {
+            Box::pin(async {
+                Ok(neha_record::store::EventPage {
+                    events: Vec::new(),
+                    next: neha::seq::Seq::ZERO,
+                })
+            })
+        }
+
+        fn total_file_bytes(
+            &self,
+        ) -> futures_util::future::BoxFuture<'_, Result<u64, neha_record::store::StoreError>>
+        {
+            Box::pin(async { Ok(0) })
+        }
+
+        fn routing_for<'a>(
+            &'a self,
+            _ids: &'a neha_record::store::RoutingIds,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<neha_record::store::Routing, neha_record::store::StoreError>,
+        > {
+            Box::pin(async { Ok(neha_record::store::Routing::default()) })
+        }
+
+        fn projection_read(
+            &self,
+            request: neha_record::store::read::ReadRequest,
+        ) -> futures_util::future::BoxFuture<
+            '_,
+            Result<neha_record::store::read::ReadResponse, neha_record::store::StoreError>,
+        > {
+            let response = match request {
+                neha_record::store::read::ReadRequest::ApprovalsForRun { run } => {
+                    let matching = self
+                        .approvals
+                        .iter()
+                        .filter(|approval| approval.run == run)
+                        .cloned()
+                        .collect();
+                    neha_record::store::read::ReadResponse::Approvals(matching)
+                }
+                neha_record::store::read::ReadRequest::VaultRequestsForRuns { runs } => {
+                    let matching = self
+                        .vault_requests
+                        .iter()
+                        .filter(|req| runs.contains(&req.run))
+                        .cloned()
+                        .collect();
+                    neha_record::store::read::ReadResponse::VaultRequests(matching)
+                }
+                neha_record::store::read::ReadRequest::QuestionsForRuns { runs } => {
+                    let matching = self
+                        .questions
+                        .iter()
+                        .filter(|question| runs.contains(&question.run))
+                        .cloned()
+                        .collect();
+                    neha_record::store::read::ReadResponse::Questions(matching)
+                }
+                other => {
+                    return Box::pin(async move {
+                        Err(neha_record::store::StoreError::Corrupt(format!(
+                            "unexpected projection read in test: {other:?}"
+                        )))
+                    });
+                }
+            };
+            Box::pin(async move { Ok(response) })
+        }
+    }
+
+    fn run_view_for_test(
+        run: Id,
+        origin: neha::record::RunOrigin,
+        parent: Option<Id>,
+    ) -> neha_record::state::RunView {
+        let mut view: neha_record::state::RunView = serde_json::from_value(json!({
+            "id": run,
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "acting": Id::new(),
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": "running",
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        view.origin = origin;
+        view.subagent_parent = parent;
+        view
+    }
+
+    fn approval_view_for_test(run: Id, expired: bool) -> neha_record::state::ApprovalView {
+        serde_json::from_value(json!({
+            "approval": Id::new(),
+            "run": run,
+            "bot": Id::new(),
+            "computer": Id::new(),
+            "chat": Id::new(),
+            "acting": Id::new(),
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "c1",
+            "tool": "shell",
+            "arguments": {"command": "true"},
+            "summary": "shell: true",
+            "reason": "rule",
+            "ambiguous": false,
+            "rule": null,
+            "lasting_scope": null,
+            "server": null,
+            "skill": null,
+            "script": null,
+            "script_sha256": null,
+            "grant_folder": null,
+            "cwd": null,
+            "cautions": [],
+            "decided": null,
+            "expired": expired,
+            "seq": "2",
+        }))
+        .unwrap()
+    }
+
+    fn vault_request_view_for_test(run: Id, expired: bool) -> neha_record::state::VaultRequestView {
+        neha_record::state::VaultRequestView {
+            request: Id::new(),
+            run,
+            chat: Id::new(),
+            bot: Id::new(),
+            acting: Id::new(),
+            step: 1,
+            index: 0,
+            call: "c1".to_owned(),
+            kind: neha::vault::VaultKind::Key,
+            name: "api-key".to_owned(),
+            label: "API key".to_owned(),
+            purpose: "Connect".to_owned(),
+            replace: None,
+            template: None,
+            schema: None,
+            defaults: None,
+            ephemeral_only: false,
+            granted_entry: None,
+            granted_persistent: false,
+            saved: false,
+            declined: false,
+            expired,
+            answered: false,
+            expires_at: None,
+            seq: neha::seq::Seq::from_i64(2).unwrap(),
+        }
+    }
+
+    fn question_view_for_test(run: Id, expired: bool) -> neha_record::state::QuestionView {
+        neha_record::state::QuestionView {
+            question: Id::new(),
+            message: Id::new(),
+            run,
+            chat: Id::new(),
+            bot: Id::new(),
+            acting: Id::new(),
+            step: 1,
+            index: 0,
+            call: "c1".to_owned(),
+            input: neha::record::QuestionInput {
+                text: "Proceed?".to_owned(),
+                options: None,
+                multi: None,
+                detail: None,
+                fields: None,
+            },
+            decision: None,
+            answer: None,
+            expired,
+            closed: false,
+            expires_at: None,
+            seq: neha::seq::Seq::from_i64(2).unwrap(),
+        }
+    }
+
+    fn shared_state() -> neha_record::state::SharedState {
+        neha_record::state::SharedState::new(
+            neha_record::state::HotControlState::default(),
+            std::sync::Arc::new(neha_record::state::FatalHandlers::default()),
+        )
+    }
+
+    #[tokio::test]
+    async fn unattended_expired_wait_refusal_trips_across_kinds_and_direct_subagent_parent() {
+        let state = shared_state();
+        let run = Id::new();
+        let child = Id::new();
+        {
+            let mut guard = state.write().unwrap();
+            guard.runs.insert(
+                run,
+                run_view_for_test(run, neha::record::RunOrigin::Automation, None),
+            );
+            guard.runs.insert(
+                child,
+                run_view_for_test(child, neha::record::RunOrigin::Subagent, Some(run)),
+            );
+        }
+
+        // Clean unattended run and its child are admitted.
+        let empty_reader =
+            neha_record::store::StoreReader::from_backend(std::sync::Arc::new(FakeWaitReader {
+                approvals: Vec::new(),
+                vault_requests: Vec::new(),
+                questions: Vec::new(),
+            }));
+        assert_eq!(
+            super::unattended_expired_wait_refusal_in(&state, &empty_reader, run)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            super::unattended_expired_wait_refusal_in(&state, &empty_reader, child)
+                .await
+                .unwrap(),
+            None
+        );
+
+        // Expired Approval on parent trips both parent and direct child.
+        let approval_reader =
+            neha_record::store::StoreReader::from_backend(std::sync::Arc::new(FakeWaitReader {
+                approvals: vec![approval_view_for_test(run, true)],
+                vault_requests: Vec::new(),
+                questions: Vec::new(),
+            }));
+        assert_eq!(
+            super::unattended_expired_wait_refusal_in(&state, &approval_reader, run)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(super::UNATTENDED_EXPIRED_WAIT_REFUSAL)
+        );
+        assert_eq!(
+            super::unattended_expired_wait_refusal_in(&state, &approval_reader, child)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(super::UNATTENDED_EXPIRED_WAIT_REFUSAL)
+        );
+
+        // Expired Vault request on parent trips both parent and direct child.
+        let vault_reader =
+            neha_record::store::StoreReader::from_backend(std::sync::Arc::new(FakeWaitReader {
+                approvals: Vec::new(),
+                vault_requests: vec![vault_request_view_for_test(run, true)],
+                questions: Vec::new(),
+            }));
+        assert_eq!(
+            super::unattended_expired_wait_refusal_in(&state, &vault_reader, run)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(super::UNATTENDED_EXPIRED_WAIT_REFUSAL)
+        );
+        assert_eq!(
+            super::unattended_expired_wait_refusal_in(&state, &vault_reader, child)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(super::UNATTENDED_EXPIRED_WAIT_REFUSAL)
+        );
+
+        // Cold expired Question on a finished parent (evicted from Hot
+        // `state.runs` and `state.questions`) still trips its direct subagent child.
+        let finished_parent = Id::new();
+        let cold_child = Id::new();
+        state.write().unwrap().runs.insert(
+            cold_child,
+            run_view_for_test(
+                cold_child,
+                neha::record::RunOrigin::Subagent,
+                Some(finished_parent),
+            ),
+        );
+        let cold_question_reader =
+            neha_record::store::StoreReader::from_backend(std::sync::Arc::new(FakeWaitReader {
+                approvals: Vec::new(),
+                vault_requests: Vec::new(),
+                questions: vec![question_view_for_test(finished_parent, true)],
+            }));
+        assert!(state.read().unwrap().questions.is_empty());
+        assert!(!state.read().unwrap().runs.contains_key(&finished_parent));
+        assert_eq!(
+            super::unattended_expired_wait_refusal_in(&state, &cold_question_reader, cold_child)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(super::UNATTENDED_EXPIRED_WAIT_REFUSAL)
+        );
+
+        // Expired Question in Hot state on parent trips both parent and direct child.
+        let question = question_view_for_test(run, true);
+        state
+            .write()
+            .unwrap()
+            .questions
+            .insert(question.question, question);
+        assert_eq!(
+            super::unattended_expired_wait_refusal_in(&state, &empty_reader, run)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(super::UNATTENDED_EXPIRED_WAIT_REFUSAL)
+        );
+        assert_eq!(
+            super::unattended_expired_wait_refusal_in(&state, &empty_reader, child)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(super::UNATTENDED_EXPIRED_WAIT_REFUSAL)
+        );
+
+        // Attended runs pass through even when an earlier wait expired.
+        let attended = Id::new();
+        {
+            let mut guard = state.write().unwrap();
+            guard.runs.insert(
+                attended,
+                run_view_for_test(attended, neha::record::RunOrigin::User, None),
+            );
+            guard.attended_runs.insert(attended);
+            let q = question_view_for_test(attended, true);
+            guard.questions.insert(q.question, q);
+        }
+        let attended_reader =
+            neha_record::store::StoreReader::from_backend(std::sync::Arc::new(FakeWaitReader {
+                approvals: vec![approval_view_for_test(attended, true)],
+                vault_requests: vec![vault_request_view_for_test(attended, true)],
+                questions: vec![question_view_for_test(attended, true)],
+            }));
+        assert_eq!(
+            super::unattended_expired_wait_refusal_in(&state, &attended_reader, attended)
+                .await
+                .unwrap(),
+            None
+        );
     }
 }

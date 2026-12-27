@@ -107,6 +107,19 @@ describe("sliceHeadTail", () => {
     expect(slice.omittedLines).toBe(0);
   });
 
+  it("clips by Unicode code points without splitting surrogate pairs", () => {
+    const underLimit = "😀".repeat(120);
+    const intact = sliceHeadTail(underLimit);
+    expect(intact.clipped).toBe(false);
+    expect(intact.head).toEqual([underLimit]);
+
+    const overLimit = "😀".repeat(200);
+    const clipped = sliceHeadTail(overLimit);
+    expect(clipped.clipped).toBe(true);
+    expect(clipped.head[0]).toBe(`${"😀".repeat(160)}…`);
+    expect(Array.from(clipped.head[0] ?? "")).toHaveLength(161);
+  });
+
   it("counts bytes in UTF-8, not characters", () => {
     const text = "汉".repeat(20);
     const slice = sliceHeadTail(text);
@@ -178,7 +191,7 @@ describe("reading rows", () => {
     expect(reasoning?.clickable).toBe(false);
   });
 
-  it("marks a web activity clickable only when it carries sources", () => {
+  it("marks a web activity clickable only when it carries sources and assigns sequential indices", () => {
     const rows = buildTraceRows([
       step({
         web_activities: [
@@ -192,6 +205,7 @@ describe("reading rows", () => {
       }),
     ]).filter((row) => row.kind === "web");
     expect(rows.map((row) => row.clickable)).toEqual([false, true]);
+    expect(rows.map((row) => row.index)).toEqual([0, 1]);
   });
 
   it("maps action statuses including in-progress", () => {
@@ -201,10 +215,17 @@ describe("reading rows", () => {
     expect(actionRowStatus(action({ status: "unknown" }))).toBe("unknown");
   });
 
-  it("recognizes both skill tool names", () => {
+  it("recognizes built-in skill tool names only when not owned by an MCP server", () => {
     expect(isSkillTool("skill")).toBe(true);
     expect(isSkillTool("run_skill_script")).toBe(true);
+    expect(isSkillTool("skill", null)).toBe(true);
+    expect(isSkillTool("skill", "mcp-1")).toBe(false);
+    expect(isSkillTool("run_skill_script", "mcp-1")).toBe(false);
     expect(isSkillTool("shell")).toBe(false);
+    const [mcpRow] = buildTraceRows([
+      step({ actions: [action({ tool: "skill", server: "mcp-1" })] }),
+    ]).filter((row) => row.kind === "action");
+    expect(mcpRow?.skill).toBe(false);
   });
 });
 

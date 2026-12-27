@@ -46,9 +46,16 @@ export function utf8Bytes(text: string): number {
 }
 
 function clipLine(line: string, maxChars: number): { text: string; clipped: boolean } {
-  const chars = Array.from(line);
-  if (chars.length <= maxChars) return { text: line, clipped: false };
-  return { text: `${chars.slice(0, maxChars).join("")}…`, clipped: true };
+  if (line.length <= maxChars) return { text: line, clipped: false };
+  let count = 0;
+  let offset = 0;
+  while (offset < line.length && count < maxChars) {
+    const cp = line.codePointAt(offset) ?? 0;
+    offset += cp > 0xffff ? 2 : 1;
+    count += 1;
+  }
+  if (offset >= line.length) return { text: line, clipped: false };
+  return { text: `${line.slice(0, offset)}…`, clipped: true };
 }
 
 function normalizeLines(text: string): string[] {
@@ -153,9 +160,7 @@ export function reasoningPreview(
   if (cleaned === "") return { text: fallback, clipped: false };
   const sentence = cleaned.split(/(?<=[.!?。！？])\s*/)[0] ?? cleaned;
   const limit = /[\u3400-\u9fff\uf900-\ufaff]/.test(sentence) ? 22 : 48;
-  const chars = Array.from(sentence);
-  if (chars.length <= limit) return { text: sentence, clipped: false };
-  return { text: `${chars.slice(0, limit).join("")}…`, clipped: true };
+  return clipLine(sentence, limit);
 }
 
 export function firstLine(text: string | undefined | null): string {
@@ -183,8 +188,8 @@ export function actionRowStatus(action: TraceAction): TraceRowStatus {
   return "unknown";
 }
 
-export function isSkillTool(tool: string): boolean {
-  return tool === "skill" || tool === "run_skill_script";
+export function isSkillTool(tool: string, server?: string | null): boolean {
+  return server == null && (tool === "skill" || tool === "run_skill_script");
 }
 
 export interface StepRow {
@@ -207,6 +212,7 @@ export interface WebRow {
   kind: "web";
   key: string;
   step: number;
+  index: number;
   activity: WebActivityRecord;
   clickable: boolean;
 }
@@ -248,6 +254,7 @@ export function buildTraceRows(steps: readonly TraceStep[]): TraceRow[] {
         kind: "web",
         key: `web:${step.step}:${index}`,
         step: step.step,
+        index,
         activity,
         clickable: (activity.sources?.length ?? 0) > 0,
       });
@@ -259,7 +266,7 @@ export function buildTraceRows(steps: readonly TraceStep[]): TraceRow[] {
         step: step.step,
         action,
         status: actionRowStatus(action),
-        skill: isSkillTool(action.tool),
+        skill: isSkillTool(action.tool, action.server),
         clickable: true,
       });
     }

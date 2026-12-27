@@ -14,6 +14,7 @@ use super::answers::{
     QueuedSubagent, queued_subagent, select_subagent_record, subagent_catalog_answer,
     subagent_latest_run,
 };
+use super::approval_card::unattended_expired_wait_refusal;
 use super::recorder::RunRecorder;
 
 /// The refusal one Run reads when its Board Task claim no longer owns it.
@@ -157,6 +158,9 @@ impl RunRecorder<'_, '_> {
             return Ok(ToolOutput::full(
                 json!({"subagent": child.subagent, "status": child.status}).to_string(),
             ));
+        }
+        if let Some(refusal) = unattended_expired_wait_refusal(&self.log).await? {
+            return Ok(ToolOutput::full(refusal));
         }
         let data = queued_subagent(QueuedSubagent {
             run: child_run,
@@ -338,6 +342,9 @@ impl RunRecorder<'_, '_> {
             return Ok(ToolOutput::full(
                 json!({"subagent": subagent, "status": existing.status}).to_string(),
             ));
+        }
+        if let Some(refusal) = unattended_expired_wait_refusal(&self.log).await? {
+            return Ok(ToolOutput::full(refusal));
         }
         let latest = {
             let projected = self
