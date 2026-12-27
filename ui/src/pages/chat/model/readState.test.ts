@@ -11,7 +11,7 @@ import {
   applyRemoteReadStateChange,
   effectiveReadSeq,
 } from "./readState";
-import { emptyChatState } from "./store";
+import { type ChatState, emptyChatState } from "./store";
 
 const soloGroup: Group = {
   id: "g-solo",
@@ -233,5 +233,116 @@ describe("readState store fold", () => {
     flush(() => applyLocalAllThreadsRead(setState, "g-solo"));
     expect(state.unreadThreads["g-solo"]).toBeUndefined();
     expect(Boolean(state.unread["g-solo"])).toBe(false);
+  });
+
+  it("separates main-stream unread seq from newer Thread replies across snapshot and remote sync", () => {
+    const [state, setState] = createStore<ChatState>({
+      ...emptyChatState(),
+      groups: [sharedGroup],
+      readSeqs: { "g-shared": "15" },
+    });
+
+    // Main-stream unread was at seq 15, while a newer Thread reply is at seq 25.
+    // Because local readSeq is already 15, mainUnread stays cleared while the
+    // unread Thread at seq 25 remains unread.
+    const snapshot: ReadStateListResult = {
+      baseline_seq: "10",
+      conversations: [
+        {
+          conversation: "g-shared",
+          read_seq: "10",
+          manual_unread: false,
+          has_unread: true,
+          has_main_unread: true,
+          latest_main_unread_seq: "15",
+          has_mention: true,
+          latest_relevant_preview: {
+            author: { kind: "bot", id: "b1" },
+            text: "Newer thread reply",
+            file: false,
+            card: false,
+            at: "2026-01-01T00:05:00Z",
+            seq: "25",
+          },
+          unread_threads: [
+            {
+              thread: "t1",
+              root_preview: "Design review",
+              reply_count: 3,
+              read_seq: "10",
+              latest_seq: "25",
+              latest_at: "2026-01-01T00:05:00Z",
+              latest_author: { kind: "bot", id: "b1" },
+              latest_preview: "Newer thread reply",
+              latest_file: false,
+              latest_card: false,
+              has_mention: false,
+            },
+          ],
+        },
+      ],
+      threads: [],
+    };
+    flush(() => applyReadStateSnapshot(setState, snapshot));
+    expect(state.mainUnread["g-shared"]).toBeUndefined();
+    expect(state.mainUnreadSeq["g-shared"]).toBeUndefined();
+    expect(state.unreadThreads["g-shared"]?.t1?.latest_seq).toBe("25");
+    expect(state.unread["g-shared"]).toBe(true);
+
+    // Live main-stream @mention at seq 30 sets mainUnreadSeq=30; a newer live
+    // Thread reply at seq 40 updates relevantPreviews to 40 WITHOUT touching
+    // mainUnreadSeq. A remote read_mark(seq=30) must then clear mainUnread!
+    flush(() => {
+      applyLiveMessageUnread(setState, {
+        conversation: "g-shared",
+        isGroup: true,
+        soloOwnerGroup: false,
+        isThreadReply: false,
+        participatesInThread: false,
+        mentionedSelf: true,
+        actingSelf: false,
+        author: { kind: "user", id: "u2" },
+        text: "@u1 main mention",
+        file: false,
+        card: false,
+        at: "2026-01-01T00:06:00Z",
+        seq: "30",
+        viewingMain: false,
+        viewingThread: false,
+      });
+      applyLiveMessageUnread(setState, {
+        conversation: "g-shared",
+        isGroup: true,
+        soloOwnerGroup: false,
+        isThreadReply: true,
+        threadId: "t1",
+        participatesInThread: true,
+        mentionedSelf: false,
+        actingSelf: false,
+        author: { kind: "bot", id: "b1" },
+        text: "thread reply at 40",
+        file: false,
+        card: false,
+        at: "2026-01-01T00:07:00Z",
+        seq: "40",
+        viewingMain: false,
+        viewingThread: false,
+      });
+    });
+    expect(state.mainUnread["g-shared"]).toBe(true);
+    expect(state.mainUnreadSeq["g-shared"]).toBe("30");
+    expect(state.relevantPreviews["g-shared"]?.seq).toBe("40");
+
+    flush(() =>
+      applyRemoteReadStateChange(setState, {
+        conversation: "g-shared",
+        read_seq: "30",
+        manual_unread: false,
+      }),
+    );
+    expect(state.mainUnread["g-shared"]).toBeUndefined();
+    expect(state.mainUnreadSeq["g-shared"]).toBeUndefined();
+    expect(state.unreadThreads["g-shared"]?.t1?.latest_seq).toBe("40");
+    expect(state.unread["g-shared"]).toBe(true);
   });
 });

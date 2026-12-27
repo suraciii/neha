@@ -1024,28 +1024,33 @@ pub async fn set_read_watermark(
 ) -> Result<ReadWatermark, StoreError> {
     let conv_key = conversation.to_string();
     let thread_key = thread.map(|id| id.to_string()).unwrap_or_default();
-    let existing = read_watermark_one(exec, user, &conv_key, &thread_key).await?;
-    let next_seq = existing.map_or(seq, |row| row.read_seq.max(seq));
-    let next_at = existing.map_or(at, |row| row.updated_at.max(at));
     let mut q = exec.sql();
     q.insert("read_watermarks")
         .col("user_id", user)
         .col("conversation_id", conv_key.as_str())
         .col("thread_id", thread_key.as_str())
-        .col("read_seq", next_seq.as_i64())
+        .col("read_seq", seq.as_i64())
         .col("manual_unread", 0_i32)
-        .col("updated_at", next_at.as_microseconds())
+        .col("updated_at", at.as_microseconds())
         .finish()
         .on_conflict(&["user_id", "conversation_id", "thread_id"])
-        .push(" DO UPDATE SET read_seq = excluded.read_seq, manual_unread = 0, updated_at = excluded.updated_at");
-    exec.execute(q).await?;
-    Ok(ReadWatermark {
-        conversation: Some(conversation),
-        thread,
-        read_seq: next_seq,
-        manual_unread: false,
-        updated_at: next_at,
-    })
+        .push(
+            " DO UPDATE SET \
+              read_seq = CASE \
+                WHEN read_watermarks.read_seq >= excluded.read_seq \
+                THEN read_watermarks.read_seq \
+                ELSE excluded.read_seq \
+              END, \
+              manual_unread = 0, \
+              updated_at = CASE \
+                WHEN read_watermarks.updated_at >= excluded.updated_at \
+                THEN read_watermarks.updated_at \
+                ELSE excluded.updated_at \
+              END \
+             RETURNING conversation_id, thread_id, read_seq, manual_unread, updated_at",
+        );
+    let row = exec.fetch_one(q).await?;
+    read_watermark_from_row(&row)
 }
 
 /// Sets or clears a User's manual-unread marker on one Conversation or Thread
@@ -1060,29 +1065,29 @@ pub async fn set_manual_unread(
 ) -> Result<ReadWatermark, StoreError> {
     let conv_key = conversation.to_string();
     let thread_key = thread.map(|id| id.to_string()).unwrap_or_default();
-    let existing = read_watermark_one(exec, user, &conv_key, &thread_key).await?;
-    let read_seq = existing.map_or(Seq::ZERO, |row| row.read_seq);
-    let next_at = existing.map_or(at, |row| row.updated_at.max(at));
     let flag: i32 = if manual_unread { 1 } else { 0 };
     let mut q = exec.sql();
     q.insert("read_watermarks")
         .col("user_id", user)
         .col("conversation_id", conv_key.as_str())
         .col("thread_id", thread_key.as_str())
-        .col("read_seq", read_seq.as_i64())
+        .col("read_seq", 0_i64)
         .col("manual_unread", flag)
-        .col("updated_at", next_at.as_microseconds())
+        .col("updated_at", at.as_microseconds())
         .finish()
         .on_conflict(&["user_id", "conversation_id", "thread_id"])
-        .push(" DO UPDATE SET manual_unread = excluded.manual_unread, updated_at = excluded.updated_at");
-    exec.execute(q).await?;
-    Ok(ReadWatermark {
-        conversation: Some(conversation),
-        thread,
-        read_seq,
-        manual_unread,
-        updated_at: next_at,
-    })
+        .push(
+            " DO UPDATE SET \
+              manual_unread = excluded.manual_unread, \
+              updated_at = CASE \
+                WHEN read_watermarks.updated_at >= excluded.updated_at \
+                THEN read_watermarks.updated_at \
+                ELSE excluded.updated_at \
+              END \
+             RETURNING conversation_id, thread_id, read_seq, manual_unread, updated_at",
+        );
+    let row = exec.fetch_one(q).await?;
+    read_watermark_from_row(&row)
 }
 
 /// Atomically advances a batch of Thread read watermarks inside one
@@ -1094,9 +1099,11 @@ pub async fn set_read_watermarks_batch(
     threads: &[(Id, Seq)],
     at: Timestamp,
 ) -> Result<Vec<ReadWatermark>, StoreError> {
-    let mut updated = Vec::with_capacity(threads.len());
-    for (thread, seq) in threads {
-        updated.push(set_read_watermark(exec, user, conversation, Some(*thread), *seq, at).await?);
+    let mut sorted: Vec<(Id, Seq)> = threads.to_vec();
+    sorted.sort_by_key(|(thread, _)| *thread);
+    let mut updated = Vec::with_capacity(sorted.len());
+    for (thread, seq) in sorted {
+        updated.push(set_read_watermark(exec, user, conversation, Some(thread), seq, at).await?);
     }
     Ok(updated)
 }

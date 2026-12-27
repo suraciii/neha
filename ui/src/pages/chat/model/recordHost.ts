@@ -50,6 +50,8 @@ export interface RecordHost {
   searchOpen(): boolean;
   isMobile(): boolean;
   readsConversation(chat: string): boolean;
+  isGroupStreamVisible?(): boolean;
+  isSoloOwnerContainer?(conversation: string): boolean;
   isBoardConversation(conversation: string): boolean;
   isGroupConversation(id: string): boolean;
   botOfChat(chat: string): string | null;
@@ -79,6 +81,9 @@ export interface RecordHost {
   forgetAnswerable(kind: keyof AttentionIdentities, id: string | null): void;
   rememberPendingUnknownUnread(chat: string): void;
   onLiveMessageRead?(conversation: string, seq: string): void;
+  participatesInThread?(conversation: string, thread: string): boolean;
+  noteParticipatedThread?(conversation: string, thread: string): void;
+  hasCompleteParticipatedThreads?(): boolean;
   scheduleReadStateRefresh?(): void;
   resumeScreenWait(run: string): void;
   setPageEvents: Setter<number>;

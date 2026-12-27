@@ -19,7 +19,7 @@ import { applyGroupBoardEvent } from "./groupEvents";
 import { previewableCard, readAutomation, readHandoff } from "./messages";
 import { isPageEvent } from "./pages";
 import { questionDecision, questionRequested } from "./questions";
-import { applyLiveMessageUnread, isSoloOwnerGroup, maxSeq } from "./readState";
+import { applyLiveMessageUnread, isSoloOwnerGroup, isTabVisible, maxSeq } from "./readState";
 import type { RecordHost } from "./recordHost";
 import {
   actionOf,
@@ -65,6 +65,84 @@ function approvalRunOf(
     if (match && !isAudienceApproval(match) && match.run) return match.run;
   }
   return null;
+}
+
+function foldBoardMessageUnread(
+  host: RecordHost,
+  event: Extract<RecordEvent, { kind: "neha.message.added" }>,
+  chat: string,
+): void {
+  const data = event.data as Record<string, unknown>;
+  const run = typeof data.run === "string" ? data.run : null;
+  if (data.quiet === true || (run !== null && host.run.isQuiet(run))) return;
+  if (event.seq && event.seq !== "optimistic") {
+    host.setChatState((draft) => {
+      draft.latestSeqs[chat] = maxSeq(draft.latestSeqs[chat], event.seq);
+    });
+  }
+  const text = typeof event.data.text === "string" ? event.data.text : "";
+  const carried = typeof event.data.file === "string" ? event.data.file : null;
+  const listedFiles = Array.isArray(event.data.files)
+    ? event.data.files.filter((value): value is string => typeof value === "string")
+    : [];
+  const carriedFiles =
+    carried === null ? listedFiles : [carried, ...listedFiles.filter((file) => file !== carried)];
+  const card = readCard(event.data.card);
+  const id = typeof event.data.message === "string" ? event.data.message : null;
+  const replyTo = typeof event.data.reply_to === "string" ? event.data.reply_to : null;
+  const threadId =
+    (typeof data.thread_id === "string" ? data.thread_id : null) ??
+    (typeof data.thread === "string" ? data.thread : null) ??
+    (replyTo ? host.registry.threadOfMessage?.(replyTo) : undefined) ??
+    (run ? host.registry.threadOf(run) : undefined);
+  const resolvedThreadId = threadId ?? replyTo ?? id ?? undefined;
+  const accountId = host.accountId();
+  const ownMessage = event.author.kind === "user" && event.author.id === accountId;
+  if (ownMessage) {
+    if (resolvedThreadId) host.noteParticipatedThread?.(chat, resolvedThreadId);
+    return;
+  }
+  const visibleForUnread =
+    text.trim() !== "" || carriedFiles.length > 0 || (card !== null && previewableCard(card));
+  if (!visibleForUnread) return;
+  const viewingBoardThread =
+    isTabVisible() &&
+    host.view() === "board" &&
+    resolvedThreadId !== undefined &&
+    host.activeThreadId?.() === resolvedThreadId;
+  if (viewingBoardThread) return;
+  const mentions = Array.isArray(event.data.mentions)
+    ? event.data.mentions.filter((value): value is string => typeof value === "string")
+    : [];
+  const mentionedSelf = accountId !== null && mentions.includes(accountId);
+  const actingSelf = accountId !== null && event.acting === accountId;
+  const soloOwner = host.isSoloOwnerContainer?.(chat) ?? false;
+  const participatesInThread =
+    resolvedThreadId !== undefined &&
+    (host.participatesInThread?.(chat, resolvedThreadId) === true ||
+      host.chat.unreadThreads[chat]?.[resolvedThreadId] !== undefined);
+  if (resolvedThreadId && (soloOwner || participatesInThread || mentionedSelf || actingSelf)) {
+    applyLiveMessageUnread(host.setChatState, {
+      conversation: chat,
+      isGroup: true,
+      soloOwnerGroup: soloOwner,
+      isThreadReply: true,
+      threadId: resolvedThreadId,
+      participatesInThread,
+      mentionedSelf,
+      actingSelf,
+      author: event.author,
+      text: text.trim() === "" ? viewCardSummary(card) : text,
+      file: carriedFiles.length > 0,
+      card: card !== null,
+      at: event.at,
+      seq: event.seq,
+      viewingMain: false,
+      viewingThread: false,
+    });
+  } else if (!host.hasCompleteParticipatedThreads?.()) {
+    host.scheduleReadStateRefresh?.();
+  }
 }
 
 export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
@@ -131,10 +209,20 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.setBoardContentEvents((count) => count + 1);
     if (event.kind === "neha.file.added" || event.kind === "neha.file.deleted") {
       host.setFileEvents((count) => count + 1);
+    } else if (event.kind === "neha.message.added") {
+      foldBoardMessageUnread(host, event, chat);
     }
     return;
   }
   if (applyGroupBoardEvent(host.groupEvents, event)) {
+    if (
+      event.kind === "neha.task.created" &&
+      event.data.owner === host.accountId() &&
+      typeof event.data.group === "string" &&
+      typeof event.data.root_message === "string"
+    ) {
+      host.noteParticipatedThread?.(event.data.group, event.data.root_message);
+    }
     // A membership or grant change can take away (or grant) the right to
     // answer what the Group holds: one debounced read of the authoritative
     // list reconciles every attention projection.
@@ -607,9 +695,16 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (event.seq && event.seq !== "optimistic") {
       host.setChatState((draft) => {
         draft.latestSeqs[chat] = maxSeq(draft.latestSeqs[chat], event.seq);
+        if (knownChat || (knownGroup && !isThreadReply && !unattributedGroupBotMessage)) {
+          draft.latestMainSeqs[chat] = maxSeq(draft.latestMainSeqs[chat], event.seq);
+        }
       });
     }
     const ownMessage = event.author.kind === "user" && event.author.id === host.accountId();
+    if (ownMessage && knownGroup) {
+      const ownThreadId = isThreadReply ? (threadId ?? replyTo ?? undefined) : (id ?? undefined);
+      if (ownThreadId) host.noteParticipatedThread?.(chat, ownThreadId);
+    }
     const visibleForUnread =
       text.trim() !== "" || carriedFiles.length > 0 || (card !== null && previewableCard(card));
     const mentions = Array.isArray(event.data.mentions)
@@ -618,7 +713,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const accountId = host.accountId();
     const mentionedSelf = accountId !== null && mentions.includes(accountId);
     const actingSelf = accountId !== null && event.acting === accountId;
-    const tabVisible = typeof document === "undefined" || document.visibilityState !== "hidden";
+    const tabVisible = isTabVisible();
     if (!ownMessage && visibleForUnread) {
       if (knownGroup) {
         const resolvedThreadId = isThreadReply ? (threadId ?? replyTo ?? undefined) : undefined;
@@ -627,15 +722,16 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
           : undefined;
         const participatesInThread =
           accountId !== null &&
-          (rootMsg?.author.kind === "user" && rootMsg.author.id === accountId
-            ? true
-            : Boolean(
-                resolvedThreadId && host.chat.unreadThreads[chat]?.[resolvedThreadId] !== undefined,
-              ));
+          resolvedThreadId !== undefined &&
+          ((rootMsg?.author.kind === "user" && rootMsg.author.id === accountId) ||
+            host.participatesInThread?.(chat, resolvedThreadId) === true ||
+            host.chat.unreadThreads[chat]?.[resolvedThreadId] !== undefined);
         const soloOwner = isSoloOwnerGroup(knownGroupObj, accountId);
-        const viewingMain = tabVisible && host.readsConversation(chat);
+        const streamVisible = host.isGroupStreamVisible?.() ?? true;
+        const viewingMain = tabVisible && host.readsConversation(chat) && streamVisible;
         const viewingThread =
-          viewingMain &&
+          tabVisible &&
+          host.readsConversation(chat) &&
           resolvedThreadId !== undefined &&
           host.activeThreadId?.() === resolvedThreadId;
         if (!isThreadReply && viewingMain && event.seq && event.seq !== "optimistic") {
@@ -667,10 +763,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
           !participatesInThread &&
           !mentionedSelf &&
           !actingSelf &&
-          rootMsg === undefined
+          !host.hasCompleteParticipatedThreads?.()
         ) {
-          // Participation in a background Group Thread cannot always be proven
-          // from locally loaded roots; refresh authoritative read state.
+          // Participation list was truncated or not yet loaded; refresh
+          // authoritative read state.
           host.scheduleReadStateRefresh?.();
         }
       } else if (knownChat) {
@@ -695,40 +791,6 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
             viewingMain: false,
             viewingThread: false,
           });
-        }
-      } else if (host.isBoardConversation(chat)) {
-        const resolvedThreadId = threadId ?? replyTo ?? id ?? undefined;
-        const viewingBoardThread =
-          tabVisible &&
-          host.view() === "board" &&
-          resolvedThreadId !== undefined &&
-          host.activeThreadId?.() === resolvedThreadId;
-        if (!viewingBoardThread) {
-          const alreadyUnreadThread = Boolean(
-            resolvedThreadId && host.chat.unreadThreads[chat]?.[resolvedThreadId] !== undefined,
-          );
-          if (resolvedThreadId && (mentionedSelf || actingSelf || alreadyUnreadThread)) {
-            applyLiveMessageUnread(host.setChatState, {
-              conversation: chat,
-              isGroup: true,
-              soloOwnerGroup: false,
-              isThreadReply: true,
-              threadId: resolvedThreadId,
-              participatesInThread: alreadyUnreadThread,
-              mentionedSelf,
-              actingSelf,
-              author: event.author,
-              text: text.trim() === "" ? viewCardSummary(card) : text,
-              file: carriedFiles.length > 0,
-              card: card !== null,
-              at: event.at,
-              seq: event.seq,
-              viewingMain: false,
-              viewingThread: false,
-            });
-          } else {
-            host.scheduleReadStateRefresh?.();
-          }
         }
       } else if (!tabVisible || !host.readsConversation(chat)) {
         if (event.author.kind === "bot") markUnread(host.setChatState, chat);

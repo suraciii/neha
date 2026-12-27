@@ -1921,6 +1921,11 @@ has_unread: boolean,
  */
 has_main_unread: boolean,
 /**
+ * Cursor of the latest unread main-stream Message contributing to
+ * `has_main_unread`, kept separate from Thread reply previews.
+ */
+latest_main_unread_seq?: string,
+/**
  * Whether any unread Message in this Conversation or its relevant Threads mentioned the caller.
  */
 has_mention: boolean,
@@ -1931,7 +1936,12 @@ latest_relevant_preview?: RelevantPreview,
 /**
  * Relevant Threads inside this Group or Board that currently have unread replies, newest first.
  */
-unread_threads?: Array<UnreadThreadSummary>, };
+unread_threads?: Array<UnreadThreadSummary>,
+/**
+ * Threads inside this Group or Board that the caller participates in
+ * (authored, replied, or owns a bound Task), bounded across the response.
+ */
+participated_threads?: Array<string>, };
 
 /**
  * The answer of `digest_ack`: the watermark the Space now holds.
@@ -3771,7 +3781,12 @@ conversations: Array<ConversationReadState>,
 /**
  * Every explicit Thread-level watermark row stored for the caller.
  */
-threads: Array<ThreadReadWatermark>, };
+threads: Array<ThreadReadWatermark>,
+/**
+ * Whether `participated_threads` across `conversations` is complete (not
+ * truncated by the response cap).
+ */
+participated_threads_complete?: boolean, };
 
 /**
  * One recorded Model as a Provider command answers it.

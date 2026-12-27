@@ -227,6 +227,24 @@ pub async fn read_projection_snapshot_with_batch(
             }
             Ok(ReadResponse::Threads(threads))
         }
+        ReadRequest::ThreadsByIds { ids } => {
+            let ids = sorted_unique_ids(ids);
+            let mut threads = Vec::new();
+            for chunk in batch_chunks(exec.dialect(), &ids) {
+                let thread_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(THREAD_COLUMNS)
+                    .push(" FROM threads WHERE ")
+                    .where_space()
+                    .push("thread_id ")
+                    .in_strings(&thread_ids);
+                for row in &exec.fetch_all(q).await? {
+                    threads.push(ThreadRow::from_db_row(row)?.into_snapshot()?);
+                }
+            }
+            Ok(ReadResponse::Threads(threads))
+        }
         ReadRequest::FilesPage {
             chat,
             before,
@@ -654,25 +672,14 @@ pub async fn read_projection_snapshot_with_batch(
         } => {
             let self_author = serde_json::to_string(&neha::record::Author::User(user))
                 .map_err(|_| corrupt("self author JSON could not be encoded"))?;
-            let chats = sorted_unique_ids(chats);
-            let mut latest = BTreeMap::new();
-            for chat_id in chats {
-                if let Some(msg) =
-                    latest_visible_non_self_message(exec, chat_id, &self_author, roots_only).await?
-                {
-                    latest.insert(chat_id, msg);
-                }
-            }
+            let latest =
+                read_latest_non_self_messages(exec, &self_author, chats, roots_only).await?;
             Ok(ReadResponse::LatestNonSelfMessages(latest))
         }
         ReadRequest::UnreadRootSignals { user, groups } => {
             let self_author = serde_json::to_string(&neha::record::Author::User(user))
                 .map_err(|_| corrupt("self author JSON could not be encoded"))?;
-            let mut signals = BTreeMap::new();
-            for (group, after_seq) in groups {
-                let signal = unread_root_signal(exec, group, user, &self_author, after_seq).await?;
-                signals.insert(group, signal);
-            }
+            let signals = read_unread_root_signals(exec, user, &self_author, groups).await?;
             Ok(ReadResponse::UnreadRootSignals(signals))
         }
         ReadRequest::RecentActiveThreads {
@@ -680,44 +687,25 @@ pub async fn read_projection_snapshot_with_batch(
             after_seq,
             limit_per_group,
         } => {
-            let limit = read_limit(Some(limit_per_group))?
-                .ok_or_else(|| corrupt("recent active threads limit missing"))?;
-            let groups = sorted_unique_ids(groups);
-            let mut by_group = BTreeMap::new();
-            for group in groups {
-                let mut q = exec.sql();
-                q.push("SELECT ")
-                    .push(THREAD_COLUMNS)
-                    .push(" FROM threads WHERE ")
-                    .where_space()
-                    .push("group_id = ")
-                    .bind(group)
-                    .push(" AND last_activity_seq > ")
-                    .bind(after_seq.as_i64())
-                    .push(" ORDER BY last_activity_seq DESC, thread_id DESC LIMIT ")
-                    .bind(limit);
-                let rows = exec.fetch_all(q).await?;
-                if !rows.is_empty() {
-                    let mut list = Vec::with_capacity(rows.len());
-                    for row in &rows {
-                        list.push(ThreadRow::from_db_row(row)?.into_snapshot()?);
-                    }
-                    by_group.insert(group, list);
-                }
-            }
+            let by_group =
+                read_recent_active_threads(exec, groups, after_seq, limit_per_group).await?;
             Ok(ReadResponse::RecentActiveThreads(by_group))
         }
         ReadRequest::UnreadThreadSignals { user, targets } => {
             let self_author = serde_json::to_string(&neha::record::Author::User(user))
                 .map_err(|_| corrupt("self author JSON could not be encoded"))?;
-            let mut signals = BTreeMap::new();
-            for (group, thread, after_seq) in targets {
-                let signal =
-                    unread_thread_signal(exec, group, thread, user, &self_author, after_seq)
-                        .await?;
-                signals.insert((group, thread), signal);
-            }
+            let signals = read_unread_thread_signals(exec, user, &self_author, targets).await?;
             Ok(ReadResponse::UnreadThreadSignals(signals))
+        }
+        ReadRequest::ParticipatedThreads {
+            user,
+            groups,
+            limit,
+        } => {
+            let self_author = serde_json::to_string(&neha::record::Author::User(user))
+                .map_err(|_| corrupt("self author JSON could not be encoded"))?;
+            let result = read_participated_threads(exec, user, &self_author, groups, limit).await?;
+            Ok(ReadResponse::ParticipatedThreads(result))
         }
         ReadRequest::LibraryPins { user, scope } => {
             let mut q = exec.sql();
@@ -1729,8 +1717,6 @@ fn preview_from_row(row: &DbRow) -> Result<LastMessagePreview, StoreError> {
     })
 }
 
-const UNREAD_SIGNAL_SCAN_LIMIT: i64 = 200;
-
 fn has_files_json(row: &DbRow) -> Result<bool, StoreError> {
     let Some(raw) = row.get_opt_str("files_json")? else {
         return Ok(false);
@@ -1783,15 +1769,104 @@ fn row_mentions_user(row: &DbRow, user: Id) -> Result<bool, StoreError> {
     Ok(serde_json::from_str::<Vec<Id>>(&raw).is_ok_and(|ids| ids.contains(&user)))
 }
 
-async fn latest_visible_non_self_message(
+fn row_participants_contains_user(row: &DbRow, user: Id) -> Result<bool, StoreError> {
+    let raw = row.get_str("participants_json")?;
+    if raw == "[]" || raw.is_empty() {
+        return Ok(false);
+    }
+    Ok(serde_json::from_str::<Vec<neha::record::Author>>(&raw)
+        .is_ok_and(|authors| authors.contains(&neha::record::Author::User(user))))
+}
+
+async fn read_latest_non_self_messages(
+    exec: &mut DbExec<'_>,
+    self_author: &str,
+    chats: Vec<Id>,
+    roots_only: bool,
+) -> Result<BTreeMap<Id, neha_record::store::LatestNonSelfMessage>, StoreError> {
+    let chats = sorted_unique_ids(chats);
+    let mut latest = BTreeMap::new();
+    for chunk in batch_chunks(exec.dialect(), &chats) {
+        let chat_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        match exec.dialect() {
+            Dialect::Sqlite => {
+                let json = serde_json::to_string(&chat_ids)
+                    .map_err(|_| corrupt("latest non-self chat list JSON could not be encoded"))?;
+                q.push(
+                    "SELECT m.chat_id, m.seq, m.author, m.text, m.file_id, m.files_json, \
+                     m.card_json, m.at \
+                     FROM json_each(",
+                )
+                .bind(json)
+                .push(
+                    ") AS c \
+                     JOIN messages AS m ON m.rowid = (\
+                       SELECT rowid FROM messages \
+                       WHERE chat_id = c.value AND author != ",
+                )
+                .bind(self_author);
+                if roots_only {
+                    q.push(" AND (thread_id IS NULL OR thread_id = message_id)");
+                }
+                q.push(" ORDER BY seq DESC LIMIT 1)");
+            }
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                q.push(
+                    "SELECT c.chat_id, m.seq, m.author, m.text, m.file_id, m.files_json, \
+                     m.card_json, m.at \
+                     FROM unnest(",
+                )
+                .bind(DbVal::TextArray(chat_ids))
+                .push(
+                    "::text[]) AS c(chat_id) \
+                     CROSS JOIN LATERAL (\
+                       SELECT seq, author, text, file_id, files_json, card_json, at \
+                       FROM messages WHERE ",
+                )
+                .where_space()
+                .push("chat_id = c.chat_id AND author != ")
+                .bind(self_author);
+                if roots_only {
+                    q.push(" AND (thread_id IS NULL OR thread_id = message_id)");
+                }
+                q.push(" ORDER BY seq DESC LIMIT 1) m");
+            }
+        }
+        for row in exec.fetch_all(q).await? {
+            let chat_id = required_id(row.get_str("chat_id")?)?;
+            if let Some(msg) = non_self_message_from_row(&row)? {
+                latest.insert(chat_id, msg);
+            } else {
+                let before = row.get_i64("seq")?;
+                if let Some(earlier) = latest_visible_non_self_message_before(
+                    exec,
+                    chat_id,
+                    self_author,
+                    roots_only,
+                    before,
+                )
+                .await?
+                {
+                    latest.insert(chat_id, earlier);
+                }
+            }
+        }
+    }
+    Ok(latest)
+}
+
+async fn latest_visible_non_self_message_before(
     exec: &mut DbExec<'_>,
     chat: Id,
     self_author: &str,
     roots_only: bool,
+    before_seq: i64,
 ) -> Result<Option<neha_record::store::LatestNonSelfMessage>, StoreError> {
     let limit = read_limit(Some(PREVIEW_SKIP_SCAN_ROWS))?
         .ok_or_else(|| corrupt("unread preview scan limit missing"))?;
-    let mut before: Option<i64> = None;
+    let mut before = before_seq;
     loop {
         let mut q = exec.sql();
         q.push("SELECT seq, author, text, file_id, files_json, card_json, at FROM messages WHERE ")
@@ -1803,10 +1878,10 @@ async fn latest_visible_non_self_message(
         if roots_only {
             q.push(" AND (thread_id IS NULL OR thread_id = message_id)");
         }
-        if let Some(cursor) = before {
-            q.push(" AND seq < ").bind(cursor);
-        }
-        q.push(" ORDER BY seq DESC LIMIT ").bind(limit);
+        q.push(" AND seq < ")
+            .bind(before)
+            .push(" ORDER BY seq DESC LIMIT ")
+            .bind(limit);
         let rows = exec.fetch_all(q).await?;
         let count = rows.len();
         for row in &rows {
@@ -1817,112 +1892,564 @@ async fn latest_visible_non_self_message(
         if count < PREVIEW_SKIP_SCAN_ROWS {
             return Ok(None);
         }
-        before = rows.last().map(|row| row.get_i64("seq")).transpose()?;
+        before = rows
+            .last()
+            .map(|row| row.get_i64("seq"))
+            .transpose()?
+            .ok_or_else(|| corrupt("missing seq in non-self message fallback"))?;
     }
 }
 
-async fn unread_root_signal(
+async fn read_recent_active_threads(
     exec: &mut DbExec<'_>,
-    group: Id,
+    groups: Vec<Id>,
+    after_seq: Seq,
+    limit_per_group: usize,
+) -> Result<BTreeMap<Id, Vec<neha_record::store::ThreadSnapshot>>, StoreError> {
+    let limit = read_limit(Some(limit_per_group))?
+        .ok_or_else(|| corrupt("recent active threads limit missing"))?;
+    let groups = sorted_unique_ids(groups);
+    let mut by_group: BTreeMap<Id, Vec<neha_record::store::ThreadSnapshot>> = BTreeMap::new();
+    for chunk in batch_chunks(exec.dialect(), &groups) {
+        let group_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        match exec.dialect() {
+            Dialect::Sqlite => {
+                let json = serde_json::to_string(&group_ids)
+                    .map_err(|_| corrupt("recent active groups JSON could not be encoded"))?;
+                q.push("SELECT ")
+                    .push(THREAD_COLUMNS)
+                    .push(" FROM (SELECT ")
+                    .push(THREAD_COLUMNS)
+                    .push(
+                        ", ROW_NUMBER() OVER (\
+                           PARTITION BY group_id \
+                           ORDER BY last_activity_seq DESC, thread_id DESC\
+                         ) AS rn \
+                         FROM threads \
+                         WHERE group_id IN (SELECT value FROM json_each(",
+                    )
+                    .bind(json)
+                    .push(")) AND last_activity_seq > ")
+                    .bind(after_seq.as_i64())
+                    .push(") WHERE rn <= ")
+                    .bind(limit)
+                    .push(" ORDER BY group_id ASC, last_activity_seq DESC, thread_id DESC");
+            }
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                q.push("SELECT t.* FROM unnest(")
+                    .bind(DbVal::TextArray(group_ids))
+                    .push("::text[]) AS g(group_id) CROSS JOIN LATERAL (SELECT ")
+                    .push(THREAD_COLUMNS)
+                    .push(" FROM threads WHERE ")
+                    .where_space()
+                    .push("group_id = g.group_id AND last_activity_seq > ")
+                    .bind(after_seq.as_i64())
+                    .push(" ORDER BY last_activity_seq DESC, thread_id DESC LIMIT ")
+                    .bind(limit)
+                    .push(
+                        ") t ORDER BY t.group_id ASC, t.last_activity_seq DESC, t.thread_id DESC",
+                    );
+            }
+        }
+        for row in &exec.fetch_all(q).await? {
+            let snap = ThreadRow::from_db_row(row)?.into_snapshot()?;
+            by_group.entry(snap.thread.chat).or_default().push(snap);
+        }
+    }
+    Ok(by_group)
+}
+
+async fn read_unread_root_signals(
+    exec: &mut DbExec<'_>,
     user: Id,
     self_author: &str,
-    after_seq: Seq,
-) -> Result<neha_record::store::UnreadRootSignal, StoreError> {
-    let mut q = exec.sql();
-    q.push(
-        "SELECT seq, author, acting_id, text, file_id, files_json, card_json, mentions_json, at \
-         FROM messages WHERE ",
-    )
-    .where_space()
-    .push("chat_id = ")
-    .bind(group)
-    .push(" AND (thread_id IS NULL OR thread_id = message_id)")
-    .push(" AND seq > ")
-    .bind(after_seq.as_i64())
-    .push(" AND author != ")
-    .bind(self_author)
-    .push(" ORDER BY seq DESC LIMIT ")
-    .bind(UNREAD_SIGNAL_SCAN_LIMIT);
-    let rows = exec.fetch_all(q).await?;
-    let mut has_mention = false;
-    let mut has_acting = false;
-    let mut latest_relevant = None;
-    for row in &rows {
-        let Some(message) = non_self_message_from_row(row)? else {
-            continue;
-        };
-        let mentioned = row_mentions_user(row, user)?;
-        let acting = row
-            .get_opt_str("acting_id")?
-            .and_then(|raw| raw.parse::<Id>().ok())
-            == Some(user);
-        if mentioned {
-            has_mention = true;
+    groups: Vec<(Id, Seq)>,
+) -> Result<BTreeMap<Id, neha_record::store::UnreadRootSignal>, StoreError> {
+    let mut target_map: BTreeMap<Id, Seq> = BTreeMap::new();
+    for (group, after_seq) in groups {
+        target_map
+            .entry(group)
+            .and_modify(|existing| *existing = (*existing).min(after_seq))
+            .or_insert(after_seq);
+    }
+    let mut signals: BTreeMap<Id, neha_record::store::UnreadRootSignal> = target_map
+        .keys()
+        .map(|group| {
+            (
+                *group,
+                neha_record::store::UnreadRootSignal {
+                    has_mention: false,
+                    has_acting: false,
+                    latest_relevant: None,
+                },
+            )
+        })
+        .collect();
+    let entries: Vec<(Id, Seq)> = target_map.into_iter().collect();
+    let user_like = format!("%\"{user}\"%");
+    for chunk in batch_chunks(exec.dialect(), &entries) {
+        let mut q = exec.sql();
+        match exec.dialect() {
+            Dialect::Sqlite => {
+                let pairs: Vec<(String, i64)> = chunk
+                    .iter()
+                    .map(|(group, seq)| (group.to_string(), seq.as_i64()))
+                    .collect();
+                let json = serde_json::to_string(&pairs)
+                    .map_err(|_| corrupt("unread root target JSON could not be encoded"))?;
+                q.push(
+                    "WITH targets AS (\
+                       SELECT json_extract(value, '$[0]') AS chat_id, \
+                              CAST(json_extract(value, '$[1]') AS INTEGER) AS after_seq \
+                       FROM json_each(",
+                )
+                .bind(json)
+                .push(
+                    ")\
+                     ) \
+                     SELECT m.chat_id, m.seq, m.author, m.acting_id, m.text, m.file_id, \
+                            m.files_json, m.card_json, m.mentions_json, m.at \
+                     FROM targets t \
+                     JOIN messages m ON m.chat_id = t.chat_id \
+                     WHERE (m.thread_id IS NULL OR m.thread_id = m.message_id) \
+                       AND m.seq > t.after_seq \
+                       AND m.author != ",
+                )
+                .bind(self_author)
+                .push(" AND (m.acting_id = ")
+                .bind(user)
+                .push(" OR (m.mentions_json != '[]' AND m.mentions_json LIKE ")
+                .bind(user_like.as_str())
+                .push(")) ORDER BY m.chat_id ASC, m.seq DESC");
+            }
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                let chat_ids: Vec<String> = chunk.iter().map(|(g, _)| g.to_string()).collect();
+                let after_seqs: Vec<i64> = chunk.iter().map(|(_, s)| s.as_i64()).collect();
+                q.push(
+                    "SELECT m.chat_id, m.seq, m.author, m.acting_id, m.text, m.file_id, \
+                            m.files_json, m.card_json, m.mentions_json, m.at \
+                     FROM unnest(",
+                )
+                .bind(DbVal::TextArray(chat_ids))
+                .push("::text[], ")
+                .bind(DbVal::I64Array(after_seqs))
+                .push(
+                    "::bigint[]) AS t(chat_id, after_seq) \
+                     JOIN messages m ON m.chat_id = t.chat_id \
+                     WHERE ",
+                )
+                .where_space_of("m")
+                .push(
+                    "(m.thread_id IS NULL OR m.thread_id = m.message_id) \
+                     AND m.seq > t.after_seq \
+                     AND m.author != ",
+                )
+                .bind(self_author)
+                .push(" AND (m.acting_id = ")
+                .bind(user)
+                .push(" OR (m.mentions_json != '[]' AND m.mentions_json LIKE ")
+                .bind(user_like.as_str())
+                .push(")) ORDER BY m.chat_id ASC, m.seq DESC");
+            }
         }
-        if acting {
-            has_acting = true;
-        }
-        if (mentioned || acting) && latest_relevant.is_none() {
-            latest_relevant = Some(message);
+        for row in &exec.fetch_all(q).await? {
+            let Some(message) = non_self_message_from_row(row)? else {
+                continue;
+            };
+            let mentioned = row_mentions_user(row, user)?;
+            let acting = row
+                .get_opt_str("acting_id")?
+                .and_then(|raw| raw.parse::<Id>().ok())
+                == Some(user);
+            if !mentioned && !acting {
+                continue;
+            }
+            let chat_id = required_id(row.get_str("chat_id")?)?;
+            if let Some(signal) = signals.get_mut(&chat_id) {
+                signal.has_mention |= mentioned;
+                signal.has_acting |= acting;
+                if signal.latest_relevant.is_none() {
+                    signal.latest_relevant = Some(message);
+                }
+            }
         }
     }
-    Ok(neha_record::store::UnreadRootSignal {
-        has_mention,
-        has_acting,
-        latest_relevant,
-    })
+    Ok(signals)
 }
 
-async fn unread_thread_signal(
+async fn latest_visible_non_self_thread_reply_before(
     exec: &mut DbExec<'_>,
     group: Id,
     thread: Id,
-    user: Id,
     self_author: &str,
     after_seq: Seq,
-) -> Result<neha_record::store::UnreadThreadSignal, StoreError> {
-    let mut q = exec.sql();
-    q.push(
-        "SELECT seq, author, acting_id, text, file_id, files_json, card_json, mentions_json, at \
-         FROM messages WHERE ",
-    )
-    .where_space()
-    .push("chat_id = ")
-    .bind(group)
-    .push(" AND thread_id = ")
-    .bind(thread)
-    .push(" AND message_id != thread_id")
-    .push(" AND seq > ")
-    .bind(after_seq.as_i64())
-    .push(" AND author != ")
-    .bind(self_author)
-    .push(" ORDER BY seq DESC LIMIT ")
-    .bind(UNREAD_SIGNAL_SCAN_LIMIT);
-    let rows = exec.fetch_all(q).await?;
-    let mut latest_non_self = None;
-    let mut has_mention = false;
-    let mut has_acting = false;
-    for row in &rows {
-        let Some(message) = non_self_message_from_row(row)? else {
-            continue;
-        };
-        if latest_non_self.is_none() {
-            latest_non_self = Some(message);
+    before_seq: i64,
+) -> Result<Option<neha_record::store::LatestNonSelfMessage>, StoreError> {
+    let limit = read_limit(Some(PREVIEW_SKIP_SCAN_ROWS))?
+        .ok_or_else(|| corrupt("unread thread preview scan limit missing"))?;
+    let mut before = before_seq;
+    loop {
+        let mut q = exec.sql();
+        q.push("SELECT seq, author, text, file_id, files_json, card_json, at FROM messages WHERE ")
+            .where_space()
+            .push("chat_id = ")
+            .bind(group)
+            .push(" AND thread_id = ")
+            .bind(thread)
+            .push(" AND message_id != thread_id AND seq > ")
+            .bind(after_seq.as_i64())
+            .push(" AND seq < ")
+            .bind(before)
+            .push(" AND author != ")
+            .bind(self_author)
+            .push(" ORDER BY seq DESC LIMIT ")
+            .bind(limit);
+        let rows = exec.fetch_all(q).await?;
+        let count = rows.len();
+        for row in &rows {
+            if let Some(message) = non_self_message_from_row(row)? {
+                return Ok(Some(message));
+            }
         }
-        if row_mentions_user(row, user)? {
-            has_mention = true;
+        if count < PREVIEW_SKIP_SCAN_ROWS {
+            return Ok(None);
         }
-        if row
-            .get_opt_str("acting_id")?
-            .and_then(|raw| raw.parse::<Id>().ok())
-            == Some(user)
-        {
-            has_acting = true;
+        before = rows
+            .last()
+            .map(|row| row.get_i64("seq"))
+            .transpose()?
+            .ok_or_else(|| corrupt("missing seq in non-self thread reply fallback"))?;
+    }
+}
+
+async fn read_unread_thread_signals(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    self_author: &str,
+    targets: Vec<(Id, Id, Seq)>,
+) -> Result<BTreeMap<(Id, Id), neha_record::store::UnreadThreadSignal>, StoreError> {
+    let mut target_map: BTreeMap<(Id, Id), Seq> = BTreeMap::new();
+    for (group, thread, after_seq) in targets {
+        target_map
+            .entry((group, thread))
+            .and_modify(|existing| *existing = (*existing).min(after_seq))
+            .or_insert(after_seq);
+    }
+    let mut signals: BTreeMap<(Id, Id), neha_record::store::UnreadThreadSignal> = target_map
+        .keys()
+        .map(|key| {
+            (
+                *key,
+                neha_record::store::UnreadThreadSignal {
+                    latest_non_self: None,
+                    has_mention: false,
+                    has_acting: false,
+                },
+            )
+        })
+        .collect();
+    let entries: Vec<(Id, Id, Seq)> = target_map.iter().map(|((g, t), s)| (*g, *t, *s)).collect();
+
+    // 4a. Latest non-self reply per `(group, thread, after_seq)`.
+    let mut active_targets: Vec<(Id, Id, Seq)> = Vec::new();
+    for chunk in batch_chunks(exec.dialect(), &entries) {
+        let mut q = exec.sql();
+        match exec.dialect() {
+            Dialect::Sqlite => {
+                let triples: Vec<(String, String, i64)> = chunk
+                    .iter()
+                    .map(|(g, t, s)| (g.to_string(), t.to_string(), s.as_i64()))
+                    .collect();
+                let json = serde_json::to_string(&triples)
+                    .map_err(|_| corrupt("unread thread target JSON could not be encoded"))?;
+                q.push(
+                    "WITH targets AS (\
+                       SELECT json_extract(value, '$[0]') AS chat_id, \
+                              json_extract(value, '$[1]') AS thread_id, \
+                              CAST(json_extract(value, '$[2]') AS INTEGER) AS after_seq \
+                       FROM json_each(",
+                )
+                .bind(json)
+                .push(
+                    ")\
+                     ) \
+                     SELECT m.chat_id, m.thread_id, m.seq, m.author, m.text, m.file_id, \
+                            m.files_json, m.card_json, m.at \
+                     FROM targets t \
+                     JOIN messages m ON m.rowid = (\
+                       SELECT rowid FROM messages \
+                       WHERE chat_id = t.chat_id \
+                         AND thread_id = t.thread_id \
+                         AND message_id != thread_id \
+                         AND seq > t.after_seq \
+                         AND author != ",
+                )
+                .bind(self_author)
+                .push(" ORDER BY seq DESC LIMIT 1)");
+            }
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                let chat_ids: Vec<String> = chunk.iter().map(|(g, _, _)| g.to_string()).collect();
+                let thread_ids: Vec<String> = chunk.iter().map(|(_, t, _)| t.to_string()).collect();
+                let after_seqs: Vec<i64> = chunk.iter().map(|(_, _, s)| s.as_i64()).collect();
+                q.push(
+                    "SELECT t.chat_id, t.thread_id, m.seq, m.author, m.text, m.file_id, \
+                            m.files_json, m.card_json, m.at \
+                     FROM unnest(",
+                )
+                .bind(DbVal::TextArray(chat_ids))
+                .push("::text[], ")
+                .bind(DbVal::TextArray(thread_ids))
+                .push("::text[], ")
+                .bind(DbVal::I64Array(after_seqs))
+                .push(
+                    "::bigint[]) AS t(chat_id, thread_id, after_seq) \
+                     CROSS JOIN LATERAL (\
+                       SELECT seq, author, text, file_id, files_json, card_json, at \
+                       FROM messages WHERE ",
+                )
+                .where_space()
+                .push(
+                    "chat_id = t.chat_id \
+                     AND thread_id = t.thread_id \
+                     AND message_id != thread_id \
+                     AND seq > t.after_seq \
+                     AND author != ",
+                )
+                .bind(self_author)
+                .push(" ORDER BY seq DESC LIMIT 1) m");
+            }
+        }
+        for row in &exec.fetch_all(q).await? {
+            let group_id = required_id(row.get_str("chat_id")?)?;
+            let thread_id = required_id(row.get_str("thread_id")?)?;
+            let Some(&after_seq) = target_map.get(&(group_id, thread_id)) else {
+                continue;
+            };
+            let msg = match non_self_message_from_row(row)? {
+                Some(message) => Some(message),
+                None => {
+                    latest_visible_non_self_thread_reply_before(
+                        exec,
+                        group_id,
+                        thread_id,
+                        self_author,
+                        after_seq,
+                        row.get_i64("seq")?,
+                    )
+                    .await?
+                }
+            };
+            if let Some(message) = msg {
+                if let Some(signal) = signals.get_mut(&(group_id, thread_id)) {
+                    signal.latest_non_self = Some(message);
+                }
+                active_targets.push((group_id, thread_id, after_seq));
+            }
         }
     }
-    Ok(neha_record::store::UnreadThreadSignal {
-        latest_non_self,
-        has_mention,
-        has_acting,
+
+    // 4b. Mention/acting signals ONLY for targets that have a visible non-self reply.
+    let user_like = format!("%\"{user}\"%");
+    for chunk in batch_chunks(exec.dialect(), &active_targets) {
+        let mut q = exec.sql();
+        match exec.dialect() {
+            Dialect::Sqlite => {
+                let triples: Vec<(String, String, i64)> = chunk
+                    .iter()
+                    .map(|(g, t, s)| (g.to_string(), t.to_string(), s.as_i64()))
+                    .collect();
+                let json = serde_json::to_string(&triples).map_err(|_| {
+                    corrupt("unread thread signal target JSON could not be encoded")
+                })?;
+                q.push(
+                    "WITH targets AS (\
+                       SELECT json_extract(value, '$[0]') AS chat_id, \
+                              json_extract(value, '$[1]') AS thread_id, \
+                              CAST(json_extract(value, '$[2]') AS INTEGER) AS after_seq \
+                       FROM json_each(",
+                )
+                .bind(json)
+                .push(
+                    ")\
+                     ) \
+                     SELECT m.chat_id, m.thread_id, m.seq, m.author, m.acting_id, m.text, \
+                            m.file_id, m.files_json, m.card_json, m.mentions_json, m.at \
+                     FROM targets t \
+                     JOIN messages m ON m.chat_id = t.chat_id AND m.thread_id = t.thread_id \
+                     WHERE m.message_id != m.thread_id \
+                       AND m.seq > t.after_seq \
+                       AND m.author != ",
+                )
+                .bind(self_author)
+                .push(" AND (m.acting_id = ")
+                .bind(user)
+                .push(" OR (m.mentions_json != '[]' AND m.mentions_json LIKE ")
+                .bind(user_like.as_str())
+                .push("))");
+            }
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                let chat_ids: Vec<String> = chunk.iter().map(|(g, _, _)| g.to_string()).collect();
+                let thread_ids: Vec<String> = chunk.iter().map(|(_, t, _)| t.to_string()).collect();
+                let after_seqs: Vec<i64> = chunk.iter().map(|(_, _, s)| s.as_i64()).collect();
+                q.push(
+                    "SELECT m.chat_id, m.thread_id, m.seq, m.author, m.acting_id, m.text, \
+                            m.file_id, m.files_json, m.card_json, m.mentions_json, m.at \
+                     FROM unnest(",
+                )
+                .bind(DbVal::TextArray(chat_ids))
+                .push("::text[], ")
+                .bind(DbVal::TextArray(thread_ids))
+                .push("::text[], ")
+                .bind(DbVal::I64Array(after_seqs))
+                .push(
+                    "::bigint[]) AS t(chat_id, thread_id, after_seq) \
+                     JOIN messages m ON m.chat_id = t.chat_id AND m.thread_id = t.thread_id \
+                     WHERE ",
+                )
+                .where_space_of("m")
+                .push(
+                    "m.message_id != m.thread_id \
+                     AND m.seq > t.after_seq \
+                     AND m.author != ",
+                )
+                .bind(self_author)
+                .push(" AND (m.acting_id = ")
+                .bind(user)
+                .push(" OR (m.mentions_json != '[]' AND m.mentions_json LIKE ")
+                .bind(user_like.as_str())
+                .push("))");
+            }
+        }
+        for row in &exec.fetch_all(q).await? {
+            if non_self_message_from_row(row)?.is_none() {
+                continue;
+            }
+            let group_id = required_id(row.get_str("chat_id")?)?;
+            let thread_id = required_id(row.get_str("thread_id")?)?;
+            if let Some(signal) = signals.get_mut(&(group_id, thread_id)) {
+                if row_mentions_user(row, user)? {
+                    signal.has_mention = true;
+                }
+                if row
+                    .get_opt_str("acting_id")?
+                    .and_then(|raw| raw.parse::<Id>().ok())
+                    == Some(user)
+                {
+                    signal.has_acting = true;
+                }
+            }
+        }
+    }
+    Ok(signals)
+}
+
+async fn read_participated_threads(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    self_author: &str,
+    groups: Vec<Id>,
+    limit: usize,
+) -> Result<neha_record::store::ParticipatedThreadsResult, StoreError> {
+    let groups = sorted_unique_ids(groups);
+    if groups.is_empty() {
+        return Ok(neha_record::store::ParticipatedThreadsResult {
+            threads: BTreeMap::new(),
+            complete: true,
+        });
+    }
+    if limit == 0 {
+        return Ok(neha_record::store::ParticipatedThreadsResult {
+            threads: BTreeMap::new(),
+            complete: false,
+        });
+    }
+    let fetch_limit = read_limit(Some(limit.saturating_add(1)))?
+        .ok_or_else(|| corrupt("participated threads limit missing"))?;
+    let user_like = format!("%\"{user}\"%");
+    let mut best_seq: HashMap<(Id, Id), i64> = HashMap::new();
+    let mut truncated = false;
+
+    for chunk in batch_chunks(exec.dialect(), &groups) {
+        let group_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push(
+            "SELECT group_id, thread_id, author, participants_json, last_activity_seq \
+             FROM threads WHERE ",
+        )
+        .where_space()
+        .push("group_id ")
+        .in_strings(&group_ids)
+        .push(" AND (author = ")
+        .bind(self_author)
+        .push(" OR participants_json LIKE ")
+        .bind(user_like.as_str())
+        .push(") ORDER BY last_activity_seq DESC, thread_id DESC LIMIT ")
+        .bind(fetch_limit);
+        let rows = exec.fetch_all(q).await?;
+        if rows.len() > limit {
+            truncated = true;
+        }
+        for row in &rows {
+            let authored = row.get_str("author")? == self_author;
+            if !authored && !row_participants_contains_user(row, user)? {
+                continue;
+            }
+            let group_id = required_id(row.get_str("group_id")?)?;
+            let thread_id = required_id(row.get_str("thread_id")?)?;
+            let seq = row.get_i64("last_activity_seq")?;
+            best_seq
+                .entry((group_id, thread_id))
+                .and_modify(|existing| *existing = (*existing).max(seq))
+                .or_insert(seq);
+        }
+
+        let mut tq = exec.sql();
+        tq.push("SELECT group_id, thread_id, changed_seq FROM tasks WHERE ")
+            .where_space()
+            .push("owner_id = ")
+            .bind(user)
+            .push(" AND group_id ")
+            .in_strings(&group_ids)
+            .push(" ORDER BY changed_seq DESC, thread_id DESC LIMIT ")
+            .bind(fetch_limit);
+        let task_rows = exec.fetch_all(tq).await?;
+        if task_rows.len() > limit {
+            truncated = true;
+        }
+        for row in &task_rows {
+            let group_id = required_id(row.get_str("group_id")?)?;
+            let thread_id = required_id(row.get_str("thread_id")?)?;
+            let seq = row.get_i64("changed_seq")?;
+            best_seq
+                .entry((group_id, thread_id))
+                .and_modify(|existing| *existing = (*existing).max(seq))
+                .or_insert(seq);
+        }
+    }
+
+    let mut ranked: Vec<((Id, Id), i64)> = best_seq.into_iter().collect();
+    ranked.sort_by(|(left_key, left_seq), (right_key, right_seq)| {
+        right_seq
+            .cmp(left_seq)
+            .then_with(|| left_key.0.cmp(&right_key.0))
+            .then_with(|| left_key.1.cmp(&right_key.1))
+    });
+    if ranked.len() > limit {
+        truncated = true;
+        ranked.truncate(limit);
+    }
+
+    let mut threads: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+    for ((group_id, thread_id), _) in ranked {
+        threads.entry(group_id).or_default().push(thread_id);
+    }
+    Ok(neha_record::store::ParticipatedThreadsResult {
+        threads,
+        complete: !truncated,
     })
 }

@@ -22,6 +22,7 @@ import type {
   RecordEvent,
   ResponseMode,
   RunStatus,
+  ThreadSummary,
   VaultEntry,
   SubagentListItem as WireSubagentListItem,
   SubagentStopResult as WireSubagentStopResult,
@@ -37,6 +38,7 @@ import {
   type ProviderConnectInput,
   vendorConnectArguments,
 } from "@/shared/lib/models";
+import { compareSeq } from "@/shared/lib/primitives";
 import { createAttentionRuntime } from "./attentionRuntime";
 import { createAutomationRuntime } from "./automationRuntime";
 import { createBackgroundProjection } from "./backgroundProjection";
@@ -65,6 +67,7 @@ import {
   applyRemoteReadStateChange,
   effectiveReadSeq,
   maxSeq,
+  threadScopeKey,
 } from "./readState";
 import { handleRecordEvent as foldRecordEvent } from "./recordFold";
 import type { RecordHost } from "./recordHost";
@@ -203,6 +206,9 @@ export interface ChatRuntimeDeps {
   // Whether a conversation belongs to a standalone Board, so its Messages and
   // Files refresh the Board surfaces instead of a private Chat projection.
   isBoardConversation: (conversation: string) => boolean;
+  // Whether a conversation (such as an archived standalone Board) is archived
+  // and therefore excluded from the tab-title unread indicator.
+  isArchivedConversation?: (conversation: string) => boolean;
   // The open standalone Board id while the Board surface is visible, so its
   // active lease suppresses push notifications for that Board.
   activeBoardId?: Accessor<string | null>;
@@ -356,16 +362,35 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   };
 
   const [activeThreadId, setActiveThreadIdSignal] = createSignal<string | null>(null);
+  let groupStreamVisible = true;
   const [openReadSeq, setOpenReadSeq] = createSignal<{
     conversation: string;
     readSeq: string;
   } | null>(null);
-  const hasDirectUnread = createMemo(() => Object.values(chatState.unread).some(Boolean));
 
   const notifications = createNotificationMutes({
     commands,
     account,
     listMutes: () => commands.command("notification_list"),
+  });
+  const hasDirectUnread = createMemo(() => {
+    if (notifications.muted({ kind: "space" })) return false;
+    for (const [convId, isUnread] of Object.entries(chatState.unread)) {
+      if (!isUnread) continue;
+      const group = chatState.groups.find((entry) => entry.id === convId);
+      if (group?.archived === true) continue;
+      if (deps.isArchivedConversation?.(convId) === true) continue;
+      if (group || isGroupConversation(convId)) {
+        if (notifications.muted({ kind: "group", group: convId })) continue;
+      } else if (isBoardConversation(convId)) {
+        if (notifications.muted({ kind: "board", board: convId })) continue;
+      } else {
+        const botId = chatState.chats.find((entry) => entry.id === convId)?.bot;
+        if (botId !== undefined && notifications.muted({ kind: "bot", bot: botId })) continue;
+      }
+      return true;
+    }
+    return false;
   });
   const presence = createPresenceReporter({
     commands,
@@ -374,18 +399,75 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   });
   let mutesLoaded = false;
   let readStateVersion = 0;
+  let readStateLoaded = false;
+  let inFlightReadState: { version: number; promise: Promise<void> } | null = null;
   let readStateRefreshTimer: number | null = null;
+  const participatedThreads = new Set<string>();
+  let participatedThreadsComplete = false;
+  const lastSentReadSeq = new Map<string, string>();
+
+  function noteParticipatedThread(conversationId: string, threadId: string): void {
+    participatedThreads.add(threadScopeKey(conversationId, threadId));
+  }
+
+  function participatesInThread(conversationId: string, threadId: string): boolean {
+    return participatedThreads.has(threadScopeKey(conversationId, threadId));
+  }
+
+  function noteGroupThreadsLoaded(groupId: string, summaries: readonly ThreadSummary[]): void {
+    const selfId = account()?.id ?? null;
+    if (selfId === null) return;
+    for (const summary of summaries) {
+      const authored = summary.thread.author.kind === "user" && summary.thread.author.id === selfId;
+      const replied = summary.thread.participants.some(
+        (participant) => participant.kind === "user" && participant.id === selfId,
+      );
+      if (authored || replied) {
+        noteParticipatedThread(groupId, summary.thread.id);
+      }
+    }
+  }
 
   async function loadReadState(): Promise<void> {
-    if (commands.supportsReadState?.() !== true) return;
+    if (commands.supportsReadState?.() !== true) {
+      readStateLoaded = true;
+      return;
+    }
+    if (inFlightReadState !== null && inFlightReadState.version === readStateVersion) {
+      return inFlightReadState.promise;
+    }
     const version = ++readStateVersion;
+    const promise = (async () => {
+      try {
+        const snapshot = await commands.command("read_state_list");
+        if (version !== readStateVersion) return;
+        readStateLoaded = true;
+        applyReadStateSnapshot(setChatState, snapshot);
+        participatedThreads.clear();
+        for (const conv of snapshot.conversations) {
+          for (const threadId of conv.participated_threads ?? []) {
+            participatedThreads.add(threadScopeKey(conv.conversation, threadId));
+          }
+          if (!conv.manual_unread && conv.read_seq !== "0") {
+            lastSentReadSeq.set(
+              conv.conversation,
+              maxSeq(lastSentReadSeq.get(conv.conversation), conv.read_seq),
+            );
+          }
+        }
+        participatedThreadsComplete = snapshot.participated_threads_complete === true;
+      } catch {
+        // Read state is additive; an older Space or transient error leaves
+        // live-event unread tracking working cleanly.
+      }
+    })();
+    inFlightReadState = { version, promise };
     try {
-      const snapshot = await commands.command("read_state_list");
-      if (version !== readStateVersion) return;
-      applyReadStateSnapshot(setChatState, snapshot);
-    } catch {
-      // Read state is additive; an older Space or transient error leaves
-      // live-event unread tracking working cleanly.
+      await promise;
+    } finally {
+      if (inFlightReadState?.promise === promise) {
+        inFlightReadState = null;
+      }
     }
   }
 
@@ -411,6 +493,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     void presence.report(untrack(visibleConversation), thread);
   }
 
+  function resetGroupStreamVisible(): void {
+    groupStreamVisible = true;
+  }
+
+  function setGroupStreamVisible(visible: boolean): void {
+    if (groupStreamVisible === visible) return;
+    groupStreamVisible = visible;
+    if (visible) {
+      untrack(() => {
+        const conv = visibleConversation();
+        if (conv) flushVisibleMainRead(conv);
+      });
+    }
+  }
+
   function captureOpenReadSeq(conversationId: string): void {
     const isGroup = isGroupConversation(conversationId);
     const hasUnreadBeforeOpen =
@@ -423,6 +520,29 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ? { conversation: conversationId, readSeq: seq }
         : null,
     );
+  }
+
+  function newestMainSeq(conversationId: string): string | null {
+    let best: string | undefined = chatState.latestMainSeqs[conversationId];
+    const mainUnreadSeq = chatState.mainUnreadSeq[conversationId];
+    if (mainUnreadSeq) best = maxSeq(best, mainUnreadSeq);
+    if (
+      chatState.activeChat?.id === conversationId ||
+      chatState.activeGroup?.id === conversationId
+    ) {
+      for (const message of chatState.messages) {
+        if (message.seq === "optimistic") continue;
+        if (
+          chatState.activeGroup?.id === conversationId &&
+          message.thread_id &&
+          message.thread_id !== message.id
+        ) {
+          continue;
+        }
+        best = maxSeq(best, message.seq);
+      }
+    }
+    return best && best !== "0" ? best : null;
   }
 
   function newestKnownSeq(conversationId: string): string | null {
@@ -447,9 +567,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   function markConversationRead(conversationId: string, seq?: string | null): void {
+    const hadManualUnread = chatState.manualUnread[conversationId] === true;
     applyLocalConversationRead(setChatState, conversationId, seq);
     if (seq && seq !== "optimistic" && commands.supportsReadState?.() === true) {
-      void commands.command("read_mark", { conversation: conversationId, seq }).catch(() => {});
+      const prevSent = lastSentReadSeq.get(conversationId);
+      if (!hadManualUnread && prevSent !== undefined && compareSeq(seq, prevSent) <= 0) {
+        return;
+      }
+      lastSentReadSeq.set(conversationId, maxSeq(prevSent, seq));
+      void commands.command("read_mark", { conversation: conversationId, seq }).catch(() => {
+        if (lastSentReadSeq.get(conversationId) === seq) {
+          lastSentReadSeq.delete(conversationId);
+        }
+      });
     }
   }
 
@@ -479,20 +609,39 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
+  function flushVisibleMainRead(conv: string): void {
+    untrack(() => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      if (view() !== "chats") return;
+      if (visibleConversation() !== conv) return;
+      if (isGroupConversation(conv) && !groupStreamVisible) return;
+      const mainSeq = newestMainSeq(conv);
+      const effRead = effectiveReadSeq(chatState, conv);
+      const hasMain = chatState.mainUnread[conv] === true;
+      const hasManual = chatState.manualUnread[conv] === true;
+      const hasNewerMain = mainSeq !== null && compareSeq(mainSeq, effRead) > 0;
+      if (!hasMain && !hasManual && !hasNewerMain) return;
+      captureOpenReadSeq(conv);
+      pendingUnknownUnread.delete(conv);
+      if (mainSeq !== null) {
+        markConversationRead(conv, mainSeq);
+      } else if (hasManual) {
+        setManualUnread(conv, false);
+      }
+    });
+  }
+
   function onVisibilityChange(): void {
     if (document.visibilityState !== "visible") return;
-    if (untrack(view) !== "chats") return;
     const conv = untrack(visibleConversation);
-    if (!conv) return;
-    if (!chatState.mainUnread[conv] && !chatState.unread[conv]) return;
-    const seq = newestKnownSeq(conv);
-    if (seq !== null) markConversationRead(conv, seq);
+    if (conv) flushVisibleMainRead(conv);
   }
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onVisibilityChange);
   }
 
   function setManualUnread(conversationId: string, unread: boolean): void {
+    if (unread) lastSentReadSeq.delete(conversationId);
     applyLocalManualUnread(setChatState, conversationId, unread);
     if (commands.supportsReadState?.() === true) {
       void commands
@@ -511,13 +660,22 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   commands.onReadStateChanged = (change) => {
+    if (!change.thread) {
+      if (change.manual_unread) {
+        lastSentReadSeq.delete(change.conversation);
+      } else if (change.read_seq !== "0") {
+        lastSentReadSeq.set(
+          change.conversation,
+          maxSeq(lastSentReadSeq.get(change.conversation), change.read_seq),
+        );
+      }
+    }
     applyRemoteReadStateChange(setChatState, change);
   };
   commands.onConnectionChange = (connected) => {
     presence.connectionChanged(connected);
     if (connected && mutesLoaded) {
-      void notifications.loadMutes();
-      void loadReadState();
+      void Promise.all([notifications.loadMutes(), loadReadState()]);
     }
     digestRuntime?.connectionChanged(connected);
   };
@@ -996,6 +1154,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     captureOpenReadSeq,
     markConversationRead,
     setManualUnread,
+    isGroupStreamVisible: () => groupStreamVisible,
+    resetGroupStreamVisible,
     finishInitialOpen,
     setFocus,
     setFocusMessage,
@@ -1296,6 +1456,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   function forgetGroup(group: string) {
     pendingUnknownUnread.delete(group);
+    lastSentReadSeq.delete(group);
+    const prefix = `${group}/`;
+    for (const key of [...participatedThreads]) {
+      if (key.startsWith(prefix)) participatedThreads.delete(key);
+    }
     const runs = new Set([
       ...Object.keys(chatState.runs[group]?.active ?? {}),
       ...registry
@@ -1311,6 +1476,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       delete draft.groupApprovals[group];
       delete draft.previews[group];
       delete draft.unread[group];
+      delete draft.latestSeqs[group];
+      delete draft.latestMainSeqs[group];
+      delete draft.mainUnread[group];
+      delete draft.mainUnreadSeq[group];
+      delete draft.manualUnread[group];
+      delete draft.mentionUnread[group];
+      delete draft.relevantPreviews[group];
+      delete draft.unreadThreads[group];
+      delete draft.readSeqs[group];
+      for (const key of Object.keys(draft.readSeqs)) {
+        if (key.startsWith(prefix)) delete draft.readSeqs[key];
+      }
+      for (const key of Object.keys(draft.manualUnread)) {
+        if (key.startsWith(prefix)) delete draft.manualUnread[key];
+      }
       delete draft.runs[group];
       delete draft.drafts[group];
       delete draft.draftEdits[group];
@@ -1920,12 +2100,25 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     notifications.reset();
     clearReadStateRefresh();
     readStateVersion += 1;
+    readStateLoaded = false;
+    inFlightReadState = null;
+    participatedThreads.clear();
+    participatedThreadsComplete = false;
+    lastSentReadSeq.clear();
     setActiveThreadIdSignal(null);
+    groupStreamVisible = true;
     setOpenReadSeq(null);
     presence.stop();
     digestRuntime?.stop();
     digestSignature = "";
-    updateChat({ digest: null, recentOutcomes: [], computerUpdates: [], latestSeqs: {} });
+    updateChat({
+      digest: null,
+      recentOutcomes: [],
+      computerUpdates: [],
+      latestSeqs: {},
+      latestMainSeqs: {},
+      mainUnreadSeq: {},
+    });
     mutesLoaded = false;
     invalidateBotReads();
     epochs.bumpSession();
@@ -1994,6 +2187,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     searchOpen,
     isMobile,
     readsConversation,
+    isGroupStreamVisible: () => groupStreamVisible,
+    isSoloOwnerContainer: (conversation) => {
+      const acting = account()?.id ?? "";
+      if (acting === "") return false;
+      const known = deps.isSoloOwnerContainer?.(conversation, acting);
+      if (known !== undefined) return known;
+      const group =
+        chatState.activeGroup?.id === conversation
+          ? chatState.activeGroup
+          : chatState.groups.find((entry) => entry.id === conversation);
+      return group !== undefined && isSoloOwnerContainer(group, acting);
+    },
     isBoardConversation,
     isGroupConversation,
     botOfChat,
@@ -2021,6 +2226,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     forgetAnswerable,
     rememberPendingUnknownUnread,
     onLiveMessageRead: (conversation, seq) => markConversationRead(conversation, seq),
+    participatesInThread,
+    noteParticipatedThread,
+    hasCompleteParticipatedThreads: () => participatedThreadsComplete && readStateLoaded,
     scheduleReadStateRefresh,
     resumeScreenWait,
     setPageEvents,
@@ -2053,10 +2261,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     calibrate,
     seedRunsFromLists,
     refreshAfterResume,
-    loadMutes: async () => {
-      await notifications.loadMutes();
-      await loadReadState();
-    },
+    loadMutes: () => notifications.loadMutes(),
+    loadReadState,
     startPresence: () => {
       presence.start();
       digestRuntime?.start();
@@ -2153,6 +2359,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     loadReadState,
     activeThreadId,
     setActiveThreadId,
+    onGroupStreamVisibleChange: setGroupStreamVisible,
+    noteGroupThreadsLoaded,
     openReadSeq,
     hasDirectUnread,
     markConversationRead,

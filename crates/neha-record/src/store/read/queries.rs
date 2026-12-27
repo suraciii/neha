@@ -1,7 +1,7 @@
 //! Request and result DTOs of the backend-neutral projection reads:
 //! pagination, search, delivery, lane, push, metrics, and Run snapshots.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use neha::id::Id;
 use neha::record::{Author, RunOrigin, RunStatus};
@@ -163,6 +163,14 @@ pub struct UnreadThreadSignal {
     pub latest_non_self: Option<LatestNonSelfMessage>,
     pub has_mention: bool,
     pub has_acting: bool,
+}
+
+/// Bounded set of Threads in readable Groups and Boards that a User participates
+/// in (as root author, reply participant, or owner of a bound Task).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParticipatedThreadsResult {
+    pub threads: BTreeMap<Id, Vec<Id>>,
+    pub complete: bool,
 }
 
 /// One Thread row and the Run status projected beside it.

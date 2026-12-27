@@ -90,6 +90,8 @@ export interface RecordFeedDeps {
   refreshAfterResume(): Promise<void>;
   /** Reads this User's notification mutes. */
   loadMutes(): Promise<void>;
+  /** Reads this User's persisted read watermarks and direct-unread projections. */
+  loadReadState?: () => Promise<void>;
   /** Starts the presence reporter. */
   startPresence(): void;
   /** Records whether the Space supports Automation. */
@@ -129,6 +131,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     seedRunsFromLists,
     refreshAfterResume,
     loadMutes,
+    loadReadState,
     startPresence,
     setAutomationsSupported,
     markMutesLoaded,
@@ -150,6 +153,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   let calibrateAgainFull = false;
   let initialSnapshotHandled = false;
   let mutesLoadedThisSession = false;
+  let readStateLoadedThisSession = false;
   let presenceStartedThisSession = false;
   let presencePending = false;
   // A calibration belongs to the session that asked for it: the events that
@@ -319,7 +323,9 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
             // already read those fresh over this newly-opened socket.
             if (resumed && !isInitialWorkspaceSnapshot) {
               void refreshAfterResume();
-              if (mutesLoadedThisSession) void loadMutes();
+              if (mutesLoadedThisSession) {
+                void Promise.all([loadMutes(), loadReadState?.()]);
+              }
               if (wasInitialHandled) void loadFeatureFlags();
             }
           },
@@ -345,7 +351,14 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         presenceStartedThisSession = true;
         startPresence();
       }
-      await loadMutes();
+      await Promise.all([
+        loadMutes(),
+        !readStateLoadedThisSession && loadReadState
+          ? loadReadState().then(() => {
+              readStateLoadedThisSession = true;
+            })
+          : Promise.resolve(),
+      ]);
       mutesLoadedThisSession = true;
       markMutesLoaded();
       setAutomationsSupported(commands.supportsAutomations());
@@ -529,6 +542,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       // request. Both are Cards in the stream, so the Chat's focus path takes
       // either identifier.
       if (target) {
+        if (!readStateLoadedThisSession && loadReadState) {
+          await loadReadState();
+          if (generation !== workspaceLoad) return;
+          readStateLoadedThisSession = true;
+        }
         await selectConversation(
           target,
           requestedQuestion ?? requestedApproval ?? requestedCredential,
@@ -621,6 +639,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     calibrateGeneration += 1;
     initialSnapshotHandled = false;
     mutesLoadedThisSession = false;
+    readStateLoadedThisSession = false;
     presenceStartedThisSession = false;
     presencePending = false;
     following = false;

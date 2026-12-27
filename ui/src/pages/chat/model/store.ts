@@ -166,6 +166,13 @@ export interface ChatState {
   // Highest known Message `seq` per Conversation, used by "Mark as read" to
   // persist a `read_mark` watermark even for background Conversations.
   latestSeqs: Record<string, string>;
+  // Highest known main-stream Message `seq` per Conversation (1:1 Chats and
+  // Group roots only — never Thread replies), used when flushing visible main
+  // stream reads.
+  latestMainSeqs: Record<string, string>;
+  // Highest known unread main-stream Message `seq` per Conversation (distinct
+  // from Thread reply previews in `relevantPreviews`).
+  mainUnreadSeq: Record<string, string>;
   // Persisted cold-start baseline cursor from `read_state_list`.
   readBaselineSeq: string | null;
   // Persisted read cursors by Conversation id (`conv`) or Thread key (`conv/thread`).
@@ -301,6 +308,8 @@ export function emptyChatState(): ChatState {
     runs: {},
     unread: {},
     latestSeqs: {},
+    latestMainSeqs: {},
+    mainUnreadSeq: {},
     readBaselineSeq: null,
     readSeqs: {},
     mainUnread: {},

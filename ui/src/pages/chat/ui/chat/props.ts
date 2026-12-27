@@ -33,6 +33,7 @@ import type {
   SendOutcome,
   SpaceSettings,
   ThinkingLevel,
+  ThreadSummary,
   UnreadThreadSummary,
   User,
   VaultEntry,
@@ -395,6 +396,13 @@ export interface ChatViewProps {
   // Tells the runtime which Thread is currently open in this Group so presence
   // and live-message unread folds know what the reader is viewing.
   onActiveThreadChange?: (threadId: string | null) => void;
+  // Tells the runtime whether the Group's main stream is currently visible
+  // (`groupView === "stream" && !canvasOpen`), so main-stream roots are not
+  // auto-read while the reader views Threads, Board, or Canvas.
+  onGroupStreamVisibleChange?: (visible: boolean) => void;
+  // Reports loaded Group Thread summaries so the runtime can seed thread
+  // participation without triggering background `read_state_list` refreshes.
+  onGroupThreadsLoaded?: (groupId: string, summaries: readonly ThreadSummary[]) => void;
   // Marks one Thread read up to `upToSeq` (or the Space's latest seq).
   onMarkThreadRead?: (conversationId: string, threadId: string, upToSeq?: string | null) => void;
   // Marks every unread Thread in this Group read.

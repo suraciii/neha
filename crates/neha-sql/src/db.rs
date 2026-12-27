@@ -92,6 +92,8 @@ pub enum DbVal<'a> {
     TextArray(Vec<String>),
     #[cfg(feature = "postgres")]
     I32Array(Vec<i32>),
+    #[cfg(feature = "postgres")]
+    I64Array(Vec<i64>),
 }
 
 impl<'a> From<&'a str> for DbVal<'a> {
@@ -1378,7 +1380,7 @@ fn build_sqlite_query<'q>(
             DbVal::Bool(v) => query.bind(*v),
             DbVal::F64(v) => query.bind(*v),
             #[cfg(feature = "postgres")]
-            DbVal::Uuid(_) | DbVal::TextArray(_) | DbVal::I32Array(_) => {
+            DbVal::Uuid(_) | DbVal::TextArray(_) | DbVal::I32Array(_) | DbVal::I64Array(_) => {
                 unreachable!("PostgreSQL-only DbVal bound to SQLite query")
             }
         };
@@ -1404,6 +1406,7 @@ fn build_pg_query<'q>(
             DbVal::Uuid(v) => query.bind(*v),
             DbVal::TextArray(v) => query.bind(v.as_slice()),
             DbVal::I32Array(v) => query.bind(v.as_slice()),
+            DbVal::I64Array(v) => query.bind(v.as_slice()),
         };
     }
     query
