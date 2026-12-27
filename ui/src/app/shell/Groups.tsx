@@ -217,28 +217,23 @@ export function GroupRow(props: GroupRowProps) {
             when={statusState() === "waiting"}
             fallback={
               <Show
-                when={statusState() !== "waiting" && draft() !== ""}
+                when={draft() !== ""}
                 fallback={
                   <Show
                     when={statusState() === "working"}
                     fallback={
                       <Show
-                        when={statusState() === null}
-                        fallback={<span class="roster__preview">{backgroundLabel()}</span>}
+                        when={backgroundLabel()}
+                        fallback={
+                          <span class="roster__preview">
+                            <Show when={props.unread && props.hasMention}>
+                              <span class="roster__mention">@</span>
+                            </Show>
+                            {preview()}
+                          </span>
+                        }
                       >
-                        <Show
-                          when={backgroundLabel()}
-                          fallback={
-                            <span class="roster__preview">
-                              <Show when={props.unread && props.hasMention}>
-                                <span class="roster__mention">@</span>
-                              </Show>
-                              {preview()}
-                            </span>
-                          }
-                        >
-                          {(label) => <span class="roster__preview">{label()}</span>}
-                        </Show>
+                        {(label) => <span class="roster__preview">{label()}</span>}
                       </Show>
                     }
                   >
