@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -620,6 +620,60 @@ describe("Message bubble context menu", () => {
       ...document.querySelectorAll<HTMLElement>("[data-message-menu] [data-message-menu-action]"),
     ].map((item) => item.dataset.messageMenuAction);
     expect(actions).toEqual(["reply", "copy"]);
+  });
+
+  it("allows single-action bubble sheets on phone and restores focus to the keyboard/AT trigger", async () => {
+    const view = renderTimeline({
+      group,
+      thread: "t1",
+      mobile: true,
+      hideReply: true,
+      messages: [
+        userMessage("t1", "Root", { chat: "g1", thread_id: "t1" }),
+        userMessage("r-user", "Only copy remains", { chat: "g1", thread_id: "t1" }),
+      ],
+    });
+    await waitFor(() => expect(view.getByText("Only copy remains")).toBeTruthy());
+
+    const article = element<HTMLElement>(view.container, 'article[data-message="r-user"]');
+    const trigger = within(article).getByRole("button", { name: "Message actions" });
+    expect(trigger.getAttribute("aria-label")).toBe("Message actions");
+    expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+    // Sibling of .chat__body inside <article>, never inside hidden .chat__turn-actions.
+    expect(trigger.parentElement).toBe(article);
+
+    // Tapping a 1-action bubble opens the bottom sheet on phone.
+    const target = bubble(view.container, "r-user");
+    flush(() => fireEvent.click(target));
+    const sheet = await waitFor(() => {
+      const found = menuFor("r-user");
+      if (!found) throw new Error("no single-action phone bubble sheet");
+      return found;
+    });
+    expect(sheet.classList.contains("message-sheet")).toBe(true);
+    expect(sheet.classList.contains("popover--sheet")).toBe(true);
+    expect(menuLabels()).toEqual(["Copy message"]);
+
+    // Escape closes the sheet and restores focus to the non-hidden sibling trigger.
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("menuitem"));
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(menuFor("r-user")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+
+    // Keyboard Shift+F10 on the bubble also opens the 1-action sheet in phone mode.
+    target.focus();
+    flush(() => fireEvent.keyDown(target, { key: "F10", shiftKey: true }));
+    await waitFor(() => expect(menuFor("r-user")?.classList.contains("popover--sheet")).toBe(true));
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(menuFor("r-user")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+
+    // Activating the sibling trigger button directly opens and toggles the sheet.
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(menuFor("r-user")).toBeTruthy());
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(menuFor("r-user")).toBeNull());
   });
 
   it("opens the bottom action sheet on a phone Group main-stream tap", async () => {
@@ -1430,5 +1484,77 @@ describe("phone Group thread rows", () => {
     expect(row.dataset.threadState).toBe("settled");
     expect(row.textContent).toContain("1 reply");
     expect(row.textContent).not.toContain("Unplaced question");
+  });
+
+  it("shows a 0-reply working topic as running with Working copy instead of Draft", async () => {
+    stubMatchMedia({ width: 390 });
+    const root = userMessage("t-work0", "Start investigating", { chat: "g1", seq: "t-work0" });
+    const view = renderTimeline({
+      group,
+      threadSummaries: [threadSummary("t-work0", { replies: 0, status: "working", latest: false })],
+      messages: [root],
+    });
+    const row = await waitFor(() => threadRow(view.container));
+    expect(row.dataset.threadState).toBe("running");
+    expect(row.textContent).toContain("Working");
+    expect(row.textContent).not.toContain("Draft");
+    expect(row.getAttribute("aria-label")).toContain("Working");
+  });
+
+  it("shows a 0-reply waiting topic and open credential requests as waiting on phone", async () => {
+    stubMatchMedia({ width: 390 });
+    const waitRoot = userMessage("t-wait0", "Wait without replies", { chat: "g1", seq: "t-wait0" });
+    const credRoot = userMessage("t-cred", "Deploy key", { chat: "g1", seq: "t-cred" });
+    const closedCredRoot = userMessage("t-cred-closed", "Already saved", {
+      chat: "g1",
+      seq: "t-cred-closed",
+    });
+    const openCred: VaultRequest = {
+      request: "req-open",
+      run: "r-cred",
+      chat: "g1",
+      thread: "t-cred",
+      bot: "b1",
+      kind: "secret",
+      name: "github",
+      label: "GitHub token",
+      purpose: "Push release tag",
+      saved: false,
+      declined: false,
+      seq: "10",
+    };
+    const closedCred: VaultRequest = {
+      ...openCred,
+      request: "req-closed",
+      thread: "t-cred-closed",
+      label: "Old token",
+      saved: true,
+    };
+    const view = renderTimeline({
+      group,
+      threadSummaries: [threadSummary("t-wait0", { replies: 0, status: "waiting", latest: false })],
+      credentials: [openCred, closedCred],
+      messages: [waitRoot, credRoot, closedCredRoot],
+    });
+
+    const waitRow = await waitFor(() =>
+      element<HTMLButtonElement>(
+        view.container,
+        'article[data-message="t-wait0"] button[data-thread-state="waiting"]',
+      ),
+    );
+    expect(waitRow.textContent).toContain("Waiting");
+
+    const credRow = element<HTMLButtonElement>(
+      view.container,
+      'article[data-message="t-cred"] button[data-thread-state="waiting"]',
+    );
+    expect(credRow.textContent).toContain("GitHub token");
+
+    expect(
+      view.container.querySelector(
+        'article[data-message="t-cred-closed"] button[data-thread-state]',
+      ),
+    ).toBeNull();
   });
 });

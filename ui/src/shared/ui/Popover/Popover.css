@@ -1,4 +1,11 @@
 @layer primitives {
+  .popover-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-portal);
+    background: var(--scrim);
+  }
+
   /* Every portaled surface: fixed above the dialog tier, shadow only, no edge. */
   .popover {
     position: fixed;
@@ -8,6 +15,20 @@
     border-radius: var(--r-lg);
     background: var(--raised);
     box-shadow: var(--elev-popover);
+  }
+
+  /* A bottom-docked action sheet sits above its scrim with tokenized inset and
+     safe-area clearance, never relying on inline coordinates or !important. */
+  .popover.popover--sheet {
+    left: var(--sp-3);
+    right: var(--sp-3);
+    top: auto;
+    bottom: calc(var(--sp-3) + var(--safe-bottom));
+    width: auto;
+    max-width: none;
+    max-height: calc(var(--viewport-height, 100dvh) - var(--sp-6) - var(--safe-bottom));
+    border-radius: var(--r-card-phone);
+    padding: var(--sp-2);
   }
 
   @media (forced-colors: active) {

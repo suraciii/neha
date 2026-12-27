@@ -97,6 +97,7 @@ import {
 import { cardFile } from "../../model/cards";
 import { type ChatQuote, readChatQuote } from "../../model/chatQuote";
 import { computerCanControl } from "../../model/computer";
+import { isRequestClosed } from "../../model/credentials";
 import { canPostGroup } from "../../model/groupAuthority";
 import { messageFiles } from "../../model/messages";
 import {
@@ -660,6 +661,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           : "";
       map.set(thread, { prompt: summaryText, bot: approval.bot });
     }
+    for (const request of props.credentials ?? []) {
+      if (isRequestClosed(request)) continue;
+      const thread = request.thread || runThreads.get(request.run);
+      if (!thread || map.has(thread)) continue;
+      map.set(thread, {
+        prompt: (request.label || request.purpose || "").trim(),
+        bot: request.bot,
+      });
+    }
     return map;
   });
   // Only the Group's main Stream carries the outside-avatar reading layout.
@@ -670,6 +680,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // geometry; the wide desktop layout keeps its author line, outside portraits,
   // hover actions, and thread summary.
   const groupPhone = createMediaQuery("(max-width: 900px)");
+  // On a phone, a light tap opens the bottom action sheet: in a Thread, and on
+  // the Group main Stream where a fresh 0-reply topic has no other touch entry
+  // point. The native long press still belongs to text selection.
+  const phoneBubbleSheet = () =>
+    Boolean(props.group) && (props.thread !== undefined ? props.mobile === true : groupPhone());
   const replyLabel = (count: number) =>
     count > 0
       ? t(count === 1 ? "group.threads.reply.one" : "group.threads.reply.other", { count })
@@ -784,6 +799,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   );
   function messageMenuAnchor(bubble: HTMLElement): HTMLElement {
     const article = bubble.closest("article");
+    if (phoneBubbleSheet()) {
+      return article?.querySelector<HTMLElement>(".chat__bubble-sheet-trigger") ?? bubble;
+    }
     return article?.querySelector<HTMLElement>(".chat__message-menu, .chat__turn-copy") ?? bubble;
   }
   let streamEl: HTMLDivElement | undefined;
@@ -2148,7 +2166,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               sheet = false,
             ): boolean => {
               if (!bubbleMenuable()) return false;
-              if (bubbleMenuItems().length < 2) return false;
+              const minItems = sheet ? 1 : 2;
+              if (bubbleMenuItems().length < minItems) return false;
               setBubbleMenu({
                 messageId: message.id,
                 anchor: messageMenuAnchor(bubble),
@@ -2162,13 +2181,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // a right-click target and a keyboard menu target when focused.
             const bubbleMenuable = () =>
               isBot() || Boolean(props.group) || props.canTrackFromChat === true;
-            // On a phone, a light tap opens the bottom action sheet: in a
-            // Thread, and on the Group main Stream where a fresh 0-reply
-            // topic has no other touch entry point. The native long press
-            // still belongs to text selection.
-            const phoneBubbleSheet = () =>
-              Boolean(props.group) &&
-              (props.thread !== undefined ? props.mobile === true : groupPhone());
             const onBubbleContextMenu = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
               if (!bubbleMenuable()) return;
               if (phoneBubbleSheet()) return;
@@ -2192,7 +2204,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               if (!bubbleMenuable()) return;
               if (event.target !== event.currentTarget) return;
               if (!isContextMenuKey(event)) return;
-              if (!openBubbleMenu(event.currentTarget, null)) return;
+              if (!openBubbleMenu(event.currentTarget, null, phoneBubbleSheet())) return;
               event.preventDefault();
             };
             const onBubbleClick = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
@@ -2908,30 +2920,28 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           summary() !== undefined &&
                           (replyCount() > 0 || draft() || unread() !== undefined);
                         const waiting = () => waitingByThread().get(message.id);
-                        const waitingPrompt = () => {
-                          const entry = waiting();
-                          if (!entry) return null;
-                          const fallback = plainPreview(summary()?.thread.latest?.preview ?? "");
-                          const text = (entry.prompt || fallback).trim();
-                          return text === "" ? null : text;
-                        };
                         const liveCoding = () => props.codingThread?.(message.id) ?? null;
                         const runningCoding = () => liveCoding()?.running ?? 0;
-                        const state = (): "settled" | "running" | "waiting" => {
-                          if (waitingPrompt() !== null) return "waiting";
-                          const current = summary();
-                          if (
-                            current &&
-                            (current.status === "working" ||
-                              current.status === "waiting" ||
-                              runningCoding() > 0)
-                          ) {
-                            return "running";
-                          }
-                          return "settled";
+                        const isWaiting = () =>
+                          waiting() !== undefined || summary()?.status === "waiting";
+                        const isRunning = () =>
+                          !isWaiting() && (summary()?.status === "working" || runningCoding() > 0);
+                        const state = (): "settled" | "running" | "waiting" =>
+                          isWaiting() ? "waiting" : isRunning() ? "running" : "settled";
+                        const showRow = () => showReplies() || isWaiting() || isRunning();
+                        const waitingPrompt = () => {
+                          if (!isWaiting()) return null;
+                          return (
+                            (
+                              waiting()?.prompt ||
+                              plainPreview(summary()?.thread.latest?.preview ?? "")
+                            ).trim() || t("chat.waiting.short")
+                          );
                         };
-                        const showRow = () =>
-                          showReplies() || waitingPrompt() !== null || runningCoding() > 0;
+                        const rowCountLabel = () =>
+                          replyCount() === 0 && !draft() && state() === "running"
+                            ? t("chat.working")
+                            : replyLabel(replyCount());
                         const rowAvatar = (): GroupAvatar | null => {
                           if (state() === "waiting") {
                             const bot = waiting()?.bot;
@@ -2964,12 +2974,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             return `${prompt} · ${t("group.threads.openRow", { preview: preview() })}`;
                           }
                           const unreadLabel = unread() ? `${t("group.threads.newReplies")} · ` : "";
-                          return `${unreadLabel}${replyLabel(replyCount())} · ${t(
-                            "group.threads.openRow",
-                            {
-                              preview: preview(),
-                            },
-                          )}`;
+                          return `${unreadLabel}${rowCountLabel()} · ${t("group.threads.openRow", {
+                            preview: preview(),
+                          })}`;
                         };
                         return (
                           <>
@@ -3006,7 +3013,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                               />
                                             </Show>
                                             <span class="group-thread-root__count">
-                                              {replyLabel(replyCount())}
+                                              {rowCountLabel()}
                                             </span>
                                             <Show when={summary()}>
                                               <span class="group-thread-root__time">
@@ -3158,6 +3165,25 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           </>
                         );
                       })()}
+                    </Show>
+                    <Show
+                      when={phoneBubbleSheet() && bubbleMenuable() && bubbleMenuItems().length > 0}
+                    >
+                      <IconButton
+                        icon="more"
+                        size="sm"
+                        class="chat__bubble-sheet-trigger"
+                        label={t("chat.message.actions")}
+                        ariaHasPopup="menu"
+                        ariaExpanded={bubbleMenu()?.messageId === message.id}
+                        onClick={(event) => {
+                          if (bubbleMenu()?.messageId === message.id) {
+                            setBubbleMenu(null);
+                            return;
+                          }
+                          openBubbleMenu(event.currentTarget, null, true);
+                        }}
+                      />
                     </Show>
                   </article>
                   <Show when={bubbleMenuable()}>

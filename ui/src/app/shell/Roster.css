@@ -265,6 +265,14 @@
       transform var(--dur-fast) var(--ease-soft);
   }
 
+  .roster__row-more:focus-visible,
+  .roster__row-more[aria-expanded="true"],
+  .roster__board-item .roster__row-more:focus-visible,
+  .roster__board-item .roster__row-more[aria-expanded="true"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   @media (width > 900px) {
     .roster__row-more {
       top: 4px;
@@ -274,15 +282,7 @@
     }
 
     .roster__item:hover .roster__row-more,
-    .roster__row-more:focus-visible,
-    .roster__row-more[aria-expanded="true"] {
-      opacity: 1;
-      pointer-events: auto;
-    }
-
-    .roster__board-item:hover .roster__row-more,
-    .roster__board-item .roster__row-more:focus-visible,
-    .roster__board-item .roster__row-more[aria-expanded="true"] {
+    .roster__board-item:hover .roster__row-more {
       opacity: 1;
       pointer-events: auto;
     }
@@ -1203,6 +1203,9 @@
       background: transparent;
       transform: scale(0.97);
     }
+    .roster__item--primary > .roster__row-more {
+      right: var(--sp-1);
+    }
     .roster__item--primary .roster__row .bav {
       --bav-size: 76px;
       --bav-dot: 10px;
@@ -1274,16 +1277,6 @@
       border-top: 1px solid var(--line-soft);
       background: var(--bg);
     }
-    .popover.roster-sheet {
-      left: var(--sp-3) !important;
-      right: var(--sp-3);
-      top: auto !important;
-      bottom: calc(var(--sp-3) + var(--safe-bottom)) !important;
-      width: auto;
-      max-width: none !important;
-      border-radius: var(--r-card-phone);
-      padding: var(--sp-2);
-    }
     .roster-sheet__head {
       display: flex;
       align-items: center;
@@ -1354,10 +1347,13 @@
     position: relative;
   }
 
-  /* The row menu floats at the top-right; the name reserves its room so the
-     two never share a pixel. Waiting requests stay in the sheet, not here. */
-  .roster__board-item:has(> .roster__row-more) .roster__row {
-    padding-inline-end: 40px;
+  /* The row menu floats at the top-right on wide viewports; the name reserves
+     its room so the two never share a pixel. On phones the button stays
+     hidden until keyboard focus, so the row keeps its full width. */
+  @media (width > 900px) {
+    .roster__board-item:has(> .roster__row-more) .roster__row {
+      padding-inline-end: 40px;
+    }
   }
 }
 

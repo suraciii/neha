@@ -15,6 +15,12 @@ export interface PopoverProps {
   point?: PopoverPoint | null;
   open: boolean;
   onClose: (reason?: "escape" | "outside") => void;
+  /**
+   * Present the popover as a bottom-docked sheet over a viewport scrim instead
+   * of computing anchor/pointer coordinates. CSS (`.popover--sheet`) owns the
+   * geometry so no inline coordinates or `!important` overrides are needed.
+   */
+  sheet?: boolean;
   align?: "start" | "end";
   /**
    * The side the panel prefers to open on. Below is the menu default; the
@@ -58,7 +64,16 @@ export interface PopoverPoint {
 // should shrink instead of scrolling the whole menu.
 export default function Popover(props: PopoverProps) {
   const [panel, setPanel] = createSignal<HTMLDivElement>();
+  let scrimEl: HTMLDivElement | undefined;
   const gutter = 12;
+
+  function syncFocusOwner(element: HTMLDivElement, anchor: HTMLElement | undefined): void {
+    // The portal records the modal whose anchor opened it, so that modal's
+    // focus trap can accept the popover's controls and no other surface's.
+    const owner = anchor?.closest<HTMLElement>("[data-focus-owner]");
+    if (owner?.dataset.focusOwner) element.dataset.focusOwner = owner.dataset.focusOwner;
+    else delete element.dataset.focusOwner;
+  }
 
   function viewportBounds(): { left: number; top: number; width: number; height: number } {
     if (typeof window === "undefined") {
@@ -85,7 +100,19 @@ export default function Popover(props: PopoverProps) {
     const element = untrack(panel);
     const point = untrack(() => props.point ?? null);
     const anchor = untrack(() => props.anchor);
-    if (!element || (!point && !anchor)) return;
+    if (!element) return;
+    if (untrack(() => props.sheet === true)) {
+      syncFocusOwner(element, anchor);
+      element.style.removeProperty("left");
+      element.style.removeProperty("top");
+      element.style.removeProperty("min-width");
+      element.style.removeProperty("max-width");
+      element.style.removeProperty("max-height");
+      element.style.removeProperty("overflow-y");
+      element.style.removeProperty("--popover-available-height");
+      return;
+    }
+    if (!point && !anchor) return;
     const vp = viewportBounds();
     const box = point
       ? {
@@ -168,11 +195,7 @@ export default function Popover(props: PopoverProps) {
         top = box.top - gap - Math.min(height, maxHeight);
       }
     }
-    // The portal records the modal whose anchor opened it, so that modal's
-    // focus trap can accept the popover's controls and no other surface's.
-    const owner = anchor?.closest<HTMLElement>("[data-focus-owner]");
-    if (owner?.dataset.focusOwner) element.dataset.focusOwner = owner.dataset.focusOwner;
-    else delete element.dataset.focusOwner;
+    syncFocusOwner(element, anchor);
     if (maxHeight !== null) {
       element.style.maxHeight = `${maxHeight}px`;
       element.style.overflowY = "auto";
@@ -196,12 +219,16 @@ export default function Popover(props: PopoverProps) {
         open ? (point?.x ?? null) : undefined,
         open ? (point?.y ?? null) : undefined,
         open ? props.anchor : undefined,
+        open ? props.sheet === true : undefined,
         panel(),
         props.escapeLayer,
       ] as const;
     },
-    ([point, , , anchor, currentPanel, escapeLayer]) => {
-      if (!currentPanel || (anchor === undefined && (point === null || point === undefined)))
+    ([point, , , anchor, sheet, currentPanel, escapeLayer]) => {
+      if (
+        !currentPanel ||
+        (!sheet && anchor === undefined && (point === null || point === undefined))
+      )
         return;
       // Claim the owner and size before a consumer's own focus microtask can
       // fire, then measure again once the content has laid out.
@@ -225,13 +252,23 @@ export default function Popover(props: PopoverProps) {
       const dismiss = (event: PointerEvent) => {
         const target = event.target as Node | null;
         if (target && currentPanel.contains(target)) return;
+        // Let the sheet scrim own its pointerdown + click sequence so the
+        // scrim absorbs the trailing click before closing instead of letting
+        // a tap pass through to whatever sits underneath.
+        if (target && scrimEl?.isConnected && scrimEl.contains(target)) return;
         // An anchor-placed menu exempts its trigger button so a click on that
         // button toggles the menu instead of closing and reopening it. A
         // pointer-placed context menu has no toggle trigger: pressing anywhere
         // outside the menu (including the row or card underneath it) dismisses
         // it before the click activates or opens a native menu.
         const pointerPlaced = untrack(() => props.point ?? null) !== null;
-        if (!pointerPlaced && target && anchor?.contains(target)) return;
+        if (
+          !pointerPlaced &&
+          !untrack(() => props.sheet === true) &&
+          target &&
+          anchor?.contains(target)
+        )
+          return;
         props.onClose("outside");
       };
       const dismissFromIframe = () => {
@@ -241,6 +278,7 @@ export default function Popover(props: PopoverProps) {
       // position, so a page scroll closes it rather than leaving it floating.
       // Scrolling inside the panel itself (a tall menu) must not close it.
       const onScroll = (event: Event) => {
+        if (untrack(() => props.sheet === true)) return;
         if (untrack(() => props.point ?? null) === null) {
           place();
           return;
@@ -276,6 +314,25 @@ export default function Popover(props: PopoverProps) {
   return (
     <Show when={props.open}>
       <Portal>
+        <Show when={props.sheet}>
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: aria-hidden backdrop dismisses the sheet on pointer click; Escape closes via the shortcut layer. */}
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard dismissal is handled by the sheet's Escape shortcut layer. */}
+          <div
+            ref={(element) => {
+              scrimEl = element;
+            }}
+            class="popover-scrim"
+            aria-hidden="true"
+            onPointerDown={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onClose("outside");
+            }}
+          />
+        </Show>
         {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the caller always supplies a role that supports aria-label (dialog, menu, or listbox). */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: keyboard navigation belongs to the role="menu" / role="dialog" / role="listbox" container supplied by the caller. */}
         <div
@@ -285,27 +342,33 @@ export default function Popover(props: PopoverProps) {
             props.panelRef?.(element);
           }}
           id={props.id}
-          class={["popover", props.class ?? ""].filter(Boolean).join(" ")}
+          class={["popover", props.sheet ? "popover--sheet" : "", props.class ?? ""]
+            .filter(Boolean)
+            .join(" ")}
           role={props.role}
           aria-label={props.label}
           onKeyDown={props.onKeyDown}
           onFocusOut={props.onFocusOut}
-          style={{
-            "min-width": props.minWidth
-              ? `${Math.min(
-                  props.minWidth,
-                  typeof window === "undefined"
-                    ? props.minWidth
-                    : Math.max(0, viewportBounds().width - gutter * 2),
-                )}px`
-              : undefined,
-            "max-width": `${Math.min(
-              props.maxWidth ?? Number.POSITIVE_INFINITY,
-              typeof window === "undefined"
-                ? Number.POSITIVE_INFINITY
-                : Math.max(0, viewportBounds().width - gutter * 2),
-            )}px`,
-          }}
+          style={
+            props.sheet
+              ? undefined
+              : {
+                  "min-width": props.minWidth
+                    ? `${Math.min(
+                        props.minWidth,
+                        typeof window === "undefined"
+                          ? props.minWidth
+                          : Math.max(0, viewportBounds().width - gutter * 2),
+                      )}px`
+                    : undefined,
+                  "max-width": `${Math.min(
+                    props.maxWidth ?? Number.POSITIVE_INFINITY,
+                    typeof window === "undefined"
+                      ? Number.POSITIVE_INFINITY
+                      : Math.max(0, viewportBounds().width - gutter * 2),
+                  )}px`,
+                }
+          }
         >
           {props.children}
         </div>

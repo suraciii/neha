@@ -1,14 +1,11 @@
-import { For, onCleanup, onSettled, Show } from "solid-js";
+import { For, onCleanup, Show } from "solid-js";
 import type { BoardView } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import type { PopoverPoint } from "@/shared/ui/Popover";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
-
-const LONG_PRESS_MS = 500;
-const LONG_PRESS_MOVE_PX = 10;
+import { createRowPressScope } from "./rowPress";
 
 // The Board list in the roster. It owns only the active/archived filter; the
 // Board data, row menu, and open callback stay with the roster. Waiting
@@ -31,36 +28,8 @@ export default function RosterBoardsSection(props: {
   onCloseMenu?: () => void;
   menuOpen?: (board: BoardView) => boolean;
 }) {
-  let pendingLongPress: { row: HTMLElement; cancel: () => void } | null = null;
-  let longPressTrigger: HTMLElement | null = null;
-  let longPressMouseDown: HTMLElement | null = null;
-  onSettled(() => {
-    const cancelLongPressElsewhere = (event: PointerEvent) => {
-      const target = event.target;
-      if (
-        longPressTrigger !== null &&
-        (!(target instanceof Node) || !longPressTrigger.contains(target))
-      ) {
-        longPressTrigger = null;
-      }
-      if (
-        longPressMouseDown !== null &&
-        (!(target instanceof Node) || !longPressMouseDown.contains(target))
-      ) {
-        longPressMouseDown = null;
-      }
-      if (
-        pendingLongPress !== null &&
-        (!(target instanceof Node) || !pendingLongPress.row.contains(target))
-      ) {
-        pendingLongPress.cancel();
-      }
-    };
-    document.addEventListener("pointerdown", cancelLongPressElsewhere, true);
-    return () => {
-      document.removeEventListener("pointerdown", cancelLongPressElsewhere, true);
-    };
-  });
+  const pressScope = createRowPressScope();
+  onCleanup(pressScope.dispose);
   const hasActive = () => (props.boards ?? []).length > 0;
   const hasArchived = () => (props.archivedBoards ?? []).length > 0;
   const rows = () =>
@@ -112,52 +81,15 @@ export default function RosterBoardsSection(props: {
             const dotKind = () => (isWaiting() ? "waiting" : isUnread() ? "unread" : null);
             const menuEnabled = () => props.onOpenMenu !== undefined;
             const menuOpen = () => props.menuOpen?.(board) === true;
-            let longPress: ReturnType<typeof setTimeout> | undefined;
-            let pressPoint: { x: number; y: number } | null = null;
-            let pressPointer: number | null = null;
-            function cancelLongPress() {
-              if (longPress !== undefined) clearTimeout(longPress);
-              longPress = undefined;
-              pressPoint = null;
-              pressPointer = null;
-              if (pendingLongPress?.cancel === cancelLongPress) pendingLongPress = null;
-            }
             function openMenuAt(anchor: HTMLElement, point: PopoverPoint | null) {
               props.onOpenMenu?.(board, anchor, point);
             }
-            function startLongPress(event: PointerEvent & { currentTarget: HTMLButtonElement }) {
-              if (!menuEnabled()) return;
-              if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
-              if (event.isPrimary === false) {
-                cancelLongPress();
-                return;
-              }
-              cancelLongPress();
-              const row = event.currentTarget;
-              pressPointer = event.pointerId;
-              pressPoint = { x: event.clientX, y: event.clientY };
-              pendingLongPress = { row, cancel: cancelLongPress };
-              longPress = setTimeout(() => {
-                longPress = undefined;
-                pressPoint = null;
-                pressPointer = null;
-                if (pendingLongPress?.cancel === cancelLongPress) pendingLongPress = null;
-                longPressTrigger = row;
-                longPressMouseDown = row;
-                openMenuAt(row, null);
-              }, LONG_PRESS_MS);
-            }
-            function moveLongPress(event: PointerEvent) {
-              if (pressPoint === null) return;
-              if (
-                event.pointerId !== pressPointer ||
-                Math.hypot(event.clientX - pressPoint.x, event.clientY - pressPoint.y) >
-                  LONG_PRESS_MOVE_PX
-              ) {
-                cancelLongPress();
-              }
-            }
-            onCleanup(cancelLongPress);
+            const press = pressScope.row({
+              enabled: menuEnabled,
+              onActivate: () => props.onBoard?.(board),
+              onOpenMenu: openMenuAt,
+            });
+            onCleanup(press.cancel);
             return (
               <div class="roster__board-item">
                 <button
@@ -167,44 +99,15 @@ export default function RosterBoardsSection(props: {
                   aria-keyshortcuts="ContextMenu Shift+F10"
                   data-board-row={board.board}
                   data-unread={isUnread() ? "true" : undefined}
-                  onClick={(event) => {
-                    if (longPressTrigger === event.currentTarget) {
-                      longPressTrigger = null;
-                      longPressMouseDown = null;
-                      event.preventDefault();
-                      event.stopPropagation();
-                      return;
-                    }
-                    props.onBoard?.(board);
-                  }}
-                  onMouseDown={(event) => {
-                    if (longPressMouseDown !== event.currentTarget) return;
-                    longPressMouseDown = null;
-                    event.preventDefault();
-                    event.stopPropagation();
-                  }}
-                  onPointerDown={(event) => {
-                    if (longPressTrigger === event.currentTarget) {
-                      longPressTrigger = null;
-                      longPressMouseDown = null;
-                    }
-                    startLongPress(event);
-                  }}
-                  onPointerMove={moveLongPress}
-                  onPointerUp={cancelLongPress}
-                  onPointerCancel={cancelLongPress}
-                  onPointerLeave={cancelLongPress}
-                  onContextMenu={(event) => {
-                    if (!menuEnabled()) return;
-                    if (shouldYieldToNativeContextMenu(event)) return;
-                    event.preventDefault();
-                    openMenuAt(event.currentTarget, { x: event.clientX, y: event.clientY });
-                  }}
-                  onKeyDown={(event) => {
-                    if (!menuEnabled() || !isContextMenuKey(event)) return;
-                    event.preventDefault();
-                    openMenuAt(event.currentTarget, null);
-                  }}
+                  onClick={press.handlers.onClick}
+                  onMouseDown={press.handlers.onMouseDown}
+                  onPointerDown={press.handlers.onPointerDown}
+                  onPointerMove={press.handlers.onPointerMove}
+                  onPointerUp={press.handlers.onPointerUp}
+                  onPointerCancel={press.handlers.onPointerCancel}
+                  onPointerLeave={press.handlers.onPointerLeave}
+                  onContextMenu={press.handlers.onContextMenu}
+                  onKeyDown={press.handlers.onKeyDown}
                 >
                   <span class="roster__avatar roster__board-avatar">
                     <Icon name="columns" size={props.mobile ? "md" : "sm"} />
@@ -257,7 +160,7 @@ export default function RosterBoardsSection(props: {
                     )}
                   </Show>
                 </button>
-                <Show when={menuEnabled() && !props.mobile}>
+                <Show when={menuEnabled()}>
                   <IconButton
                     icon="more"
                     label={t("boards.more", { name: board.name })}

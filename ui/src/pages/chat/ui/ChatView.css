@@ -5251,7 +5251,28 @@
     }
 
     /* A phone Group reads topics and Thread replies by tapping the bubble or
-       row; the hover/disclosure action bar never sits in the reading column. */
+       row; the hover/disclosure action bar never sits in the reading column,
+       while the sibling keyboard/AT sheet trigger stays focus-reachable. */
+    .chat--group .chat__turn {
+      position: relative;
+    }
+
+    .chat__bubble-sheet-trigger {
+      position: absolute;
+      top: 0;
+      inset-inline-end: 0;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .chat__bubble-sheet-trigger:focus-visible,
+    .chat__bubble-sheet-trigger[aria-expanded="true"] {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
     .chat--group .chat__bot-actions,
     .chat--group .chat__user-actions {
       display: none;
@@ -5475,6 +5496,13 @@
       border-radius: var(--r-pill);
     }
 
+    .chat--group .composer--multiline .composer__pill,
+    .chat--group .composer--quoting .composer__pill,
+    .chat--group .composer__pill:has(> .voice-dock) {
+      align-items: flex-end;
+      border-radius: var(--r-sheet);
+    }
+
     .chat--group .composer__attach,
     .chat--group .composer__mic,
     .chat--group .composer__pill .btn.composer__send {
@@ -5510,18 +5538,18 @@
       font-size: var(--text-lg);
     }
 
-    /* Measure the Group draft in the compact pill, exactly like a one-to-one
-       Chat, so a short draft never opens a second row. */
-    .chat--group .composer--group.composer--measuring .composer__pill {
+    /* Measure the Group and Thread draft in the compact pill, exactly like a
+       one-to-one Chat, so a short draft never opens a second row. */
+    .chat--group .composer--measuring .composer__pill {
       flex-wrap: nowrap;
       align-items: center;
     }
 
-    .chat--group .composer--group.composer--measuring .composer__field {
+    .chat--group .composer--measuring .composer__field {
       display: contents;
     }
 
-    .chat--group .composer--group.composer--measuring .composer__input {
+    .chat--group .composer--measuring .composer__input {
       flex: 1 1 auto;
       order: 0;
       field-sizing: fixed;
@@ -5981,9 +6009,8 @@
 
     .coding-trace--ended {
       min-height: var(--h-ctl-md);
-      align-items: flex-start;
+      align-items: center;
       margin-top: 0;
-      margin-bottom: calc(-1 * var(--sp-3));
       padding: 0 var(--sp-1);
       color: var(--ink-4);
       font-family: var(--font-mono);
@@ -6029,18 +6056,6 @@
     .coding-trace__meta .icon {
       width: 14px;
       height: 14px;
-    }
-
-    /* A bubble light-tap action sheet rises from the bottom edge. */
-    .popover.message-sheet {
-      left: 12px !important;
-      right: 12px;
-      top: auto !important;
-      bottom: calc(var(--sp-3) + var(--safe-bottom)) !important;
-      width: auto;
-      max-width: none !important;
-      border-radius: var(--r-card-phone);
-      padding: var(--sp-2);
     }
   }
 }

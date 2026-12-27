@@ -403,6 +403,11 @@ export default function ChatView(props: ChatViewProps) {
         ids.add(approval.thread);
       }
     }
+    for (const request of props.credentials ?? []) {
+      if (!isRequestClosed(request) && request.thread) {
+        ids.add(request.thread);
+      }
+    }
     return ids;
   });
   // Tracks which unread Thread roots currently rendered in the Group stream
@@ -3210,7 +3215,8 @@ export default function ChatView(props: ChatViewProps) {
                     publishThreadComposer(thread, field, value, base, options)
                   }
                   onThreadComposerRelease={releaseThreadComposerAttachments}
-                  mobile={compactThread()}
+                  compact={compactThread()}
+                  mobile={props.mobile}
                   wide={threadWide() && !compactThread()}
                   onToggleWide={toggleThreadWide}
                 />

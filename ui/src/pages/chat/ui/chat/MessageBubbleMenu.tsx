@@ -26,6 +26,7 @@ export default function MessageBubbleMenu(props: MessageBubbleMenuProps) {
       anchor={props.anchor}
       point={props.point}
       open={props.open}
+      sheet={props.sheet}
       label={t("chat.message.actions")}
       onClose={props.onClose}
       align="start"

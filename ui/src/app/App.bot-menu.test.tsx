@@ -115,10 +115,12 @@ describe("the Bot row menu", () => {
 
     setViewWidth(390);
     await drain();
-    // A phone drops the persistent action and opens the same row menu as a
-    // bottom sheet on a long press.
+    // On a phone, the row keeps its keyboard/AT … button (visually hidden at
+    // rest via CSS) and opens the same row menu as a bottom sheet over a scrim.
     const phoneRow = rosterRow(view, "Quill");
-    expect(phoneRow.parentElement?.querySelector("button[data-bot-menu]")).toBeNull();
+    const phoneMore =
+      phoneRow.parentElement?.querySelector<HTMLButtonElement>("button[data-bot-menu]");
+    expect(phoneMore).toBeTruthy();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       fireEvent(phoneRow, touchPointer("pointerdown"));
@@ -126,6 +128,8 @@ describe("the Bot row menu", () => {
       await drain();
       const panel = element<HTMLElement>(view, "[data-bot-menu-panel]");
       expect(panel.classList.contains("roster-sheet")).toBe(true);
+      expect(panel.classList.contains("popover--sheet")).toBe(true);
+      expect(panel.previousElementSibling?.classList.contains("popover-scrim")).toBe(true);
       expect(panel.querySelector('[role="presentation"]')?.textContent).toContain("Quill");
       expect(menuItems(view).map((item) => item.textContent?.trim())).toContain("Delete Quill");
       expect(menuItems(view).map((item) => item.textContent?.trim())).not.toContain(

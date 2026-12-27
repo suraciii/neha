@@ -30,7 +30,9 @@ export function useComposerFit(options: ComposerFitOptions): Accessor<boolean> {
 
   function active(form: HTMLFormElement | undefined): form is HTMLFormElement {
     if (!form) return false;
-    if (form.classList.contains("composer--group")) return groupPhone();
+    if (form.classList.contains("composer--group") || form.closest(".chat--group")) {
+      return groupPhone();
+    }
     return phone() && !!form.closest(".chat--single");
   }
 

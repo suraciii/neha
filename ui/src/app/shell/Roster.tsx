@@ -62,7 +62,6 @@ import {
 } from "@/shared/lib/domain";
 import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
-import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
 import { botModelReadiness } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
@@ -81,6 +80,7 @@ import RosterAccountMenu from "./RosterAccountMenu";
 import RosterAppsMenu from "./RosterAppsMenu";
 import RosterBoardsSection from "./RosterBoardsSection";
 import RosterNewMenu from "./RosterNewMenu";
+import { createRowPressScope } from "./rowPress";
 import "./Roster.css";
 
 const NewBotForm = lazy(() => import("./NewBotForm"));
@@ -89,8 +89,6 @@ const NewBotForm = lazy(() => import("./NewBotForm"));
 export type ShellView =
   "chats" | "bot-overview" | "bots" | "plugins" | "boards" | "board" | "all-tasks" | "automations";
 
-const LONG_PRESS_MS = 500;
-const LONG_PRESS_MOVE_PX = 10;
 // Hovering the Primary Bot while another Chat is open reveals its preview after
 // a settle, and leaving it keeps the preview reachable for a moment so the
 // pointer can cross the gap into it.
@@ -550,9 +548,8 @@ export default function Roster(props: RosterProps) {
       if (!archived) setShowArchivedBoards(false);
     },
   );
-  let pendingLongPress: { row: HTMLElement; cancel: () => void } | null = null;
-  let longPressTrigger: HTMLElement | null = null;
-  let longPressMouseDown: HTMLElement | null = null;
+  const pressScope = createRowPressScope();
+  onCleanup(pressScope.dispose);
 
   // Chats, Groups, and Boards share one scrolling list. Whichever row a link,
   // search result, or creation opened is the row the reader needs to see.
@@ -936,92 +933,13 @@ export default function Roster(props: RosterProps) {
   // a right-click or the keyboard menu key opens its menu, and a touch long
   // press opens the same menu without a following click switching the screen.
   function rowPressHandlers(kind: RowMenuKind, id: () => string, activate: () => void) {
-    let longPress: ReturnType<typeof setTimeout> | undefined;
-    let pressPoint: { x: number; y: number } | null = null;
-    let pressPointer: number | null = null;
-    function cancel() {
-      if (longPress !== undefined) clearTimeout(longPress);
-      longPress = undefined;
-      pressPoint = null;
-      pressPointer = null;
-      if (pendingLongPress?.cancel === cancel) pendingLongPress = null;
-    }
-    function startLongPress(event: PointerEvent & { currentTarget: HTMLButtonElement }) {
-      if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
-      if (event.isPrimary === false) {
-        cancel();
-        return;
-      }
-      cancel();
-      const row = event.currentTarget;
-      pressPointer = event.pointerId;
-      pressPoint = { x: event.clientX, y: event.clientY };
-      pendingLongPress = { row, cancel };
-      longPress = setTimeout(() => {
-        longPress = undefined;
-        pressPoint = null;
-        pressPointer = null;
-        if (pendingLongPress?.cancel === cancel) pendingLongPress = null;
-        longPressTrigger = row;
-        longPressMouseDown = row;
-        openRowMenu(kind, id(), row, null);
-      }, LONG_PRESS_MS);
-    }
-    function moveLongPress(event: PointerEvent) {
-      if (pressPoint === null) return;
-      if (
-        event.pointerId !== pressPointer ||
-        Math.hypot(event.clientX - pressPoint.x, event.clientY - pressPoint.y) > LONG_PRESS_MOVE_PX
-      ) {
-        cancel();
-      }
-    }
-    return {
-      cancel,
-      handlers: {
-        onClick: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
-          if (longPressTrigger === event.currentTarget) {
-            longPressTrigger = null;
-            longPressMouseDown = null;
-            event.preventDefault();
-            event.stopPropagation();
-            return;
-          }
-          if (rowMenu() !== null) closeRowMenu(false);
-          activate();
-        },
-        onMouseDown: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
-          if (longPressMouseDown !== event.currentTarget) return;
-          longPressMouseDown = null;
-          event.preventDefault();
-          event.stopPropagation();
-        },
-        onPointerDown: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => {
-          if (longPressTrigger === event.currentTarget) {
-            longPressTrigger = null;
-            longPressMouseDown = null;
-          }
-          startLongPress(event);
-        },
-        onPointerMove: (event: PointerEvent) => moveLongPress(event),
-        onPointerUp: cancel,
-        onPointerCancel: cancel,
-        onPointerLeave: cancel,
-        onContextMenu: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
-          if (shouldYieldToNativeContextMenu(event)) return;
-          event.preventDefault();
-          openRowMenu(kind, id(), event.currentTarget, {
-            x: event.clientX,
-            y: event.clientY,
-          });
-        },
-        onKeyDown: (event: KeyboardEvent & { currentTarget: HTMLButtonElement }) => {
-          if (!isContextMenuKey(event)) return;
-          event.preventDefault();
-          openRowMenu(kind, id(), event.currentTarget, null);
-        },
+    return pressScope.row({
+      onActivate: () => {
+        if (rowMenu() !== null) closeRowMenu(false);
+        activate();
       },
-    };
+      onOpenMenu: (anchor, point) => openRowMenu(kind, id(), anchor, point),
+    });
   }
 
   async function toggleBotMute(bot: Bot) {
@@ -1171,34 +1089,6 @@ export default function Roster(props: RosterProps) {
       setRowMenuError(null);
     },
   );
-
-  onSettled(() => {
-    const cancelLongPressElsewhere = (event: PointerEvent) => {
-      const target = event.target;
-      if (
-        longPressTrigger !== null &&
-        (!(target instanceof Node) || !longPressTrigger.contains(target))
-      ) {
-        longPressTrigger = null;
-      }
-      if (
-        longPressMouseDown !== null &&
-        (!(target instanceof Node) || !longPressMouseDown.contains(target))
-      ) {
-        longPressMouseDown = null;
-      }
-      if (
-        pendingLongPress !== null &&
-        (!(target instanceof Node) || !pendingLongPress.row.contains(target))
-      ) {
-        pendingLongPress.cancel();
-      }
-    };
-    document.addEventListener("pointerdown", cancelLongPressElsewhere, true);
-    return () => {
-      document.removeEventListener("pointerdown", cancelLongPressElsewhere, true);
-    };
-  });
 
   return (
     <aside
@@ -1758,7 +1648,7 @@ export default function Roster(props: RosterProps) {
                           />
                         </div>
                       </Popover>
-                      <Show when={!peeked() && !props.mobile}>
+                      <Show when={!peeked()}>
                         <IconButton
                           icon="more"
                           label={t("notify.rowMenu", { name: bot.name })}
@@ -1780,6 +1670,7 @@ export default function Roster(props: RosterProps) {
                         anchor={rowMenuFor("bot", bot.id)?.anchor}
                         point={rowMenuFor("bot", bot.id)?.point ?? null}
                         open={rowMenuFor("bot", bot.id) !== null}
+                        sheet={props.mobile}
                         onClose={onRowMenuClose}
                         retainFocusOnSelect
                         align="start"
@@ -1968,28 +1859,27 @@ export default function Roster(props: RosterProps) {
                           mobile={props.mobile}
                           draft={draftOf(group.id)}
                         />
-                        <Show when={!props.mobile}>
-                          <IconButton
-                            icon="more"
-                            label={t("group.more", { name: group.name })}
-                            size="xs"
-                            class="roster__row-more"
-                            data-group-menu={group.id}
-                            ariaHasPopup="menu"
-                            ariaExpanded={menu() !== null}
-                            onClick={(event) => {
-                              if (menu() !== null) {
-                                closeRowMenu();
-                                return;
-                              }
-                              openRowMenu("group", group.id, event.currentTarget, null);
-                            }}
-                          />
-                        </Show>
+                        <IconButton
+                          icon="more"
+                          label={t("group.more", { name: group.name })}
+                          size="xs"
+                          class="roster__row-more"
+                          data-group-menu={group.id}
+                          ariaHasPopup="menu"
+                          ariaExpanded={menu() !== null}
+                          onClick={(event) => {
+                            if (menu() !== null) {
+                              closeRowMenu();
+                              return;
+                            }
+                            openRowMenu("group", group.id, event.currentTarget, null);
+                          }}
+                        />
                         <MenuPanel
                           anchor={menu()?.anchor}
                           point={menu()?.point ?? null}
                           open={menu() !== null}
+                          sheet={props.mobile}
                           onClose={onRowMenuClose}
                           retainFocusOnSelect
                           align="start"
@@ -2138,6 +2028,7 @@ export default function Roster(props: RosterProps) {
         anchor={rowMenu()?.kind === "board" ? rowMenu()?.anchor : undefined}
         point={rowMenu()?.kind === "board" ? (rowMenu()?.point ?? null) : null}
         open={rowMenu()?.kind === "board" && boardMenuBoard() !== null}
+        sheet={props.mobile}
         onClose={onRowMenuClose}
         retainFocusOnSelect
         align="start"
