@@ -1313,6 +1313,9 @@ export default function Roster(props: RosterProps) {
                     return attentionByBotGroup().get(bot.id);
                   };
                   const state = () => stateOf(bot, chat(), entry());
+                  // A working Bot's answer can also be unread; the row still
+                  // reads as working and keeps its running pulse.
+                  const stateKey = () => (state().tone === "running" ? "working" : state().mark);
                   const active = () =>
                     chatSurfaceActive() && chat() !== null && props.activeChat?.id === chat()?.id;
                   const preview = () => previewOf(bot, chat());
@@ -1517,8 +1520,8 @@ export default function Roster(props: RosterProps) {
                                     }
                                   >
                                     <span
-                                      class={`roster__state roster__state--${state().mark}`}
-                                      data-roster-state={state().mark}
+                                      class={`roster__state roster__state--${stateKey()}`}
+                                      data-roster-state={stateKey()}
                                     >
                                       {state().text}
                                     </span>
@@ -1857,7 +1860,7 @@ export default function Roster(props: RosterProps) {
                           onOpen={() => props.onGroup?.(group, entry())}
                           triggers={press.handlers}
                           mobile={props.mobile}
-                          draft={draftOf(group.id)}
+                          draft={group.archived === true ? "" : draftOf(group.id)}
                         />
                         <IconButton
                           icon="more"

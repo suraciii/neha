@@ -114,6 +114,86 @@ describe("GroupRow", () => {
     );
     expect(waiting.container.textContent).not.toContain("Draft: Ship the report");
   });
+
+  it("keeps Draft over Working over background work over the preview", () => {
+    const preview: Preview = { text: "Latest reply", file: false };
+    const workingDraft = render(() => (
+      <GroupRow
+        group={group}
+        account={account}
+        bots={[]}
+        users={[]}
+        active={false}
+        status="working"
+        unread={false}
+        waitingOn={undefined}
+        mobile
+        draft="Ship the report"
+        onOpen={() => undefined}
+      />
+    ));
+    expect(workingDraft.container.querySelector("[data-roster-draft]")).toBeTruthy();
+    expect(workingDraft.container.querySelector("[data-roster-state]")).toBeNull();
+    workingDraft.unmount();
+
+    const withBackground = {
+      ...group,
+      background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
+    } as Group;
+    const working = render(() => (
+      <GroupRow
+        group={withBackground}
+        account={account}
+        bots={[]}
+        users={[]}
+        active={false}
+        status="working"
+        unread={false}
+        waitingOn={undefined}
+        preview={preview}
+        onOpen={() => undefined}
+      />
+    ));
+    expect(working.container.querySelector("[data-roster-state]")?.textContent).toBe("Working");
+    expect(working.container.textContent).not.toContain("1 Subagent");
+    working.unmount();
+
+    const background = render(() => (
+      <GroupRow
+        group={withBackground}
+        account={account}
+        bots={[]}
+        users={[]}
+        active={false}
+        status="idle"
+        unread={false}
+        waitingOn={undefined}
+        preview={preview}
+        onOpen={() => undefined}
+      />
+    ));
+    expect(background.container.textContent).toContain("1 Subagent");
+    expect(background.container.textContent).not.toContain("Latest reply");
+    background.unmount();
+
+    const fallback = render(() => (
+      <GroupRow
+        group={group}
+        account={account}
+        bots={[]}
+        users={[]}
+        active={false}
+        status="idle"
+        unread={false}
+        waitingOn={undefined}
+        preview={preview}
+        onOpen={() => undefined}
+      />
+    ));
+    expect(fallback.container.textContent).toContain("Latest reply");
+    expect(fallback.container.textContent).not.toContain("1 Subagent");
+    fallback.unmount();
+  });
 });
 
 describe("NewGroupSheet", () => {

@@ -671,6 +671,47 @@ describe("the phone roster rows", () => {
     working.unmount();
   });
 
+  it("keeps a working unread Bot's state row working and an idle unread row preview-only", () => {
+    const working = render(() => (
+      <Roster
+        {...base}
+        bots={[space.bot]}
+        chats={[space.chat]}
+        previews={previews}
+        statuses={{ h1: "working" }}
+        unread={{ h1: true }}
+        mobile
+      />
+    ));
+    const workingRow = working.container.querySelector<HTMLButtonElement>('[data-bot-row="b1"]');
+    if (!workingRow) throw new Error("no working unread Bot row");
+    const workingState = workingRow.querySelector("[data-roster-state]");
+    expect(workingState?.textContent).toBe("Working");
+    expect(workingState?.classList.contains("roster__state--working")).toBe(true);
+    expect(workingState?.classList.contains("roster__state--unread")).toBe(false);
+    expect(workingState?.getAttribute("data-roster-state")).toBe("working");
+    working.unmount();
+
+    const unread = render(() => (
+      <Roster
+        {...base}
+        bots={[space.bot]}
+        chats={[space.chat]}
+        previews={previews}
+        unread={{ h1: true }}
+        mobile
+      />
+    ));
+    const unreadRow = unread.container.querySelector<HTMLButtonElement>('[data-bot-row="b1"]');
+    if (!unreadRow) throw new Error("no idle unread Bot row");
+    expect(unreadRow.querySelector("[data-roster-state]")).toBeNull();
+    expect(unreadRow.classList.contains("is-unread")).toBe(true);
+    expect(
+      unreadRow.querySelector("[data-roster-dot]")?.classList.contains("roster__dot--unread"),
+    ).toBe(true);
+    unread.unmount();
+  });
+
   it("moves an ordinary Bot's status dot to the trailing column on a phone and keeps the avatar dot on desktop", () => {
     const phone = render(() => (
       <Roster
@@ -805,6 +846,43 @@ describe("the phone roster rows", () => {
     expect(waitingRow?.querySelector("[data-roster-state]")).toBeTruthy();
     expect(waitingRow?.querySelector("[data-roster-draft]")).toBeNull();
     waiting.unmount();
+  });
+
+  it("hides an archived Group's draft and keeps drafts on active Groups", () => {
+    const active: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Active",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [],
+      status: "idle",
+      active_runs: [],
+    };
+    const archived: Group = { ...active, id: "g2", name: "Archived", archived: true };
+    const view = render(() => (
+      <Roster
+        {...base}
+        groups={[active, archived]}
+        drafts={{ g1: "Active draft", g2: "Archived draft" }}
+        previews={{ g2: { text: "Archived preview", file: false } }}
+      />
+    ));
+    const activeRow = view.container.querySelector<HTMLButtonElement>('[data-group-row="g1"]');
+    if (!activeRow) throw new Error("no active Group row");
+    expect(activeRow.querySelector("[data-roster-draft]")?.textContent).toBe("Draft: ");
+    expect(activeRow.textContent).toContain("Active draft");
+
+    const toggle = [...view.container.querySelectorAll<HTMLButtonElement>(".segmented__item")].find(
+      (button) => button.textContent?.trim() === "Archived",
+    );
+    if (!toggle) throw new Error("no Archived Group toggle");
+    flush(() => fireEvent.click(toggle));
+    const archivedRow = view.container.querySelector<HTMLButtonElement>('[data-group-row="g2"]');
+    if (!archivedRow) throw new Error("no archived Group row");
+    expect(archivedRow.querySelector("[data-roster-draft]")).toBeNull();
+    expect(archivedRow.textContent).not.toContain("Draft: ");
+    expect(archivedRow.textContent).toContain("Archived preview");
+    view.unmount();
   });
 });
 
