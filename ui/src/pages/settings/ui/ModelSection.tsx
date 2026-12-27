@@ -116,8 +116,7 @@ export interface ModelSectionProps {
 
 function DeploymentCredit(props: { credit: AccountCreditSummary; hasFreeModels?: boolean }) {
   const credit = () => props.credit;
-  const unfunded = () =>
-    credit().granted_micro_usd === 0 && !credit().suspended && !credit().global_paused;
+  const zeroGrant = () => credit().granted_micro_usd === 0;
   const spentOut = () =>
     credit().granted_micro_usd > 0 &&
     credit().remaining_micro_usd === 0 &&
@@ -131,7 +130,7 @@ function DeploymentCredit(props: { credit: AccountCreditSummary; hasFreeModels?:
   return (
     <div class="model-credit">
       <Show
-        when={!unfunded()}
+        when={!zeroGrant()}
         fallback={
           <div class="model-credit__line">
             <span>
@@ -140,7 +139,13 @@ function DeploymentCredit(props: { credit: AccountCreditSummary; hasFreeModels?:
               })}{" "}
               · {t("settings.models.deployment.notGranted")}
             </span>
-            <Show when={props.hasFreeModels}>
+            <Show when={credit().global_paused}>
+              <Badge>{t("settings.models.deployment.paused")}</Badge>
+            </Show>
+            <Show when={!credit().global_paused && credit().suspended}>
+              <Badge>{t("settings.models.deployment.suspended")}</Badge>
+            </Show>
+            <Show when={!credit().global_paused && !credit().suspended && props.hasFreeModels}>
               <Badge>{t("settings.models.deployment.freeModelsAvailable")}</Badge>
             </Show>
           </div>
@@ -169,7 +174,9 @@ function DeploymentCredit(props: { credit: AccountCreditSummary; hasFreeModels?:
           value={credit().spent_micro_usd}
           max={credit().granted_micro_usd}
           zeroMax="full"
-          tone={credit().exhausted ? "danger" : credit().low_credit ? "warning" : "accent"}
+          tone={
+            spentOut() || credit().suspended ? "danger" : credit().low_credit ? "warning" : "accent"
+          }
           valueText={spentOfGrant()}
         />
         <Show when={spentOut() && props.hasFreeModels}>

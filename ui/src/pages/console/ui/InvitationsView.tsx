@@ -30,6 +30,8 @@ export interface InvitationsViewProps {
   emailDelivery?: boolean;
   /** Whether the Deployment configures at least one external sign-in provider. */
   hasExternalProviders?: boolean;
+  /** Whether the signed-in Account has an email address on file (defaults to true). */
+  hasEmail?: boolean;
   onJoin: (url: string) => void;
   /** Moves to Account & security inside the Console, without a page load. */
   onOpenAccount?: () => void;
@@ -247,12 +249,26 @@ export default function InvitationsView(props: InvitationsViewProps) {
     props.onJoin(link.url);
   }
 
-  const canVerifyByEmail = () => props.emailDelivery === true;
-  const canVerifyByExternal = () => !canVerifyByEmail() && props.hasExternalProviders === true;
+  const hasEmail = () => props.hasEmail !== false;
+  const canVerifyByEmail = () => hasEmail() && props.emailDelivery === true;
+  const canVerifyByExternal = () =>
+    hasEmail() && !canVerifyByEmail() && props.hasExternalProviders === true;
+  const canJoinByLink = () => received().can_join_by_link;
   const unverifiedMessage = () => {
+    if (!hasEmail()) {
+      return t(
+        canJoinByLink()
+          ? "console.invitations.received.unverified.noEmail"
+          : "console.invitations.received.unverified.noEmailNoLink",
+      );
+    }
     if (canVerifyByEmail()) return t("console.invitations.received.unverified");
     if (canVerifyByExternal()) return t("console.invitations.received.unverified.external");
-    return t("console.invitations.received.unverified.unavailable");
+    return t(
+      canJoinByLink()
+        ? "console.invitations.received.unverified.unavailable"
+        : "console.invitations.received.unverified.unavailableNoLink",
+    );
   };
   const unverifiedActionLabel = () => {
     if (canVerifyByEmail()) return t("console.invitations.received.unverified.action");

@@ -60,6 +60,27 @@ pub struct DeploymentModelCatalog {
     pub web_search: neha::surface::WebSearchConfigView,
 }
 
+impl DeploymentModelCatalog {
+    /// Returns whether the catalog's recommended default Model is a Free (`$0`)
+    /// Deployment Model.
+    ///
+    /// When `default_is_free()` is true and `funded` is false, the Account was
+    /// eligible to use the Free default until the Operator paused managed
+    /// Models (or suspended the Account), so preflight must still resolve
+    /// Deployment scope to surface `DeploymentPaused` instead of claiming the
+    /// Space has no default Model.
+    pub fn default_is_free(&self) -> bool {
+        self.default_model_id
+            .and_then(|id| self.models.iter().find(|model| model.id == id))
+            .is_some_and(|model| {
+                model
+                    .pricing
+                    .as_ref()
+                    .is_some_and(neha::usage::ModelPricing::is_free)
+            })
+    }
+}
+
 /// Resolved Deployment hosted web search runtime held only in memory for one call.
 #[derive(Clone)]
 pub struct DeploymentWebSearchRuntime {

@@ -75,6 +75,8 @@ const primaryChat = { id: "h1", bot: "b1", owner: "u1" } as unknown as Chat;
 
 function workspaceFeed(options: {
   command: (name: string, args?: unknown) => Promise<unknown>;
+  subscribe?: Commands["subscribe"];
+  updateShell?: (patch: Record<string, unknown>) => void;
   supportsFeatureFlags?: () => boolean;
   supportsLabs?: () => boolean;
   updateFlags?: (patch: unknown) => void;
@@ -90,12 +92,12 @@ function workspaceFeed(options: {
   return createRecordFeed({
     commands: {
       command: options.command,
-      subscribe: vi.fn(),
+      subscribe: options.subscribe ?? vi.fn(),
       supportsAutomations: () => false,
       supportsFeatureFlags: options.supportsFeatureFlags ?? (() => false),
       supportsLabs: options.supportsLabs ?? (() => false),
     } as unknown as Commands,
-    updateShell: vi.fn(),
+    updateShell: options.updateShell ?? vi.fn(),
     updateFlags: options.updateFlags,
     applyLabFlag: options.applyLabFlag as never,
     updateChat: vi.fn(),
@@ -428,5 +430,171 @@ describe("the workspace read", () => {
       labs: [],
       flagsStatus: "ready",
     });
+  });
+
+  it("re-reads model_list only when refreshQuotaStatus crosses a credit-gate boundary and drops stale reads", async () => {
+    const quotaOf = (overrides: {
+      exhausted?: boolean;
+      global_paused?: boolean;
+      suspended?: boolean;
+    }) => ({
+      member: {
+        month_key: "2026-12",
+        spent_micro_usd: 0,
+        limit_micro_usd: null,
+        mode: "default",
+        resets_at: "2027-01-01T00:00:00Z",
+        low_quota: false,
+        exhausted: false,
+      },
+      allow_personal_providers: true,
+      deployment_credit: {
+        granted_micro_usd: 0,
+        spent_micro_usd: 0,
+        compute_spent_micro_usd: 0,
+        model_spent_micro_usd: 0,
+        remaining_micro_usd: 0,
+        low_credit: false,
+        exhausted: overrides.exhausted ?? false,
+        suspended: overrides.suspended ?? false,
+        global_paused: overrides.global_paused ?? false,
+      },
+    });
+    let currentQuota = quotaOf({ exhausted: true });
+    let currentModels = [{ id: "m-free", is_default: true }];
+    const command = vi.fn(async (name: string) => {
+      if (name === "quota_status") return currentQuota;
+      if (name === "model_list") return currentModels;
+      if (name === "bot_list") return [primaryBot];
+      if (name === "chat_list") return [primaryChat];
+      return [];
+    });
+    const updateShell = vi.fn();
+    const feed = workspaceFeed({ command, updateShell });
+
+    await feed.loadWorkspace(false);
+    const initialModelReads = command.mock.calls.filter(([name]) => name === "model_list").length;
+    expect(initialModelReads).toBe(1);
+
+    // Same credit-gate signature -> quotaStatus updates without re-reading model_list.
+    updateShell.mockClear();
+    await feed.refreshQuotaStatus();
+    expect(command.mock.calls.filter(([name]) => name === "model_list")).toHaveLength(1);
+    expect(updateShell).toHaveBeenCalledWith({ quotaStatus: currentQuota });
+
+    // Flipping exhausted -> re-reads model_list and commits { quotaStatus, models } together.
+    currentQuota = quotaOf({ exhausted: false });
+    currentModels = [{ id: "m-paid", is_default: true }];
+    updateShell.mockClear();
+    await feed.refreshQuotaStatus();
+    expect(command.mock.calls.filter(([name]) => name === "model_list")).toHaveLength(2);
+    expect(updateShell).toHaveBeenCalledWith({
+      quotaStatus: currentQuota,
+      models: currentModels,
+    });
+
+    // If model_list fails during a gate flip, quotaStatus still publishes and the next refresh retries model_list.
+    currentQuota = quotaOf({ global_paused: true, exhausted: true });
+    currentModels = [{ id: "m-paid", is_default: false }];
+    command.mockImplementationOnce(async () => currentQuota);
+    command.mockRejectedValueOnce(new Error("transient model_list failure"));
+    updateShell.mockClear();
+    await feed.refreshQuotaStatus();
+    expect(command.mock.calls.filter(([name]) => name === "model_list")).toHaveLength(3);
+    expect(updateShell).toHaveBeenCalledWith({ quotaStatus: currentQuota });
+
+    updateShell.mockClear();
+    await feed.refreshQuotaStatus();
+    expect(command.mock.calls.filter(([name]) => name === "model_list")).toHaveLength(4);
+    expect(updateShell).toHaveBeenCalledWith({
+      quotaStatus: currentQuota,
+      models: currentModels,
+    });
+
+    // Flipping suspended while model_list is in flight, then resetting the session -> stale response dropped.
+    currentQuota = quotaOf({ suspended: true, exhausted: true });
+    currentModels = [{ id: "stale", is_default: false }];
+    let releaseStale!: () => void;
+    command.mockImplementationOnce(async (name: string) => {
+      if (name === "quota_status") return currentQuota;
+      return [];
+    });
+    command.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseStale = () => resolve(currentModels);
+        }),
+    );
+    updateShell.mockClear();
+    const staleRefresh = feed.refreshQuotaStatus();
+    await Promise.resolve();
+    await Promise.resolve();
+    feed.resetSession();
+    releaseStale();
+    await staleRefresh;
+    expect(updateShell).not.toHaveBeenCalled();
+  });
+
+  it("refreshes quotaStatus and models on a mid-session resumed snapshot", async () => {
+    let onSnapshot!: (events: RecordEvent[], cursor: string, resumed: boolean) => void;
+    const subscribe = vi.fn(async (handlers: Parameters<Commands["subscribe"]>[0]) => {
+      if (handlers.onSnapshot) onSnapshot = handlers.onSnapshot;
+    });
+    let paused = false;
+    const command = vi.fn(async (name: string) => {
+      if (name === "quota_status") {
+        return {
+          member: {
+            month_key: "2026-12",
+            spent_micro_usd: 0,
+            limit_micro_usd: null,
+            mode: "default",
+            resets_at: "2027-01-01T00:00:00Z",
+            low_quota: false,
+            exhausted: false,
+          },
+          allow_personal_providers: true,
+          deployment_credit: {
+            granted_micro_usd: 5_000_000,
+            spent_micro_usd: 0,
+            compute_spent_micro_usd: 0,
+            model_spent_micro_usd: 0,
+            remaining_micro_usd: 5_000_000,
+            low_credit: false,
+            exhausted: paused,
+            suspended: false,
+            global_paused: paused,
+          },
+        };
+      }
+      if (name === "model_list") return [{ id: "dm", is_default: !paused }];
+      if (name === "bot_list") return [primaryBot];
+      if (name === "chat_list") return [primaryChat];
+      return [];
+    });
+    const updateShell = vi.fn();
+    const feed = workspaceFeed({ command, subscribe, updateShell });
+
+    await feed.loadWorkspace(false);
+    await feed.startFollowing();
+    // Initial snapshot does not trigger an extra quota_status read.
+    onSnapshot([], "1", true);
+    await Promise.resolve();
+    expect(command.mock.calls.filter(([name]) => name === "quota_status")).toHaveLength(1);
+
+    // Mid-session resumed snapshot after Operator paused Deployment Models re-reads quota and models.
+    paused = true;
+    updateShell.mockClear();
+    onSnapshot([], "2", true);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(command.mock.calls.filter(([name]) => name === "quota_status")).toHaveLength(2);
+    expect(command.mock.calls.filter(([name]) => name === "model_list")).toHaveLength(2);
+    expect(updateShell).toHaveBeenCalledWith(
+      expect.objectContaining({
+        models: [{ id: "dm", is_default: false }],
+      }),
+    );
   });
 });

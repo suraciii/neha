@@ -1750,6 +1750,7 @@ export default function ConsoleApp() {
                       rootOrigin={known().root_origin}
                       emailDelivery={known().email_delivery === true}
                       hasExternalProviders={(known().external_providers?.length ?? 0) > 0}
+                      hasEmail={(account()?.email ?? "") !== ""}
                       accountId={account()?.id ?? null}
                       onJoin={joinInvitation}
                       onOpenAccount={() => openSection("account")}

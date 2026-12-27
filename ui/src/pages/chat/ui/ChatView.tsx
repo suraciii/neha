@@ -11,9 +11,11 @@ import {
 } from "solid-js";
 import { runFailure } from "@/pages/chat/model/runs";
 import type {
+  Bot,
   BotPicture,
   ComputerCapability,
   Message,
+  Model,
   ProviderScope,
   QuotaStatusResult,
   TaskView,
@@ -1265,6 +1267,37 @@ export default function ChatView(props: ChatViewProps) {
     return resolved ? (resolved.scope ?? "space") : null;
   });
 
+  // In a Group Chat `props.bot` is null; inspect the Models resolved by the
+  // Group's Bot members (falling back to the Space default Model when the
+  // Group has no Bot members) so Free Deployment Models and BYOK Spaces do not
+  // trigger false Deployment credit or pause banners.
+  const groupModelState = createMemo(() => {
+    const group = props.group;
+    const models = props.models;
+    if (!group || !models) return null;
+    const botById = new Map((props.bots ?? []).map((bot) => [bot.id, bot]));
+    const memberBots = group.members
+      .filter((entry) => entry.member.kind === "bot")
+      .map((entry) => botById.get(entry.member.id))
+      .filter((bot): bot is Bot => bot !== undefined);
+    const spaceDefault = models.find(
+      (known) => known.is_default && (known.scope ?? "space") !== "personal",
+    );
+    const resolved: (Model | undefined)[] =
+      memberBots.length > 0
+        ? memberBots.map((bot) => resolvedBotModel(bot, models))
+        : [spaceDefault];
+    const deploymentModels = resolved.filter(
+      (model): model is Model => model !== undefined && (model.scope ?? "space") === "deployment",
+    );
+    const hasUnresolved = resolved.some((model) => model === undefined);
+    return {
+      deploymentModels,
+      hasUnresolved,
+      hasSpaceDefault: spaceDefault !== undefined,
+    };
+  });
+
   const hasDeploymentModels = createMemo(() =>
     (props.models ?? []).some((model) => (model.scope ?? "space") === "deployment"),
   );
@@ -1462,7 +1495,23 @@ export default function ChatView(props: ChatViewProps) {
     if (!current) return null;
     const scope = activeModelScope();
     const active = activeModel();
-    const activeIsFreeDeployment = active !== undefined && isFreeDeploymentModel(active);
+    const hasDeployment = hasDeploymentModels();
+    const groupModels = groupModelState();
+    const groupUnresolvedDeployment =
+      groupModels !== null &&
+      groupModels.hasUnresolved &&
+      !groupModels.hasSpaceDefault &&
+      hasDeployment;
+    const groupDeploymentRelevant =
+      groupModels !== null &&
+      (groupModels.deploymentModels.length > 0 || groupUnresolvedDeployment);
+    const activeIsFreeDeployment =
+      props.group != null
+        ? groupModels !== null &&
+          groupModels.deploymentModels.length > 0 &&
+          groupModels.deploymentModels.every(isFreeDeploymentModel) &&
+          !groupUnresolvedDeployment
+        : active !== undefined && isFreeDeploymentModel(active);
     const hosted = hostedComputer();
     const billed = billedComputer();
     const owned = ownsBilledComputer();
@@ -1503,16 +1552,21 @@ export default function ChatView(props: ChatViewProps) {
     // owner's Account credit or Space monthly limit.
     if (scope === "personal" && !hosted) return null;
     const credit = current.deployment_credit;
-    const hasDeployment = hasDeploymentModels();
+    const deploymentScopeRelevant =
+      props.group != null
+        ? groupDeploymentRelevant
+        : scope === "deployment" || (scope === null && hasDeployment);
     const creditRelevant =
       credit !== undefined &&
-      ((billed && owned) ||
-        scope === "deployment" ||
-        (scope === null &&
-          (hasDeployment ||
-            credit.granted_micro_usd > 0 ||
-            credit.global_paused ||
-            credit.suspended)));
+      (props.group != null
+        ? (billed && owned) || groupDeploymentRelevant
+        : (billed && owned) ||
+          scope === "deployment" ||
+          (scope === null &&
+            (hasDeployment ||
+              credit.granted_micro_usd > 0 ||
+              credit.global_paused ||
+              credit.suspended)));
     if (credit?.suspended && (creditRelevant || ownsHosted)) {
       const admin = viewerIsAdmin();
       const personal =
@@ -1538,7 +1592,7 @@ export default function ChatView(props: ChatViewProps) {
     // and the banner above names it. Check before spentCredit and cover
     // `scope === null && hasDeployment` because the server drops `is_default`
     // while managed Models are paused.
-    if (credit?.global_paused && (scope === "deployment" || (scope === null && hasDeployment))) {
+    if (credit?.global_paused && deploymentScopeRelevant) {
       const admin = viewerIsAdmin();
       const personal =
         personalModelsAllowed() && !canSwitchModel()
@@ -2309,7 +2363,7 @@ export default function ChatView(props: ChatViewProps) {
         deploymentCredit={quotaStatus()?.deployment_credit ?? null}
         hasDeploymentModels={hasDeploymentModels()}
         deploymentModelBlocked={activeDeploymentModelBlocked()}
-        quotaBannerShown={visibleQuotaBanner() !== null}
+        quotaBannerShown={visibleQuotaBanner()?.key.startsWith("credit-") ?? false}
         billingUrl={props.billingUrl ?? null}
         billingSupportUrl={quotaStatus()?.deployment_credit?.billing_support_url ?? null}
         modelReadiness={modelReadiness()}

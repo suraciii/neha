@@ -167,6 +167,7 @@ export default function ChatModelValue(props: {
     | "personalDisabled"
     | "needsCredits"
     | "deploymentPaused"
+    | "deploymentSuspended"
     | null => {
     const model =
       current().model === ""
@@ -181,7 +182,11 @@ export default function ChatModelValue(props: {
     }
     const gate = deploymentCreditGateOf(props.deploymentCredit);
     if (isDeploymentModelBlocked(model, gate)) {
-      return gate.hardBlocked ? "deploymentPaused" : "needsCredits";
+      return gate.suspended
+        ? "deploymentSuspended"
+        : gate.globalPaused
+          ? "deploymentPaused"
+          : "needsCredits";
     }
     return null;
   };
@@ -210,13 +215,8 @@ export default function ChatModelValue(props: {
     if (mark === "paused") return t("bot.model.paused.hint");
     if (mark === "disabled") return t("bot.model.disabled.hint");
     if (mark === "personalDisabled") return t("bot.model.personalDisabled.empty");
-    if (mark === "deploymentPaused") {
-      return t(
-        props.deploymentCredit?.suspended === true && props.deploymentCredit?.global_paused !== true
-          ? "chat.quotaBanner.creditSuspendedMember"
-          : "chat.quotaBanner.creditPausedMember",
-      );
-    }
+    if (mark === "deploymentSuspended") return t("chat.quotaBanner.creditSuspendedMember");
+    if (mark === "deploymentPaused") return t("chat.quotaBanner.creditPausedMember");
     if (mark === "needsCredits") {
       return t(
         props.deploymentCredit?.granted_micro_usd === 0
@@ -229,6 +229,7 @@ export default function ChatModelValue(props: {
 
   const availabilityLabel = (mark: NonNullable<ReturnType<typeof currentAvailability>>) => {
     if (mark === "paused") return t("settings.providers.paused");
+    if (mark === "deploymentSuspended") return t("bot.model.suspended");
     if (mark === "deploymentPaused") return t("bot.model.paused");
     if (mark === "needsCredits") return t("bot.model.needsCredits");
     return t("model.disabled");

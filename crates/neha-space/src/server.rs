@@ -1393,6 +1393,13 @@ pub mod test_support {
         server.wake();
     }
 
+    /// Subscribes to this Space's live recorded-event broadcast stream.
+    pub fn subscribe_events_for_test(
+        server: &SpaceServer,
+    ) -> tokio::sync::broadcast::Receiver<neha::record::Event> {
+        server.plane.events.subscribe()
+    }
+
     /// Runs the same local unload used by the fencing monitor.
     #[cfg(feature = "postgres")]
     pub async fn fence_local_for_test(server: &SpaceServer) -> bool {

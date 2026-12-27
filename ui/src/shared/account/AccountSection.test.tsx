@@ -684,6 +684,42 @@ describe("AccountSection external sign-in", () => {
     );
     expect(window.location.search).toBe("");
   });
+
+  it("clears oauth_pending synchronously so unmount/remount while completion is in flight does not replay the token", async () => {
+    history.replaceState(null, "", `/account?oauth_pending=${LINK_TOKEN}`);
+    let resolveComplete!: (value: { provider_id: string; verified_email: boolean }) => void;
+    const complete = vi.spyOn(api, "completeIdentityLink").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveComplete = resolve;
+        }),
+    );
+    identitiesSpy.mockResolvedValue({ identities: [] });
+    const [shown, setShown] = createSignal(true);
+    const view = renderSection(
+      { email_delivery: false, external_providers: [google] },
+      {},
+      undefined,
+      shown,
+    );
+
+    await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+    expect(window.location.search).toBe("");
+
+    // Unmount and remount BEFORE completeIdentityLink resolves.
+    flush(() => setShown(false));
+    flush(() => setShown(true));
+    await settle();
+
+    // Token was already cleared synchronously, so remount must not replay it.
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("alert")).toBeNull();
+
+    resolveComplete({ provider_id: "google", verified_email: true });
+    await settle();
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(view.queryByText("The link expired. Start again.")).toBeNull();
+  });
 });
 
 describe("AccountSection email change", () => {

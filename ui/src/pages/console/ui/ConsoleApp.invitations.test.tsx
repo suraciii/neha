@@ -673,4 +673,29 @@ describe("ConsoleApp received invitations", () => {
     expect(window.location.pathname).toBe("/space-invite");
     expect(window.location.hash).toBe("#space-token");
   });
+
+  it("does not send an email-less external Account from Invitations into the Account & security dead-end", async () => {
+    window.history.replaceState(null, "", "/console/invitations");
+    mockHostApi({
+      account: consoleAccountOf({ email: "", email_verified: false }),
+      auth: {
+        emailVerification: true,
+        externalProviders: [{ id: "github", kind: "github", display_name: "GitHub" }],
+        consoleCapabilities: consoleCapabilitiesOf({
+          invitations: { received: true, can_join_by_link: false, pending_count: 0 },
+        }),
+      },
+      invitations: {
+        quota: 0,
+        receivedStatus: 403,
+        receivedCode: "email_unverified",
+      },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    const alert = await view.findByRole("alert");
+    expect(alert.textContent).toContain("This Account has no email address");
+    expect(alert.textContent).not.toContain("Use an invitation link below");
+    expect(alert.querySelector("a")).toBeNull();
+  });
 });

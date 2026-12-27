@@ -245,7 +245,6 @@ export function createExternalIdentitiesController(
     let verified = false;
     try {
       const answer = await api.completeIdentityLink(token);
-      clearOAuthPending();
       if (!isCurrentMount(generation)) return;
       const name = providerName(answer.provider_id);
       if (answer.verified_email === true) {
@@ -259,7 +258,6 @@ export function createExternalIdentitiesController(
         });
       }
     } catch (reason) {
-      clearOAuthPending();
       if (!isCurrentMount(generation)) return;
       setScopedError(completeError(reason), "link");
     }
@@ -302,8 +300,12 @@ export function createExternalIdentitiesController(
       setCallbackError(initialError);
       clearOAuthError();
     }
-    if (initialPending !== null) void completePending(initialPending);
-    else void load();
+    if (initialPending !== null) {
+      clearOAuthPending();
+      void completePending(initialPending);
+    } else {
+      void load();
+    }
     return () => {
       if (generation !== mountGeneration) return;
       mounted = false;

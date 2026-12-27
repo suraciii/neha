@@ -4322,6 +4322,9 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
+  }
+
+  .chat__quota-banner.banner--info {
     border-color: var(--line);
     background: var(--raised);
     color: var(--ink-2);
@@ -4330,10 +4333,6 @@
   .chat__quota-text {
     flex: 1;
     min-width: 0;
-  }
-
-  .chat__quota-dismiss {
-    flex: none;
   }
 
   /* In-chat model onboarding: the first missing Model opens on a centred

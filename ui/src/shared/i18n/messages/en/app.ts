@@ -552,6 +552,7 @@ const app = {
   "bot.model.free": "Free",
   "bot.model.needsCredits": "Needs credits",
   "bot.model.paused": "Paused",
+  "bot.model.suspended": "Suspended",
   "bot.model.scope.deployment": "Deployment Models",
   "bot.model.scope.personal": "Personal Models",
   "bot.model.scope.space": "Space Providers",

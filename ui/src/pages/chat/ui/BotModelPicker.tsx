@@ -365,7 +365,13 @@ export default function BotModelPicker(props: BotModelPickerProps) {
 
   const gone = () => props.model !== "" && !props.models.some((known) => known.id === props.model);
 
-  type ModelMark = "paused" | "disabled" | "personalDisabled" | "needsCredits" | "deploymentPaused";
+  type ModelMark =
+    | "paused"
+    | "disabled"
+    | "personalDisabled"
+    | "needsCredits"
+    | "deploymentPaused"
+    | "deploymentSuspended";
 
   // What is wrong with the pair the Bot holds now.
   const currentMarks = createMemo(() => {
@@ -377,13 +383,21 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (!modelEnabled(model)) marks.push("disabled");
     if (personalPolicyBlocked(model)) marks.push("personalDisabled");
     if (creditBlocked(model)) {
-      marks.push(creditGate().hardBlocked ? "deploymentPaused" : "needsCredits");
+      const gate = creditGate();
+      marks.push(
+        gate.suspended
+          ? "deploymentSuspended"
+          : gate.globalPaused
+            ? "deploymentPaused"
+            : "needsCredits",
+      );
     }
     return marks;
   });
 
   const markLabel = (mark: ModelMark) => {
     if (mark === "paused") return t("settings.providers.paused");
+    if (mark === "deploymentSuspended") return t("bot.model.suspended");
     if (mark === "deploymentPaused") return t("bot.model.paused");
     if (mark === "needsCredits") return t("bot.model.needsCredits");
     return t("model.disabled");
@@ -396,18 +410,18 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (mark === "disabled") {
       return empty ? t("bot.model.disabled.empty") : t("bot.model.disabled.hint");
     }
-    if (mark === "deploymentPaused") {
-      const suspendedOnly =
-        props.deploymentCredit?.suspended === true &&
-        props.deploymentCredit?.global_paused !== true;
+    if (mark === "deploymentSuspended") {
       return t(
-        suspendedOnly
-          ? props.isAdmin === true
-            ? "chat.quotaBanner.creditSuspendedAdmin"
-            : "chat.quotaBanner.creditSuspendedMember"
-          : props.isAdmin === true
-            ? "chat.quotaBanner.creditPausedAdmin"
-            : "chat.quotaBanner.creditPausedMember",
+        props.isAdmin === true
+          ? "chat.quotaBanner.creditSuspendedAdmin"
+          : "chat.quotaBanner.creditSuspendedMember",
+      );
+    }
+    if (mark === "deploymentPaused") {
+      return t(
+        props.isAdmin === true
+          ? "chat.quotaBanner.creditPausedAdmin"
+          : "chat.quotaBanner.creditPausedMember",
       );
     }
     if (mark === "needsCredits") {
@@ -948,6 +962,8 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                                   when={
                                     group.scope === "deployment" &&
                                     hasBlockedDeploymentModels() &&
+                                    creditGate().paidBlocked &&
+                                    !creditGate().hardBlocked &&
                                     props.billingUrl
                                   }
                                 >
@@ -1016,9 +1032,11 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                                       }
                                     >
                                       <Badge>
-                                        {creditGate().hardBlocked
-                                          ? t("bot.model.paused")
-                                          : t("bot.model.needsCredits")}
+                                        {creditGate().suspended
+                                          ? t("bot.model.suspended")
+                                          : creditGate().globalPaused
+                                            ? t("bot.model.paused")
+                                            : t("bot.model.needsCredits")}
                                       </Badge>
                                     </Show>
                                     <Show
