@@ -2489,25 +2489,50 @@ async fn read_participated_threads(
     })
 }
 
-/// Bounded page size when scanning `MemoryRemoved` events for User tombstones.
-const USER_REMOVED_MEMORY_PAGE_LIMIT: i64 = 200;
-
-/// Maximum `MemoryRemoved` pages scanned so routine Bot self-`forget` events
-/// cannot evict User deletions from the tombstone window.
-const USER_REMOVED_MEMORY_MAX_PAGES: usize = 10;
-
-/// Minimum `Author::User` removal IDs to collect before stopping pagination.
-const USER_REMOVED_MEMORY_COLLECT_FLOOR: usize = 80;
-
-/// Bounded page size when scanning `MemoryAdded` events back to resolve texts.
-const USER_REMOVED_ADDED_PAGE_LIMIT: i64 = 500;
-
-/// Maximum `MemoryAdded` pages scanned per tombstone lookup.
-const USER_REMOVED_ADDED_MAX_PAGES: usize = 4;
+/// Appends a dialect-safe SQL expression extracting one string field from a
+/// JSON `events` column (`author` or `data`), returning `NULL` on malformed
+/// JSON, non-string values, or PostgreSQL-incompatible `\u0000` escapes.
+fn push_safe_event_json_text(q: &mut Sql<'_>, column: &'static str, key: &'static str) {
+    match q.dialect() {
+        Dialect::Sqlite => {
+            q.push("(CASE WHEN json_valid(")
+                .push(column)
+                .push(") THEN (CASE WHEN json_type(")
+                .push(column)
+                .push(", '$.")
+                .push(key)
+                .push("') = 'text' THEN json_extract(")
+                .push(column)
+                .push(", '$.")
+                .push(key)
+                .push("') ELSE NULL END) ELSE NULL END)");
+        }
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            q.push("(CASE WHEN pg_input_is_valid(")
+                .push(column)
+                .push(", 'jsonb') THEN (CASE WHEN jsonb_typeof((")
+                .push(column)
+                .push("::jsonb) -> '")
+                .push(key)
+                .push("') = 'string' THEN (")
+                .push(column)
+                .push("::jsonb ->> '")
+                .push(key)
+                .push("') ELSE NULL END) ELSE NULL END)");
+        }
+    }
+}
 
 /// Resolves recent memory texts explicitly deleted by a User (`Author::User`)
 /// in one `(bot, scope, scope_id, acting)` scope, newest first, omitting any
 /// entry that was explicitly re-added after its deletion.
+///
+/// `MemoryRemoved` deletes the entry's row from the `memories` projection, so
+/// removed texts live only in the `events` log (`events_kind_seq`). Querying
+/// target-scope `MemoryAdded` rows and matching `MemoryRemoved` rows in SQL
+/// keeps both Space-wide additions and other Bots'/Users' deletions from
+/// evicting tombstones in this scope.
 async fn read_user_removed_memories(
     exec: &mut DbExec<'_>,
     bot: Id,
@@ -2520,148 +2545,153 @@ async fn read_user_removed_memories(
         return Ok(Vec::new());
     }
     let cap = limit.min(50);
-    let user_collect_target = cap.saturating_mul(4).max(USER_REMOVED_MEMORY_COLLECT_FLOOR);
 
-    let mut removed_events = Vec::new();
+    // Fast path: most Spaces have no User-authored `MemoryRemoved` events at
+    // all, so check once via `events_kind_seq` before scanning `MemoryAdded`.
+    let mut has_user_removal = false;
     for kind in EventKind::MemoryRemoved.wire_names() {
-        let mut before: Option<i64> = None;
-        let mut collected_user_removals = 0usize;
-        for _ in 0..USER_REMOVED_MEMORY_MAX_PAGES {
-            if collected_user_removals >= user_collect_target {
-                break;
-            }
-            let mut q = exec.sql();
-            q.push(EVENTS)
-                .push(" WHERE ")
-                .where_space()
-                .push("kind = ")
-                .bind(*kind);
-            if let Some(cursor) = before {
-                q.push(" AND seq < ").bind(cursor);
-            }
-            q.push(" ORDER BY seq DESC LIMIT ")
-                .bind(USER_REMOVED_MEMORY_PAGE_LIMIT);
-            let rows = exec.fetch_all(q).await?;
-            let count = rows.len();
-            let mut last_seq = None;
-            for row in rows {
-                let Some(event) = event_from_row(&row)? else {
-                    continue;
-                };
-                last_seq = Some(event.seq.as_i64());
-                if matches!(event.author, neha::record::Author::User(_)) {
-                    collected_user_removals += 1;
-                    removed_events.push(event);
-                }
-            }
-            before = last_seq;
-            if (count as i64) < USER_REMOVED_MEMORY_PAGE_LIMIT || before.is_none() {
-                break;
-            }
+        let mut q = exec.sql();
+        q.push("SELECT 1 FROM events WHERE ")
+            .where_space()
+            .push("kind = ")
+            .bind(*kind)
+            .push(" AND ");
+        push_safe_event_json_text(&mut q, "author", "kind");
+        q.push(" = 'user' LIMIT 1");
+        if exec.fetch_optional(q).await?.is_some() {
+            has_user_removal = true;
+            break;
         }
     }
-    removed_events.sort_by_key(|event| std::cmp::Reverse(event.seq));
-
-    let mut removed_order: Vec<(Id, Seq)> = Vec::new();
-    let mut removed_seq_by_id: HashMap<Id, Seq> = HashMap::new();
-    for event in removed_events {
-        if !matches!(event.author, neha::record::Author::User(_)) {
-            continue;
-        }
-        let Some(memory) = event
-            .data
-            .get("memory")
-            .and_then(|value| serde_json::from_value::<Id>(value.clone()).ok())
-        else {
-            continue;
-        };
-        if removed_seq_by_id.insert(memory, event.seq).is_none() {
-            removed_order.push((memory, event.seq));
-        }
-    }
-    if removed_order.is_empty() {
+    if !has_user_removal {
         return Ok(Vec::new());
     }
 
-    let Some(min_removed_seq) = removed_order.iter().map(|(_, seq)| *seq).min() else {
+    // Load all `MemoryAdded` events belonging to this exact
+    // `(bot, scope, scope_id, acting)` scope. Filtering in SQL on
+    // `events_kind_seq` resolves arbitrarily old memories (even across >2,000
+    // Space-wide additions) and gives the authoritative latest `seq` per
+    // normalized key to detect superseding re-adds.
+    let shared_container = matches!(
+        scope,
+        neha::memory::MemoryScope::Group | neha::memory::MemoryScope::Board
+    );
+    let mut text_by_memory_id: HashMap<Id, String> = HashMap::new();
+    let mut latest_added_seq_by_key: HashMap<String, Seq> = HashMap::new();
+    let mut min_added_seq: Option<Seq> = None;
+
+    for kind in EventKind::MemoryAdded.wire_names() {
+        let mut q = exec.sql();
+        q.push("SELECT seq, ");
+        push_safe_event_json_text(&mut q, "data", "memory");
+        q.push(" AS memory_id, ");
+        push_safe_event_json_text(&mut q, "data", "text");
+        q.push(" AS text FROM events WHERE ")
+            .where_space()
+            .push("kind = ")
+            .bind(*kind)
+            .push(" AND ");
+        push_safe_event_json_text(&mut q, "data", "bot");
+        q.push(" = ").bind(bot).push(" AND ");
+        push_safe_event_json_text(&mut q, "data", "scope");
+        q.push(" = ").bind(scope.as_str()).push(" AND ");
+        push_safe_event_json_text(&mut q, "data", "scope_id");
+        if let Some(scope_id) = scope_id {
+            q.push(" = ").bind(scope_id);
+        } else {
+            q.push(" IS NULL");
+        }
+        if !shared_container {
+            q.push(" AND ");
+            push_safe_event_json_text(&mut q, "data", "acting");
+            q.push(" = ").bind(acting);
+        }
+        q.push(" ORDER BY seq ASC");
+        for row in exec.fetch_all(q).await? {
+            let Some(seq) = Seq::from_i64(row.get_i64("seq")?) else {
+                continue;
+            };
+            let Some(memory_id) = row
+                .get_opt_str("memory_id")?
+                .and_then(|value| value.parse::<Id>().ok())
+            else {
+                continue;
+            };
+            let Some(text) = row.get_opt_str("text")? else {
+                continue;
+            };
+            min_added_seq = Some(min_added_seq.map_or(seq, |prev| prev.min(seq)));
+            let key = neha::memory::normalize_memory_match_key(&text);
+            if !key.is_empty() {
+                latest_added_seq_by_key
+                    .entry(key)
+                    .and_modify(|existing| {
+                        if seq > *existing {
+                            *existing = seq;
+                        }
+                    })
+                    .or_insert(seq);
+            }
+            text_by_memory_id.insert(memory_id, text);
+        }
+    }
+
+    let Some(min_added_seq) = min_added_seq else {
         return Ok(Vec::new());
     };
-    let min_removed_seq_i64 = min_removed_seq.as_i64();
 
-    let mut unresolved: std::collections::HashSet<Id> = removed_seq_by_id.keys().copied().collect();
-    let mut resolved_text_by_id: HashMap<Id, String> = HashMap::new();
-    let mut latest_added_seq_by_key: HashMap<String, Seq> = HashMap::new();
-    let added_kinds = EventKind::MemoryAdded.wire_names();
-
-    for kind in added_kinds {
-        let mut before: Option<i64> = None;
-        for _ in 0..USER_REMOVED_ADDED_MAX_PAGES {
-            if unresolved.is_empty() && before.is_some_and(|cursor| cursor <= min_removed_seq_i64) {
-                break;
-            }
-            let mut q = exec.sql();
-            q.push(EVENTS)
-                .push(" WHERE ")
-                .where_space()
-                .push("kind = ")
-                .bind(*kind);
-            if let Some(cursor) = before {
-                q.push(" AND seq < ").bind(cursor);
-            }
-            q.push(" ORDER BY seq DESC LIMIT ")
-                .bind(USER_REMOVED_ADDED_PAGE_LIMIT);
-            let rows = exec.fetch_all(q).await?;
-            let count = rows.len();
-            let mut last_seq = None;
-            for row in rows {
-                let Some(event) = event_from_row(&row)? else {
-                    continue;
-                };
-                last_seq = Some(event.seq.as_i64());
-                let Ok(added) = serde_json::from_value::<neha::record::MemoryAdded>(event.data)
-                else {
-                    continue;
-                };
-                // Mark any removed memory id seen (even out-of-scope) so we
-                // stop scanning older pages once every removed id is resolved.
-                let matched_removed = unresolved.remove(&added.memory);
-                let scope_matches = added.bot == bot
-                    && added.scope == scope
-                    && added.scope_id == scope_id
-                    && (added.acting == acting
-                        || matches!(
-                            scope,
-                            neha::memory::MemoryScope::Group | neha::memory::MemoryScope::Board
-                        ));
-                if !scope_matches {
-                    continue;
-                }
-                let key = neha::memory::normalize_memory_match_key(&added.text);
-                if !key.is_empty() {
-                    latest_added_seq_by_key
-                        .entry(key)
-                        .and_modify(|seq| {
-                            if event.seq > *seq {
-                                *seq = event.seq;
-                            }
-                        })
-                        .or_insert(event.seq);
-                }
-                if matched_removed {
-                    resolved_text_by_id.insert(added.memory, added.text);
-                }
-            }
-            before = last_seq;
-            if (count as i64) < USER_REMOVED_ADDED_PAGE_LIMIT || before.is_none() {
-                break;
-            }
+    // Resolve User-authored `MemoryRemoved` events for the memories in this
+    // scope (ignoring Bot self-`forget` and other Bots'/Users' deletions) in
+    // one pass via `json_each` on SQLite and `= ANY($N)` on PostgreSQL.
+    let memory_ids: Vec<String> = text_by_memory_id.keys().map(Id::to_string).collect();
+    let mut removed_seq_by_id: HashMap<Id, Seq> = HashMap::new();
+    for kind in EventKind::MemoryRemoved.wire_names() {
+        let mut q = exec.sql();
+        q.push("SELECT seq, ");
+        push_safe_event_json_text(&mut q, "data", "memory");
+        q.push(" AS memory_id FROM events WHERE ")
+            .where_space()
+            .push("kind = ")
+            .bind(*kind)
+            .push(" AND seq > ")
+            .bind(min_added_seq.as_i64())
+            .push(" AND ");
+        push_safe_event_json_text(&mut q, "author", "kind");
+        q.push(" = 'user' AND ");
+        push_safe_event_json_text(&mut q, "data", "memory");
+        q.push(" ")
+            .in_json_or_array(&memory_ids)
+            .push(" ORDER BY seq DESC");
+        for row in exec.fetch_all(q).await? {
+            let Some(seq) = Seq::from_i64(row.get_i64("seq")?) else {
+                continue;
+            };
+            let Some(memory_id) = row
+                .get_opt_str("memory_id")?
+                .and_then(|value| value.parse::<Id>().ok())
+            else {
+                continue;
+            };
+            removed_seq_by_id
+                .entry(memory_id)
+                .and_modify(|existing| {
+                    if seq > *existing {
+                        *existing = seq;
+                    }
+                })
+                .or_insert(seq);
         }
     }
 
-    let mut seen_keys = std::collections::HashSet::new();
+    let mut removed_order: Vec<(Id, Seq)> = removed_seq_by_id.into_iter().collect();
+    removed_order.sort_by(|(left_id, left_seq), (right_id, right_seq)| {
+        right_seq.cmp(left_seq).then_with(|| left_id.cmp(right_id))
+    });
+
+    let mut seen_keys = HashSet::new();
     let mut texts = Vec::new();
     for (memory_id, removed_seq) in removed_order {
-        let Some(text) = resolved_text_by_id.get(&memory_id) else {
+        let Some(text) = text_by_memory_id.get(&memory_id) else {
             continue;
         };
         let key = neha::memory::normalize_memory_match_key(text);
