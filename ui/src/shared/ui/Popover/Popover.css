@@ -20,8 +20,8 @@
   /* A bottom-docked action sheet sits above its scrim with tokenized inset and
      safe-area clearance, never relying on inline coordinates or !important. */
   .popover.popover--sheet {
-    left: var(--sp-3);
-    right: var(--sp-3);
+    left: calc(var(--sp-3) + var(--safe-left));
+    right: calc(var(--sp-3) + var(--safe-right));
     top: auto;
     bottom: calc(var(--sp-3) + var(--safe-bottom));
     width: auto;

@@ -64,7 +64,7 @@ export interface PopoverPoint {
 // should shrink instead of scrolling the whole menu.
 export default function Popover(props: PopoverProps) {
   const [panel, setPanel] = createSignal<HTMLDivElement>();
-  let scrimEl: HTMLDivElement | undefined;
+  const [scrim, setScrim] = createSignal<HTMLDivElement>();
   const gutter = 12;
 
   function syncFocusOwner(element: HTMLDivElement, anchor: HTMLElement | undefined): void {
@@ -255,7 +255,8 @@ export default function Popover(props: PopoverProps) {
         // Let the sheet scrim own its pointerdown + click sequence so the
         // scrim absorbs the trailing click before closing instead of letting
         // a tap pass through to whatever sits underneath.
-        if (target && scrimEl?.isConnected && scrimEl.contains(target)) return;
+        const currentScrim = untrack(scrim);
+        if (target && currentScrim?.isConnected && currentScrim.contains(target)) return;
         // An anchor-placed menu exempts its trigger button so a click on that
         // button toggles the menu instead of closing and reopening it. A
         // pointer-placed context menu has no toggle trigger: pressing anywhere
@@ -311,27 +312,35 @@ export default function Popover(props: PopoverProps) {
     },
   );
 
+  // Attach direct native listeners to the sheet scrim instead of delegated
+  // JSX handlers so iOS Safari treats the backdrop as clickable and
+  // stopPropagation runs at the scrim before bubbling to document.body.
+  createEffect(
+    () => (props.open && props.sheet === true ? scrim() : undefined),
+    (currentScrim) => {
+      if (!currentScrim) return;
+      const onPointerDown = (event: PointerEvent) => {
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      const onClick = (event: MouseEvent) => {
+        event.stopPropagation();
+        props.onClose("outside");
+      };
+      currentScrim.addEventListener("pointerdown", onPointerDown);
+      currentScrim.addEventListener("click", onClick);
+      return () => {
+        currentScrim.removeEventListener("pointerdown", onPointerDown);
+        currentScrim.removeEventListener("click", onClick);
+      };
+    },
+  );
+
   return (
     <Show when={props.open}>
       <Portal>
         <Show when={props.sheet}>
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: aria-hidden backdrop dismisses the sheet on pointer click; Escape closes via the shortcut layer. */}
-          {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard dismissal is handled by the sheet's Escape shortcut layer. */}
-          <div
-            ref={(element) => {
-              scrimEl = element;
-            }}
-            class="popover-scrim"
-            aria-hidden="true"
-            onPointerDown={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-            }}
-            onClick={(event) => {
-              event.stopPropagation();
-              props.onClose("outside");
-            }}
-          />
+          <div ref={setScrim} class="popover-scrim" aria-hidden="true" />
         </Show>
         {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the caller always supplies a role that supports aria-label (dialog, menu, or listbox). */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: keyboard navigation belongs to the role="menu" / role="dialog" / role="listbox" container supplied by the caller. */}

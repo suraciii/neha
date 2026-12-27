@@ -397,16 +397,28 @@ describe("Popover", () => {
     expect(panel.style.left).toBe("");
     expect(panel.style.top).toBe("");
 
-    // Pressing the scrim prevents default/propagation without closing early on
+    // Pressing the scrim prevents default/propagation directly on the scrim
+    // node (before reaching document.body) without closing early on
     // pointerdown, then closes on click so nothing underneath is activated.
-    const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
-    scrim.dispatchEvent(down);
-    expect(down.defaultPrevented).toBe(true);
-    expect(closed).not.toHaveBeenCalled();
+    const bodyPointerDown = vi.fn();
+    const bodyClick = vi.fn();
+    document.body.addEventListener("pointerdown", bodyPointerDown);
+    document.body.addEventListener("click", bodyClick);
+    try {
+      const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+      scrim.dispatchEvent(down);
+      expect(down.defaultPrevented).toBe(true);
+      expect(bodyPointerDown).not.toHaveBeenCalled();
+      expect(closed).not.toHaveBeenCalled();
 
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    scrim.dispatchEvent(click);
-    expect(closed).toHaveBeenCalledTimes(1);
-    expect(closed).toHaveBeenCalledWith("outside");
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+      scrim.dispatchEvent(click);
+      expect(bodyClick).not.toHaveBeenCalled();
+      expect(closed).toHaveBeenCalledTimes(1);
+      expect(closed).toHaveBeenCalledWith("outside");
+    } finally {
+      document.body.removeEventListener("pointerdown", bodyPointerDown);
+      document.body.removeEventListener("click", bodyClick);
+    }
   });
 });
