@@ -479,13 +479,20 @@ async function withBrowser(options, mock, home, username, password) {
     await back.click();
     const primary = page.locator("[data-bot-item]", { has: page.locator("[data-primary-bot]") });
     const primaryActions = primary.getByRole("button", { name: "Actions for Neha" });
-    await primaryActions.waitFor();
+    await primaryActions.waitFor({ state: "attached" });
     const open = await primary.locator("[data-bot-row]").boundingBox();
     const name = await primary.locator(".roster__name").boundingBox();
     const more = await primaryActions.boundingBox();
+    const moreStyle = await primaryActions.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { opacity: Number.parseFloat(style.opacity), pointerEvents: style.pointerEvents };
+    });
+    const moreHiddenAtRest = moreStyle.pointerEvents === "none" && moreStyle.opacity === 0;
     if (!open || !name || !more || more.width < 40 || more.height < 40 ||
-        open.x + open.width > more.x || Math.abs(name.x + name.width / 2 - phone.width / 2) > 1) {
-      fail(`the primary Chat and its menu must not compete for a tap: ${JSON.stringify({ open, name, more })}`);
+        (!moreHiddenAtRest && open.x + open.width > more.x) ||
+        Math.abs(open.x + open.width / 2 - phone.width / 2) > 1 ||
+        Math.abs(name.x + name.width / 2 - phone.width / 2) > 1) {
+      fail(`the primary Chat and its menu must not compete for a tap: ${JSON.stringify({ open, name, more, moreStyle })}`);
     }
     await page.locator("[data-bot-row]").filter({ hasText: botName }).click();
     const identity = page.locator(".chat__head .chat__name");
