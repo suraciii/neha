@@ -6,6 +6,24 @@ Neha uses calendar versioning (`YYYY.M.N` for Stable releases and `YYYY.M.N-beta
 
 ## Unreleased
 
+## 2026.12.2 - 2026-12-27
+
+### Added
+
+- Built-in Push Relay notifications for Android, including `neha-relay` push mode and Custom Push Relay configuration.
+- Mobile Group chat page, Thread experience, refined Space home roster layout with long-press actions, and Android Back navigation for Run details.
+- Flat Run details list with a shared detail sheet and ViewCard summaries for multi-field lookups.
+- Full Deployment Provider customization, zero-config invited Space onboarding, zero-credit onboarding with automatic fallback to Free Deployment Models, and matching-email verification when linking external identities.
+- Pre-Text Steer preemption, memory tombstones, deliverable hygiene, and compaction/batching improvements for Bot runs.
+
+### Fixed
+
+- Persisted read watermarks, batched read-state SQL queries, and unread lifecycle edge cases.
+- Unattended approval and wait loop guards, shell coding-agent command unwrapping, Run detail sheet history unwinding, Deployment credit UX, and invitation flows.
+- Push Relay authentication, revocation, garbage collection, and Android client reliability.
+
+## 2026.12.1 - 2026-12-26
+
 ### Added
 
 - Offline Bot template sharing and import (`.neha-bot`) with credential scanning and preview before import.
