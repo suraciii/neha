@@ -2424,6 +2424,9 @@ async fn an_expired_previous_step_keeps_its_skip_when_the_run_resumes_after_rest
         hold("Source done."),
         tool("shell", json!({"command": "expired-action"})),
         tool("ask_user", json!({"text": "Continue?"})),
+        // Parked before restart so Step 2's refused `ask_user` commits its
+        // `RunStep` skip and Step 3 restarts cleanly from recovery.
+        hold("Interrupted before restart."),
         tool("shell", json!({"command": "run-once"})),
         text("Recovered both steps."),
     ])
@@ -2451,12 +2454,31 @@ async fn an_expired_previous_step_keeps_its_skip_when_the_run_resumes_after_rest
         expired_event.data["arguments"],
         json!({"command": "expired-action"})
     );
-    let (reached, _release) = neha_space::test_support::server::pause_work_for_test(target);
     fixture.clock.advance(Duration::from_secs(31 * 60));
     next_event(&mut fixture.events, EventKind::ApprovalExpired, Some(run)).await;
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
-        .await
-        .unwrap();
+    // Wait until Step 2 (`ask_user`) has been refused, its `RunStep` skip has
+    // committed, and Step 3's Provider request has reached the held gate.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let arrived = fixture.recorded.lock().unwrap().iter().any(|request| {
+                request["messages"].as_array().is_some_and(|messages| {
+                    messages.iter().any(|message| {
+                        message["role"] == "tool"
+                            && message["content"]
+                                .as_str()
+                                .is_some_and(|text| text.contains("already expired"))
+                    })
+                })
+            });
+            if arrived {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Step 2's refused ask_user reaches Step 3 before restart");
+    let pre_restart_requests = fixture.recorded.lock().unwrap().len();
     let mut fixture = restart_fixture_pausing(fixture, Some(target)).await;
     let HostFrame::Action { id, action, .. } =
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -2478,6 +2500,33 @@ async fn an_expired_previous_step_keeps_its_skip_when_the_run_resumes_after_rest
             command: "run-once".to_owned()
         }
     );
+    // The post-restart Step 3 Provider request must replay Step 2's durable
+    // refusal text rather than failing recovery or inventing a fallback.
+    {
+        let recorded = fixture.recorded.lock().unwrap();
+        let replayed_request = recorded
+            .get(pre_restart_requests)
+            .expect("the restarted run sends Step 3 to the Provider");
+        let tool_texts: Vec<&str> = replayed_request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .filter_map(|message| message["content"].as_str())
+            .collect();
+        assert!(
+            tool_texts
+                .iter()
+                .any(|text| text.contains("already expired")),
+            "post-restart replay must carry Step 2's refusal: {tool_texts:?}"
+        );
+        assert!(
+            tool_texts
+                .iter()
+                .all(|text| !text.contains("the Question has no recorded answer")),
+            "post-restart replay must not fall back to missing-answer wording: {tool_texts:?}"
+        );
+    }
     reply_action(
         &mut fixture.local.device,
         id,

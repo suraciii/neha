@@ -1028,6 +1028,30 @@ pub async fn read_projection_snapshot_with_batch(
         ReadRequest::Questions { chat, limit } => Ok(ReadResponse::Questions(
             read_questions_in(exec, chat, limit).await?,
         )),
+        ReadRequest::QuestionsForRuns { runs } => {
+            let runs = sorted_unique_ids(runs);
+            let chunks: Vec<_> = batch_chunks(exec.dialect(), &runs).collect();
+            let single_chunk = chunks.len() <= 1;
+            let mut questions = Vec::new();
+            for chunk in chunks {
+                let run_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(QUESTION_COLUMNS)
+                    .push(" FROM questions WHERE ")
+                    .where_space()
+                    .push("run_id ")
+                    .in_strings(&run_ids)
+                    .push(" ORDER BY seq ASC");
+                for row in exec.fetch_all(q).await? {
+                    questions.push(QuestionReadRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            if !single_chunk {
+                questions.sort_by_key(|question| question.seq);
+            }
+            Ok(ReadResponse::Questions(questions))
+        }
         ReadRequest::Question { question } => Ok(ReadResponse::Question(Box::new(
             read_question(exec, question).await?,
         ))),

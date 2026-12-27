@@ -307,6 +307,22 @@ impl StoreReader {
             .questions()
     }
 
+    /// Reads all Questions for any Run in `runs`, ordered by `seq ASC`.
+    pub async fn questions_for_runs(
+        &self,
+        runs: &[Id],
+    ) -> Result<Vec<crate::state::QuestionView>, StoreError> {
+        if runs.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(ReadRequest::QuestionsForRuns {
+                runs: sorted_unique_ids(runs.to_vec()),
+            })
+            .await?
+            .questions()
+    }
+
     /// Reads one Question by identifier from `questions`.
     pub async fn question_by_id(
         &self,

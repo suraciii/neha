@@ -1299,24 +1299,30 @@ describe("RunDetailSheet", () => {
       copyCount += 1;
       return copyCount === 1 ? firstCopy.promise : secondCopy.promise;
     });
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText },
     });
-    setup({ kind: "usage" }, { trace: runTrace({ usage: USAGE }) });
-    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
-    const live = dialog.querySelector('[aria-live="polite"]');
-    if (!live) throw new Error("missing live region");
-    const copyButton = within(dialog).getByRole("button", { name: "Copy stats" });
+    try {
+      setup({ kind: "usage" }, { trace: runTrace({ usage: USAGE }) });
+      const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+      const live = dialog.querySelector('[aria-live="polite"]');
+      if (!live) throw new Error("missing live region");
+      const copyButton = within(dialog).getByRole("button", { name: "Copy stats" });
 
-    fireEvent.click(copyButton);
-    firstCopy.resolve();
-    await waitFor(() => expect(live.textContent).toBe("Copied"));
+      fireEvent.click(copyButton);
+      firstCopy.resolve();
+      await waitFor(() => expect(live.textContent).toBe("Copied"));
 
-    fireEvent.click(copyButton);
-    await waitFor(() => expect(live.textContent).toBe(""));
-    secondCopy.resolve();
-    await waitFor(() => expect(live.textContent).toBe("Copied"));
+      fireEvent.click(copyButton);
+      await waitFor(() => expect(live.textContent).toBe(""));
+      secondCopy.resolve();
+      await waitFor(() => expect(live.textContent).toBe("Copied"));
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   it("shows step and source chips on a web/action sheet and renders localized labels", async () => {

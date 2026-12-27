@@ -387,6 +387,13 @@ async fn unattended_expired_wait_refusal_in(
     if has_expired_question {
         return Ok(Some(UNATTENDED_EXPIRED_WAIT_REFUSAL.to_owned()));
     }
+    let questions = reader
+        .questions_for_runs(&run_ids)
+        .await
+        .map_err(|error| LoopError::Record(error.to_string()))?;
+    if questions.iter().any(|question| question.expired) {
+        return Ok(Some(UNATTENDED_EXPIRED_WAIT_REFUSAL.to_owned()));
+    }
     for &id in &run_ids {
         let approvals = reader
             .approvals_for_run(id)
@@ -1050,6 +1057,7 @@ mod tests {
     struct FakeWaitReader {
         approvals: Vec<neha_record::state::ApprovalView>,
         vault_requests: Vec<neha_record::state::VaultRequestView>,
+        questions: Vec<neha_record::state::QuestionView>,
     }
 
     impl neha_record::store::ReadBackend for FakeWaitReader {
@@ -1111,6 +1119,15 @@ mod tests {
                         .cloned()
                         .collect();
                     neha_record::store::read::ReadResponse::VaultRequests(matching)
+                }
+                neha_record::store::read::ReadRequest::QuestionsForRuns { runs } => {
+                    let matching = self
+                        .questions
+                        .iter()
+                        .filter(|question| runs.contains(&question.run))
+                        .cloned()
+                        .collect();
+                    neha_record::store::read::ReadResponse::Questions(matching)
                 }
                 other => {
                     return Box::pin(async move {
@@ -1275,6 +1292,7 @@ mod tests {
             neha_record::store::StoreReader::from_backend(std::sync::Arc::new(FakeWaitReader {
                 approvals: Vec::new(),
                 vault_requests: Vec::new(),
+                questions: Vec::new(),
             }));
         assert_eq!(
             super::unattended_expired_wait_refusal_in(&state, &empty_reader, run)
@@ -1294,6 +1312,7 @@ mod tests {
             neha_record::store::StoreReader::from_backend(std::sync::Arc::new(FakeWaitReader {
                 approvals: vec![approval_view_for_test(run, true)],
                 vault_requests: Vec::new(),
+                questions: Vec::new(),
             }));
         assert_eq!(
             super::unattended_expired_wait_refusal_in(&state, &approval_reader, run)
@@ -1315,6 +1334,7 @@ mod tests {
             neha_record::store::StoreReader::from_backend(std::sync::Arc::new(FakeWaitReader {
                 approvals: Vec::new(),
                 vault_requests: vec![vault_request_view_for_test(run, true)],
+                questions: Vec::new(),
             }));
         assert_eq!(
             super::unattended_expired_wait_refusal_in(&state, &vault_reader, run)
@@ -1331,7 +1351,35 @@ mod tests {
             Some(super::UNATTENDED_EXPIRED_WAIT_REFUSAL)
         );
 
-        // Expired Question on parent trips both parent and direct child.
+        // Cold expired Question on a finished parent (evicted from Hot
+        // `state.runs` and `state.questions`) still trips its direct subagent child.
+        let finished_parent = Id::new();
+        let cold_child = Id::new();
+        state.write().unwrap().runs.insert(
+            cold_child,
+            run_view_for_test(
+                cold_child,
+                neha::record::RunOrigin::Subagent,
+                Some(finished_parent),
+            ),
+        );
+        let cold_question_reader =
+            neha_record::store::StoreReader::from_backend(std::sync::Arc::new(FakeWaitReader {
+                approvals: Vec::new(),
+                vault_requests: Vec::new(),
+                questions: vec![question_view_for_test(finished_parent, true)],
+            }));
+        assert!(state.read().unwrap().questions.is_empty());
+        assert!(!state.read().unwrap().runs.contains_key(&finished_parent));
+        assert_eq!(
+            super::unattended_expired_wait_refusal_in(&state, &cold_question_reader, cold_child)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(super::UNATTENDED_EXPIRED_WAIT_REFUSAL)
+        );
+
+        // Expired Question in Hot state on parent trips both parent and direct child.
         let question = question_view_for_test(run, true);
         state
             .write()
@@ -1369,6 +1417,7 @@ mod tests {
             neha_record::store::StoreReader::from_backend(std::sync::Arc::new(FakeWaitReader {
                 approvals: vec![approval_view_for_test(attended, true)],
                 vault_requests: vec![vault_request_view_for_test(attended, true)],
+                questions: vec![question_view_for_test(attended, true)],
             }));
         assert_eq!(
             super::unattended_expired_wait_refusal_in(&state, &attended_reader, attended)

@@ -268,6 +268,9 @@ pub enum ReadRequest {
         /// Newest rows to read; `None` defaults to 200 and caps at 500.
         limit: Option<usize>,
     },
+    QuestionsForRuns {
+        runs: Vec<Id>,
+    },
     Question {
         question: Id,
     },

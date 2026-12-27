@@ -2478,7 +2478,7 @@ impl Recorder for RunRecorder<'_, '_> {
             Err(refusal) => return Ok(QuestionAnswer::Answered(refusal)),
         };
         if let Some(refusal) = unattended_expired_wait_refusal(&self.log).await? {
-            return Ok(QuestionAnswer::Answered(refusal));
+            return Ok(QuestionAnswer::Refused(refusal));
         }
         let index = self.call_index(step, call)?;
         let question = Id::new();

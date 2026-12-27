@@ -11621,6 +11621,13 @@ async fn finished_run_and_questions_move_cold_and_keep_canonical_rows<F: Contrac
     let pending_row = reader.question_by_id(pending).await.unwrap().unwrap();
     assert!(pending_row.closed);
     assert!(!pending_row.pending());
+    let run_questions = reader.questions_for_runs(&[run]).await.unwrap();
+    assert_eq!(run_questions.len(), 3);
+    assert!(
+        run_questions
+            .iter()
+            .any(|q| q.question == expired && q.expired)
+    );
 
     assert!(!rebuilt.runs.contains_key(&run));
     for question in [decided, expired, pending] {
