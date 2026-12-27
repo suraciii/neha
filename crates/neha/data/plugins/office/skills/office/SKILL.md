@@ -50,7 +50,7 @@ Call `load_tools` with query `document` to enable `document_render`, `document_c
 ## 4. Deliver
 
 Follow this Run's delivery rule:
-- Main Run (Chat, Group, or Board) on a Hosted or Local Computer: deliver with `neha chat send --file <path>` and a concise note of what was built and validated (a file left only in the Workspace is not delivered).
+- Main Run (Chat, Group, or Board) on a Hosted or Local Computer: deliver only the verified final file(s) with `neha chat send --file <path>` and a concise note of what was built and validated (a file left only in the Workspace is not delivered). Keep helper scripts, intermediate drafts, and rendered self-check images in the Workspace so Chat and Library stay clean.
 - Subagent or SSH Computer: never call `neha chat send`; save to the shared Workspace or host path and report the path in your final answer.
 
 ## Hard boundaries

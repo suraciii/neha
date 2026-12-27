@@ -1563,6 +1563,8 @@ fn web_loop_recorder<'a>(
             chat,
             acting: owner,
         }),
+        visible_text_seen: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        steer_preempt_debounce: neha_bot::run::journal::DEFAULT_STEER_PREEMPT_DEBOUNCE,
     }
 }
 

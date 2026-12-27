@@ -696,6 +696,11 @@ struct TestRecorder {
     consumed_steers: Vec<Vec<Id>>,
     /// The pending Steers each request reads, in request order.
     steers: VecDeque<Vec<Steer>>,
+    /// The `already_seen` slices passed to `wait_for_steer_preemption`.
+    preempt_seen: Mutex<Vec<Vec<Id>>>,
+    /// Whether each `wait_for_steer_preemption` call resolves (after one yield)
+    /// or stays pending forever.
+    preempt_triggers: Mutex<VecDeque<bool>>,
     reasoning: Vec<(u32, Option<ReasoningCapture>)>,
     approvals: Vec<(u32, String, Id)>,
     /// The answers `approve` returns in order; Allow once it runs out.
@@ -791,6 +796,24 @@ impl TestRecorder {
 impl Recorder for TestRecorder {
     async fn steers(&mut self) -> Result<Vec<Steer>, LoopError> {
         Ok(self.steers.pop_front().unwrap_or_default())
+    }
+
+    async fn wait_for_steer_preemption(&self, already_seen: &[Id]) {
+        self.preempt_seen
+            .lock()
+            .unwrap()
+            .push(already_seen.to_vec());
+        let trigger = self
+            .preempt_triggers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(false);
+        if trigger {
+            tokio::task::yield_now().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
     }
 
     async fn cancelled(&mut self) -> bool {
@@ -7989,5 +8012,103 @@ async fn multi_step_tool_round_retains_each_assistant_turns_continuation() {
         step3_assistants[1].continuation.as_ref(),
         Some(&cont2),
         "latest assistant turn keeps its own continuation"
+    );
+}
+
+#[tokio::test]
+async fn pre_text_steer_preempts_in_flight_attempt_once_per_step_and_never_self_preempts() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct BlockingOnceModel {
+        calls: AtomicUsize,
+        requests: Mutex<Vec<ModelRequest>>,
+    }
+
+    impl Model for BlockingOnceModel {
+        async fn complete(&self, request: ModelRequest) -> Result<ModelReply, ModelFailure> {
+            let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
+            self.requests.lock().unwrap().push(request);
+            if attempt == 0 {
+                std::future::pending::<()>().await;
+            }
+            Ok(ModelReply {
+                content: Some("answered with updated steer".to_owned()),
+                reasoning: None,
+                tool_calls: Vec::new(),
+                usage: Usage::default(),
+                continuation: None,
+                web_activities: Vec::new(),
+            })
+        }
+    }
+
+    let initial_steer_id = Id::new();
+    let new_steer_id = Id::new();
+    let initial_steer = Steer {
+        message: initial_steer_id,
+        text: "initial steer already in request".to_owned(),
+        pictures: Vec::new(),
+    };
+    let fresh_steer = Steer {
+        message: new_steer_id,
+        text: "Wait, add the mechanics question on slide 3".to_owned(),
+        pictures: Vec::new(),
+    };
+
+    let model = BlockingOnceModel {
+        calls: AtomicUsize::new(0),
+        requests: Mutex::new(Vec::new()),
+    };
+    let mut recorder = TestRecorder {
+        // First read (step top) returns initial_steer; second read (after
+        // preemption) returns both initial_steer (still unconsumed in State)
+        // and fresh_steer — proving initial_steer is never duplicated.
+        steers: VecDeque::from([
+            vec![initial_steer.clone()],
+            vec![initial_steer, fresh_steer],
+        ]),
+        preempt_triggers: Mutex::new(VecDeque::from([true, true])),
+        ..TestRecorder::default()
+    };
+
+    let (text, _usage, succeeded) = reply_outcome(
+        run(
+            &FakeRuntime::default(),
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("make a 10-slide deck")], 100),
+        )
+        .await,
+    );
+
+    assert!(succeeded);
+    assert_eq!(text, "answered with updated steer");
+    // Waiter received `initial_steer_id` as `already_seen` and was invoked only
+    // once because the per-step cap is 1.
+    let waiter_calls = recorder.preempt_seen.lock().unwrap();
+    assert_eq!(waiter_calls.len(), 1);
+    assert_eq!(waiter_calls[0], vec![initial_steer_id]);
+
+    // The aborted first attempt was dropped and the second attempt carried both
+    // steers cleanly without duplicating `initial_steer`.
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let second_user_texts: Vec<&str> = requests[1]
+        .messages
+        .iter()
+        .filter(|message| message.role == Role::User)
+        .filter_map(|message| message.content.as_deref())
+        .collect();
+    assert_eq!(
+        second_user_texts,
+        vec![
+            "make a 10-slide deck",
+            "initial steer already in request",
+            "Wait, add the mechanics question on slide 3",
+        ]
+    );
+    assert_eq!(
+        recorder.consumed_steers,
+        vec![vec![initial_steer_id, new_steer_id]]
     );
 }

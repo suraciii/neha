@@ -52,7 +52,7 @@ Load the chosen agent's reference before its first run in the conversation.
 - Confirm the run truly finished: check structured JSON final status when a CLI exits `0` on model errors, and confirm its build/test checks passed.
 - If the coding agent fails or is interrupted, report the reason to the User or retry with a different approach; source edits stay with the coding agent.
 - On a worker-backed Hosted Computer, use the built-in browser (`browser_navigate` to `http://127.0.0.1:<port>`) or Screen to verify web apps live; on a Local Computer, share the `localhost` URL or attach screenshots via File—or, when a Computer-local browser MCP (such as `chrome-devtools` or `playwright`) is configured, use it to verify the web app live.
-- Deliver layered outcomes matched to what the User wants: a concise summary in Chat, a compact `present_card` with a `copy` button for the coding agent's resume command or working directory so it remains one click away even after history compaction, screenshots/artifacts via File, or a saved Page for deep code reviews and multi-file reports. Stay in Chat by default; suggest a Board for multi-track or ongoing work.
+- Deliver layered outcomes matched to what the User wants: a concise summary in Chat, a compact `present_card` with a `copy` button for the coding agent's resume command or working directory so it remains one click away even after history compaction, verified final screenshots/artifacts via File (keep intermediate debug screenshots, logs, and scratch scripts in the Workspace rather than cluttering Chat or Library), or a saved Page for deep code reviews and multi-file reports. Stay in Chat by default; suggest a Board for multi-track or ongoing work.
 
 ## References
 

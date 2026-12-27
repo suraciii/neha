@@ -6189,6 +6189,7 @@ mod journal {
                 provider_scope: neha::usage::ProviderScope::Space,
                 protocol: neha::surface::ProviderProtocol::ChatCompletions,
                 thinking: None,
+                run_thinking: None,
                 reads_images: true,
                 context_window: 0,
                 model_max_output: 100,
@@ -6202,6 +6203,8 @@ mod journal {
             external_taint: false,
             instruction: neha_bot::run::InstructionState::default(),
             web_search: None,
+            visible_text_seen: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            steer_preempt_debounce: neha_bot::run::journal::DEFAULT_STEER_PREEMPT_DEBOUNCE,
         };
 
         let board = neha::id::Id::new();
@@ -6297,6 +6300,419 @@ mod journal {
             recorder.tainted,
             "a Library Page body the Run did not write marks the live Run tainted"
         );
+    }
+
+    #[tokio::test]
+    async fn wait_for_steer_preemption_ignores_seen_steers_fires_before_text_and_blocks_after_text()
+    {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        use neha::id::Id;
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha_loop::Recorder as _;
+        use serde_json::json;
+
+        use super::super::test_support::{vault_recorder, vault_recorder_space};
+
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let model = crate::commands::bot_ports::BareModelClient(
+            neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        );
+        let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+        recorder.steer_preempt_debounce = Duration::ZERO;
+
+        let seen_steer = Id::new();
+        space
+            .plane
+            .store
+            .append(neha_record_sql::store::AppendRequest::new(
+                Id::new(),
+                "test:steer-seen",
+                vec![
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": seen_steer, "chat": chat, "text": "already seen"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunSteered,
+                        Author::User(owner),
+                        json!({"run": run, "message": seen_steer}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        // Poll once explicitly: an already-seen unconsumed steer must stay
+        // Pending without relying on a wall-clock sleep.
+        let already_seen = [seen_steer];
+        let mut seen_wait = Box::pin(recorder.wait_for_steer_preemption(&already_seen));
+        assert!(
+            futures_util::poll!(&mut seen_wait).is_pending(),
+            "already-seen unconsumed steers must not self-preempt"
+        );
+
+        let fresh_steer = Id::new();
+        let appended = space
+            .plane
+            .store
+            .append(neha_record_sql::store::AppendRequest::new(
+                Id::new(),
+                "test:steer-fresh",
+                vec![
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": fresh_steer, "chat": chat, "text": "fresh steer"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunSteered,
+                        Author::User(owner),
+                        json!({"run": run, "message": fresh_steer}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        for event in appended.events {
+            let _ = space.plane.events.send(event);
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), seen_wait)
+            .await
+            .expect("a fresh RunSteered before visible text triggers preemption");
+
+        recorder.visible_text_seen.store(true, Ordering::Release);
+        let mut after_text_wait = Box::pin(recorder.wait_for_steer_preemption(&already_seen));
+        assert!(
+            futures_util::poll!(&mut after_text_wait).is_pending(),
+            "once visible reply text has started streaming, preemption must stay pending"
+        );
+    }
+
+    #[tokio::test]
+    async fn delivery_batch_wakes_early_when_running_sibling_finishes_or_waits() {
+        use std::time::Duration;
+
+        use neha::id::Id;
+        use neha::record::{Author, EventDraft, EventKind};
+        use serde_json::json;
+
+        use crate::commands::fixtures::TestSpace;
+
+        let space = TestSpace::builder().live_runs().open().await;
+        let owner = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let parent_run = Id::new();
+        let parent_message = Id::new();
+        let child_done = Id::new();
+        let child_sibling = Id::new();
+        let subagent_done = Id::new();
+        let subagent_sibling = Id::new();
+        space
+            .record(
+                Id::new(),
+                "test:batch-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": parent_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": parent_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": parent_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": parent_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "status": "succeeded"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": child_done,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": child_done,
+                            "message": parent_message,
+                            "settles_command": false,
+                            "origin": "subagent",
+                            "subagent": subagent_done,
+                            "subagent_title": "Done child",
+                            "subagent_parent": parent_run,
+                            "input": "Task A",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": child_done,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": child_done,
+                            "message": parent_message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": child_done, "status": "succeeded"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": child_sibling,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": child_sibling,
+                            "message": parent_message,
+                            "settles_command": false,
+                            "origin": "subagent",
+                            "subagent": subagent_sibling,
+                            "subagent_title": "Active sibling",
+                            "subagent_parent": parent_run,
+                            "input": "Task B",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": child_sibling,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": child_sibling,
+                            "message": parent_message,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+
+        // Set a long batch window so any bug that sleeps to the deadline fails
+        // the timeout below, while early wakeup on sibling `RunWaiting` passes
+        // immediately.
+        space
+            .plane
+            .runs
+            .set_delivery_batch_window_for_test(Duration::from_secs(30));
+
+        let child_view = space
+            .plane
+            .store
+            .reader()
+            .run_by_id(child_done)
+            .await
+            .unwrap()
+            .expect("finished child");
+        let seq_before = neha::seq::Seq::ZERO;
+
+        let baseline_receivers = space.plane.events.receiver_count();
+        let deps = space.deps().clone();
+        let enqueue = tokio::spawn(async move {
+            neha_bot::run::enqueue_delivery_for_test(&deps, bot, &child_view).await
+        });
+        // Wait until `wait_for_delivery_batch` subscribes to `plane.events`,
+        // proving `enqueue_delivery` is parked in the batch window while
+        // `child_sibling` is `Running`.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while space.plane.events.receiver_count() <= baseline_receivers {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("enqueue_delivery should subscribe to plane.events inside wait_for_delivery_batch");
+        assert!(
+            !enqueue.is_finished(),
+            "finished child should stay parked in the batch window while sibling is Running"
+        );
+
+        // Transitioning the sibling to `Waiting` wakes the batch wait early.
+        let waiting = space
+            .plane
+            .store
+            .append(neha_record_sql::store::AppendRequest::new(
+                Id::new(),
+                "test:batch-sibling-waiting",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunWaiting,
+                        Author::Bot(bot),
+                        json!({"run": child_sibling, "reason": "control"}),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        for event in waiting.events {
+            let _ = space.plane.events.send(event);
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), enqueue)
+            .await
+            .expect("batch wait must wake early when sibling enters Waiting")
+            .unwrap()
+            .unwrap();
+
+        let queued_deliveries: Vec<_> = space
+            .plane
+            .store
+            .events_from(seq_before, 50)
+            .await
+            .unwrap()
+            .events
+            .into_iter()
+            .filter(|event| {
+                event.kind == EventKind::RunQueued
+                    && event.data.get("origin").and_then(serde_json::Value::as_str)
+                        == Some("subagent_delivery")
+            })
+            .collect();
+        assert_eq!(
+            queued_deliveries.len(),
+            1,
+            "exactly one SubagentDelivery wake should be queued after early wakeup"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_flushed_notes_skips_user_deleted_tombstones_but_writes_fresh_notes() {
+        use neha::id::Id;
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha_bot::run::journal::FlushedNote;
+        use serde_json::json;
+
+        use super::super::test_support::{vault_recorder, vault_recorder_space};
+
+        let (space, owner, bot, chat, run) = vault_recorder_space().await;
+        let deleted_memory = Id::new();
+        space
+            .plane
+            .store
+            .append(neha_record_sql::store::AppendRequest::new(
+                Id::new(),
+                "test:tombstone-flush",
+                vec![
+                    EventDraft::new(
+                        EventKind::MemoryAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "memory": deleted_memory,
+                            "bot": bot,
+                            "kind": "note",
+                            "scope": "owner",
+                            "scope_id": null,
+                            "author": bot,
+                            "author_bot": true,
+                            "acting": owner,
+                            "source": run,
+                            "source_kind": "run",
+                            "text": "Prefers dark blue decks",
+                            "replaces": [],
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MemoryRemoved,
+                        Author::User(owner),
+                        json!({"memory": deleted_memory}),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        let model = crate::commands::bot_ports::BareModelClient(
+            neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        );
+        let recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+
+        recorder
+            .log
+            .write_flushed_notes(vec![
+                FlushedNote {
+                    text: "  prefers  DARK blue decks ".to_owned(),
+                    replaces: Vec::new(),
+                },
+                FlushedNote {
+                    text: "Weekly team sync is on Tuesday".to_owned(),
+                    replaces: Vec::new(),
+                },
+            ])
+            .await;
+
+        let active = space
+            .plane
+            .store
+            .reader()
+            .bot_memories(bot, true)
+            .await
+            .unwrap();
+        let texts: Vec<&str> = active.iter().map(|entry| entry.text.as_str()).collect();
+        assert_eq!(texts, vec!["Weekly team sync is on Tuesday"]);
     }
 
     /// A Provider that counts three estimation units per token refuses the

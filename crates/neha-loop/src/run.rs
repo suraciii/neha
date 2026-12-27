@@ -601,7 +601,8 @@ pub trait Recorder {
         std::future::ready(Ok(Vec::new()))
     }
 
-    /// Returns the Steers one request reads, with their visual attachments.
+    /// Returns the Steers one request reads, with their visual attachments,
+    /// excluding any steer IDs in `already_seen` before spending picture budget.
     ///
     /// The default keeps the text-only recorder contract. A recorder that
     /// owns File bytes can use the already-built history to spend the remainder
@@ -610,9 +611,33 @@ pub trait Recorder {
         &mut self,
         _messages: &[Message],
         _reads_images: bool,
+        already_seen: &[Id],
     ) -> impl Future<Output = Result<Vec<Steer>, LoopError>> + Send {
-        self.steers()
+        let seen: Vec<Id> = already_seen.to_vec();
+        let fut = self.steers();
+        async move {
+            let mut steers = fut.await?;
+            if !seen.is_empty() {
+                steers.retain(|steer| !seen.contains(&steer.message));
+            }
+            Ok(steers)
+        }
     }
+
+    /// Resolves when a new user Steer (not in `already_seen`) should preempt
+    /// an in-flight Model attempt before visible reply text has begun.
+    ///
+    /// Implementations own debouncing and the visible-text guard: once this
+    /// future resolves, the loop drops the in-flight attempt without recording
+    /// or consuming it and re-reads pending Steers. The default never resolves.
+    fn wait_for_steer_preemption(&self, _already_seen: &[Id]) -> impl Future<Output = ()> + Send {
+        std::future::pending()
+    }
+
+    /// Records structured telemetry after an in-flight Model attempt was
+    /// preempted for a fresh user Steer, including the estimated unbilled
+    /// input tokens of the dropped attempt.
+    fn note_steer_preemption(&self, _step: u32, _estimated_input_tokens: u64) {}
 
     /// Returns the finished Subagent Runs this Run has not read yet.
     ///
@@ -1679,6 +1704,9 @@ where
     // Truncated tool calls and empty truncated replies get bounded in-run
     // self-recovery retries so the Model can split large writes into chunks.
     let mut truncation_retries = 0u8;
+    // How many in-flight Model attempts this Run has preempted before visible
+    // text when a fresh user Steer arrived.
+    let mut steer_preempts = 0u8;
     // Consecutive failures of one tool call feed a light convergence hint: the
     // next Model request reminds the Model once to stop repeating the call.
     let mut failure_streak = FailureStreak::default();
@@ -1756,6 +1784,7 @@ where
                     overflow_compacted: &mut overflow_compacted,
                     silent_nudged: &mut silent_nudged,
                     truncation_retries: &mut truncation_retries,
+                    steer_preempts: &mut steer_preempts,
                     continuation: &mut continuation,
                     failure: &mut failure_streak,
                     repeat: &mut repeat_streak,

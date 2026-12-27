@@ -150,6 +150,16 @@ impl FromStr for MemorySourceKind {
     }
 }
 
+/// Normalizes a memory entry's text for deterministic tombstone matching:
+/// trims edges, collapses whitespace runs to single spaces, and lowercases.
+#[must_use]
+pub fn normalize_memory_match_key(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// A memory kind this version does not know.
 #[derive(Debug, thiserror::Error)]
 #[error("unknown memory kind: {0}")]

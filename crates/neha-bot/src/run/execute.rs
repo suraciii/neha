@@ -278,15 +278,17 @@ pub async fn compact_history(
         let conversation = log
             .flushed_conversation(&history, &offered.mcp.prompt_catalog())
             .await;
+        let tombstones = log.removed_memory_tombstones().await;
         let notes = tokio::select! {
             biased;
             _ = cancel.cancelled() => return (history, history_cursors, initial_memory_window),
-            notes = compactor.flush(&conversation, &tools) => notes,
+            notes = compactor.flush_with_tombstones(&conversation, &tools, &tombstones) => notes,
         };
         if cancel.is_cancelled() {
             return (history, history_cursors, initial_memory_window);
         }
-        log.write_flushed_notes(notes).await;
+        log.write_flushed_notes_with_tombstones(notes, &tombstones)
+            .await;
     }
     // The summary reuses the Run's own system prompt, offered tools, and the
     // Messages before the cut, then appends its instruction. A stop that lands
@@ -1538,7 +1540,12 @@ impl neha_loop::Model for PortedModel<'_> {
     {
         let port = self.port;
         let call = self.call;
-        async move { port.complete(call, request).await }
+        async move {
+            if let Some(flag) = &call.visible_text_seen {
+                flag.store(false, Ordering::Release);
+            }
+            port.complete(call, request).await
+        }
     }
 }
 
@@ -1843,6 +1850,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         }
         None => (None, None, None),
     };
+    let visible_text_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let step_call = PrivateModelCall {
         run: pending.run,
         chat: Some(pending.chat.id()),
@@ -1863,6 +1871,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         budget: Some(&budget),
         abort: Some(&abort),
         abort_watch: Some(cancel.watch()),
+        visible_text_seen: Some(Arc::clone(&visible_text_seen)),
         meter: step_meter,
     };
     let space_model = PortedModel {
@@ -1911,6 +1920,8 @@ pub async fn execute_run<R: RunActionRuntime>(
             chat: pending.chat.id(),
             acting: pending.acting,
         }),
+        visible_text_seen,
+        steer_preempt_debounce: crate::run::journal::DEFAULT_STEER_PREEMPT_DEBOUNCE,
     };
     // The Space's web routing decided which built-in web tools this Run may
     // call; only those stay in the Run's tool table. The catalog behind the

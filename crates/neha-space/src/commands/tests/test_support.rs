@@ -559,6 +559,8 @@ fn recorder_with<'a>(
         external_taint: false,
         instruction: neha_bot::run::InstructionState::default(),
         web_search: None,
+        visible_text_seen: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        steer_preempt_debounce: neha_bot::run::journal::DEFAULT_STEER_PREEMPT_DEBOUNCE,
     }
 }
 

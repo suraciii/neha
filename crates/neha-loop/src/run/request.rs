@@ -26,6 +26,12 @@ use super::{
 /// single-response output limit before completing a tool call or producing text.
 const MAX_TRUNCATED_RETRIES: u8 = 2;
 
+/// The maximum Pre-Text Steer preemptions allowed on one step.
+const MAX_STEER_PREEMPTS_PER_STEP: u8 = 1;
+
+/// The maximum Pre-Text Steer preemptions allowed across an entire Run.
+const MAX_STEER_PREEMPTS_PER_RUN: u8 = 3;
+
 /// The inputs one fresh Model request uses.
 pub(super) struct RequestConfig<'a> {
     pub(super) step: u32,
@@ -60,6 +66,8 @@ pub(super) struct RequestState<'a> {
     pub(super) silent_nudged: &'a mut bool,
     /// How many automatic output-truncation recovery retries this Run has spent.
     pub(super) truncation_retries: &'a mut u8,
+    /// How many Pre-Text Steer preemptions this Run has spent.
+    pub(super) steer_preempts: &'a mut u8,
     pub(super) continuation: &'a mut Option<Continuation>,
     /// The Run's consecutive-failure streak, cleared when a Steer changes what
     /// the Model should do next.
@@ -111,6 +119,7 @@ where
         overflow_compacted,
         silent_nudged,
         truncation_retries,
+        steer_preempts,
         continuation,
         failure,
         repeat,
@@ -120,7 +129,9 @@ where
     // after the results of the step before it. Its pictures share the trigger's
     // turn budget. The reply records the Messages it read, so a steer that lands
     // after this request stays for the next step.
-    let mut steers = recorder.steers_for_request(messages, reads_images).await?;
+    let mut steers = recorder
+        .steers_for_request(messages, reads_images, &[])
+        .await?;
     if !reads_images {
         for steer in &mut steers {
             steer.pictures.clear();
@@ -158,7 +169,7 @@ where
     } else {
         None
     };
-    let failure_hint = [failure.take_hint(), repeat.take_hint(), long_run_hint]
+    let mut failure_hint = [failure.take_hint(), repeat.take_hint(), long_run_hint]
         .into_iter()
         .flatten()
         .reduce(|mut combined, part| {
@@ -254,10 +265,12 @@ where
     // The one-shot silent-reply nudge active on this step's retries, kept so a
     // subsequent overflow or truncation rebuild still carries it.
     let mut active_silent_nudge: Option<String> = None;
+    let mut preempts_this_step = 0u8;
     let rebuild_projection = |messages: &[Message],
                               anchor: Option<&Anchor>,
                               rebuild_with_anchor: bool,
                               apply_overflow_slim: bool,
+                              step_failure_hint: Option<&str>,
                               silent_nudge: Option<&str>| {
         let mut rebuilt = project_for_model(
             messages,
@@ -270,7 +283,7 @@ where
         if let Some(note) = note.as_deref() {
             rebuilt.messages.push(Message::user(note));
         }
-        if let Some(hint) = failure_hint.as_deref() {
+        if let Some(hint) = step_failure_hint {
             rebuilt.messages = with_user_hint(rebuilt.messages, hint);
         }
         if let Some(nudge) = silent_nudge {
@@ -314,20 +327,77 @@ where
         // pictures stay the same size.
         let sent_has_continuation = continuation.is_some();
         let sent_messages = std::mem::take(&mut projection.messages);
-        match model
-            .complete(ModelRequest {
-                messages: sent_messages,
-                tools: tools.to_vec(),
-                max_output: wire_output,
-                thinking,
-                continuation: continuation.clone(),
-                allow_empty: active_silent_nudge.is_none()
-                    && (allow_empty || runtime.may_finish_silently()),
-                disable_tools,
-                native_web_search,
-            })
-            .await
-        {
+        let can_preempt = !disable_tools
+            && preempts_this_step < MAX_STEER_PREEMPTS_PER_STEP
+            && *steer_preempts < MAX_STEER_PREEMPTS_PER_RUN;
+        let attempt = model.complete(ModelRequest {
+            messages: sent_messages,
+            tools: tools.to_vec(),
+            max_output: wire_output,
+            thinking,
+            continuation: continuation.clone(),
+            allow_empty: active_silent_nudge.is_none()
+                && (allow_empty || runtime.may_finish_silently()),
+            disable_tools,
+            native_web_search,
+        });
+        let attempt_outcome = if can_preempt {
+            let preempt = recorder.wait_for_steer_preemption(&consumed_steers);
+            race_model_or_preempt(attempt, preempt).await
+        } else {
+            AttemptRace::Completed(attempt.await)
+        };
+        let model_result = match attempt_outcome {
+            AttemptRace::Completed(result) => result,
+            AttemptRace::Preempted => {
+                preempts_this_step += 1;
+                *steer_preempts += 1;
+                recorder.note_steer_preemption(step, u64::from(projection.estimate));
+                if recorder.draining().await {
+                    return Ok(RequestStep::Finished(RunOutcome::Draining));
+                }
+                if recorder.cancelled().await {
+                    return Ok(RequestStep::Finished(RunOutcome::Cancelled));
+                }
+                let mut fresh_steers = recorder
+                    .steers_for_request(messages, reads_images, &consumed_steers)
+                    .await?;
+                fresh_steers.retain(|steer| !consumed_steers.contains(&steer.message));
+                if !reads_images {
+                    for steer in &mut fresh_steers {
+                        steer.pictures.clear();
+                    }
+                }
+                if !fresh_steers.is_empty() {
+                    for steer in &mut fresh_steers {
+                        consumed_steers.push(steer.message);
+                        messages.push(
+                            Message::user(steer.text.clone())
+                                .with_pictures(std::mem::take(&mut steer.pictures)),
+                        );
+                    }
+                    if !failure.is_tripped() {
+                        failure.clear();
+                    }
+                    if !repeat.is_tripped() {
+                        repeat.clear();
+                    }
+                    failure_hint = None;
+                    truncation_base = None;
+                    active_silent_nudge = None;
+                }
+                projection = rebuild_projection(
+                    messages,
+                    anchor.as_ref(),
+                    rebuild_with_anchor,
+                    overflow_slimmed,
+                    failure_hint.as_deref(),
+                    active_silent_nudge.as_deref(),
+                );
+                continue;
+            }
+        };
+        match model_result {
             Ok(reply) => {
                 // A Run that was admitted for a silent answer can end with
                 // `NO_REPLY`, but not when its last reply was a Subagent's
@@ -360,6 +430,7 @@ where
                         anchor.as_ref(),
                         rebuild_with_anchor,
                         overflow_slimmed,
+                        failure_hint.as_deref(),
                         active_silent_nudge.as_deref(),
                     );
                     continue;
@@ -413,6 +484,7 @@ where
                         None,
                         false,
                         false,
+                        failure_hint.as_deref(),
                         active_silent_nudge.as_deref(),
                     );
                     // Only run the last-resort picture/tool-result slim when
@@ -469,13 +541,17 @@ where
                                 anchor.as_ref(),
                                 rebuild_with_anchor,
                                 overflow_slimmed,
+                                failure_hint.as_deref(),
                                 active_silent_nudge.as_deref(),
                             )
                             .messages
                         })
                         .clone();
-                    let hint =
-                        truncation_retry_hint(wire_output, if disable_tools { &[] } else { tools });
+                    let hint = truncation_retry_hint(
+                        wire_output,
+                        if disable_tools { &[] } else { tools },
+                        failure.truncated_tool_call,
+                    );
                     projection.replace_messages(with_user_hint(base, &hint), tools);
                     continue;
                 }
@@ -666,11 +742,50 @@ pub(super) fn long_run_checkpoint_hint(
     }
 }
 
+/// Outcome of racing one Model attempt against a Pre-Text Steer preemption.
+enum AttemptRace<T> {
+    Completed(T),
+    Preempted,
+}
+
+/// Polls `attempt` before `preempt`, resolving to `Completed` when both are
+/// ready in the same poll so a finished Model reply is never discarded.
+async fn race_model_or_preempt<T, F, P>(attempt: F, preempt: P) -> AttemptRace<T>
+where
+    F: std::future::Future<Output = T>,
+    P: std::future::Future<Output = ()>,
+{
+    let mut attempt = std::pin::pin!(attempt);
+    let mut preempt = std::pin::pin!(preempt);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(output) = attempt.as_mut().poll(cx) {
+            return std::task::Poll::Ready(AttemptRace::Completed(output));
+        }
+        if preempt.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(AttemptRace::Preempted);
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
 /// Builds the factual recovery hint appended when a reply is cut off before
 /// completing its tool call or producing reply text.
-fn truncation_retry_hint(wire_output: Option<u32>, tools: &[ToolSpec]) -> String {
-    let has_write_file = tools.iter().any(|tool| tool.name == neha::tool::WRITE_FILE);
+fn truncation_retry_hint(
+    wire_output: Option<u32>,
+    tools: &[ToolSpec],
+    truncated_tool_call: bool,
+) -> String {
     let limit = wire_output.map_or_else(String::new, |tokens| format!(" ({tokens} tokens)"));
+    if !truncated_tool_call {
+        return format!(
+            "Your previous reply hit the single-response output limit{limit} during internal \
+             reasoning before producing any text or tool call, so nothing was executed. Keep \
+             your internal reasoning brief and direct, and either give your answer now or take \
+             one small next step."
+        );
+    }
+    let has_write_file = tools.iter().any(|tool| tool.name == neha::tool::WRITE_FILE);
     if has_write_file {
         format!(
             "Your previous reply was cut off at the single-response output limit{limit} \
@@ -912,5 +1027,22 @@ mod tests {
         let subagent_60 = long_run_checkpoint_hint(60, &without_bg, LongRunCheckpoint::Subagent)
             .expect("subagent step 60 milestone");
         assert!(subagent_60.contains("This Subagent Run has reached step 60."));
+    }
+
+    #[test]
+    fn truncation_retry_hint_distinguishes_reasoning_exhaustion_from_tool_truncation() {
+        let with_write = [tool(neha::tool::WRITE_FILE)];
+        let reasoning_hint = truncation_retry_hint(Some(4096), &with_write, false);
+        assert!(reasoning_hint.contains("internal reasoning"));
+        assert!(reasoning_hint.contains("(4096 tokens)"));
+        assert!(!reasoning_hint.contains("write_file"));
+
+        let tool_hint = truncation_retry_hint(Some(4096), &with_write, true);
+        assert!(tool_hint.contains("write_file(..., append: true)"));
+        assert!(!tool_hint.contains("internal reasoning"));
+
+        let no_write_tool_hint = truncation_retry_hint(None, &[], true);
+        assert!(no_write_tool_hint.contains("smaller steps"));
+        assert!(!no_write_tool_hint.contains("internal reasoning"));
     }
 }
