@@ -2471,3 +2471,387 @@ async fn operator_provider_probe_and_refresh_enforce_v1_suggestion_origin_and_ec
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn operator_refresh_refuses_upstream_errors_and_custom_relay_404_catalog_dump() {
+    use axum::Router;
+    use axum::extract::State as AxumState;
+    use axum::routing::get;
+    use std::sync::atomic::{AtomicU16, Ordering};
+
+    let status_code = Arc::new(AtomicU16::new(401));
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(|AxumState(code): AxumState<Arc<AtomicU16>>| async move {
+                StatusCode::from_u16(code.load(Ordering::SeqCst))
+                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+            }),
+        )
+        .with_state(Arc::clone(&status_code));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+
+    // Connect a custom relay that borrows OpenAI metadata via `metadata_vendor`.
+    let created = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Custom OpenAI Relay",
+                "protocol": "chat_completions",
+                "base_url": format!("http://{addr}/v1"),
+                "api_key": "sk-relay-key",
+                "metadata_vendor": "openai",
+                "discover": false,
+                "models": [{ "name": "relay-only" }]
+            }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let provider_id = created.json::<Value>().await.unwrap()["provider"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 401, 500, and 404 on a custom relay must all fail with 400 and insert 0 models
+    // (never falling back to the unrelated official OpenAI catalog).
+    for upstream_code in [401u16, 500, 404] {
+        status_code.store(upstream_code, Ordering::SeqCst);
+        let resp = fixture
+            .post(
+                &format!("/api/host/admin/providers/{provider_id}/refresh"),
+                DOMAIN,
+                Some(&root_cookie),
+                json!({}),
+            )
+            .await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "refresh must fail on upstream {upstream_code}"
+        );
+        let listed: Value = fixture
+            .get("/api/host/admin/models", DOMAIN, Some(&root_cookie))
+            .await
+            .json()
+            .await
+            .unwrap();
+        let models = listed["models"].as_array().unwrap();
+        assert_eq!(
+            models.len(),
+            1,
+            "upstream {upstream_code} must not insert catalog models"
+        );
+        assert_eq!(models[0]["name"], json!("relay-only"));
+    }
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn operator_refresh_and_model_add_handle_concurrency_duplicates_and_deleted_provider() {
+    use axum::Router;
+    use axum::routing::get;
+
+    let app = Router::new().route(
+        "/v1/models",
+        get(|| async { axum::Json(json!({ "data": [{ "id": "alpha" }, { "id": "beta" }] })) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let created = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Concurrent Mock",
+                "protocol": "chat_completions",
+                "base_url": format!("http://{addr}/v1"),
+                "api_key": "sk-concurrent-key",
+                "discover": false,
+                "models": [{ "name": "alpha" }]
+            }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let provider_id = created.json::<Value>().await.unwrap()["provider"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Two concurrent refreshes must both succeed cleanly and add `beta` exactly once.
+    let refresh_path = format!("/api/host/admin/providers/{provider_id}/refresh");
+    let (r1, r2) = tokio::join!(
+        fixture.post(&refresh_path, DOMAIN, Some(&root_cookie), json!({})),
+        fixture.post(&refresh_path, DOMAIN, Some(&root_cookie), json!({})),
+    );
+    assert_eq!(r1.status(), StatusCode::OK);
+    assert_eq!(r2.status(), StatusCode::OK);
+    let b1: Value = r1.json().await.unwrap();
+    let b2: Value = r2.json().await.unwrap();
+    let total_added = b1["added_count"].as_u64().unwrap() + b2["added_count"].as_u64().unwrap();
+    assert_eq!(total_added, 1);
+
+    // Duplicate manual model add returns 409 Conflict (never 500).
+    let dup = fixture
+        .post(
+            &format!("/api/host/admin/providers/{provider_id}/models"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "name": "alpha" }),
+        )
+        .await;
+    assert_eq!(dup.status(), StatusCode::CONFLICT);
+
+    // Deleting the provider makes subsequent refresh and add-model fail with 404
+    // and leaves zero orphaned models.
+    let deleted = fixture
+        .delete(
+            &format!("/api/host/admin/providers/{provider_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        fixture
+            .post(&refresh_path, DOMAIN, Some(&root_cookie), json!({}))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .post(
+                &format!("/api/host/admin/providers/{provider_id}/models"),
+                DOMAIN,
+                Some(&root_cookie),
+                json!({ "name": "ghost" }),
+            )
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let remaining: Value = fixture
+        .get("/api/host/admin/models", DOMAIN, Some(&root_cookie))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(remaining["models"].as_array().unwrap().is_empty());
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn operator_probe_handles_404_symmetrically_with_and_without_v1() {
+    use axum::Router;
+
+    let app = Router::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+
+    for url in [format!("http://{addr}"), format!("http://{addr}/v1")] {
+        let resp = fixture
+            .post(
+                "/api/host/admin/providers/test",
+                DOMAIN,
+                Some(&root_cookie),
+                json!({
+                    "base_url": url,
+                    "protocol": "chat_completions",
+                    "api_key": "sk-test",
+                }),
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::OK, "probe for {url}");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["ok"], json!(true), "ok for {url}");
+        assert_eq!(
+            body["status"],
+            json!("unsupported_listing"),
+            "status for {url}"
+        );
+        assert_eq!(body["http_status"], json!(404), "http_status for {url}");
+        assert_eq!(
+            body["suggested_base_url"],
+            json!(null),
+            "suggested for {url}"
+        );
+    }
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn operator_add_provider_trims_whitespace_padded_api_key() {
+    use axum::Router;
+    use axum::http::HeaderMap;
+    use axum::routing::get;
+
+    let app = Router::new().route(
+        "/v1/models",
+        get(|headers: HeaderMap| async move {
+            let auth = headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok());
+            if auth != Some("Bearer sk-clean-secret") {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({ "error": "untrimmed key" })),
+                );
+            }
+            (
+                StatusCode::OK,
+                axum::Json(json!({ "data": [{ "id": "trimmed-chat" }] })),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let added = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Padded Key Provider",
+                "protocol": "chat_completions",
+                "base_url": format!("http://{addr}/v1"),
+                "api_key": "  sk-clean-secret \n",
+                "discover": true,
+            }),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::OK);
+    let body: Value = added.json().await.unwrap();
+    let model_id: Id = body["models"][0]["id"].as_str().unwrap().parse().unwrap();
+
+    // Publish the model and verify the sealed key opened at runtime is trimmed.
+    let published = fixture
+        .patch(
+            &format!("/api/host/admin/models/{model_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "pricing": { "input": 0, "output": 0 },
+                "published": true,
+            }),
+        )
+        .await;
+    assert_eq!(published.status(), StatusCode::OK);
+
+    let space_resp = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "name": "Trim Check" }),
+        )
+        .await;
+    let space_id: Id = space_resp.json::<Value>().await.unwrap()["space"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let runtime = fixture
+        ._running
+        .hosting
+        .resolve_runtime(space_id, model_id)
+        .await
+        .expect("resolve_runtime")
+        .expect("published model resolves");
+    assert_eq!(runtime.api_key, "sk-clean-secret");
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn operator_add_model_on_disabled_provider_does_not_adopt_default() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+
+    let created = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Disabled Target",
+                "protocol": "chat_completions",
+                "base_url": "https://disabled.example.test/v1",
+                "api_key": "sk-disabled-provider",
+                "discover": false,
+                "models": [{ "name": "initial-draft", "published": false }]
+            }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let provider_id = created.json::<Value>().await.unwrap()["provider"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Disable the provider before adding a published tool-capable model.
+    let disabled = fixture
+        .patch(
+            &format!("/api/host/admin/providers/{provider_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "enabled": false }),
+        )
+        .await;
+    assert_eq!(disabled.status(), StatusCode::OK);
+
+    let added = fixture
+        .post(
+            &format!("/api/host/admin/providers/{provider_id}/models"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "published-on-disabled",
+                "tools": true,
+                "pricing": { "input": 0, "output": 0 },
+                "published": true,
+            }),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::OK);
+    let added_body: Value = added.json().await.unwrap();
+    assert_eq!(added_body["model"]["is_default"], json!(false));
+
+    let listed: Value = fixture
+        .get("/api/host/admin/models", DOMAIN, Some(&root_cookie))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["config"]["default_model_id"], json!(null));
+}

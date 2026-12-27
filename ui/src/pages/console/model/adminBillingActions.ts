@@ -72,12 +72,28 @@ export function toDeploymentProviderTestResult(
   };
 }
 
+/** Published, priced Deployment Models belonging to enabled Providers. */
+export function activePublishedModels(
+  models: readonly AdminModelView[],
+  providers: readonly AdminProviderView[],
+): AdminModelView[] {
+  const enabledProviders = new Set(
+    providers.filter((provider) => provider.enabled).map((provider) => provider.id),
+  );
+  return models.filter(
+    (model) => model.published && model.pricing !== null && enabledProviders.has(model.provider_id),
+  );
+}
+
 /**
  * Mirrors Control Plane `build_delegated_catalog`: whether a 0-credit Account
  * can chat immediately without an initial credit grant.
  */
-export function hasEffectiveFreeDefaultModel(models: readonly AdminModelView[]): boolean {
-  const published = models.filter((model) => model.published && model.pricing !== null);
+export function hasEffectiveFreeDefaultModel(
+  models: readonly AdminModelView[],
+  providers: readonly AdminProviderView[],
+): boolean {
+  const published = activePublishedModels(models, providers);
   const pinnedDefault = published.find((model) => model.is_default && model.tools);
   if (pinnedDefault) {
     return pinnedDefault.pricing !== null && pricingIsFree(pinnedDefault.pricing);
@@ -120,6 +136,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   const [loadingModels, setLoadingModels] = createSignal(false);
   const [modelsLoaded, setModelsLoaded] = createSignal(false);
   const [previewingProvider, setPreviewingProvider] = createSignal(false);
+  const [providerConnectError, setProviderConnectError] = createSignal<string | null>(null);
   const [loadingCredits, setLoadingCredits] = createSignal(false);
   const [adminUsage, setAdminUsage] = createSignal<AdminUsageSummary | null>(null);
   const [loadingUsage, setLoadingUsage] = createSignal(false);
@@ -172,14 +189,18 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     }
   }
 
-  /** Quietly probes Deployment Models & config for the Invitations readiness hint. */
+  /** Quietly probes Deployment Providers, Models & config for the Invitations readiness hint. */
   async function peekAdminModels() {
     if (modelsLoaded() || loadingModels()) return;
     const generation = ++modelsGeneration;
     try {
-      const modelsAnswer = await call<AdminModelsResponse>("GET", "/api/host/admin/models");
+      const [providersAnswer, modelsAnswer] = await Promise.all([
+        call<AdminProvidersResponse>("GET", "/api/host/admin/providers"),
+        call<AdminModelsResponse>("GET", "/api/host/admin/models"),
+      ]);
       if (generation !== modelsGeneration) return;
-      setDeploymentConfig(modelsAnswer.config);
+      setDeploymentConfig(modelsAnswer.config ?? providersAnswer.config);
+      setAdminProviders(providersAnswer.providers);
       setAdminModels(modelsAnswer.models);
       setModelsLoaded(true);
     } catch {
@@ -413,9 +434,19 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
 
   async function addProvider(input: AdminAddProviderInput): Promise<boolean> {
     if (deps.busy()) return false;
+    setProviderConnectError(null);
     let added = false;
     await deps.withBusy(async () => {
-      await call<AdminProviderCreatedResponse>("POST", "/api/host/admin/providers", input);
+      try {
+        await call<AdminProviderCreatedResponse>("POST", "/api/host/admin/providers", input);
+      } catch (reason) {
+        setProviderConnectError(
+          reason instanceof HostError && reason.status === 503
+            ? t("console.error.generic")
+            : messageFor(reason),
+        );
+        throw reason;
+      }
       // The Web search view reflects whether a DeepSeek Provider is available
       // for Automatic reuse, so it must refresh with the Provider list.
       await Promise.all([loadAdminModels(), loadAdminWebSearch()]);
@@ -634,6 +665,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     setUsageKind("all");
     setLoadingModels(false);
     setModelsLoaded(false);
+    setProviderConnectError(null);
     setLoadingCredits(false);
     setLoadingUsage(false);
     disarmBilling();
@@ -653,6 +685,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     loadingModels,
     modelsLoaded,
     previewingProvider,
+    providerConnectError,
     loadingCredits,
     adminUsage,
     loadingUsage,

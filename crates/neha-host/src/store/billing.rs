@@ -2,10 +2,12 @@
 //! Models, Space Credits, anti-abuse one-time initial grants, and Deployment
 //! usage debits.
 
+use std::collections::HashMap;
+
 use neha::id::Id;
 use neha::time::Timestamp;
 use neha::usage::Usage;
-use neha_sql::db::DbRow;
+use neha_sql::db::{DbRow, is_unique_violation};
 
 #[cfg(any(test, feature = "test-support"))]
 use super::rows::{compute_usage_from_row, usage_from_row};
@@ -362,6 +364,21 @@ impl HostStore {
     ) -> Result<Option<Id>, HostError> {
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
+        let mut provider_enabled = HashMap::new();
+        for model in models {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                provider_enabled.entry(model.provider_id)
+            {
+                let mut q = exec.sql();
+                q.push("SELECT enabled FROM host_providers WHERE id = ")
+                    .bind(model.provider_id)
+                    .for_update();
+                let Some(row) = exec.fetch_optional(q).await? else {
+                    return Err(HostError::DeploymentProviderNotFound);
+                };
+                slot.insert(row.get_flag("enabled")?);
+            }
+        }
         for model in models {
             let thinking_json = model
                 .thinking
@@ -391,8 +408,18 @@ impl HostStore {
                 .col("created_at", model.created_at)
                 .col("updated_at", model.updated_at)
                 .finish();
-            exec.execute(q).await?;
+            if let Err(error) = exec.execute(q).await {
+                if is_unique_violation(&error) {
+                    return Err(HostError::DeploymentModelTaken(model.name.clone()));
+                }
+                return Err(error.into());
+            }
         }
+        let adopt_default_model = adopt_default_model.filter(|candidate| {
+            models.iter().any(|model| {
+                model.id == *candidate && provider_enabled.get(&model.provider_id) == Some(&true)
+            })
+        });
         if let Some(candidate) = adopt_default_model {
             let now = models.first().map_or(0, |m| m.updated_at);
             let mut q = exec.sql();
@@ -427,6 +454,67 @@ impl HostStore {
         Ok(default_model_id)
     }
 
+    /// Inserts any Models not yet present on `provider_id`, ignoring duplicate
+    /// `(provider_id, name)` conflicts and returning the actual number of rows
+    /// inserted. Fails with [`HostError::DeploymentProviderNotFound`] if the
+    /// Provider was deleted before commit.
+    pub async fn insert_missing_host_models(
+        &self,
+        provider_id: Id,
+        models: &[HostModelRecord],
+    ) -> Result<usize, HostError> {
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let mut q = exec.sql();
+        q.push("SELECT id FROM host_providers WHERE id = ")
+            .bind(provider_id)
+            .for_update();
+        if exec.fetch_optional(q).await?.is_none() {
+            return Err(HostError::DeploymentProviderNotFound);
+        }
+        let mut added = 0usize;
+        for model in models {
+            if model.provider_id != provider_id {
+                return Err(HostError::Invalid(
+                    "Model provider_id does not match the target Deployment Provider".to_owned(),
+                ));
+            }
+            let thinking_json = model
+                .thinking
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| HostError::Invalid(e.to_string()))?;
+            let pricing_json = model
+                .pricing
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| HostError::Invalid(e.to_string()))?;
+            let mut q = exec.sql();
+            q.insert("host_models")
+                .col("id", model.id)
+                .col("provider_id", model.provider_id)
+                .col("name", &model.name)
+                .col("display_name", model.display_name.as_deref())
+                .col("context_limit", i64::from(model.context_limit))
+                .col("max_output", i64::from(model.max_output))
+                .col_flag("reads_images", model.reads_images)
+                .col_flag("tools", model.tools)
+                .col("thinking_json", thinking_json)
+                .col("pricing_json", pricing_json)
+                .col_flag("published", model.published)
+                .col("created_at", model.created_at)
+                .col("updated_at", model.updated_at)
+                .finish()
+                .push(" ON CONFLICT (provider_id, name) DO NOTHING");
+            let inserted = exec.execute(q).await?;
+            added = added.saturating_add(usize::try_from(inserted).unwrap_or(0));
+        }
+        tx.commit().await?;
+        Ok(added)
+    }
+
     pub async fn delete_host_model(&self, id: Id) -> Result<bool, HostError> {
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
@@ -449,6 +537,17 @@ impl HostStore {
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
         let provider_str = id.to_string();
+
+        // Lock the Provider row first so concurrent Model inserts serialize
+        // against deletion and can never leave orphaned `host_models` rows.
+        let mut q = exec.sql();
+        q.push("SELECT id FROM host_providers WHERE id = ")
+            .bind(&provider_str)
+            .for_update();
+        if exec.fetch_optional(q).await?.is_none() {
+            tx.commit().await?;
+            return Ok(false);
+        }
 
         let mut q = exec.sql();
         q.push(
@@ -1662,5 +1761,109 @@ mod tests {
             .expect("a paid hosted search writes its debit");
         assert_eq!(credit.granted_micro_usd, 0);
         assert_eq!(credit.spent_micro_usd, 1_500);
+    }
+
+    #[tokio::test]
+    async fn insert_host_models_and_refresh_reject_deleted_provider_and_handle_duplicates() {
+        use neha::usage::ModelPricing;
+
+        use super::{HostError, HostModelRecord, HostProviderRecord};
+
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+
+        let provider = HostProviderRecord {
+            id: Id::new(),
+            name: "Hosted".to_owned(),
+            protocol: "chat_completions".to_owned(),
+            base_url: "https://api.example.test/v1".to_owned(),
+            vendor: None,
+            sealed_api_key: b"sealed".to_vec(),
+            enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let make_model = |provider_id: Id, name: &str, published: bool| HostModelRecord {
+            id: Id::new(),
+            provider_id,
+            name: name.to_owned(),
+            display_name: None,
+            context_limit: 128_000,
+            max_output: 8_192,
+            reads_images: false,
+            tools: true,
+            thinking: None,
+            pricing: published.then(ModelPricing::free),
+            published,
+            created_at: 2,
+            updated_at: 2,
+        };
+
+        let first = make_model(provider.id, "alpha", false);
+        store
+            .insert_host_provider_with_models(&provider, std::slice::from_ref(&first), None)
+            .await
+            .unwrap();
+
+        // Duplicate insert via `insert_host_models` surfaces typed conflict, not raw DB error.
+        let dup = make_model(provider.id, "alpha", false);
+        let dup_err = store
+            .insert_host_models(std::slice::from_ref(&dup), None)
+            .await
+            .expect_err("duplicate (provider_id, name) must fail cleanly");
+        assert!(matches!(dup_err, HostError::DeploymentModelTaken(ref n) if n == "alpha"));
+
+        // `insert_missing_host_models` skips existing names and reports actual inserts.
+        let beta = make_model(provider.id, "beta", false);
+        let added = store
+            .insert_missing_host_models(provider.id, &[dup.clone(), beta.clone()])
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+        let added_again = store
+            .insert_missing_host_models(provider.id, &[dup, beta])
+            .await
+            .unwrap();
+        assert_eq!(added_again, 0);
+
+        // Disabled provider must not adopt a newly inserted model as default.
+        let mut disabled_provider = provider.clone();
+        disabled_provider.enabled = false;
+        assert!(
+            store
+                .update_host_provider(&disabled_provider)
+                .await
+                .unwrap()
+        );
+        let gamma = make_model(provider.id, "gamma", true);
+        let default_after = store
+            .insert_host_models(std::slice::from_ref(&gamma), Some(gamma.id))
+            .await
+            .unwrap();
+        assert_eq!(default_after, None);
+
+        // After deleting the provider, both helpers fail with DeploymentProviderNotFound
+        // and never leave orphaned `host_models` rows.
+        assert!(store.delete_host_provider(provider.id).await.unwrap());
+        let orphan = make_model(provider.id, "orphan", false);
+        assert!(matches!(
+            store
+                .insert_host_models(std::slice::from_ref(&orphan), None)
+                .await,
+            Err(HostError::DeploymentProviderNotFound)
+        ));
+        assert!(matches!(
+            store
+                .insert_missing_host_models(provider.id, std::slice::from_ref(&orphan))
+                .await,
+            Err(HostError::DeploymentProviderNotFound)
+        ));
+        assert!(matches!(
+            store.insert_missing_host_models(provider.id, &[]).await,
+            Err(HostError::DeploymentProviderNotFound)
+        ));
+        assert!(store.list_host_models(None).await.unwrap().is_empty());
     }
 }

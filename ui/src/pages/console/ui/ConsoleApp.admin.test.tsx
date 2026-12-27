@@ -1332,4 +1332,344 @@ describe("ConsoleApp administration", () => {
       expect(view.getByRole("heading", { name: "Account & security" })).toBeTruthy(),
     );
   });
+
+  it("clears hidden pricing surcharges when setting a Deployment Model to 0 / 0 free", async () => {
+    window.history.replaceState(null, "", "/console/admin/models");
+    const customModel = {
+      id: "hm-tiered",
+      provider_id: "hp-1",
+      provider_name: "OpenAI Hosted",
+      name: "gpt-tiered",
+      display_name: "Tiered Model",
+      context_limit: 256_000,
+      max_output: 16_384,
+      reads_images: true,
+      tools: true,
+      pricing: {
+        input: 3_000_000,
+        output: 15_000_000,
+        reasoning: 5_000_000,
+        context_over_200k: { input: 6_000_000, output: 30_000_000 },
+        audio_input_per_minute: 6_000,
+        tts_per_million_chars: 15_000_000,
+        web_search_per_1k: 750_000,
+      },
+      published: true,
+      is_default: true,
+      created_at: 1_700_000_000_000_000,
+      updated_at: 1_700_000_000_000_000,
+    };
+    const savedPatches: Record<string, unknown>[] = [];
+    mockHostApi({
+      account: operator,
+      admin: {},
+      routes: [
+        ({ path, method, init }) => {
+          if (path === "/api/host/admin/models" && method === "GET") {
+            return new Response(
+              JSON.stringify({
+                config: {
+                  managed_models_paused: false,
+                  hosted_compute_rate_micro_usd_per_hour: 0,
+                  hosted_compute_paused: false,
+                  default_initial_credit_micro_usd: 0,
+                  default_model_id: "hm-tiered",
+                  updated_at: 1_700_000_000_000_000,
+                },
+                models: [customModel],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (path === "/api/host/admin/models/hm-tiered" && method === "PATCH") {
+            const patch = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            savedPatches.push(patch);
+            return new Response(JSON.stringify({ model: { ...customModel, ...patch } }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          return undefined;
+        },
+      ],
+    });
+    const view = render(() => <ConsoleApp />);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Tiered Model"));
+
+    const row = rowByText(view.baseElement, "Tiered Model");
+    flush(() => fireEvent.click(within(row).getByRole("button", { name: "Edit Tiered Model" })));
+    const dialog = within(document.body).getByRole("dialog");
+    flush(() =>
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_pricing_input"]'), {
+        target: { value: "0" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(dialog, 'input[name="admin_model_pricing_output"]'), {
+        target: { value: "0" },
+      }),
+    );
+    flush(() => fireEvent.click(required(buttonByText(dialog, "Save"), "Save")));
+    await waitFor(() => expect(savedPatches).toHaveLength(1));
+    expect(savedPatches[0]?.pricing).toEqual({ input: 0, output: 0 });
+  });
+
+  it("accounts for disabled Providers and global pause in Operator readiness hints", async () => {
+    window.history.replaceState(null, "", "/console/admin/invitations");
+    let providerEnabled = false;
+    let paused = false;
+    const baseConfig = () => ({
+      managed_models_paused: paused,
+      hosted_compute_rate_micro_usd_per_hour: 0,
+      hosted_compute_paused: false,
+      default_initial_credit_micro_usd: 0,
+      default_model_id: "hm-free",
+      updated_at: 1_700_000_000_000_000,
+    });
+    const fetchSpy = mockHostApi({
+      account: operator,
+      admin: {},
+      routes: [
+        ({ path, method }) => {
+          if (path === "/api/host/admin/providers" && method === "GET") {
+            return new Response(
+              JSON.stringify({
+                config: baseConfig(),
+                providers: [
+                  {
+                    id: "hp-disabled",
+                    name: "Disabled Provider",
+                    protocol: "chat_completions",
+                    base_url: "https://disabled.example.test/v1",
+                    vendor: null,
+                    enabled: providerEnabled,
+                    created_at: 1_700_000_000_000_000,
+                    updated_at: 1_700_000_000_000_000,
+                    model_count: 1,
+                    published_count: 1,
+                  },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (path === "/api/host/admin/models" && method === "GET") {
+            return new Response(
+              JSON.stringify({
+                config: baseConfig(),
+                models: [
+                  {
+                    id: "hm-free",
+                    provider_id: "hp-disabled",
+                    provider_name: "Disabled Provider",
+                    name: "free-chat",
+                    display_name: "Free Chat",
+                    context_limit: 128_000,
+                    max_output: 8_192,
+                    reads_images: false,
+                    tools: true,
+                    pricing: { input: 0, output: 0 },
+                    published: true,
+                    is_default: true,
+                    created_at: 1_700_000_000_000_000,
+                    updated_at: 1_700_000_000_000_000,
+                  },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return undefined;
+        },
+      ],
+    });
+
+    // Disabled Provider's published model must not count as ready on Invitations.
+    const view1 = render(() => <ConsoleApp />);
+    await waitFor(() =>
+      expect(view1.baseElement.textContent).toContain("No Deployment Models are published yet"),
+    );
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/admin/providers")).toBe(
+      true,
+    );
+    view1.unmount();
+
+    // Globally paused Deployment Models must show the paused readiness hint on Invitations.
+    providerEnabled = true;
+    paused = true;
+    window.history.replaceState(null, "", "/console/admin/invitations");
+    const view2 = render(() => <ConsoleApp />);
+    await waitFor(() =>
+      expect(view2.baseElement.textContent).toContain("Deployment Models are paused globally"),
+    );
+    view2.unmount();
+
+    // Models tab must ignore a disabled Provider's free default when an enabled
+    // Provider publishes a paid Model with 0 default initial credits.
+    window.history.replaceState(null, "", "/console/admin/models");
+    mockHostApi({
+      account: operator,
+      admin: {},
+      routes: [
+        ({ path, method }) => {
+          const cfg = {
+            managed_models_paused: false,
+            hosted_compute_rate_micro_usd_per_hour: 0,
+            hosted_compute_paused: false,
+            default_initial_credit_micro_usd: 0,
+            default_model_id: "hm-free-disabled",
+            updated_at: 1_700_000_000_000_000,
+          };
+          if (path === "/api/host/admin/providers" && method === "GET") {
+            return new Response(
+              JSON.stringify({
+                config: cfg,
+                providers: [
+                  {
+                    id: "hp-disabled",
+                    name: "Disabled Free Provider",
+                    protocol: "chat_completions",
+                    base_url: "https://disabled.example.test/v1",
+                    vendor: null,
+                    enabled: false,
+                    created_at: 1_700_000_000_000_000,
+                    updated_at: 1_700_000_000_000_000,
+                    model_count: 1,
+                    published_count: 1,
+                  },
+                  {
+                    id: "hp-enabled",
+                    name: "Enabled Paid Provider",
+                    protocol: "chat_completions",
+                    base_url: "https://enabled.example.test/v1",
+                    vendor: null,
+                    enabled: true,
+                    created_at: 1_700_000_000_000_000,
+                    updated_at: 1_700_000_000_000_000,
+                    model_count: 1,
+                    published_count: 1,
+                  },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (path === "/api/host/admin/models" && method === "GET") {
+            return new Response(
+              JSON.stringify({
+                config: cfg,
+                models: [
+                  {
+                    id: "hm-free-disabled",
+                    provider_id: "hp-disabled",
+                    provider_name: "Disabled Free Provider",
+                    name: "free-chat",
+                    display_name: "Free Chat",
+                    context_limit: 128_000,
+                    max_output: 8_192,
+                    reads_images: false,
+                    tools: true,
+                    pricing: { input: 0, output: 0 },
+                    published: true,
+                    is_default: true,
+                    created_at: 1_700_000_000_000_000,
+                    updated_at: 1_700_000_000_000_000,
+                  },
+                  {
+                    id: "hm-paid-enabled",
+                    provider_id: "hp-enabled",
+                    provider_name: "Enabled Paid Provider",
+                    name: "paid-chat",
+                    display_name: "Paid Chat",
+                    context_limit: 128_000,
+                    max_output: 8_192,
+                    reads_images: false,
+                    tools: true,
+                    pricing: { input: 1_000_000, output: 2_000_000 },
+                    published: true,
+                    is_default: false,
+                    created_at: 1_700_000_000_000_000,
+                    updated_at: 1_700_000_000_000_000,
+                  },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return undefined;
+        },
+      ],
+    });
+    const view3 = render(() => <ConsoleApp />);
+    await waitFor(() =>
+      expect(view3.baseElement.textContent).toContain(
+        "Deployment Models are live, but new Accounts start with 0 credits",
+      ),
+    );
+  });
+
+  it("surfaces the server error message inside ProviderConnectForm when adding a Provider fails", async () => {
+    window.history.replaceState(null, "", "/console/admin/models");
+    mockHostApi({
+      account: operator,
+      admin: {},
+      routes: [
+        ({ path, method }) => {
+          if (path === "/api/host/admin/providers" && method === "POST") {
+            return new Response(
+              JSON.stringify({
+                code: "invalid_argument",
+                message: "the endpoint discovered no Models",
+              }),
+              { status: 400, headers: { "content-type": "application/json" } },
+            );
+          }
+          return undefined;
+        },
+      ],
+    });
+
+    const view = render(() => <ConsoleApp />);
+    await waitFor(() =>
+      expect(buttonByText(view.baseElement, "Add Deployment Provider")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.baseElement, "Add Deployment Provider"), "Add Provider button"),
+      ),
+    );
+    await waitFor(() => expect(buttonByText(view.baseElement, "Custom endpoint")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.baseElement, "Custom endpoint"), "Custom endpoint button"),
+      ),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(view.baseElement, 'input[name="base_url"]'), {
+        target: { value: "https://empty.example.test/v1" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(view.baseElement, 'input[name="api_key"]'), {
+        target: { value: "sk-empty-secret" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.baseElement, "Fetch available models"), "fetch button"),
+      ),
+    );
+    await waitFor(() => expect(view.getByText("Atlas")).toBeTruthy());
+    const submitBtn = required(
+      view.baseElement.querySelector<HTMLButtonElement>('form button[type="submit"]'),
+      "connect submit button",
+    );
+    const form = required(submitBtn.closest("form"), "connect form");
+    flush(() => fireEvent.click(submitBtn));
+    await waitFor(() => {
+      const formError = within(form).getByRole("alert");
+      expect(formError.textContent).toContain("the endpoint discovered no Models");
+      expect(formError.textContent).not.toContain("That did not connect");
+    });
+  });
 });

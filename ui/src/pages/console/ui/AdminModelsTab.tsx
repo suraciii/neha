@@ -30,6 +30,7 @@ import ProviderConnectForm, {
 } from "@/widgets/provider-connect";
 import {
   type AdminBillingController,
+  activePublishedModels,
   hasEffectiveFreeDefaultModel,
   toDeploymentProviderTestResult,
 } from "../model/adminBillingActions";
@@ -81,10 +82,10 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
   });
 
   const publishedModels = createMemo(() =>
-    props.billing.adminModels().filter((model) => model.published),
+    activePublishedModels(props.billing.adminModels(), props.billing.adminProviders()),
   );
   const hasFreeDefault = createMemo(() =>
-    hasEffectiveFreeDefaultModel(props.billing.adminModels()),
+    hasEffectiveFreeDefaultModel(props.billing.adminModels(), props.billing.adminProviders()),
   );
   const needsInitialCredit = createMemo(
     () =>
@@ -302,6 +303,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
               vendors={catalogVendors()}
               vendorsLoading={props.billing.loadingModels() && catalogVendors().length === 0}
               busy={props.busy}
+              failure={props.billing.providerConnectError()}
               onConnect={handleConnectCatalog}
               onProvider={handleConnectCustom}
               onPreviewProvider={handlePreviewProvider}

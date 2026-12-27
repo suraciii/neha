@@ -20,8 +20,8 @@ use neha_model_client::{
 use super::routes::AdminProviderRefreshedResponse;
 use super::seam::{DeploymentCatalog, ResolvedDeploymentModel, ResolvedDeploymentWebSearch};
 use super::store::{
-    HostAccountCreditRecord, HostDefaultModelUpdate, HostDeploymentConfig, HostModelRecord,
-    HostProviderRecord,
+    HostAccountCreditRecord, HostDefaultModelUpdate, HostDeploymentConfig, HostError,
+    HostModelRecord, HostProviderRecord,
 };
 use super::{ControlPlane, HostAccount, HostingError};
 
@@ -435,7 +435,8 @@ impl ControlPlane {
         self.require_fresh_operator(operator, "only an Operator manages Deployment Providers")
             .await?;
         self.reject_single_origin_mutation()?;
-        if request.api_key.trim().is_empty() {
+        let api_key = request.api_key.trim().to_owned();
+        if api_key.is_empty() {
             return Err(HostingError::Message(
                 "a Deployment Provider API key cannot be empty".to_owned(),
             ));
@@ -519,14 +520,14 @@ impl ControlPlane {
             let live_discovered = if discover {
                 match discover_models(
                     &base_url,
-                    &request.api_key,
+                    &api_key,
                     protocol,
                     self.policy.security.trusted_operator(),
                 )
                 .await
                 {
                     Ok(list) => {
-                        reject_credential_echo(&list, &request.api_key)?;
+                        reject_credential_echo(&list, &api_key)?;
                         Some(list)
                     }
                     Err(error) if is_unsupported_listing(&error) => None,
@@ -694,13 +695,13 @@ impl ControlPlane {
             let models = if discover {
                 let mut discovered = discover_models(
                     &base_url,
-                    &request.api_key,
+                    &api_key,
                     protocol,
                     self.policy.security.trusted_operator(),
                 )
                 .await
                 .map_err(|error| HostingError::Message(error.to_string()))?;
-                reject_credential_echo(&discovered, &request.api_key)?;
+                reject_credential_echo(&discovered, &api_key)?;
                 if let Some(selected) = selected_models.as_deref() {
                     let missing: Vec<&str> = selected
                         .iter()
@@ -855,7 +856,7 @@ impl ControlPlane {
         }
 
         let protocol_str = protocol_to_str(protocol)?;
-        let sealed_api_key = self.seal_provider_key(provider_id, &request.api_key)?;
+        let sealed_api_key = self.seal_provider_key(provider_id, &api_key)?;
         let provider = HostProviderRecord {
             id: provider_id,
             name: name.clone(),
@@ -1215,6 +1216,23 @@ impl ControlPlane {
                 }
             };
 
+        let unsupported_listing_404 = || {
+            AdminProviderTestResponse {
+            ok: true,
+            model_count: 0,
+            error: Some(
+                "the endpoint answered, but its /models listing is not readable; connect it manually"
+                    .to_owned(),
+            ),
+            status: Some("unsupported_listing".to_owned()),
+            http_status: Some(404),
+            models: Vec::new(),
+            model_found: None,
+            suggested_base_url: None,
+            latency_ms: Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+        }
+        };
+
         let first = discover_models_with_timeout(
             base_url,
             trimmed_key,
@@ -1229,86 +1247,76 @@ impl ControlPlane {
                 protocol,
                 ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses
             )
-            && let Some(suggested) = suggested_v1_base(base_url)
         {
-            match discover_models_with_timeout(
-                &suggested,
-                trimmed_key,
-                protocol,
-                self.policy.security.trusted_operator(),
-                std::time::Duration::from_secs(10),
-            )
-            .await
-            {
-                Ok(models) => {
-                    let latency_ms =
-                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    if discovered_echoes_credential(&models, trimmed_key) {
-                        response = AdminProviderTestResponse {
-                            ok: false,
-                            model_count: 0,
-                            error: Some(CREDENTIAL_ECHO_MESSAGE.to_owned()),
-                            status: Some("credential_echo".to_owned()),
-                            http_status: None,
-                            models: Vec::new(),
-                            model_found: None,
-                            suggested_base_url: None,
-                            latency_ms: Some(latency_ms),
-                        };
-                    } else {
-                        response = AdminProviderTestResponse {
-                            ok: false,
-                            model_count: models.len(),
-                            error: Some(
-                                "the endpoint lists its Models under /v1; adopt the suggested base URL"
-                                    .to_owned(),
-                            ),
-                            status: Some("missing_v1".to_owned()),
-                            http_status: Some(404),
-                            models: probe_model_names(&models),
-                            model_found: probe_model_found(&models, model),
-                            suggested_base_url: Some(suggested),
-                            latency_ms: Some(latency_ms),
-                        };
+            match suggested_v1_base(base_url) {
+                Some(suggested) => {
+                    match discover_models_with_timeout(
+                        &suggested,
+                        trimmed_key,
+                        protocol,
+                        self.policy.security.trusted_operator(),
+                        std::time::Duration::from_secs(10),
+                    )
+                    .await
+                    {
+                        Ok(models) => {
+                            let latency_ms =
+                                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            if discovered_echoes_credential(&models, trimmed_key) {
+                                response = AdminProviderTestResponse {
+                                    ok: false,
+                                    model_count: 0,
+                                    error: Some(CREDENTIAL_ECHO_MESSAGE.to_owned()),
+                                    status: Some("credential_echo".to_owned()),
+                                    http_status: None,
+                                    models: Vec::new(),
+                                    model_found: None,
+                                    suggested_base_url: None,
+                                    latency_ms: Some(latency_ms),
+                                };
+                            } else {
+                                response = AdminProviderTestResponse {
+                                    ok: false,
+                                    model_count: models.len(),
+                                    error: Some(
+                                        "the endpoint lists its Models under /v1; adopt the suggested base URL"
+                                            .to_owned(),
+                                    ),
+                                    status: Some("missing_v1".to_owned()),
+                                    http_status: Some(404),
+                                    models: probe_model_names(&models),
+                                    model_found: probe_model_found(&models, model),
+                                    suggested_base_url: Some(suggested),
+                                    latency_ms: Some(latency_ms),
+                                };
+                            }
+                        }
+                        Err(DiscoveryError::HttpStatus(code @ (401 | 403))) => {
+                            let latency_ms =
+                                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            response = AdminProviderTestResponse {
+                                ok: false,
+                                model_count: 0,
+                                error: Some(
+                                    "the endpoint answers under /v1; adopt the suggested base URL"
+                                        .to_owned(),
+                                ),
+                                status: Some("missing_v1".to_owned()),
+                                http_status: Some(code),
+                                models: Vec::new(),
+                                model_found: None,
+                                suggested_base_url: Some(suggested),
+                                latency_ms: Some(latency_ms),
+                            };
+                        }
+                        Err(_) => {
+                            response = unsupported_listing_404();
+                        }
                     }
                 }
-                Err(DiscoveryError::HttpStatus(code @ (401 | 403))) => {
-                    let latency_ms =
-                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    response = AdminProviderTestResponse {
-                        ok: false,
-                        model_count: 0,
-                        error: Some(
-                            "the endpoint answers under /v1; adopt the suggested base URL"
-                                .to_owned(),
-                        ),
-                        status: Some("missing_v1".to_owned()),
-                        http_status: Some(code),
-                        models: Vec::new(),
-                        model_found: None,
-                        suggested_base_url: Some(suggested),
-                        latency_ms: Some(latency_ms),
-                    };
+                None => {
+                    response = unsupported_listing_404();
                 }
-                Err(error) if is_unsupported_listing(&error) => {
-                    let latency_ms =
-                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    response = AdminProviderTestResponse {
-                        ok: true,
-                        model_count: 0,
-                        error: Some(
-                            "the endpoint answered, but its /models listing is not readable; connect it manually"
-                                .to_owned(),
-                        ),
-                        status: Some("unsupported_listing".to_owned()),
-                        http_status: Some(404),
-                        models: Vec::new(),
-                        model_found: None,
-                        suggested_base_url: None,
-                        latency_ms: Some(latency_ms),
-                    };
-                }
-                Err(_) => {}
             }
         }
         response
@@ -1591,8 +1599,12 @@ impl ControlPlane {
                     .collect()
             }
             Err(error) => {
-                if let Some(vendor_id) = provider.vendor.as_deref()
+                if is_unsupported_listing(&error)
+                    && let Some(vendor_id) = provider.vendor.as_deref()
                     && let Some(entry) = catalog.as_deref().and_then(|cat| cat.provider(vendor_id))
+                    && entry
+                        .base_url()
+                        .is_some_and(|u| same_url_origin(&provider.base_url, &u))
                 {
                     entry
                         .models
@@ -1628,10 +1640,10 @@ impl ControlPlane {
             }
         };
 
-        let added_count = new_models.len();
-        if !new_models.is_empty() {
-            self.store.insert_host_models(&new_models, None).await?;
-        }
+        let added_count = self
+            .store
+            .insert_missing_host_models(provider.id, &new_models)
+            .await?;
         let config = self.store.deployment_config().await?;
         let all_models = self.store.list_host_models(Some(provider.id)).await?;
         let published_count = all_models.iter().filter(|m| m.published).count();
@@ -1690,8 +1702,8 @@ impl ControlPlane {
         }
         let existing = self.store.list_host_models(Some(provider.id)).await?;
         if existing.iter().any(|m| m.name == model_name) {
-            return Err(HostingError::Message(format!(
-                "Model {model_name:?} already exists on this Deployment Provider"
+            return Err(HostingError::Host(HostError::DeploymentModelTaken(
+                model_name,
             )));
         }
         let catalog = self.catalog.catalog().await.ok();
@@ -1737,7 +1749,8 @@ impl ControlPlane {
             created_at: now,
             updated_at: now,
         };
-        let adopt_default = (record.published && record.tools).then_some(record.id);
+        let adopt_default =
+            (provider.enabled && record.published && record.tools).then_some(record.id);
         let default_model_id = self
             .store
             .insert_host_models(std::slice::from_ref(&record), adopt_default)
