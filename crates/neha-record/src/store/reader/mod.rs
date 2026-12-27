@@ -9,8 +9,8 @@ use neha::seq::Seq;
 
 use super::{
     DigestWatermark, EventPage, FileSearchMatch, LatestNonSelfMessage, PageLibraryRows,
-    ReadBackend, ReadWatermark, Routing, RoutingIds, StoreError, TaskCreatedOrigin, ThreadSnapshot,
-    UnreadRootSignal, UnreadThreadSignal, read,
+    ParticipatedThreadsResult, ReadBackend, ReadWatermark, Routing, RoutingIds, StoreError,
+    TaskCreatedOrigin, ThreadSnapshot, UnreadRootSignal, UnreadThreadSignal, read,
 };
 use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, cold_read};
 
@@ -176,6 +176,17 @@ impl StoreReader {
     pub async fn threads_for_group(&self, group: Id) -> Result<Vec<ThreadSnapshot>, StoreError> {
         self.backend
             .projection_read(read::ReadRequest::Threads { group })
+            .await?
+            .threads()
+    }
+
+    /// Reads the named Threads by ID in one batched projection query.
+    pub async fn threads_by_ids(&self, ids: &[Id]) -> Result<Vec<ThreadSnapshot>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::ThreadsByIds { ids: ids.to_vec() })
             .await?
             .threads()
     }
@@ -670,6 +681,36 @@ impl StoreReader {
             .projection_read(read::ReadRequest::UnreadThreadSignals { user, targets })
             .await?
             .unread_thread_signals()
+    }
+
+    /// Reads the bounded set of Threads in `groups` that `user` participates in
+    /// (as root author, reply participant, or owner of a bound Task).
+    pub async fn participated_threads(
+        &self,
+        user: Id,
+        groups: Vec<Id>,
+        limit: usize,
+    ) -> Result<ParticipatedThreadsResult, StoreError> {
+        if groups.is_empty() {
+            return Ok(ParticipatedThreadsResult {
+                threads: std::collections::BTreeMap::new(),
+                complete: true,
+            });
+        }
+        if limit == 0 {
+            return Ok(ParticipatedThreadsResult {
+                threads: std::collections::BTreeMap::new(),
+                complete: false,
+            });
+        }
+        self.backend
+            .projection_read(read::ReadRequest::ParticipatedThreads {
+                user,
+                groups,
+                limit,
+            })
+            .await?
+            .participated_threads()
     }
 
     /// Reads up to `limit` Pages whose title holds `needle_folded`,

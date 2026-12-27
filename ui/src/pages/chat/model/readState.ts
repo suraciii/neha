@@ -23,6 +23,10 @@ import type {
 import { compareSeq } from "@/shared/lib/primitives";
 import type { ChatState } from "./store";
 
+export function isTabVisible(): boolean {
+  return typeof document === "undefined" || document.visibilityState !== "hidden";
+}
+
 export function threadScopeKey(conversation: string, thread: string): string {
   return `${conversation}/${thread}`;
 }
@@ -117,16 +121,31 @@ export function applyReadStateSnapshot(
       if (Object.keys(threadsMap).length > 0) {
         nextUnreadThreads[conv.conversation] = threadsMap;
       }
+      const mainSeq =
+        conv.latest_main_unread_seq ??
+        (Object.keys(threadsMap).length === 0 ? conv.latest_relevant_preview?.seq : undefined);
+      if (mainSeq !== undefined) {
+        draft.latestMainSeqs[conv.conversation] = maxSeq(
+          draft.latestMainSeqs[conv.conversation],
+          mainSeq,
+        );
+      }
       const locallyAdvancedPastMain =
         localSeq !== undefined &&
         compareSeq(localSeq, conv.read_seq) > 0 &&
-        (conv.latest_relevant_preview === undefined ||
-          compareSeq(localSeq, conv.latest_relevant_preview.seq) >= 0);
+        (mainSeq === undefined || compareSeq(localSeq, mainSeq) >= 0);
       const serverMainUnread = conv.has_main_unread;
       if (serverMainUnread && !locallyAdvancedPastMain) {
         draft.mainUnread[conv.conversation] = true;
+        if (mainSeq !== undefined) {
+          draft.mainUnreadSeq[conv.conversation] = maxSeq(
+            draft.mainUnreadSeq[conv.conversation],
+            mainSeq,
+          );
+        }
       } else if (!serverMainUnread || locallyAdvancedPastMain) {
         delete draft.mainUnread[conv.conversation];
+        delete draft.mainUnreadSeq[conv.conversation];
       }
       if (conv.has_mention && !locallyAdvancedPastMain) {
         draft.mentionUnread[conv.conversation] = true;
@@ -186,11 +205,11 @@ export function applyRemoteReadStateChange(
       }
     } else if (!change.manual_unread) {
       const readAdvanced = change.read_seq !== "0" && compareSeq(change.read_seq, prevRead) > 0;
-      const preview = draft.relevantPreviews[change.conversation];
-      const caughtUpToPreview =
-        preview === undefined || compareSeq(preview.seq, draft.readSeqs[key]) <= 0;
-      if (readAdvanced && caughtUpToPreview) {
+      const mainSeq = draft.mainUnreadSeq[change.conversation];
+      const caughtUpToMain = mainSeq === undefined || compareSeq(mainSeq, draft.readSeqs[key]) <= 0;
+      if (readAdvanced && caughtUpToMain) {
         delete draft.mainUnread[change.conversation];
+        delete draft.mainUnreadSeq[change.conversation];
         const hasThreadMention = Object.values(draft.unreadThreads[change.conversation] ?? {}).some(
           (item) => item.has_mention,
         );
@@ -213,6 +232,7 @@ export function applyLocalConversationRead(
     }
     delete draft.manualUnread[conversation];
     delete draft.mainUnread[conversation];
+    delete draft.mainUnreadSeq[conversation];
     recomputeGroupUnread(draft, conversation);
   });
 }
@@ -310,6 +330,12 @@ export function applyLiveMessageUnread(
     if (input.viewingMain) return;
     setChatState((draft) => {
       draft.mainUnread[input.conversation] = true;
+      if (input.seq && input.seq !== "optimistic") {
+        draft.mainUnreadSeq[input.conversation] = maxSeq(
+          draft.mainUnreadSeq[input.conversation],
+          input.seq,
+        );
+      }
       draft.unread[input.conversation] = true;
     });
     return;
@@ -360,6 +386,12 @@ export function applyLiveMessageUnread(
   if (!relevant) return;
   setChatState((draft) => {
     draft.mainUnread[input.conversation] = true;
+    if (input.seq && input.seq !== "optimistic") {
+      draft.mainUnreadSeq[input.conversation] = maxSeq(
+        draft.mainUnreadSeq[input.conversation],
+        input.seq,
+      );
+    }
     if (input.mentionedSelf) draft.mentionUnread[input.conversation] = true;
     draft.relevantPreviews[input.conversation] = {
       author: input.author,

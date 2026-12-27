@@ -20,6 +20,7 @@ import { isGroup } from "@/shared/api";
 import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/chat";
 import { compareSeq } from "@/shared/lib/primitives";
 import { prependEarlierMessages, unpackMessagePage } from "./messages";
+import { isTabVisible } from "./readState";
 import type { RunStep } from "./runs";
 import type { ChatRouteScreen, ChatView, WrittenScreen } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
@@ -48,6 +49,8 @@ export interface ConversationDeps {
   captureOpenReadSeq?(conversation: string): void;
   markConversationRead?(conversation: string, seq?: string | null): void;
   setManualUnread?(conversation: string, unread: boolean): void;
+  isGroupStreamVisible?(): boolean;
+  resetGroupStreamVisible?(): void;
   finishInitialOpen(): void;
   setFocus(focus: string | null): void;
   setFocusMessage(message: string | null): void;
@@ -147,6 +150,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
     thread?: string | null,
   ) {
     // The Chat on screen keeps its view (and its apps' frames) until they close.
+    deps.resetGroupStreamVisible?.();
     deps.handOffChat(conversation.id);
     deps.epochs.bumpRun();
     const generation = deps.epochs.run();
@@ -192,17 +196,23 @@ export function createConversationRuntime(deps: ConversationDeps) {
     deps.setFocusMessage(message ?? null);
     // Capture the read watermark BEFORE clearing local main-stream unread so
     // the stream can draw the "New since last visit" divider above the first
-    // unread Message. Opening a Group clears only main-stream unread and
-    // preserves any unread Thread inside it.
+    // unread Message. For 1:1 Chats (which have no non-stream tabs), clear
+    // optimistically right away while the tab is visible; for Groups, defer
+    // until after `conversation_read` so ChatView's effect has reported
+    // whether the Group opened on its stream or on Threads/Board/Canvas.
     const wasManualUnread = deps.chat.manualUnread[conversation.id] === true;
-    deps.captureOpenReadSeq?.(conversation.id);
-    deps.noteConversationRead(conversation.id);
-    if (deps.markConversationRead) {
-      deps.markConversationRead(conversation.id);
-    } else {
-      deps.setChatState((draft) => {
-        draft.unread[conversation.id] = false;
-      });
+    let optimisticallyRead = false;
+    if (!isGroup(conversation) && isTabVisible()) {
+      optimisticallyRead = true;
+      deps.captureOpenReadSeq?.(conversation.id);
+      deps.noteConversationRead(conversation.id);
+      if (deps.markConversationRead) {
+        deps.markConversationRead(conversation.id);
+      } else {
+        deps.setChatState((draft) => {
+          draft.unread[conversation.id] = false;
+        });
+      }
     }
     deps.finishInitialOpen();
     try {
@@ -274,16 +284,48 @@ export function createConversationRuntime(deps: ConversationDeps) {
           newestSeq = item.seq;
         }
       }
+      const canAutoReadAfterLoad =
+        isTabVisible() && (!isGroup(answered) || (deps.isGroupStreamVisible?.() ?? true));
       if (newestSeq !== null) {
         deps.setChatState((draft) => {
           const prev = draft.latestSeqs[answered.id];
           if (!prev || compareSeq(newestSeq, prev) > 0) {
             draft.latestSeqs[answered.id] = newestSeq;
           }
+          const prevMain = draft.latestMainSeqs[answered.id];
+          if (!prevMain || compareSeq(newestSeq, prevMain) > 0) {
+            draft.latestMainSeqs[answered.id] = newestSeq;
+          }
         });
-        deps.markConversationRead?.(answered.id, newestSeq);
-      } else if (wasManualUnread || deps.chat.manualUnread[answered.id] === true) {
-        deps.setManualUnread?.(answered.id, false);
+        if (canAutoReadAfterLoad) {
+          if (!optimisticallyRead) {
+            deps.captureOpenReadSeq?.(answered.id);
+            deps.noteConversationRead(answered.id);
+          }
+          if (deps.markConversationRead) {
+            deps.markConversationRead(answered.id, newestSeq);
+          } else {
+            deps.setChatState((draft) => {
+              draft.unread[answered.id] = false;
+            });
+          }
+        }
+      } else if (canAutoReadAfterLoad) {
+        const isManualUnread = wasManualUnread || deps.chat.manualUnread[answered.id] === true;
+        if (!optimisticallyRead) {
+          deps.captureOpenReadSeq?.(answered.id);
+          deps.noteConversationRead(answered.id);
+          if (deps.markConversationRead) {
+            deps.markConversationRead(answered.id);
+          } else {
+            deps.setChatState((draft) => {
+              draft.unread[answered.id] = false;
+            });
+          }
+        }
+        if (isManualUnread) {
+          deps.setManualUnread?.(answered.id, false);
+        }
       }
       // The Conversation's answer names every Subagent working in it: the page
       // records those Runs and the titles their parents gave them before any
@@ -531,6 +573,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
     // The deleted Bot's Chat stops being readable even when another shell
     // surface stays open. This retires the Conversation without changing the
     // shell view or counting as the reader's navigation.
+    deps.resetGroupStreamVisible?.();
     deps.handOffChat(null);
     deps.epochs.bumpRun();
     deps.dropFollowed();

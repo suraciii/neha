@@ -43,12 +43,12 @@ pub use queries::{
     DigestWatermark, FileSearch, FileSearchMatch, LaneRunQuery, LaneRuns, LatestNonSelfMessage,
     MAX_HISTORY_LIST_ROWS, MAX_PREVIEW_TEXT_BYTES, MessagePageQuery, MessagePageRows,
     MessageSearch, PageCursor, PageLibraryRows, PagePublicLinkRow, PageWindow,
-    PendingDeliveryQuery, ProjectionMetrics, ProjectionRecentRun, PushMessage,
-    PushNotificationRequest, PushNotifications, PushRun, QueuePlaceQuery, READ_BATCH_ROWS,
-    ReadWatermark, RunActionTool, RunChildrenQuery, RunIdentity, RunListQuery, RunSnapshot,
-    RunSnapshotBatch, RunStatusCounts, SubagentBatch, SubagentQuery, SubagentRun, TaskAssignment,
-    ThreadActivity, ThreadActivityRequest, ThreadSnapshot, UnreadRootSignal, UnreadThreadSignal,
-    history_list_limit, truncate_preview_text,
+    ParticipatedThreadsResult, PendingDeliveryQuery, ProjectionMetrics, ProjectionRecentRun,
+    PushMessage, PushNotificationRequest, PushNotifications, PushRun, QueuePlaceQuery,
+    READ_BATCH_ROWS, ReadWatermark, RunActionTool, RunChildrenQuery, RunIdentity, RunListQuery,
+    RunSnapshot, RunSnapshotBatch, RunStatusCounts, SubagentBatch, SubagentQuery, SubagentRun,
+    TaskAssignment, ThreadActivity, ThreadActivityRequest, ThreadSnapshot, UnreadRootSignal,
+    UnreadThreadSignal, history_list_limit, truncate_preview_text,
 };
 
 #[derive(Clone, Debug)]
@@ -65,6 +65,9 @@ pub enum ReadRequest {
     },
     Threads {
         group: Id,
+    },
+    ThreadsByIds {
+        ids: Vec<Id>,
     },
     FilesPage {
         chat: Id,
@@ -170,6 +173,11 @@ pub enum ReadRequest {
     UnreadThreadSignals {
         user: Id,
         targets: Vec<(Id, Id, Seq)>,
+    },
+    ParticipatedThreads {
+        user: Id,
+        groups: Vec<Id>,
+        limit: usize,
     },
     LibraryPins {
         user: Id,
@@ -453,6 +461,7 @@ pub enum ReadResponse {
     UnreadRootSignals(BTreeMap<Id, UnreadRootSignal>),
     RecentActiveThreads(BTreeMap<Id, Vec<ThreadSnapshot>>),
     UnreadThreadSignals(BTreeMap<(Id, Id), UnreadThreadSignal>),
+    ParticipatedThreads(ParticipatedThreadsResult),
     LibraryPins(Vec<neha::surface::LibraryPinKey>),
     PageLibrary(PageLibraryRows),
     PluginEvents(Vec<Event>),
@@ -554,6 +563,7 @@ impl ReadResponse {
             (unread_root_signals, UnreadRootSignals, BTreeMap<Id, UnreadRootSignal>, "unread root signals"),
             (recent_active_threads, RecentActiveThreads, BTreeMap<Id, Vec<ThreadSnapshot>>, "recent active threads"),
             (unread_thread_signals, UnreadThreadSignals, BTreeMap<(Id, Id), UnreadThreadSignal>, "unread thread signals"),
+            (participated_threads, ParticipatedThreads, ParticipatedThreadsResult, "participated threads"),
             (threads, Threads, Vec<ThreadSnapshot>, "threads"),
             (files, Files, Vec<FileView>, "files"),
             (tasks, Tasks, Vec<TaskView>, "tasks"),

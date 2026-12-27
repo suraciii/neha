@@ -648,6 +648,8 @@ export default function App() {
     // keep their normal preview, unread, File, and live Card handling.
     isBoardConversation: (conversation) =>
       board() === conversation || allBoards().some((known) => known.board === conversation),
+    isArchivedConversation: (conversation) =>
+      allBoards().some((known) => known.board === conversation && known.archived === true),
     // A Group or Board the acting User alone belongs to shares a Chat's trust;
     // a second human member or a public role makes every answer one-time.
     isSoloOwnerContainer: (conversation, acting) => {

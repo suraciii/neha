@@ -1400,3 +1400,616 @@ describe("the runtime's resumed waits", () => {
     expect(fixture.value.runThreadOf("r-thread")).toBeUndefined();
   });
 });
+
+describe("read-state hardening", () => {
+  function readStateRuntime(options: {
+    state?: Partial<ReturnType<typeof emptyChatState>>;
+    groups?: Group[];
+    boards?: string[];
+    archivedConversations?: string[];
+    soloContainers?: string[];
+    readStateResult?: Record<string, unknown>;
+    messages?: Message[];
+    chats?: Chat[];
+  }) {
+    const readMarks: unknown[] = [];
+    const readStateCalls: number[] = [];
+    const command = vi.fn(async (name: string, args?: unknown) => {
+      if (name === "notification_list") return { mutes: [] };
+      if (name === "presence_report") return {};
+      if (name === "read_state_list") {
+        readStateCalls.push(readStateCalls.length + 1);
+        return (
+          options.readStateResult ?? {
+            baseline_seq: "5",
+            conversations: [],
+            threads: [],
+            participated_threads_complete: true,
+          }
+        );
+      }
+      if (name === "read_mark") {
+        readMarks.push(args);
+        const payload = args as { conversation: string; thread?: string; seq: string };
+        return {
+          conversation: payload.conversation,
+          thread: payload.thread,
+          read_seq: payload.seq,
+          manual_unread: false,
+        };
+      }
+      if (name === "read_mark_unread") {
+        const payload = args as { conversation: string; thread?: string; unread: boolean };
+        return {
+          conversation: payload.conversation,
+          thread: payload.thread,
+          read_seq: "0",
+          manual_unread: payload.unread,
+        };
+      }
+      if (name === "provider_list" || name === "model_list" || name === "user_list") return [];
+      if (name === "bot_list") return [];
+      if (name === "chat_list") return options.chats ?? [];
+      if (name === "group_list") return options.groups ?? [];
+      if (name === "space_settings") return null;
+      if (name === "conversation_read" || name === "chat_read") {
+        return { messages: options.messages ?? [], has_more: false };
+      }
+      if (name === "group_show") {
+        const id = (args as { group: string }).group;
+        return (options.groups ?? []).find((g) => g.id === id) ?? options.groups?.[0];
+      }
+      if (name === "file_list" || name === "approval_list" || name === "question_list") return [];
+      if (name === "bot_show") return { bot: null, computer: null };
+      if (name === "vault_list") return { entries: [], requests: [] };
+      return {};
+    });
+    const commands = {
+      command,
+      subscribe: vi.fn(async () => {}),
+      supportsAutomations: () => true,
+      supportsReadState: () => true,
+    } as unknown as Commands;
+    const [chatState, setChatState] = createStore({
+      ...emptyChatState(),
+      ...options.state,
+    });
+    const updateChat = vi.fn((patch: Partial<ChatState>) => {
+      setChatState((draft) => {
+        for (const [key, val] of Object.entries(patch)) {
+          (draft as Record<string, unknown>)[key] = val;
+        }
+      });
+    });
+    let value!: ReturnType<typeof createChatRuntime>;
+    let record!: ReturnType<typeof createRecordFeed>;
+    const dispose = createRoot((end) => {
+      value = createChatRuntime({
+        account: () => account,
+        adoptVaultEntries: vi.fn(),
+        chatState,
+        commands,
+        errorText: () => null,
+        isMobile: () => false,
+        providers: () => [],
+        readComputers: vi.fn(async () => []),
+        remember: vi.fn(),
+        screenOf: () => ({ chat: null }),
+        setChatState,
+        setLibraryEvents: vi.fn(),
+        setPeopleEvents: vi.fn(),
+        setProviderEvents: vi.fn(),
+        setComputerEvents: vi.fn(),
+        setTaskEvents: vi.fn(),
+        setBoardEvents: vi.fn(),
+        setBoardContentEvents: vi.fn(),
+        isBoardConversation: (id) => options.boards?.includes(id) ?? false,
+        isArchivedConversation: (id) => options.archivedConversations?.includes(id) ?? false,
+        isSoloOwnerContainer: (id) => options.soloContainers?.includes(id) ?? false,
+        setView: vi.fn(),
+        settingsOpen: () => false,
+        searchOpen: () => false,
+        updateChat,
+        updateSettings: vi.fn(),
+        updateShell: vi.fn(),
+        view: () => "chats",
+        record: () => record,
+      });
+      record = createRecordFeed(value.recordHooks);
+      return () => {
+        value.dispose();
+        end();
+      };
+    });
+    disposers.push(dispose);
+    return { value, command, chatState, setChatState, record, readMarks, readStateCalls };
+  }
+
+  it("defers auto-read while tab is hidden and flushes main-stream seq on visibility return without spurious thread-only read_mark", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Team",
+      created: "2026-01-01T00:00:00Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "post" },
+      ],
+      status: "idle",
+      active_runs: [],
+    };
+    let visibility: DocumentVisibilityState = "hidden";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+
+    const fixture = readStateRuntime({
+      groups: [group],
+      state: {
+        groups: [group],
+        readBaselineSeq: "10",
+        readSeqs: { g1: "10" },
+        mainUnread: { g1: true },
+        mainUnreadSeq: { g1: "15" },
+        unread: { g1: true },
+        unreadThreads: {
+          g1: {
+            t1: {
+              thread: "t1",
+              root_preview: "Topic",
+              reply_count: 1,
+              read_seq: "10",
+              latest_seq: "25",
+              latest_at: "2026-01-01T00:02:00Z",
+              latest_author: { kind: "user", id: "u2" },
+              latest_preview: "Reply",
+              latest_file: false,
+              latest_card: false,
+              has_mention: false,
+            },
+          },
+        },
+      },
+      messages: [
+        {
+          id: "m15",
+          chat: "g1",
+          author: { kind: "user", id: "u2" },
+          text: "ping @u1",
+          at: "2026-01-01T00:01:00Z",
+          seq: "15",
+          file: null,
+        } as Message,
+      ],
+    });
+
+    await fixture.value.selectGroup(group);
+    flush();
+    // Tab is hidden: must NOT clear mainUnread or emit read_mark yet.
+    expect(fixture.chatState.mainUnread.g1).toBe(true);
+    expect(fixture.readMarks).toHaveLength(0);
+    expect(fixture.value.openReadSeq()).toBeNull();
+
+    // Returning to visible captures openReadSeq=10 and sends read_mark(seq=15, NOT thread seq 25!).
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    flush();
+    expect(fixture.value.openReadSeq()).toEqual({ conversation: "g1", readSeq: "10" });
+    expect(fixture.chatState.mainUnread.g1).toBeUndefined();
+    expect(fixture.readMarks).toEqual([{ conversation: "g1", seq: "15" }]);
+
+    // Another visibilitychange with only unread Thread t1 (no main unread) sends ZERO read_mark!
+    document.dispatchEvent(new Event("visibilitychange"));
+    flush();
+    expect(fixture.readMarks).toHaveLength(1);
+  });
+
+  it("gates Group main-stream auto-read on groupStreamVisible and flushes on return to stream", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Solo",
+      created: "2026-01-01T00:00:00Z",
+      members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+      status: "idle",
+      active_runs: [],
+    };
+    const fixture = readStateRuntime({
+      groups: [group],
+      state: { groups: [group], activeGroup: group, readBaselineSeq: "10", readSeqs: { g1: "10" } },
+    });
+
+    // User switches Group view to Threads/Board/Canvas -> stream hidden.
+    fixture.value.onGroupStreamVisibleChange(false);
+    fixture.record.handleRecordEvent(
+      event("neha.message.added", { chat: "g1", message: "m12", text: "new root" }, "12", {
+        kind: "bot",
+        id: "b1",
+      }),
+    );
+    flush();
+    expect(fixture.chatState.mainUnread.g1).toBe(true);
+    expect(fixture.readMarks).toHaveLength(0);
+
+    // Returning to main stream flushes main-stream read at seq 12.
+    fixture.value.onGroupStreamVisibleChange(true);
+    flush();
+    expect(fixture.chatState.mainUnread.g1).toBeUndefined();
+    expect(fixture.readMarks).toEqual([{ conversation: "g1", seq: "12" }]);
+  });
+
+  it("uses seeded participated_threads to avoid dropping replies and suppress background read_state_list thundering herd", async () => {
+    vi.useFakeTimers();
+    const group: Group = {
+      id: "g-shared",
+      owner: "u2",
+      name: "Team",
+      created: "2026-01-01T00:00:00Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "post" },
+        { member: { kind: "user", id: "u2" }, role: "manage" },
+      ],
+      status: "idle",
+      active_runs: [],
+    };
+    const fixture = readStateRuntime({
+      groups: [group],
+      state: {
+        groups: [group],
+        activeGroup: group,
+        // Root authored by u2 is ALREADY loaded on screen; u1 previously replied.
+        messages: [
+          {
+            id: "t-joined",
+            chat: "g-shared",
+            author: { kind: "user", id: "u2" },
+            text: "u2 root",
+            at: "2026-01-01T00:00:00Z",
+            seq: "10",
+            file: null,
+          } as Message,
+        ],
+      },
+      readStateResult: {
+        baseline_seq: "10",
+        conversations: [
+          {
+            conversation: "g-shared",
+            read_seq: "10",
+            manual_unread: false,
+            has_unread: false,
+            has_main_unread: false,
+            has_mention: false,
+            unread_threads: [],
+            participated_threads: ["t-joined"],
+          },
+        ],
+        threads: [],
+        participated_threads_complete: true,
+      },
+    });
+
+    await fixture.value.loadReadState();
+    expect(fixture.readStateCalls).toHaveLength(1);
+
+    // Reply in participated thread marks unread immediately even though rootMsg is authored by u2.
+    fixture.record.handleRecordEvent(
+      event(
+        "neha.message.added",
+        {
+          chat: "g-shared",
+          message: "r1",
+          text: "reply to joined thread",
+          thread_id: "t-joined",
+          reply_to: "t-joined",
+        },
+        "15",
+        { kind: "user", id: "u2" },
+      ),
+    );
+    flush();
+    expect(fixture.chatState.unreadThreads["g-shared"]?.["t-joined"]?.latest_preview).toBe(
+      "reply to joined thread",
+    );
+
+    // Reply in an UNRELATED background thread triggers ZERO read_state_list refreshes!
+    fixture.record.handleRecordEvent(
+      event(
+        "neha.message.added",
+        {
+          chat: "g-shared",
+          message: "r2",
+          text: "unrelated chatter",
+          thread_id: "t-other",
+          reply_to: "t-other",
+        },
+        "16",
+        { kind: "user", id: "u2" },
+      ),
+    );
+    vi.advanceTimersByTime(500);
+    flush();
+    expect(fixture.readStateCalls).toHaveLength(1);
+    expect(fixture.chatState.unreadThreads["g-shared"]?.["t-other"]).toBeUndefined();
+  });
+
+  it("awaits loadReadState before initial selectConversation so openReadSeq divider is preserved", async () => {
+    const chat: Chat = {
+      id: "c1",
+      bot: "b1",
+      owner: "u1",
+      status: "idle",
+      active_run: null,
+    } as Chat;
+    const fixture = readStateRuntime({
+      chats: [chat],
+      readStateResult: {
+        baseline_seq: "10",
+        conversations: [
+          {
+            conversation: "c1",
+            read_seq: "10",
+            manual_unread: false,
+            has_unread: true,
+            has_main_unread: true,
+            latest_main_unread_seq: "15",
+            has_mention: false,
+            unread_threads: [],
+          },
+        ],
+        threads: [],
+        participated_threads_complete: true,
+      },
+      messages: [
+        {
+          id: "m15",
+          chat: "c1",
+          author: { kind: "bot", id: "b1" },
+          text: "new message",
+          at: "2026-01-01T00:01:00Z",
+          seq: "15",
+          file: null,
+        } as Message,
+      ],
+    });
+
+    await fixture.record.loadWorkspace(true);
+    flush();
+    expect(fixture.value.openReadSeq()).toEqual({ conversation: "c1", readSeq: "10" });
+    expect(fixture.readMarks).toEqual([{ conversation: "c1", seq: "15" }]);
+  });
+
+  it("excludes archived Groups/Boards and muted scopes from hasDirectUnread and suppresses duplicate read_mark RPCs", async () => {
+    const archivedGroup: Group = {
+      id: "g-arch",
+      owner: "u1",
+      name: "Archived",
+      archived: true,
+      created: "2026-01-01T00:00:00Z",
+      members: [],
+      status: "idle",
+      active_runs: [],
+    };
+    const activeChat = {
+      id: "c1",
+      bot: "b1",
+      owner: "u1",
+      status: "idle",
+      active_run: null,
+    } as Chat;
+    const fixture = readStateRuntime({
+      groups: [archivedGroup],
+      boards: ["board-arch"],
+      archivedConversations: ["board-arch"],
+      state: {
+        groups: [archivedGroup],
+        chats: [activeChat],
+        unread: { "g-arch": true, "board-arch": true },
+      },
+    });
+    flush();
+    expect(fixture.value.hasDirectUnread()).toBe(false);
+
+    // Unread active chat turns hasDirectUnread on until muted.
+    fixture.setChatState((draft) => {
+      draft.unread.c1 = true;
+    });
+    flush();
+    expect(fixture.value.hasDirectUnread()).toBe(true);
+
+    fixture.record.handleRecordEvent(
+      event(
+        "neha.notification.muted",
+        { user: "u1", scope: { kind: "bot", bot: "b1" }, muted: true },
+        "20",
+      ),
+    );
+    flush();
+    expect(fixture.value.hasDirectUnread()).toBe(false);
+
+    // Duplicate markConversationRead at same or older seq suppresses redundant RPC.
+    fixture.value.markConversationRead("c1", "30");
+    fixture.value.markConversationRead("c1", "30");
+    fixture.value.markConversationRead("c1", "25");
+    expect(fixture.readMarks).toEqual([{ conversation: "c1", seq: "30" }]);
+    // Manual unread clears suppression so next markConversationRead persists.
+    fixture.value.setManualUnread("c1", true);
+    fixture.value.markConversationRead("c1", "30");
+    expect(fixture.readMarks).toHaveLength(2);
+  });
+
+  it("re-sends read_mark after reconnect snapshot sets manual_unread even when optimistic open cleared it first", async () => {
+    const fixture = readStateRuntime({
+      readStateResult: {
+        baseline_seq: "10",
+        conversations: [
+          {
+            conversation: "c1",
+            read_seq: "100",
+            manual_unread: true,
+            has_unread: true,
+            has_main_unread: false,
+            has_mention: false,
+            unread_threads: [],
+          },
+        ],
+        threads: [],
+        participated_threads_complete: true,
+      },
+    });
+
+    // Previously sent read_mark at seq 100 in this session.
+    fixture.value.markConversationRead("c1", "100");
+    expect(fixture.readMarks).toEqual([{ conversation: "c1", seq: "100" }]);
+
+    // Reconnect snapshot reports manual_unread=true at read_seq=100.
+    await fixture.value.loadReadState();
+    flush();
+    expect(fixture.chatState.manualUnread.c1).toBe(true);
+
+    // Optimistic open calls markConversationRead("c1") without seq, then
+    // post-read calls markConversationRead("c1", "100"): must still send read_mark!
+    fixture.value.markConversationRead("c1");
+    fixture.value.markConversationRead("c1", "100");
+    expect(fixture.readMarks).toEqual([
+      { conversation: "c1", seq: "100" },
+      { conversation: "c1", seq: "100" },
+    ]);
+  });
+
+  it("preserves live thread participation recorded while read_state_list is in flight", async () => {
+    const group: Group = {
+      id: "g-race",
+      owner: "u2",
+      name: "Team",
+      created: "2026-01-01T00:00:00Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "post" },
+        { member: { kind: "user", id: "u2" }, role: "manage" },
+      ],
+      status: "idle",
+      active_runs: [],
+    };
+    let resolveReadState!: (value: Record<string, unknown>) => void;
+    const fixture = readStateRuntime({
+      groups: [group],
+      state: { groups: [group] },
+    });
+    fixture.command.mockImplementation(async (name: string) => {
+      if (name === "read_state_list") {
+        return new Promise<Record<string, unknown>>((resolve) => {
+          resolveReadState = resolve;
+        });
+      }
+      return {};
+    });
+
+    // Start read_state_list in flight.
+    const loadPromise = fixture.value.loadReadState();
+
+    // While in flight, user starts a new Thread `t_new`.
+    fixture.record.handleRecordEvent(
+      event(
+        "neha.message.added",
+        { chat: "g-race", message: "t_new", text: "new topic from u1" },
+        "20",
+        { kind: "user", id: "u1" },
+      ),
+    );
+
+    // Snapshot from before `t_new` arrives with participated_threads_complete=true.
+    resolveReadState({
+      baseline_seq: "10",
+      conversations: [
+        {
+          conversation: "g-race",
+          read_seq: "10",
+          manual_unread: false,
+          has_unread: false,
+          has_main_unread: false,
+          has_mention: false,
+          unread_threads: [],
+          participated_threads: [],
+        },
+      ],
+      threads: [],
+      participated_threads_complete: true,
+    });
+    await loadPromise;
+    flush();
+
+    // A live reply from u2 in `t_new` must still mark unreadThreads["g-race"]["t_new"].
+    fixture.record.handleRecordEvent(
+      event(
+        "neha.message.added",
+        {
+          chat: "g-race",
+          message: "r_new",
+          text: "reply on t_new",
+          thread_id: "t_new",
+          reply_to: "t_new",
+        },
+        "21",
+        { kind: "user", id: "u2" },
+      ),
+    );
+    flush();
+    expect(fixture.chatState.unreadThreads["g-race"]?.t_new?.latest_preview).toBe("reply on t_new");
+  });
+
+  it("defers Group unread clearing until conversation_read so opening on Threads/Board keeps local and server unread aligned", async () => {
+    const group: Group = {
+      id: "g-board",
+      owner: "u1",
+      name: "Team",
+      created: "2026-01-01T00:00:00Z",
+      members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+      status: "idle",
+      active_runs: [],
+    };
+    const fixture = readStateRuntime({
+      groups: [group],
+      state: {
+        groups: [group],
+        readBaselineSeq: "10",
+        readSeqs: { "g-board": "10" },
+        mainUnread: { "g-board": true },
+        mainUnreadSeq: { "g-board": "15" },
+        manualUnread: { "g-board": true },
+        unread: { "g-board": true },
+      },
+      messages: [
+        {
+          id: "m15",
+          chat: "g-board",
+          author: { kind: "bot", id: "b1" },
+          text: "unread root",
+          at: "2026-01-01T00:01:00Z",
+          seq: "15",
+          file: null,
+        } as Message,
+      ],
+    });
+    const baseImpl = fixture.command.getMockImplementation();
+    fixture.command.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === "conversation_read") {
+        // Simulate ChatView's effect reporting non-stream view (Board/Threads)
+        // while `conversation_read` is in flight.
+        fixture.value.onGroupStreamVisibleChange(false);
+      }
+      return baseImpl ? baseImpl(name, args) : {};
+    });
+
+    await fixture.value.selectGroup(group);
+    flush();
+    // Both local unread flags and server read_mark stay untouched while on non-stream view.
+    expect(fixture.chatState.mainUnread["g-board"]).toBe(true);
+    expect(fixture.chatState.manualUnread["g-board"]).toBe(true);
+    expect(fixture.readMarks).toHaveLength(0);
+
+    // Switching back to Stream flushes both local unread and server read_mark.
+    fixture.value.onGroupStreamVisibleChange(true);
+    flush();
+    expect(fixture.chatState.mainUnread["g-board"]).toBeUndefined();
+    expect(fixture.chatState.manualUnread["g-board"]).toBeUndefined();
+    expect(fixture.readMarks).toEqual([{ conversation: "g-board", seq: "15" }]);
+  });
+});

@@ -20,7 +20,8 @@ pub use p2p::{P2pPeer, P2pPeerKind};
 pub use projected::{CommitReactor, EventPublisher, ProjectedStore};
 pub use read::{
     BotTemplateLinkRow, DigestWatermark, FileSearchMatch, LatestNonSelfMessage, PageLibraryRows,
-    PagePublicLinkRow, ReadWatermark, ThreadSnapshot, UnreadRootSignal, UnreadThreadSignal,
+    PagePublicLinkRow, ParticipatedThreadsResult, ReadWatermark, ThreadSnapshot, UnreadRootSignal,
+    UnreadThreadSignal,
 };
 
 pub use crate::state::Projection;

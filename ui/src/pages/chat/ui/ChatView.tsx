@@ -282,6 +282,17 @@ export default function ChatView(props: ChatViewProps) {
       };
     },
   );
+  createEffect(
+    () => ({
+      retiring: props.retiring === true,
+      visible: !props.group || (groupView() === "stream" && !canvasOpen()),
+      report: props.onGroupStreamVisibleChange,
+    }),
+    ({ retiring, visible, report }) => {
+      if (retiring) return;
+      report?.(visible);
+    },
+  );
   const [openedThreadFromBoard, setOpenedThreadFromBoard] = createSignal(false);
   const [chatRefTasks, setChatRefTasks] = createSignal<Record<string, TaskView>>({});
   let chatRefTaskGeneration = 0;
@@ -727,7 +738,9 @@ export default function ChatView(props: ChatViewProps) {
         group,
       });
       if (current !== summaryGeneration) return;
-      setSummaries(Array.isArray(answer) ? answer : []);
+      const list = Array.isArray(answer) ? answer : [];
+      setSummaries(list);
+      props.onGroupThreadsLoaded?.(group, list);
       setSummariesLoaded(true);
       setSummariesLoading(false);
     } catch (reason) {

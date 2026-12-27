@@ -6020,6 +6020,49 @@ mod tests {
             .unwrap();
             assert!(updated);
 
+            let conv = Id::new();
+            let thread = Id::new();
+            let at = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+            let baseline = tokio::time::timeout(
+                Duration::from_secs(5),
+                store.ensure_read_baseline(user, Seq::from_i64(5).unwrap(), at),
+            )
+            .await
+            .expect("ensure_read_baseline must not block on write_lock or space_cursors FOR UPDATE")
+            .unwrap();
+            assert_eq!(baseline, Seq::from_i64(5).unwrap());
+            let marked = tokio::time::timeout(
+                Duration::from_secs(5),
+                store.set_read_watermark(user, conv, None, Seq::from_i64(10).unwrap(), at),
+            )
+            .await
+            .expect("set_read_watermark must not block on write_lock or space_cursors FOR UPDATE")
+            .unwrap();
+            assert_eq!(marked.read_seq, Seq::from_i64(10).unwrap());
+            let manual = tokio::time::timeout(
+                Duration::from_secs(5),
+                store.set_manual_unread(user, conv, None, true, at),
+            )
+            .await
+            .expect("set_manual_unread must not block on write_lock or space_cursors FOR UPDATE")
+            .unwrap();
+            assert!(manual.manual_unread);
+            let batch = tokio::time::timeout(
+                Duration::from_secs(5),
+                store.set_read_watermarks_batch(
+                    user,
+                    conv,
+                    vec![(thread, Seq::from_i64(12).unwrap())],
+                    at,
+                ),
+            )
+            .await
+            .expect(
+                "set_read_watermarks_batch must not block on write_lock or space_cursors FOR UPDATE",
+            )
+            .unwrap();
+            assert_eq!(batch.len(), 1);
+
             drop(held_write_lock);
             cursor_tx.rollback().await.unwrap();
 
@@ -6101,6 +6144,24 @@ mod tests {
                     .unwrap()
                     .is_empty(),
                 "fenced record_usage must not persist any row"
+            );
+            let at = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+            let err = stale_usage
+                .set_read_watermark(user, Id::new(), None, Seq::from_i64(9).unwrap(), at)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, StoreError::AlreadyOwned),
+                "fenced set_read_watermark must fail closed with AlreadyOwned: {err:?}"
+            );
+            assert!(
+                owner_usage
+                    .reader()
+                    .read_watermarks(user)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "fenced set_read_watermark must not persist any row"
             );
             owner_usage.close().await.unwrap();
         }

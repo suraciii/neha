@@ -897,7 +897,7 @@ macro_rules! common_record_backend_methods {
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<Seq, StoreError>> {
         Box::pin(async move {
-            self.serialized_fenced_write_op(move |mut exec| {
+            self.fenced_aux_write_op(move |mut exec| {
                 Box::pin(async move {
                     auxiliary::ensure_read_baseline(&mut exec, user, baseline_seq, at).await
                 })
@@ -916,7 +916,7 @@ macro_rules! common_record_backend_methods {
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<neha_record::store::ReadWatermark, StoreError>> {
         Box::pin(async move {
-            self.serialized_fenced_write_op(move |mut exec| {
+            self.fenced_aux_write_op(move |mut exec| {
                 Box::pin(async move {
                     auxiliary::set_read_watermark(&mut exec, user, conversation, thread, seq, at)
                         .await
@@ -936,7 +936,7 @@ macro_rules! common_record_backend_methods {
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<neha_record::store::ReadWatermark, StoreError>> {
         Box::pin(async move {
-            self.serialized_fenced_write_op(move |mut exec| {
+            self.fenced_aux_write_op(move |mut exec| {
                 Box::pin(async move {
                     auxiliary::set_manual_unread(
                         &mut exec,
@@ -962,7 +962,7 @@ macro_rules! common_record_backend_methods {
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<Vec<neha_record::store::ReadWatermark>, StoreError>> {
         Box::pin(async move {
-            self.serialized_fenced_write_op(move |mut exec| {
+            self.fenced_aux_write_op(move |mut exec| {
                 Box::pin(async move {
                     auxiliary::set_read_watermarks_batch(&mut exec, user, conversation, &threads, at)
                         .await

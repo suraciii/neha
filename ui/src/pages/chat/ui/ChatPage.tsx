@@ -136,6 +136,8 @@ export default function ChatPage(props: ChatPageProps) {
     readBaselineSeq,
     openReadSeq,
     setActiveThreadId,
+    onGroupStreamVisibleChange,
+    onGroupThreadsLoaded,
     markThreadRead,
     markAllThreadsRead,
   } = page.readState;
@@ -1031,6 +1033,8 @@ export default function ChatPage(props: ChatPageProps) {
                     : null
                 }
                 onActiveThreadChange={retiring() ? undefined : setActiveThreadId}
+                onGroupStreamVisibleChange={retiring() ? undefined : onGroupStreamVisibleChange}
+                onGroupThreadsLoaded={retiring() ? undefined : onGroupThreadsLoaded}
                 onMarkThreadRead={retiring() ? undefined : markThreadRead}
                 onMarkAllThreadsRead={retiring() ? undefined : markAllThreadsRead}
                 onDecide={(approval, allow, lasting, outgoingDraft) => {

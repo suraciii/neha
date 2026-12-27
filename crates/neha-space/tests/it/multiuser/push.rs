@@ -1636,3 +1636,225 @@ async fn read_state_persists_separates_group_and_thread_and_syncs_across_session
     fixture.running.shutdown().await;
     fixture.provider.task.abort();
 }
+
+#[tokio::test]
+async fn read_state_hardening_revoked_chat_acl_manual_unread_below_baseline_cold_mark_all_and_archived_group()
+ {
+    let (fixture, _device) = group_fixture(&["Scout"], Vec::new()).await;
+    let group = fixture.group;
+    let owner_id = fixture.owner_id;
+    let member_id = fixture.member_id;
+    let bot_id = fixture.bots[0];
+
+    let mut owner = open_socket(&fixture.running, &fixture.owner_token).await;
+    let mut member = open_socket(&fixture.running, &fixture.member_token).await;
+
+    // 1. P1-1: Owner shares Bot with member, member opens 1:1 Chat, owner revokes sharing.
+    //    Member retains read-state ACL on their owned revoked Chat; stranger gets NotFound.
+    let _ = command(
+        &mut owner,
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot: bot_id,
+            access: BotAccess::Named {
+                users: vec![member_id],
+            },
+        }),
+    )
+    .await;
+    let opened = command(&mut member, CommandCall::ChatOpen { bot: bot_id }).await;
+    let member_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+    let _ = command(
+        &mut owner,
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot: bot_id,
+            access: BotAccess::OwnerOnly,
+        }),
+    )
+    .await;
+
+    let seq_now = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    let marked = command(
+        &mut member,
+        CommandCall::ReadMark {
+            conversation: member_chat,
+            thread: None,
+            seq: seq_now,
+        },
+    )
+    .await;
+    assert_eq!(marked["conversation"], json!(member_chat));
+    let toggled = command(
+        &mut member,
+        CommandCall::ReadMarkUnread {
+            conversation: member_chat,
+            thread: None,
+            unread: true,
+        },
+    )
+    .await;
+    assert_eq!(toggled["manual_unread"], true);
+    let (stranger_code, _) = try_command(
+        &mut owner,
+        CommandCall::ReadMark {
+            conversation: member_chat,
+            thread: None,
+            seq: seq_now,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(stranger_code, ErrorCode::NotFound);
+
+    // 2. P2-2: Create a Thread with replies BEFORE member ever initializes baseline,
+    //    then call cold `read_mark_all_threads` as member -> initializes baseline first
+    //    and marks 0 historical Threads.
+    let send_msg = |text: &str, mentions: Vec<Id>, reply_to: Option<Id>| {
+        CommandCall::MessageSend(neha::surface::MessageSend {
+            chat: group,
+            text: text.to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions,
+            all_bots: false,
+            reply_to,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        })
+    };
+    let old_root = command(&mut owner, send_msg("pre-baseline topic", Vec::new(), None)).await;
+    let old_thread: Id = serde_json::from_value(old_root["message"].clone()).unwrap();
+    let _ = command(
+        &mut owner,
+        send_msg("pre-baseline reply", Vec::new(), Some(old_thread)),
+    )
+    .await;
+    let cold_mark = command(
+        &mut member,
+        CommandCall::ReadMarkAllThreads {
+            conversation: group,
+        },
+    )
+    .await;
+    assert_eq!(
+        cold_mark["marked"].as_array().unwrap().len(),
+        0,
+        "cold read_mark_all_threads must initialize baseline first and skip pre-baseline threads"
+    );
+
+    // Manually marking that pre-baseline Thread unread still surfaces it in `read_state_list`.
+    let _ = command(
+        &mut member,
+        CommandCall::ReadMarkUnread {
+            conversation: group,
+            thread: Some(old_thread),
+            unread: true,
+        },
+    )
+    .await;
+    let after_manual_old = command(&mut member, CommandCall::ReadStateList).await;
+    let member_group = after_manual_old["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["conversation"] == json!(group))
+        .unwrap();
+    let unread_threads = member_group["unread_threads"].as_array().unwrap();
+    assert!(
+        unread_threads
+            .iter()
+            .any(|t| t["thread"] == json!(old_thread)),
+        "manual-unread Thread below baseline must appear in unread_threads"
+    );
+
+    // 3. P1-4 & P1-5: `latest_main_unread_seq` separates main-stream unread seq from
+    //    a newer Thread reply, and `participated_threads` + `participated_threads_complete`
+    //    report participation accurately.
+    let _ = command(&mut owner, CommandCall::ReadStateList).await;
+    let _mention_root = command(
+        &mut member,
+        send_msg("ping owner on main", vec![owner_id], None),
+    )
+    .await;
+    let mention_seq = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    let _ = command(
+        &mut member,
+        send_msg("newer reply in owner thread", Vec::new(), Some(old_thread)),
+    )
+    .await;
+    let owner_state = command(&mut owner, CommandCall::ReadStateList).await;
+    assert_eq!(owner_state["participated_threads_complete"], true);
+    let owner_group = owner_state["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["conversation"] == json!(group))
+        .unwrap();
+    assert_eq!(owner_group["latest_main_unread_seq"], json!(mention_seq));
+    assert!(
+        owner_group["participated_threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tid| tid == &json!(old_thread)),
+        "participated_threads must include owner-authored thread"
+    );
+
+    // 4. P2-3a: Archiving a Group excludes it from `read_state_list`, while
+    //    `read_mark_unread(..., false)` on the archived Group still succeeds.
+    let _ = command(
+        &mut owner,
+        CommandCall::ReadMarkUnread {
+            conversation: group,
+            thread: None,
+            unread: true,
+        },
+    )
+    .await;
+    let _ = command(
+        &mut owner,
+        CommandCall::GroupArchive {
+            group,
+            archived: true,
+        },
+    )
+    .await;
+    let after_archive = command(&mut owner, CommandCall::ReadStateList).await;
+    assert!(
+        !after_archive["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["conversation"] == json!(group)),
+        "archived Group must be excluded from read_state_list"
+    );
+    let cleared = command(
+        &mut owner,
+        CommandCall::ReadMarkUnread {
+            conversation: group,
+            thread: None,
+            unread: false,
+        },
+    )
+    .await;
+    assert_eq!(cleared["manual_unread"], false);
+
+    owner.close(None).await.unwrap();
+    member.close(None).await.unwrap();
+    fixture.running.shutdown().await;
+    fixture.provider.task.abort();
+}

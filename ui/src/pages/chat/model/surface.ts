@@ -293,6 +293,8 @@ export interface ChatPageSurface {
     readBaselineSeq: Accessor<string | null>;
     openReadSeq: ChatRuntime["openReadSeq"];
     setActiveThreadId: ChatRuntime["setActiveThreadId"];
+    onGroupStreamVisibleChange: ChatRuntime["onGroupStreamVisibleChange"];
+    onGroupThreadsLoaded: ChatRuntime["noteGroupThreadsLoaded"];
     markThreadRead: ChatRuntime["markThreadRead"];
     markAllThreadsRead: ChatRuntime["markAllThreadsRead"];
   };
@@ -468,6 +470,8 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       readBaselineSeq: () => deps.chat.readBaselineSeq,
       openReadSeq: runtime.openReadSeq,
       setActiveThreadId: runtime.setActiveThreadId,
+      onGroupStreamVisibleChange: runtime.onGroupStreamVisibleChange,
+      onGroupThreadsLoaded: runtime.noteGroupThreadsLoaded,
       markThreadRead: runtime.markThreadRead,
       markAllThreadsRead: runtime.markAllThreadsRead,
     },

@@ -100,6 +100,11 @@ pub struct ConversationReadState {
     /// (distinct from unread Threads and manual-unread toggles).
     #[serde(default)]
     pub has_main_unread: bool,
+    /// Cursor of the latest unread main-stream Message contributing to
+    /// `has_main_unread`, kept separate from Thread reply previews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_main_unread_seq: Option<Seq>,
     /// Whether any unread Message in this Conversation or its relevant Threads mentioned the caller.
     pub has_mention: bool,
     /// Preview of the latest relevant unread Message (such as a Thread reply or `@mention`).
@@ -109,6 +114,10 @@ pub struct ConversationReadState {
     /// Relevant Threads inside this Group or Board that currently have unread replies, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread_threads: Vec<UnreadThreadSummary>,
+    /// Threads inside this Group or Board that the caller participates in
+    /// (authored, replied, or owns a bound Task), bounded across the response.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub participated_threads: Vec<Id>,
 }
 
 /// One persisted Thread-level read watermark row for the caller.
@@ -135,6 +144,11 @@ pub struct ReadStateListResult {
     pub conversations: Vec<ConversationReadState>,
     /// Every explicit Thread-level watermark row stored for the caller.
     pub threads: Vec<ThreadReadWatermark>,
+    /// Whether `participated_threads` across `conversations` is complete (not
+    /// truncated by the response cap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub participated_threads_complete: Option<bool>,
 }
 
 /// The result of `read_mark` or `read_mark_unread`.

@@ -6200,15 +6200,14 @@ async fn read_watermarks_round_trip_baseline_forward_only_manual_unread_and_user
     assert_eq!(toggled.read_seq, seq(12));
     assert!(toggled.manual_unread);
 
-    // Batch thread marks update multiple threads atomically.
+    // Batch thread marks update multiple threads atomically regardless of input order.
+    let mut unsorted = vec![(thread_b, seq(18)), (thread_a, seq(15))];
+    if thread_b < thread_a {
+        unsorted.reverse();
+    }
     first
         .store
-        .set_read_watermarks_batch(
-            user,
-            conv,
-            vec![(thread_a, seq(15)), (thread_b, seq(18))],
-            at(190),
-        )
+        .set_read_watermarks_batch(user, conv, unsorted, at(190))
         .await
         .unwrap();
     let rows = reader.read_watermarks(user).await.unwrap();
@@ -6295,6 +6294,312 @@ async fn read_watermarks_round_trip_baseline_forward_only_manual_unread_and_user
         1,
         "removing a User in one Space never touches another Space's read watermarks"
     );
+}
+
+/// Batched read-state projection reads keep SQLite/PostgreSQL parity, find
+/// mentions buried past >200 newer non-mention messages, skip `skill_save`
+/// fallback cards, report bounded `participated_threads` with `complete`, and
+/// point-read explicit Thread IDs via `threads_by_ids`.
+async fn read_state_batched_queries_signals_past_200_participated_threads_and_threads_by_ids<
+    F: ContractFixture,
+>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let group_a = Id::new();
+    let group_b = Id::new();
+    let chat_id = Id::new();
+
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "read-state-batch:seed",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Grace", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer": computer, "owner": owner, "kind": "managed", "workspace": "/tmp/ws"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot": bot, "owner": owner, "name": "Scout", "chat": chat_id, "computer": computer}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat_id, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group_a, "owner": owner, "name": "Alpha"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group_b, "owner": owner, "name": "Beta"}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    // 1. 1:1 Chat with a visible message followed by a `skill_save` card tests
+    //    `latest_non_self_messages` batched query + rare fallback.
+    let skill_save_card = json!({
+        "kind": neha::record::SKILL_SAVE_CARD_KIND,
+        "input": neha::record::SkillSaveCardReference {
+            state: neha::record::SkillSaveCardState::Pending,
+            draft: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+            name: "demo-skill".to_owned(),
+            title: "Demo".to_owned(),
+            description: "Demo skill".to_owned(),
+            summary_steps: vec!["Run demo".to_owned()],
+            scope: neha::record::SkillLibrary::Bot,
+            script_names: Vec::new(),
+            reasons: vec![neha::record::SkillSaveReason::Space],
+            skill: None,
+            updated: false,
+            snapshot: None,
+        }
+    });
+    let chat_visible = Id::new();
+    let chat_skill = Id::new();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "read-state-batch:chat-msgs",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({"message": chat_visible, "chat": chat_id, "text": "visible reply"}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": chat_skill,
+                        "chat": chat_id,
+                        "text": "",
+                        "card": skill_save_card
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    // 2. Group A: root mention buried behind 205 newer non-mention roots (no 200 cap!).
+    let mention_root = Id::new();
+    let thread_root_member = Id::new();
+    let thread_root_owner = Id::new();
+    let thread_task_root = Id::new();
+    let task_id = Id::new();
+    let mut group_events = vec![
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(member),
+            json!({
+                "message": mention_root,
+                "chat": group_a,
+                "text": "hey @owner",
+                "mentions": [owner]
+            }),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": thread_root_owner, "chat": group_a, "text": "owner root"}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(member),
+            json!({"message": thread_root_member, "chat": group_a, "text": "member root"}),
+        ),
+        // Owner replies in member's thread -> owner becomes participant.
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": Id::new(),
+                "chat": group_a,
+                "text": "joining in",
+                "reply_to": thread_root_member
+            }),
+        ),
+        // Task owned by owner in group_b bound to a member-authored thread.
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(member),
+            json!({"message": thread_task_root, "chat": group_b, "text": "task thread"}),
+        ),
+        EventDraft::new(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": task_id,
+                "group": group_b,
+                "root_message": thread_task_root,
+                "owner": owner,
+                "state": "ready",
+                "tags": [],
+                "needs": []
+            }),
+        ),
+        // Thread mention buried behind 205 newer non-mention replies + trailing skill_save card.
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(member),
+            json!({
+                "message": Id::new(),
+                "chat": group_a,
+                "text": "thread ping @owner",
+                "reply_to": thread_root_member,
+                "mentions": [owner]
+            }),
+        ),
+    ];
+    for i in 0..205 {
+        group_events.push(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(member),
+            json!({"message": Id::new(), "chat": group_a, "text": format!("ambient root {i}")}),
+        ));
+        group_events.push(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(member),
+            json!({
+                "message": Id::new(),
+                "chat": group_a,
+                "text": format!("reply noise {i}"),
+                "reply_to": thread_root_member
+            }),
+        ));
+    }
+    group_events.push(
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            json!({
+                "message": Id::new(),
+                "chat": group_a,
+                "text": "",
+                "reply_to": thread_root_member,
+                "card": skill_save_card
+            }),
+        )
+        .acting(member),
+    );
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "read-state-batch:bulk",
+            group_events,
+        ))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+
+    let reader = fixture.store.reader();
+
+    // LatestNonSelfMessages batched + fallback past skill_save.
+    let latest = reader
+        .latest_non_self_messages(owner, vec![chat_id, group_a], false)
+        .await
+        .unwrap();
+    assert_eq!(latest.get(&chat_id).unwrap().text, "visible reply");
+    assert!(latest.contains_key(&group_a));
+
+    // UnreadRootSignals finds mention buried behind 205 non-mention roots.
+    let root_signals = reader
+        .unread_root_signals(owner, vec![(group_a, Seq::ZERO), (group_b, Seq::ZERO)])
+        .await
+        .unwrap();
+    let sig_a = root_signals.get(&group_a).unwrap();
+    assert!(sig_a.has_mention);
+    assert_eq!(sig_a.latest_relevant.as_ref().unwrap().text, "hey @owner");
+    assert!(!root_signals.get(&group_b).unwrap().has_mention);
+
+    // UnreadThreadSignals finds mention buried behind 205 replies & skips skill_save fallback.
+    let thread_signals = reader
+        .unread_thread_signals(owner, vec![(group_a, thread_root_member, Seq::ZERO)])
+        .await
+        .unwrap();
+    let tsig = thread_signals.get(&(group_a, thread_root_member)).unwrap();
+    assert!(tsig.has_mention);
+    assert_eq!(
+        tsig.latest_non_self.as_ref().unwrap().text,
+        "reply noise 204"
+    );
+
+    // RecentActiveThreads batched with per-group cap.
+    let recent = reader
+        .recent_active_threads(vec![group_a, group_b], Seq::ZERO, 2)
+        .await
+        .unwrap();
+    assert_eq!(recent.get(&group_a).unwrap().len(), 2);
+    assert_eq!(recent.get(&group_b).unwrap().len(), 1);
+
+    // ThreadsByIds point-reads specific threads across groups.
+    let fetched = reader
+        .threads_by_ids(&[thread_root_owner, thread_task_root])
+        .await
+        .unwrap();
+    let fetched_ids: std::collections::HashSet<Id> =
+        fetched.iter().map(|snap| snap.thread.id).collect();
+    assert!(fetched_ids.contains(&thread_root_owner));
+    assert!(fetched_ids.contains(&thread_task_root));
+
+    // ParticipatedThreads includes authored root, reply participant, and owned task.
+    let participated = reader
+        .participated_threads(owner, vec![group_a, group_b], 50)
+        .await
+        .unwrap();
+    assert!(participated.complete);
+    let a_set: std::collections::HashSet<Id> = participated
+        .threads
+        .get(&group_a)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    assert!(a_set.contains(&thread_root_owner));
+    assert!(a_set.contains(&thread_root_member));
+    let b_set: std::collections::HashSet<Id> = participated
+        .threads
+        .get(&group_b)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    assert!(b_set.contains(&thread_task_root));
+
+    // Truncation reports `complete == false`.
+    let capped = reader
+        .participated_threads(owner, vec![group_a, group_b], 2)
+        .await
+        .unwrap();
+    assert!(!capped.complete);
+    assert_eq!(capped.threads.values().map(Vec::len).sum::<usize>(), 2);
 }
 
 /// `p2p_peers` round-trips identically on SQLite and PostgreSQL: rows keep
@@ -14629,6 +14934,9 @@ macro_rules! contract_tests {
             contract_case!(digest_watermarks_round_trip_forward_only_and_user_removal);
             contract_case!(
                 read_watermarks_round_trip_baseline_forward_only_manual_unread_and_user_removal
+            );
+            contract_case!(
+                read_state_batched_queries_signals_past_200_participated_threads_and_threads_by_ids
             );
             contract_case!(p2p_peers_round_trip_revocation_scope_and_restore);
             contract_case!(approval_exceptions_follow_events_and_user_removal);

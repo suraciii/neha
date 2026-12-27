@@ -18,7 +18,7 @@ use neha::id::Id;
 use neha::record::Author;
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use neha_record::state::{HasGrants, State, StateAccess};
+use neha_record::state::{ContainerKind, HasGrants, State, StateAccess};
 use neha_record::store::{ReadWatermark, ThreadSnapshot};
 use neha_space_api::responses::{
     ConversationReadState, ReadMarkAllThreadsResult, ReadMarkResult, ReadStateListResult,
@@ -34,6 +34,10 @@ use super::{CommandContext, Outcome, json_error, store_error};
 /// Maximum recently active Threads inspected per Group or Board during one
 /// `read_state_list` call.
 const MAX_ACTIVE_THREADS_PER_CONTAINER: usize = 200;
+
+/// Maximum participated Threads returned across all Groups and Boards in one
+/// `read_state_list` response.
+const MAX_PARTICIPATED_THREADS: usize = 2000;
 
 struct ContainerSnapshot {
     chats: Vec<Id>,
@@ -83,20 +87,58 @@ fn collect_readable_containers(state: &State, user: Id) -> ContainerSnapshot {
         .iter()
         .filter_map(|id| {
             let group = state.reads_group(*id, user)?;
+            if group.archived {
+                return None;
+            }
             Some((group.id, is_solo_owner_group(state, group.id, user)))
         })
         .collect::<Vec<_>>();
     let boards = state
         .boards
         .keys()
-        .filter(|id| state.reads_board(**id, user).is_some())
-        .map(|id| (*id, is_solo_owner_board(state, *id, user)))
+        .filter_map(|id| {
+            let board = state.reads_board(*id, user)?;
+            if board.archived {
+                return None;
+            }
+            Some((board.board, is_solo_owner_board(state, board.board, user)))
+        })
         .collect::<Vec<_>>();
     ContainerSnapshot {
         chats,
         groups,
         boards,
     }
+}
+
+/// Ensures `user` has an initialized cold-start read baseline row in
+/// `read_watermarks`, appending it to `rows` if lazily created.
+async fn ensure_user_baseline(
+    context: &CommandContext<'_>,
+    user: Id,
+    rows: &mut Vec<ReadWatermark>,
+) -> Result<Seq, ApiError> {
+    if let Some(row) = rows
+        .iter()
+        .find(|row| row.conversation.is_none() && row.thread.is_none())
+    {
+        return Ok(row.read_seq);
+    }
+    let current_last_seq = context.store.last_seq().await.map_err(store_error)?;
+    let now = Timestamp::now();
+    let baseline = context
+        .store
+        .ensure_read_baseline(user, current_last_seq, now)
+        .await
+        .map_err(store_error)?;
+    rows.push(ReadWatermark {
+        conversation: None,
+        thread: None,
+        read_seq: baseline,
+        manual_unread: false,
+        updated_at: now,
+    });
+    Ok(baseline)
 }
 
 /// Lists the caller's persisted read watermarks and authoritative L2 direct
@@ -112,29 +154,7 @@ pub(super) async fn read_state_list(
         .read_watermarks(user)
         .await
         .map_err(store_error)?;
-    let baseline_seq = match rows
-        .iter()
-        .find(|row| row.conversation.is_none() && row.thread.is_none())
-    {
-        Some(row) => row.read_seq,
-        None => {
-            let current_last_seq = context.store.last_seq().await.map_err(store_error)?;
-            let now = Timestamp::now();
-            let baseline = context
-                .store
-                .ensure_read_baseline(user, current_last_seq, now)
-                .await
-                .map_err(store_error)?;
-            rows.push(ReadWatermark {
-                conversation: None,
-                thread: None,
-                read_seq: baseline,
-                manual_unread: false,
-                updated_at: now,
-            });
-            baseline
-        }
-    };
+    let baseline_seq = ensure_user_baseline(context, user, &mut rows).await?;
 
     let mut conv_marks: HashMap<Id, ReadWatermark> = HashMap::new();
     let mut thread_marks: HashMap<(Id, Id), ReadWatermark> = HashMap::new();
@@ -202,8 +222,10 @@ pub(super) async fn read_state_list(
         .await
         .map_err(store_error)?;
 
-    // Inspect recently active Threads above `baseline_seq` across Groups and Boards.
-    let active_threads = reader
+    // Inspect recently active Threads above `baseline_seq` across Groups and Boards,
+    // and merge any manually unread Threads that fall at/below `baseline_seq` or
+    // outside the top-N active window.
+    let mut active_threads = reader
         .recent_active_threads(
             threaded_ids.clone(),
             baseline_seq,
@@ -211,6 +233,37 @@ pub(super) async fn read_state_list(
         )
         .await
         .map_err(store_error)?;
+    let threaded_set: HashSet<Id> = threaded_ids.iter().copied().collect();
+    let mut present_threads: HashSet<(Id, Id)> = active_threads
+        .iter()
+        .flat_map(|(conv, list)| list.iter().map(|snap| (*conv, snap.thread.id)))
+        .collect();
+    let missing_manual_ids: Vec<Id> = thread_marks
+        .iter()
+        .filter_map(|((conv, tid), row)| {
+            (row.manual_unread
+                && threaded_set.contains(conv)
+                && !present_threads.contains(&(*conv, *tid)))
+            .then_some(*tid)
+        })
+        .collect();
+    if !missing_manual_ids.is_empty() {
+        for snap in reader
+            .threads_by_ids(&missing_manual_ids)
+            .await
+            .map_err(store_error)?
+        {
+            let key = (snap.thread.chat, snap.thread.id);
+            if thread_marks.get(&key).is_some_and(|row| row.manual_unread)
+                && present_threads.insert(key)
+            {
+                active_threads
+                    .entry(snap.thread.chat)
+                    .or_default()
+                    .push(snap);
+            }
+        }
+    }
 
     let mut thread_signal_targets = Vec::new();
     let mut candidate_threads: BTreeMap<(Id, Id), (&ThreadSnapshot, Seq, bool)> = BTreeMap::new();
@@ -238,24 +291,15 @@ pub(super) async fn read_state_list(
         .unread_thread_signals(user, thread_signal_targets)
         .await
         .map_err(store_error)?;
-    let owned_task_threads: HashSet<(Id, Id)> = if candidate_threads.is_empty() {
-        HashSet::new()
-    } else {
-        let candidate_containers = candidate_threads
-            .keys()
-            .map(|(container, _)| *container)
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        reader
-            .tasks_for_groups(&candidate_containers, false)
-            .await
-            .map_err(store_error)?
-            .into_iter()
-            .filter(|task| task.owner == user)
-            .map(|task| (task.group, task.thread))
-            .collect()
-    };
+    let mut participated = reader
+        .participated_threads(user, threaded_ids.clone(), MAX_PARTICIPATED_THREADS)
+        .await
+        .map_err(store_error)?;
+    let participated_set: HashSet<(Id, Id)> = participated
+        .threads
+        .iter()
+        .flat_map(|(container, tids)| tids.iter().map(|tid| (*container, *tid)))
+        .collect();
 
     let group_solo_map: HashMap<Id, bool> = snapshot.groups.iter().copied().collect();
     let board_solo_map: HashMap<Id, bool> = snapshot.boards.iter().copied().collect();
@@ -267,7 +311,8 @@ pub(super) async fn read_state_list(
         let eff_read = mark.map_or(baseline_seq, |row| row.read_seq.max(baseline_seq));
         let manual_unread = mark.is_some_and(|row| row.manual_unread);
         let latest = latest_chat_msgs.get(chat_id);
-        let has_main_unread = latest.is_some_and(|msg| msg.seq > eff_read);
+        let latest_main_unread_seq = latest.filter(|msg| msg.seq > eff_read).map(|msg| msg.seq);
+        let has_main_unread = latest_main_unread_seq.is_some();
         let has_unread = manual_unread || has_main_unread;
         let latest_relevant_preview =
             latest
@@ -286,9 +331,11 @@ pub(super) async fn read_state_list(
             manual_unread,
             has_unread,
             has_main_unread,
+            latest_main_unread_seq,
             has_mention: false,
             latest_relevant_preview,
             unread_threads: Vec::new(),
+            participated_threads: Vec::new(),
         });
     }
 
@@ -306,6 +353,7 @@ pub(super) async fn read_state_list(
 
         let mut has_mention = false;
         let mut main_l2_unread = false;
+        let mut latest_main_unread_seq: Option<Seq> = None;
         let mut best_preview: Option<RelevantPreview> = None;
 
         if is_group
@@ -314,6 +362,7 @@ pub(super) async fn read_state_list(
         {
             if solo {
                 main_l2_unread = true;
+                latest_main_unread_seq = Some(latest_root.seq);
                 best_preview = Some(RelevantPreview {
                     author: latest_root.author,
                     text: latest_root.text.clone(),
@@ -328,6 +377,7 @@ pub(super) async fn read_state_list(
                 main_l2_unread = true;
                 has_mention |= signal.has_mention;
                 if let Some(msg) = &signal.latest_relevant {
+                    latest_main_unread_seq = Some(msg.seq);
                     best_preview = Some(RelevantPreview {
                         author: msg.author,
                         text: msg.text.clone(),
@@ -357,7 +407,7 @@ pub(super) async fn read_state_list(
                             .thread
                             .participants
                             .contains(&Author::User(user))
-                        || owned_task_threads.contains(&(*container_id, tid));
+                        || participated_set.contains(&(*container_id, tid));
                     let relevant = *manual_thread_unread
                         || solo
                         || participates
@@ -439,15 +489,21 @@ pub(super) async fn read_state_list(
         });
 
         let has_unread = manual_unread || main_l2_unread || !unread_threads.is_empty();
+        let participated_threads = participated
+            .threads
+            .remove(container_id)
+            .unwrap_or_default();
         conversations.push(ConversationReadState {
             conversation: *container_id,
             read_seq: eff_read,
             manual_unread,
             has_unread,
             has_main_unread: main_l2_unread,
+            latest_main_unread_seq,
             has_mention,
             latest_relevant_preview: best_preview,
             unread_threads,
+            participated_threads,
         });
     }
 
@@ -472,6 +528,7 @@ pub(super) async fn read_state_list(
         baseline_seq,
         conversations,
         threads,
+        participated_threads_complete: Some(participated.complete),
     };
     Ok(Outcome {
         committed: None,
@@ -487,7 +544,13 @@ fn ensure_readable_conversation(
     conversation: Id,
     require_threaded: bool,
 ) -> Result<(), ApiError> {
-    if !state.reads_conversation(conversation, user) {
+    let readable = match state.container_kind(conversation) {
+        Some(ContainerKind::Chat) => state.owned_chat(conversation, user).is_some(),
+        Some(ContainerKind::Group) => state.reads_group(conversation, user).is_some(),
+        Some(ContainerKind::Board) => state.reads_board(conversation, user).is_some(),
+        None => false,
+    };
+    if !readable {
         return Err(ApiError::not_found("no such Conversation"));
     }
     if require_threaded && !state.is_threaded_container(conversation) {
@@ -626,14 +689,11 @@ pub(super) async fn read_mark_all_threads(
         ensure_readable_conversation(&state, account.id, conversation, true)?;
     }
     let reader = context.store.reader();
-    let existing_rows = reader
+    let mut existing_rows = reader
         .read_watermarks(account.id)
         .await
         .map_err(store_error)?;
-    let baseline_seq = existing_rows
-        .iter()
-        .find(|row| row.conversation.is_none() && row.thread.is_none())
-        .map_or(Seq::ZERO, |row| row.read_seq);
+    let baseline_seq = ensure_user_baseline(context, account.id, &mut existing_rows).await?;
     let existing_threads: HashMap<Id, ReadWatermark> = existing_rows
         .into_iter()
         .filter_map(|row| {
