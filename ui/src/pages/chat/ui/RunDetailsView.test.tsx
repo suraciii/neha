@@ -1337,6 +1337,9 @@ describe("RunDetailsView", () => {
     expect(
       element<HTMLElement>(plural.view.baseElement, "[data-run-glance]").textContent,
     ).toContain("6 steps · 14 calls");
+    expect(
+      element<HTMLElement>(plural.view.baseElement, "[data-run-glance]").textContent,
+    ).toContain("Steps & calls");
     cleanup();
 
     const singular = setup(
@@ -1365,6 +1368,7 @@ describe("RunDetailsView", () => {
     );
     const chineseGlance = element<HTMLElement>(chinese.view.baseElement, "[data-run-glance]");
     expect(chineseGlance.textContent).toContain("6 步 · 14 次");
+    expect(chineseGlance.textContent).toContain("步骤与调用");
     expect(chineseGlance.textContent).not.toContain("次调用");
     cleanup();
 
@@ -1394,6 +1398,8 @@ describe("RunDetailsView", () => {
     );
     const zeroGlance = element<HTMLElement>(zeroSteps.view.baseElement, "[data-run-glance]");
     expect(zeroGlance.textContent).toContain("4 calls");
+    expect(zeroGlance.textContent).toContain("Calls");
+    expect(zeroGlance.textContent).not.toContain("Steps & calls");
     expect(zeroGlance.textContent).not.toContain("step");
     cleanup();
 
@@ -1408,6 +1414,8 @@ describe("RunDetailsView", () => {
     );
     const missingGlance = element<HTMLElement>(missingSteps.view.baseElement, "[data-run-glance]");
     expect(missingGlance.textContent).toContain("2 calls");
+    expect(missingGlance.textContent).toContain("Calls");
+    expect(missingGlance.textContent).not.toContain("Steps & calls");
     expect(missingGlance.textContent).not.toContain("step");
   });
 

@@ -2388,6 +2388,7 @@ const app: Record<AppKey, string> = {
   "runDetails.glanceDuration": "耗时",
   "runDetails.glanceStepCount": "{count} 步",
   "runDetails.glanceStepCount.one": "{count} 步",
+  "runDetails.glanceStepsAndCalls": "步骤与调用",
   "runDetails.glanceTokens": "Token",
   "runDetails.openModels": "打开模型设置",
   "runDetails.image": "截图",

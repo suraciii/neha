@@ -313,6 +313,12 @@ function glanceCallsText(trace: RunTraceResult): string {
   })}`;
 }
 
+function glanceCallsLabel(trace: RunTraceResult): string {
+  return t(
+    (trace.step_count ?? 0) > 0 ? "runDetails.glanceStepsAndCalls" : "runDetails.glanceCalls",
+  );
+}
+
 export default function RunDetailsView(props: RunDetailsViewProps) {
   const titleId = createUniqueId();
   const narrow = createNarrowViewport();
@@ -1034,7 +1040,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                         <Show when={(shown().run.action_count ?? 0) > 0}>
                           <div class="run-details__glance-cell">
                             <span class="run-details__glance-label">
-                              {t("runDetails.glanceCalls")}
+                              {glanceCallsLabel(shown())}
                             </span>
                             <span class="run-details__glance-value">
                               {glanceCallsText(shown())}

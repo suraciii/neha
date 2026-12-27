@@ -2510,6 +2510,7 @@ const app = {
   "runDetails.glanceDuration": "Duration",
   "runDetails.glanceStepCount": "{count} steps",
   "runDetails.glanceStepCount.one": "{count} step",
+  "runDetails.glanceStepsAndCalls": "Steps & calls",
   "runDetails.glanceTokens": "Tokens",
   "runDetails.openModels": "Open Models settings",
   "runDetails.image": "Screenshot",
