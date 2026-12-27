@@ -6,6 +6,7 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -180,6 +181,23 @@ final class PushRelayProtocol {
                 + (port == -1 ? "" : ":" + port)
                 + "/api/push-relay"
         );
+    }
+
+    /**
+     * Validates and trims a custom Push Relay invite token, or returns null.
+     *
+     * <p>Tokens travel in an HTTP {@code Authorization: Bearer <token>} header,
+     * so whitespace, control characters, and non-ASCII bytes are refused.
+     */
+    static String normalizeCustomRelayToken(String raw) {
+        if (raw == null) return null;
+        String value = raw.trim();
+        if (value.isEmpty() || value.length() > MAX_TOKEN_CHARS) return null;
+        for (int index = 0; index < value.length(); index++) {
+            char ch = value.charAt(index);
+            if (ch < 0x21 || ch > 0x7E) return null;
+        }
+        return value;
     }
 
     /** The {@code Origin} header value for a validated relay URL. */
@@ -394,7 +412,7 @@ final class PushRelayProtocol {
         String encoding = JsonValues.string(object, "encoding");
         if (id == null || id.isEmpty() || id.length() > MAX_MESSAGE_ID_CHARS) return null;
         if (!isValidChannelId(channelId)) return null;
-        if (!ENCODING_AES128GCM.equals(encoding)) return null;
+        if (!ENCODING_AES128GCM.equalsIgnoreCase(encoding)) return null;
         if (payload == null || payload.isEmpty() || payload.length() > MAX_PAYLOAD_BYTES * 2) {
             return null;
         }
@@ -412,7 +430,7 @@ final class PushRelayProtocol {
             id,
             channelId,
             ciphertext,
-            encoding,
+            ENCODING_AES128GCM,
             ttl == null ? 0L : ttl,
             createdAt == null ? 0L : createdAt,
             expiresAt == null ? 0L : expiresAt
@@ -678,5 +696,112 @@ final class PushRelayProtocol {
             bodies.add("{\"channels\":[" + current + "]}");
         }
         return bodies;
+    }
+
+    // --- Multiplexed group auth isolation and message deduplication ----------
+
+    /** Outcome of probing individual channels after a multiplexed 401/403/410. */
+    static final class GroupAuthIsolation {
+        final boolean relayUnavailable;
+        final List<ChannelBinding> failed;
+        final List<ChannelBinding> remaining;
+
+        GroupAuthIsolation(
+            boolean relayUnavailable,
+            List<ChannelBinding> failed,
+            List<ChannelBinding> remaining
+        ) {
+            this.relayUnavailable = relayUnavailable;
+            this.failed = failed;
+            this.remaining = remaining;
+        }
+    }
+
+    /** Probe function returning the HTTP status for one channel, or -1 on transport failure. */
+    interface ChannelProbe {
+        int probe(ChannelBinding binding);
+    }
+
+    /**
+     * Isolates invalid channels inside a multiplexed group after a 401/403/410.
+     *
+     * <p>A single-channel group needs no probing. A multi-channel group probes
+     * each binding individually: a 404 marks the whole relay unavailable;
+     * 401/403/410 isolates only the rejected channels; transient failures
+     * (-1, 429, 5xx) leave the channel in the healthy set so a network blip
+     * never revokes a valid channel.
+     */
+    static GroupAuthIsolation isolateGroupAuthError(
+        StreamGroup group,
+        ChannelProbe probe
+    ) {
+        if (group == null || group.channels == null || group.channels.isEmpty()) {
+            return new GroupAuthIsolation(
+                false,
+                Collections.<ChannelBinding>emptyList(),
+                Collections.<ChannelBinding>emptyList()
+            );
+        }
+        if (group.channels.size() <= 1) {
+            return new GroupAuthIsolation(
+                false,
+                new ArrayList<>(group.channels),
+                Collections.<ChannelBinding>emptyList()
+            );
+        }
+        List<ChannelBinding> failed = new ArrayList<>();
+        List<ChannelBinding> remaining = new ArrayList<>();
+        for (ChannelBinding binding : group.channels) {
+            int status = probe.probe(binding);
+            if (status == 404) {
+                return new GroupAuthIsolation(
+                    true,
+                    new ArrayList<>(group.channels),
+                    Collections.<ChannelBinding>emptyList()
+                );
+            }
+            if (status == 401 || status == 403 || status == 410) {
+                failed.add(binding);
+            } else {
+                remaining.add(binding);
+            }
+        }
+        return new GroupAuthIsolation(false, failed, remaining);
+    }
+
+    /**
+     * Bounded LRU set of recently delivered {@code (channelId, messageId)}
+     * pairs, preventing duplicate local notifications when SSE and periodic
+     * WorkManager polling overlap or when an acknowledgement is retried.
+     */
+    static final class RecentMessageIds {
+        private final int capacity;
+        private final LinkedHashMap<String, Boolean> entries;
+
+        RecentMessageIds(int capacity) {
+            if (capacity <= 0) {
+                throw new IllegalArgumentException("capacity must be positive");
+            }
+            this.capacity = capacity;
+            this.entries = new LinkedHashMap<String, Boolean>(capacity, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                    return size() > RecentMessageIds.this.capacity;
+                }
+            };
+        }
+
+        /**
+         * Marks {@code (channelId, messageId)} as seen; returns {@code true} if
+         * it was not already present and {@code false} if it is a recent
+         * duplicate.
+         */
+        synchronized boolean markIfNew(String channelId, String messageId) {
+            if (channelId == null || messageId == null) return true;
+            String key = channelId + "\0" + messageId;
+            if (entries.get(key) != null) return false;
+            entries.put(key, Boolean.TRUE);
+            return true;
+        }
     }
 }

@@ -338,15 +338,6 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         }
         None => None,
     };
-    if plan.local_push_relay_url.is_none()
-        && plan.deployment == neha_space::DeploymentMode::Local
-        && let Some(setup) = &relay_setup
-    {
-        plan.local_push_relay_url = Some(format!(
-            "{}/api/push-relay",
-            setup.relay_url.as_str().trim_end_matches('/')
-        ));
-    }
     let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
     // A Local Space keeps its stable loopback origin and may gain one external
     // HTTPS origin in front of it; a Hosted deployment's public origin is the

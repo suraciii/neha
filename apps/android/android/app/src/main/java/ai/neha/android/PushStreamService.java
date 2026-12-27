@@ -52,6 +52,7 @@ public class PushStreamService extends Service {
     private boolean destroyed;
     private boolean foregroundStarted;
     private Network initialNetwork;
+    private Network currentNetwork;
 
     /** Starts the foreground stream, scheduling a one-time poll if Android refuses. */
     static void start(Context context) {
@@ -92,10 +93,12 @@ public class PushStreamService extends Service {
             } catch (RuntimeException ignored) {
                 initialNetwork = null;
             }
+            currentNetwork = initialNetwork;
             networkCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
                     synchronized (lock) {
+                        currentNetwork = network;
                         if (initialNetwork != null && initialNetwork.equals(network)) {
                             // registerDefaultNetworkCallback reports the existing
                             // network immediately; loops already start in
@@ -112,7 +115,16 @@ public class PushStreamService extends Service {
 
                 @Override
                 public void onLost(Network network) {
-                    reconnectAll();
+                    synchronized (lock) {
+                        if (currentNetwork != null && !currentNetwork.equals(network)) {
+                            return;
+                        }
+                        currentNetwork = null;
+                        initialNetwork = null;
+                        if (destroyed || !foregroundStarted) return;
+                        for (StreamLoop loop : loops.values()) loop.stop();
+                        loops.clear();
+                    }
                 }
 
                 @Override
@@ -291,8 +303,9 @@ public class PushStreamService extends Service {
         private final PushRelayProtocol.StreamGroup group;
         private final PushBackoff backoff = new PushBackoff();
         private final Thread thread;
+        private final Object connLock = new Object();
         private volatile boolean stopped;
-        private volatile HttpURLConnection activeConnection;
+        private HttpURLConnection activeConnection;
 
         StreamLoop(String key, PushRelayProtocol.StreamGroup group) {
             this.key = key;
@@ -306,8 +319,12 @@ public class PushStreamService extends Service {
         }
 
         void stop() {
-            stopped = true;
-            HttpURLConnection connection = activeConnection;
+            HttpURLConnection connection;
+            synchronized (connLock) {
+                stopped = true;
+                connection = activeConnection;
+                activeConnection = null;
+            }
             if (connection != null) {
                 try {
                     connection.disconnect();
@@ -328,14 +345,10 @@ public class PushStreamService extends Service {
                 }
                 if (stopped) return;
                 if (outcome == 401 || outcome == 403 || outcome == 410) {
-                    BuiltInPushManager.markGroupStatus(
-                        appContext,
-                        group,
-                        BuiltInPushManager.STATUS_RECONNECT
-                    );
-                    break;
-                }
-                if (outcome == 404) {
+                    if (BuiltInPushManager.handleGroupAuthError(appContext, group)) {
+                        break;
+                    }
+                } else if (outcome == 404) {
                     BuiltInPushManager.markGroupStatus(
                         appContext,
                         group,
@@ -350,7 +363,9 @@ public class PushStreamService extends Service {
                     if (stopped) return;
                 }
             }
+            if (stopped) return;
             synchronized (lock) {
+                if (stopped) return;
                 if (loops.get(key) == this) loops.remove(key);
                 if (destroyed) return;
                 List<PushRelayProtocol.StreamGroup> current =
@@ -368,8 +383,24 @@ public class PushStreamService extends Service {
             try {
                 String relayOrigin = PushRelayProtocol.relayOrigin(group.relayUrl);
                 if (relayOrigin == null) return 404;
-                conn = (HttpURLConnection) new URL(group.relayUrl + "/stream").openConnection();
-                activeConnection = conn;
+                HttpURLConnection opened =
+                    (HttpURLConnection) new URL(group.relayUrl + "/stream").openConnection();
+                boolean alreadyStopped;
+                synchronized (connLock) {
+                    alreadyStopped = stopped;
+                    if (!alreadyStopped) {
+                        conn = opened;
+                        activeConnection = opened;
+                    }
+                }
+                if (alreadyStopped) {
+                    try {
+                        opened.disconnect();
+                    } catch (RuntimeException ignored) {
+                        // Already closed.
+                    }
+                    return 0;
+                }
                 conn.setRequestMethod("POST");
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
@@ -432,9 +463,15 @@ public class PushStreamService extends Service {
                         events.clear();
                         if (!pendingAcks.isEmpty()) {
                             int ackStatus = flushAcks(pendingAcks, relayOrigin);
-                            pendingAcks.clear();
-                            if (ackStatus == 401 || ackStatus == 403 || ackStatus == 410) {
-                                return ackStatus;
+                            if (ackStatus == 0) {
+                                pendingAcks.clear();
+                            } else {
+                                while (pendingAcks.size() > PushRelayProtocol.MAX_ACK_IDS) {
+                                    pendingAcks.remove(0);
+                                }
+                                if (ackStatus == 401 || ackStatus == 403 || ackStatus == 410) {
+                                    return ackStatus;
+                                }
                             }
                         }
                         if (shutdown) return 0;
@@ -446,7 +483,11 @@ public class PushStreamService extends Service {
             } catch (IOException | RuntimeException failed) {
                 return -1;
             } finally {
-                activeConnection = null;
+                synchronized (connLock) {
+                    if (activeConnection == conn) {
+                        activeConnection = null;
+                    }
+                }
                 if (conn != null) {
                     try {
                         conn.disconnect();
@@ -477,6 +518,7 @@ public class PushStreamService extends Service {
                     }
                     int status = conn.getResponseCode();
                     if (status == 401 || status == 403 || status == 410) return status;
+                    if (status < 200 || status >= 300) return -1;
                 } catch (IOException | RuntimeException ignored) {
                     return -1;
                 } finally {

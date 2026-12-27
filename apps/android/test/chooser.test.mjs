@@ -1310,6 +1310,39 @@ test("a custom Push Relay unlocks built-in notifications for a Direct Space", as
   assert.equal(chooser.el("push-guide").hidden, false);
 });
 
+test("an already-enabled Space stays controllable even when no new transport is offered", async () => {
+  const chooser = openChooser({
+    state: TWO_SPACES,
+    pushState: {
+      distributors: [],
+      defaultDistributor: null,
+      builtIn: { available: false, realtime: true, batteryOptimizationIgnored: false },
+      customRelay: { configured: false, url: null },
+      spaces: [
+        {
+          origin: "https://home.example.com",
+          label: "Home",
+          enabled: true,
+          status: "active",
+          transport: "builtin",
+          builtInAvailable: false,
+        },
+      ],
+    },
+  });
+  await settle();
+
+  chooser.el("settings-open").fire("click");
+  chooser.el("settings-notifications").fire("click");
+  assert.equal(chooser.el("push-guide").hidden, true);
+  assert.equal(chooser.el("push-distributor-row").hidden, true);
+  assert.equal(chooser.el("push-realtime-row").hidden, false);
+  assert.equal(chooser.el("push-battery-row").hidden, false);
+  const toggle = chooser.el("push-spaces").children[0].children[0].children[0];
+  assert.equal(toggle.checked, true);
+  assert.equal(toggle.disabled, false);
+});
+
 test("only the reported status decides whether an update check succeeded", async () => {
   const base = {
     currentVersion: "2026.12.1",

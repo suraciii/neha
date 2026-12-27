@@ -83,7 +83,8 @@
     const distributors = Array.isArray(pushInfo?.distributors) ? pushInfo.distributors : [];
     const spaces = Array.isArray(pushInfo?.spaces) ? pushInfo.spaces : [];
     const builtIn = pushInfo?.builtIn?.available === true;
-    return spaces.length > 0 && (distributors.length > 0 || builtIn);
+    const anyEnabled = spaces.some((space) => space?.enabled === true);
+    return spaces.length > 0 && (distributors.length > 0 || builtIn || anyEnabled);
   }
 
   /** The transport selected for the next per-Space enable; null when none is offered. */

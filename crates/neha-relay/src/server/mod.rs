@@ -69,6 +69,10 @@ const HEARTBEAT_JITTER_SECS: u64 = 10;
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 /// The buffer between one WebSocket and its Yamux multiplexer.
 const BRIDGE_BUFFER_BYTES: usize = 256 * 1024;
+/// How often the standalone Push Relay sweeps idle channels, expired
+/// ciphertexts, and channels whose invite tokens were removed from
+/// `tokens.toml`.
+const PUSH_GC_INTERVAL: Duration = Duration::from_secs(60);
 /// The relay could not start.
 #[derive(Debug, Error)]
 pub enum RelayError {
@@ -157,6 +161,7 @@ struct ServerState {
     config: Config,
     tokens: Arc<TokenStore>,
     push_relay: Arc<PushRelay>,
+    push_backend: push::RelayPushBackend,
     registry: Mutex<registry::Registry>,
     limiter: limits::TrafficLimiter,
     shutdown: watch::Sender<bool>,
@@ -238,23 +243,29 @@ pub async fn start(config: Config) -> Result<RunningRelay, RelayError> {
         .local_addr()
         .map_err(RelayError::LocalAddr)?;
     let (shutdown, _) = watch::channel(false);
+    let push_backend = push::RelayPushBackend::new(
+        push_origin,
+        push_relay_url,
+        Arc::clone(&tokens),
+        Arc::new(MemoryPushRelay::new()),
+        Arc::clone(&push_relay),
+    );
     let state = Arc::new(ServerState {
         config,
-        tokens: Arc::clone(&tokens),
+        tokens,
         push_relay: Arc::clone(&push_relay),
+        push_backend: push_backend.clone(),
         registry: Mutex::new(registry::Registry::default()),
         limiter,
         shutdown,
         active_tunnels: AtomicUsize::new(0),
     });
-    let push_backend = push::RelayPushBackend::new(
-        push_origin,
-        push_relay_url,
-        tokens,
-        Arc::new(MemoryPushRelay::new()),
-    );
     let push_router =
-        neha_push_relay::router::<Arc<ServerState>, _>(Arc::clone(&push_relay), push_backend);
+        neha_push_relay::router::<Arc<ServerState>, _>(Arc::clone(&push_relay), push_backend)
+            .layer(axum::middleware::from_fn_with_state(
+                Arc::clone(&state),
+                require_relay_authority,
+            ));
     let public_router = Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/auth-info", get(auth_info))
@@ -302,9 +313,15 @@ async fn serve_public(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut connections = tokio::task::JoinSet::new();
+    let mut gc_tick = tokio::time::interval(PUSH_GC_INTERVAL);
+    gc_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    gc_tick.tick().await;
     loop {
         tokio::select! {
             () = wait_flag(&mut shutdown) => break,
+            _ = gc_tick.tick(), if state.config.push_enabled => {
+                state.push_backend.gc(neha_push_relay::relay_now());
+            }
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
@@ -442,6 +459,17 @@ fn relay_authority_request(state: &ServerState, headers: &HeaderMap) -> bool {
                 .to_str()
                 .is_ok_and(|host| state.config.domain.is_relay_authority(host))
     )
+}
+
+async fn require_relay_authority(
+    State(state): State<Arc<ServerState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !relay_authority_request(&state, request.headers()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    next.run(request).await
 }
 
 async fn auth_info(State(state): State<Arc<ServerState>>, headers: HeaderMap) -> Response {

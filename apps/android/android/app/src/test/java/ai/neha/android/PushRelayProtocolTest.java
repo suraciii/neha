@@ -135,6 +135,14 @@ public class PushRelayProtocolTest {
         assertTrue(Arrays.equals(ciphertext, message.payload));
         assertEquals(60L, message.ttl);
 
+        PushRelayProtocol.RelayMessage upper = PushRelayProtocol.parseMessage(
+            "{\"id\":\"m2\",\"channel_id\":\"abcdefghijklmnop\",\"payload\":\""
+                + payload
+                + "\",\"encoding\":\"AES128GCM\"}"
+        );
+        assertNotNull(upper);
+        assertEquals("aes128gcm", upper.encoding);
+
         assertNull(PushRelayProtocol.parseMessage("{\"id\":\"m1\",\"channel_id\":\"short\",\"payload\":\"" + payload + "\",\"encoding\":\"aes128gcm\"}"));
         assertNull(PushRelayProtocol.parseMessage("{\"id\":\"m1\",\"channel_id\":\"abcdefghijklmnop\",\"payload\":\"" + payload + "\",\"encoding\":\"gzip\"}"));
         assertNull(PushRelayProtocol.parseMessage("{\"id\":\"m1\",\"channel_id\":\"abcdefghijklmnop\",\"payload\":\"***\",\"encoding\":\"aes128gcm\"}"));
@@ -339,5 +347,103 @@ public class PushRelayProtocolTest {
             "https://neha.example.com:8443",
             PushRelayProtocol.relayOrigin("https://neha.example.com:8443/api/push-relay")
         );
+    }
+
+    @Test
+    public void validatesCustomRelayTokensAsVisibleAscii() {
+        assertEquals(
+            "invite-token_123",
+            PushRelayProtocol.normalizeCustomRelayToken("  invite-token_123 \n")
+        );
+        assertNull(PushRelayProtocol.normalizeCustomRelayToken(null));
+        assertNull(PushRelayProtocol.normalizeCustomRelayToken(""));
+        assertNull(PushRelayProtocol.normalizeCustomRelayToken("   "));
+        assertNull(PushRelayProtocol.normalizeCustomRelayToken("has space"));
+        assertNull(PushRelayProtocol.normalizeCustomRelayToken("has\r\nheader"));
+        assertNull(PushRelayProtocol.normalizeCustomRelayToken("has\tcontrol"));
+        assertNull(PushRelayProtocol.normalizeCustomRelayToken("non-ascii-\u00e9"));
+        StringBuilder tooLong = new StringBuilder();
+        for (int index = 0; index <= PushRelayProtocol.MAX_TOKEN_CHARS; index++) {
+            tooLong.append('a');
+        }
+        assertNull(PushRelayProtocol.normalizeCustomRelayToken(tooLong.toString()));
+        assertNotNull(
+            PushRelayProtocol.normalizeCustomRelayToken(
+                tooLong.substring(0, PushRelayProtocol.MAX_TOKEN_CHARS)
+            )
+        );
+    }
+
+    @Test
+    public void isolatesBadChannelsInMultiplexedGroupsWithoutRevokingHealthyOnes() {
+        String relay = "https://neha.example.com/api/push-relay";
+        PushRelayProtocol.ChannelBinding a = binding("https://a.example.com", relay, "channelaaaaaaaaa");
+        PushRelayProtocol.ChannelBinding b = binding("https://b.example.com", relay, "channelbbbbbbbbb");
+        PushRelayProtocol.ChannelBinding c = binding("https://c.example.com", relay, "channelccccccccc");
+
+        // Single-channel group fails directly without probing.
+        int[] singleCalls = {0};
+        PushRelayProtocol.GroupAuthIsolation single = PushRelayProtocol.isolateGroupAuthError(
+            new PushRelayProtocol.StreamGroup(relay, Collections.singletonList(a)),
+            ch -> {
+                singleCalls[0]++;
+                return 200;
+            }
+        );
+        assertEquals(0, singleCalls[0]);
+        assertFalse(single.relayUnavailable);
+        assertEquals(1, single.failed.size());
+        assertEquals("channelaaaaaaaaa", single.failed.get(0).channelId);
+        assertTrue(single.remaining.isEmpty());
+
+        // Multi-channel: only 401/403/410 channels fail; 200 and transient -1/429/500 stay healthy.
+        PushRelayProtocol.StreamGroup group =
+            new PushRelayProtocol.StreamGroup(relay, Arrays.asList(a, b, c));
+        PushRelayProtocol.GroupAuthIsolation partial = PushRelayProtocol.isolateGroupAuthError(
+            group,
+            ch -> {
+                if (ch.channelId.equals(b.channelId)) return 401;
+                if (ch.channelId.equals(c.channelId)) return 503;
+                return 200;
+            }
+        );
+        assertFalse(partial.relayUnavailable);
+        assertEquals(1, partial.failed.size());
+        assertEquals(b.channelId, partial.failed.get(0).channelId);
+        assertEquals(2, partial.remaining.size());
+        assertEquals(a.channelId, partial.remaining.get(0).channelId);
+        assertEquals(c.channelId, partial.remaining.get(1).channelId);
+
+        // Multi-channel: 404 marks the whole relay unavailable.
+        PushRelayProtocol.GroupAuthIsolation missing = PushRelayProtocol.isolateGroupAuthError(
+            group,
+            ch -> ch.channelId.equals(b.channelId) ? 404 : 200
+        );
+        assertTrue(missing.relayUnavailable);
+        assertEquals(3, missing.failed.size());
+        assertTrue(missing.remaining.isEmpty());
+
+        // Multi-channel: transient errors only -> nothing marked failed.
+        PushRelayProtocol.GroupAuthIsolation transientOnly = PushRelayProtocol.isolateGroupAuthError(
+            group,
+            ch -> ch.channelId.equals(a.channelId) ? -1 : 429
+        );
+        assertFalse(transientOnly.relayUnavailable);
+        assertTrue(transientOnly.failed.isEmpty());
+        assertEquals(3, transientOnly.remaining.size());
+    }
+
+    @Test
+    public void recentMessageIdsDeduplicatesAndEvictsLeastRecentlyUsed() {
+        PushRelayProtocol.RecentMessageIds recent = new PushRelayProtocol.RecentMessageIds(2);
+        assertTrue(recent.markIfNew("chanA", "m1"));
+        assertFalse(recent.markIfNew("chanA", "m1"));
+        assertTrue(recent.markIfNew("chanB", "m1"));
+        // Touching chanA/m1 refreshes it so chanB/m1 becomes eldest.
+        assertFalse(recent.markIfNew("chanA", "m1"));
+        assertTrue(recent.markIfNew("chanC", "m2"));
+        // chanA/m1 is still remembered; chanB/m1 was evicted.
+        assertFalse(recent.markIfNew("chanA", "m1"));
+        assertTrue(recent.markIfNew("chanB", "m1"));
     }
 }

@@ -127,8 +127,7 @@ distributor such as ntfy or NextPush is installed, it is listed alongside
 by turning its notifications off and on. Local loopback and Direct Spaces need
 either a **Custom Push Relay** (enter the relay address and invite token under
 **App settings → Notifications → Custom Push Relay**; a Local Space started with
-`neha serve --relay https://relay.example.com` or `NEHA_PUSH_RELAY_URL` also
-advertises `https://relay.example.com/api/push-relay`) or UnifiedPush/browser
+`NEHA_PUSH_RELAY_URL` also advertises that relay URL) or UnifiedPush/browser
 Web Push. Enabling a transport for a direct Space may open a short foreground
 connection to read the Space's push settings and register it; the app stops that
 connection when the operation ends, and background notifications then use the

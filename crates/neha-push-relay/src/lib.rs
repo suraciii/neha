@@ -124,6 +124,12 @@ impl PushRelayError {
             message,
         )
     }
+
+    /// HTTP status code this error answers with.
+    #[must_use]
+    pub fn status(&self) -> axum::http::StatusCode {
+        self.status
+    }
 }
 
 impl std::fmt::Display for PushRelayError {

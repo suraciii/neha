@@ -158,7 +158,21 @@ where
         .route("/api/push-relay/ack", post(ack::<B>))
         .route("/api/push-relay", any(not_found))
         .route("/api/push-relay/{*rest}", any(not_found))
+        .layer(axum::middleware::from_fn(default_no_store))
         .layer(Extension(app))
+}
+
+async fn default_no_store(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    if !response.headers().contains_key(CACHE_CONTROL) {
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
 }
 
 async fn not_found() -> PushRelayError {
@@ -248,31 +262,39 @@ async fn delete_channel<B: PushRelayBackend>(
         "the request body is too large",
     )
     .await?;
-    // A capability token names the channel directly; a management credential
-    // deletes a channel its owner owns. An explicit Authorization header is
-    // authoritative and never silently retried as a Session credential.
-    let mut token = match single_authorization(&headers)? {
-        Some(header) => Some(bearer_credential(header)?.to_owned()),
-        None => None,
-    };
-    if token.is_none() && !body.is_empty() {
-        let json: serde_json::Value = serde_json::from_slice(&body)
-            .map_err(|_| PushRelayError::invalid("the request JSON is invalid"))?;
-        token = json
-            .get("stream_token")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
-    }
-    if let Some(token) = token {
-        let token = token
+    // An Authorization header carries either the channel's capability token or
+    // a management bearer credential (Host Session or invite token), and never
+    // falls back to a Session cookie.
+    if let Some(header) = single_authorization(&headers)? {
+        let bearer = bearer_credential(header)?;
+        let cap = bearer
             .split_once(':')
             .filter(|(id, _)| *id == channel_id)
-            .map_or(token.as_str(), |(_, secret)| secret);
+            .map_or(bearer, |(_, secret)| secret);
+        if matches!(
+            app.backend
+                .delete_channel_for_token(&channel_id, cap)
+                .await?,
+            PushRelayDelete::Deleted
+        ) {
+            app.runtime.wake_channel_revoked(&channel_id);
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+        let caller = match app.backend.authenticate_management(&headers).await {
+            Ok(caller) => caller,
+            Err(err)
+                if matches!(
+                    err.status(),
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+                ) =>
+            {
+                return Err(PushRelayError::not_found("no such Push Relay channel"));
+            }
+            Err(err) => return Err(err),
+        };
         return match app
             .backend
-            .delete_channel_for_token(&channel_id, token)
+            .delete_channel_for_caller(&channel_id, caller)
             .await?
         {
             PushRelayDelete::Deleted => {
@@ -283,6 +305,34 @@ async fn delete_channel<B: PushRelayBackend>(
                 Err(PushRelayError::not_found("no such Push Relay channel"))
             }
         };
+    }
+    if !body.is_empty() {
+        let json: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|_| PushRelayError::invalid("the request JSON is invalid"))?;
+        let token = json
+            .get("stream_token")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(token) = token {
+            let cap = token
+                .split_once(':')
+                .filter(|(id, _)| *id == channel_id)
+                .map_or(token, |(_, secret)| secret);
+            return match app
+                .backend
+                .delete_channel_for_token(&channel_id, cap)
+                .await?
+            {
+                PushRelayDelete::Deleted => {
+                    app.runtime.wake_channel_revoked(&channel_id);
+                    Ok(StatusCode::NO_CONTENT.into_response())
+                }
+                PushRelayDelete::NotFound => {
+                    Err(PushRelayError::not_found("no such Push Relay channel"))
+                }
+            };
+        }
     }
     let caller = app.backend.authenticate_management(&headers).await?;
     match app
@@ -309,16 +359,16 @@ async fn accept_push<B: PushRelayBackend>(
     if !valid_channel_id(&channel_id) {
         return Err(PushRelayError::not_found("no such Push Relay channel"));
     }
-    let encoding = headers
+    let valid_encoding = headers
         .get(CONTENT_ENCODING)
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let Some(encoding) = encoding.filter(|value| value.eq_ignore_ascii_case("aes128gcm")) else {
+        .is_some_and(|value| value.eq_ignore_ascii_case("aes128gcm"));
+    if !valid_encoding {
         return Err(PushRelayError::unsupported_media_type(
             "push deliveries must use Content-Encoding: aes128gcm",
         ));
-    };
+    }
     let ttl = headers
         .get(TTL)
         .and_then(|value| value.to_str().ok())
@@ -360,7 +410,7 @@ async fn accept_push<B: PushRelayBackend>(
         .enqueue_message(
             &channel_id,
             &payload,
-            encoding,
+            "aes128gcm",
             i64::try_from(ttl).unwrap_or(i64::MAX),
             now,
         )

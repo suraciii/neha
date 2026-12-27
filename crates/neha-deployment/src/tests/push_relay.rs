@@ -378,6 +378,50 @@ async fn push_relay_channel_push_stream_poll_ack_round_trip() {
         .unwrap();
     assert_eq!(wrong_delete.status(), StatusCode::NOT_FOUND);
 
+    // An explicit wrong Bearer never falls back to a valid Session cookie, and
+    // a valid Host Session Bearer deletes a channel owned by that Account.
+    let bearer_owned = create_channel(&fixture, &cookie).await;
+    let bearer_owned_id = bearer_owned["channel_id"].as_str().unwrap().to_owned();
+    let wrong_bearer_with_cookie = fixture
+        .client
+        .delete(format!(
+            "{}/api/push-relay/channels/{bearer_owned_id}",
+            fixture.base
+        ))
+        .header(reqwest::header::HOST, &fixture.authority)
+        .header(reqwest::header::ORIGIN, &fixture.origin)
+        .header(reqwest::header::COOKIE, &cookie)
+        .header(reqwest::header::AUTHORIZATION, "Bearer wrong")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_bearer_with_cookie.status(), StatusCode::NOT_FOUND);
+    let still_alive = push_ciphertext(&fixture, &bearer_owned_id, &[7_u8; 32], "60").await;
+    assert_eq!(still_alive.status(), StatusCode::CREATED);
+
+    let host_session_token = cookie
+        .split_once('=')
+        .expect("host session cookie name=value")
+        .1;
+    let bearer_deleted = fixture
+        .client
+        .delete(format!(
+            "{}/api/push-relay/channels/{bearer_owned_id}",
+            fixture.base
+        ))
+        .header(reqwest::header::HOST, &fixture.authority)
+        .header(reqwest::header::ORIGIN, &fixture.origin)
+        .header(
+            reqwest::header::AUTHORIZATION,
+            format!("Bearer {host_session_token}"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bearer_deleted.status(), StatusCode::NO_CONTENT);
+    let gone = push_ciphertext(&fixture, &bearer_owned_id, &[7_u8; 32], "60").await;
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+
     let deleted = fixture
         .delete(&format!("/api/push-relay/channels/{channel_id}"), &cookie)
         .await;

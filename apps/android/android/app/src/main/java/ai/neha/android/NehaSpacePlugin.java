@@ -755,14 +755,14 @@ public class NehaSpacePlugin extends Plugin {
             R.string.error_push_bundled_only,
             () -> {
                 String url = PushRelayProtocol.normalizeCustomRelayUrl(call.getString("url"));
-                String token = call.getString("token");
-                if (url == null || token == null || token.trim().isEmpty()) {
+                String token = PushRelayProtocol.normalizeCustomRelayToken(call.getString("token"));
+                if (url == null || token == null) {
                     call.reject(
                         getContext().getString(R.string.error_push_custom_relay_invalid)
                     );
                     return;
                 }
-                BuiltInPushManager.setCustomRelay(getContext(), url, token.trim());
+                BuiltInPushManager.setCustomRelay(getContext(), url, token);
                 call.resolve(buildPushState());
             }
         );
