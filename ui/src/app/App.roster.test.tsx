@@ -352,13 +352,13 @@ describe("App roster", () => {
     await drain();
   });
 
-  it("hides the … row action on a phone and opens the bottom sheet on a long press", async () => {
+  it("keeps the … row action focus-reachable on a phone and opens the bottom sheet on a long press", async () => {
     mobile();
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
 
     const row = rosterRow(view, "Scout");
-    expect(row.parentElement?.querySelector("button[data-bot-menu]")).toBeNull();
+    expect(row.parentElement?.querySelector("button[data-bot-menu]")).toBeTruthy();
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -377,6 +377,8 @@ describe("App roster", () => {
       await drain();
       const sheet = element<HTMLElement>(view, "[data-bot-menu-panel]");
       expect(sheet.classList.contains("roster-sheet")).toBe(true);
+      expect(sheet.classList.contains("popover--sheet")).toBe(true);
+      expect(sheet.previousElementSibling?.classList.contains("popover-scrim")).toBe(true);
       expect(sheet.dataset.botMenuPanel).toBe(space.bot.id);
       expect(sheet.querySelector('[role="presentation"]')?.textContent).toContain("Scout");
       expect(

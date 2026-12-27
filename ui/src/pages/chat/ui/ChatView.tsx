@@ -390,17 +390,25 @@ export default function ChatView(props: ChatViewProps) {
   const unreadThreadList = createMemo(() => Object.values(props.unreadThreads ?? {}));
   const waitingThreadIds = createMemo<ReadonlySet<string>>(() => {
     const ids = new Set<string>();
+    const runThreads = new Map<string, string>();
+    for (const run of props.group?.active_runs ?? []) {
+      if (run.thread_id) runThreads.set(run.run, run.thread_id);
+    }
     for (const summary of summaries()) {
       if (summary.status === "waiting") ids.add(summary.thread.id);
     }
     for (const approval of props.groupApprovals ?? []) {
-      if (
-        "thread" in approval &&
-        approval.thread &&
-        approval.decided == null &&
-        approval.expired !== true
-      ) {
-        ids.add(approval.thread);
+      if (approval.decided == null && approval.expired !== true) {
+        const thread =
+          ("thread" in approval && approval.thread) ||
+          ("run" in approval ? runThreads.get(approval.run) : undefined);
+        if (thread) ids.add(thread);
+      }
+    }
+    for (const request of props.credentials ?? []) {
+      if (!isRequestClosed(request)) {
+        const thread = request.thread || runThreads.get(request.run);
+        if (thread) ids.add(thread);
       }
     }
     return ids;
@@ -3210,7 +3218,8 @@ export default function ChatView(props: ChatViewProps) {
                     publishThreadComposer(thread, field, value, base, options)
                   }
                   onThreadComposerRelease={releaseThreadComposerAttachments}
-                  mobile={compactThread()}
+                  compact={compactThread()}
+                  mobile={props.mobile}
                   wide={threadWide() && !compactThread()}
                   onToggleWide={toggleThreadWide}
                 />

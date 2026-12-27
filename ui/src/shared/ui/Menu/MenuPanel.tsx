@@ -42,6 +42,8 @@ export interface MenuPanelProps {
   /** Keep the keyboard on the chosen item when the owner handles the choice
    * itself (a menu that stays open on a refused save, for example). */
   retainFocusOnSelect?: boolean;
+  /** Render as a bottom-docked sheet over a scrim instead of anchoring beside a trigger. */
+  sheet?: boolean;
   align?: "start" | "end";
   minWidth?: number;
   maxWidth?: number;
@@ -141,6 +143,7 @@ export default function MenuPanel(props: MenuPanelProps) {
         anchor={props.anchor}
         point={props.point}
         open={props.open}
+        sheet={props.sheet}
         onClose={(why) => {
           // A press outside already moved the keyboard to the control the
           // reader chose; taking it back would undo that choice.

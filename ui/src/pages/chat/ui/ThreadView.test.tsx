@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -6,6 +6,7 @@ import type {
   Bot,
   CommandResultMap,
   Commands,
+  FileSummary,
   Group,
   Message,
   QuestionView,
@@ -16,6 +17,7 @@ import type {
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
+import { fileOf } from "@/test/builders";
 import { createRunRegistry } from "../model/runRegistry";
 import ThreadView from "./ThreadView";
 
@@ -102,7 +104,9 @@ function threadView(
     answerableQuestions?: Parameters<typeof ThreadView>[0]["answerableQuestions"];
     decidingQuestion?: string | null;
     error?: string | null;
+    compact?: boolean;
     mobile?: boolean;
+    files?: Record<string, FileSummary>;
     onRetryQuestions?: () => void;
     onSend?: Parameters<typeof ThreadView>[0]["onSend"];
     holdRead?: Promise<void>;
@@ -176,7 +180,7 @@ function threadView(
     computer: null,
     localComputerId: null,
     messages: options.parentMessages ?? [],
-    files: {},
+    files: options.files ?? {},
     approvals: [],
     credentials: options.credentials ?? [],
     questions: options.questions ?? {},
@@ -242,6 +246,7 @@ function threadView(
       locateMessage={options.locateMessage?.()}
       wide={options.wide}
       onToggleWide={options.onToggleWide}
+      compact={options.compact}
       mobile={options.mobile}
     />
   );
@@ -1508,5 +1513,185 @@ describe("ThreadView phone layout", () => {
     expect(time.textContent).toMatch(/\d{1,2}:\d{2}/);
     expect(time.getAttribute("datetime")).toBe(ownReply.at);
     expect(view.getByRole("combobox").getAttribute("placeholder")).toBe("Reply…");
+  });
+
+  it("opens the lightbox for index 0 and index 1 images in the mobile origin bar and restores focus on close", async () => {
+    const img1 = fileOf({
+      id: "f-img-1",
+      chat: "g1",
+      name: "first.png",
+      media_type: "image/png",
+      size: 1200,
+    });
+    const img2 = fileOf({
+      id: "f-img-2",
+      chat: "g1",
+      name: "second.png",
+      media_type: "image/png",
+      size: 1400,
+    });
+
+    // Single-image origin bar (index 0 must open!).
+    const singleRoot: Message = { ...root, file: img1.id, files: [img1.id] };
+    const single = threadView({
+      mobile: true,
+      messages: [singleRoot, reply],
+      files: { [img1.id]: img1 },
+    });
+    const singleBar = await waitFor(() => originBar(single.container));
+    flush(() => fireEvent.click(within(singleBar).getByRole("button", { expanded: false })));
+    const firstTrigger = await waitFor(() =>
+      within(singleBar).getByRole("button", { name: /first\.png/ }),
+    );
+    flush(() => fireEvent.click(firstTrigger));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="dialog"]');
+      if (!found) throw new Error("no FileLightbox dialog for index 0");
+      return found;
+    });
+    expect(dialog.textContent).toContain("first.png");
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Close image" })));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(document.activeElement).toBe(firstTrigger);
+    single.unmount();
+
+    // Two-image origin bar opens index 0 and index 1 and restores focus to the clicked button.
+    const pairRoot: Message = { ...root, file: img1.id, files: [img1.id, img2.id] };
+    const pair = threadView({
+      mobile: true,
+      messages: [pairRoot, reply],
+      files: { [img1.id]: img1, [img2.id]: img2 },
+    });
+    const pairBar = await waitFor(() => originBar(pair.container));
+    flush(() => fireEvent.click(within(pairBar).getByRole("button", { expanded: false })));
+    const firstBtn = await waitFor(() =>
+      within(pairBar).getByRole("button", { name: /first\.png/ }),
+    );
+    const secondBtn = within(pairBar).getByRole("button", { name: /second\.png/ });
+    flush(() => fireEvent.click(firstBtn));
+    const pairDialog0 = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="dialog"]');
+      if (!found) throw new Error("no FileLightbox dialog for pair index 0");
+      return found;
+    });
+    expect(pairDialog0.textContent).toContain("first.png");
+    flush(() => fireEvent.click(within(pairDialog0).getByRole("button", { name: "Close image" })));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(document.activeElement).toBe(firstBtn);
+
+    flush(() => fireEvent.click(secondBtn));
+    const pairDialog1 = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="dialog"]');
+      if (!found) throw new Error("no FileLightbox dialog for pair index 1");
+      return found;
+    });
+    expect(pairDialog1.textContent).toContain("second.png");
+    flush(() => fireEvent.click(within(pairDialog1).getByRole("button", { name: "Close image" })));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(document.activeElement).toBe(secondBtn);
+  });
+
+  it("keeps non-image and mixed-attachment roots in the reply stream on mobile while collapsing raster-image-only roots", async () => {
+    const img = fileOf({
+      id: "f-img",
+      chat: "g1",
+      name: "photo.png",
+      media_type: "image/png",
+      size: 1000,
+    });
+    const pdf = fileOf({
+      id: "f-pdf",
+      chat: "g1",
+      name: "brief.pdf",
+      media_type: "application/pdf",
+      size: 2048,
+    });
+
+    // PDF-only root stays in the stream with its attachment rendered.
+    const pdfView = threadView({
+      mobile: true,
+      messages: [{ ...root, file: pdf.id, files: [pdf.id] }, reply],
+      files: { [pdf.id]: pdf },
+    });
+    await waitFor(() =>
+      expect(pdfView.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    expect(pdfView.queryByRole("region", { name: "Threads" })).toBeNull();
+    expect(pdfView.container.textContent).toContain("brief.pdf");
+    pdfView.unmount();
+
+    // Mixed image + PDF root also stays in the stream so the PDF is never lost.
+    const mixedView = threadView({
+      mobile: true,
+      messages: [{ ...root, file: img.id, files: [img.id, pdf.id] }, reply],
+      files: { [img.id]: img, [pdf.id]: pdf },
+    });
+    await waitFor(() =>
+      expect(mixedView.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    expect(mixedView.queryByRole("region", { name: "Threads" })).toBeNull();
+    expect(mixedView.container.textContent).toContain("brief.pdf");
+    mixedView.unmount();
+
+    // Raster-image-only root still collapses into the origin bar.
+    const imageView = threadView({
+      mobile: true,
+      messages: [{ ...root, file: img.id, files: [img.id] }, reply],
+      files: { [img.id]: img },
+    });
+    await waitFor(() => expect(originBar(imageView.container)).toBeTruthy());
+    expect(imageView.container.querySelector('article[data-message="t1"]')).toBeNull();
+  });
+
+  it("uses stacked pane chrome for compact desktop without activating phone-only DOM", async () => {
+    const view = threadView({
+      compact: true,
+      mobile: false,
+      messages: [root, reply],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+
+    // Compact stacked pane controls: Back button + Track in overflow menu, no expand/close.
+    expect(view.getByRole("button", { name: /Back/i })).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Expand/i })).toBeNull();
+    expect(view.queryByRole("button", { name: /Close thread/i })).toBeNull();
+    expect(view.queryByRole("button", { name: "Track on Board" })).toBeNull();
+    const more = view.getByRole("button", { name: "More actions" });
+    flush(() => fireEvent.click(more));
+    await waitFor(() =>
+      expect(document.querySelector('[data-thread-action="track-on-board"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(more));
+
+    // Desktop-only Thread DOM stays intact: <h2> title, status badge, root in stream,
+    // no .thread-root origin bar, desktop reply placeholder, and right-click context menu.
+    expect(view.getByRole("heading", { level: 2, name: "Research this" })).toBeTruthy();
+    expect(view.queryByText("Team")).toBeNull();
+    expect(view.getByText("Idle")).toBeTruthy();
+    expect(view.queryByRole("region", { name: "Threads" })).toBeNull();
+    expect(view.getByRole("combobox").getAttribute("placeholder")).not.toBe("Reply…");
+
+    const botArticle = element<HTMLElement>(view.container, 'article[data-message="r-bot"]');
+    const botBubble = element<HTMLElement>(botArticle, '[tabindex="-1"]');
+    // Click does NOT open a phone tap sheet; right-click opens desktop context menu.
+    flush(() => fireEvent.click(botBubble));
+    expect(document.querySelector('[data-message-menu="r-bot"]')).toBeNull();
+    const ctx = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 30,
+      clientY: 40,
+    });
+    flush(() => botBubble.dispatchEvent(ctx));
+    expect(ctx.defaultPrevented).toBe(true);
+    const menu = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-message-menu="r-bot"]');
+      if (!found) throw new Error("no desktop context menu in compact Thread");
+      return found;
+    });
+    expect(menu.classList.contains("message-sheet")).toBe(false);
   });
 });

@@ -82,6 +82,11 @@ type ThreadViewProps = ChatViewProps & {
   // from the Group view).
   locateMessage?: { thread: string; message: string; seq: number } | null;
   onLocateMessageHandled?: (seq: number) => void;
+  // Stacked full-width Thread layout (phone or narrow desktop container):
+  // replaces beside-Group chrome (expand/close buttons, inline Track button)
+  // with Back navigation and overflow actions, without activating phone-only
+  // DOM such as the folded origin bar or tap action sheets.
+  compact?: boolean;
   // Desktop layout: false keeps the Thread beside the Group; true expands it
   // over the conversation and leaves a narrow Group edge to return through.
   wide?: boolean;
@@ -579,6 +584,7 @@ export default function ThreadView(props: ThreadViewProps) {
     const waiting = waitingQuestion();
     return waiting && dockQuestion() === null ? waiting : null;
   });
+  const compact = () => props.compact === true || props.mobile === true;
   const groupPhone = createMediaQuery("(max-width: 900px)");
   const questionWait = () => waitingQuestion() !== null || unknownQuestion();
   const threadReady = () => loaded() && error() === null;
@@ -588,12 +594,17 @@ export default function ThreadView(props: ThreadViewProps) {
       props.messages.find((message) => message.id === props.thread) ??
       null,
   );
-  // A root that carries a Card (Page, App, Task, Question, ...) stays in the
-  // reply stream so its interactive Card remains where the reader expects it;
-  // the compact origin bar belongs to plain text and image starters.
+  // A root that carries a Card (Page, App, Task, Question, ...) or any
+  // non-image/unloaded attachment stays in the reply stream so its interactive
+  // Card and downloadable files remain reachable; the compact origin bar
+  // belongs to plain text and raster-image starters.
   const rootCollapsible = () => {
     const root = threadRootMessage();
-    return root !== null && !root.card;
+    if (root === null || root.card) return false;
+    return messageFiles(root).every((id) => {
+      const file = props.files[id];
+      return file !== undefined && isSafeRasterImage(file.media_type);
+    });
   };
   const rootPreview = () => plainPreview(threadRootMessage()?.text ?? "");
   const rootMentionBots = (root: Message) =>
@@ -602,7 +613,10 @@ export default function ThreadView(props: ThreadViewProps) {
       return bot ? [{ name: bot.name, picture: bot.picture }] : [];
     });
   const [rootExpanded, setRootExpanded] = createSignal(false);
-  const [rootLightbox, setRootLightbox] = createSignal<number | null>(null);
+  const [rootLightbox, setRootLightbox] = createSignal<{
+    index: number;
+    trigger: HTMLElement;
+  } | null>(null);
   const rootImageFiles = createMemo(() => {
     const root = threadRootMessage();
     if (!root) return [];
@@ -976,7 +990,7 @@ export default function ThreadView(props: ThreadViewProps) {
   const [threadMenuOpen, setThreadMenuOpen] = createSignal(false);
   const [threadMenuTrigger, setThreadMenuTrigger] = createSignal<HTMLButtonElement>();
   const threadMenuActions = () =>
-    (props.mobile === true && canQuickTrackThread()) || coding.hostDirectory().entries.length > 0;
+    (compact() && canQuickTrackThread()) || coding.hostDirectory().entries.length > 0;
   createEffect(
     () => threadMenuActions(),
     (available) => {
@@ -1047,7 +1061,7 @@ export default function ThreadView(props: ThreadViewProps) {
   return (
     <section id="thread-pane" class="thread-view" aria-label={title()} ref={threadRoot}>
       <header class="thread-view__head">
-        <Show when={!props.mobile}>
+        <Show when={!compact()}>
           <IconButton
             icon="columns"
             label={props.wide ? t("group.thread.besideAria") : t("group.thread.expand")}
@@ -1057,7 +1071,7 @@ export default function ThreadView(props: ThreadViewProps) {
             onClick={() => props.onToggleWide?.()}
           />
         </Show>
-        <Show when={props.mobile}>
+        <Show when={compact()}>
           <IconButton
             icon="chevron-left"
             label={props.openedFromBoard ? t("group.thread.backToBoard") : t("chat.back")}
@@ -1103,7 +1117,7 @@ export default function ThreadView(props: ThreadViewProps) {
             />
           </Show>
         </Show>
-        <Show when={!props.mobile && canQuickTrackThread()}>
+        <Show when={!compact() && canQuickTrackThread()}>
           <Button
             variant="quiet"
             size="sm"
@@ -1138,7 +1152,7 @@ export default function ThreadView(props: ThreadViewProps) {
               maxWidth={240}
               label={t("chat.more")}
             >
-              <Show when={props.mobile && canQuickTrackThread()}>
+              <Show when={compact() && canQuickTrackThread()}>
                 <MenuItem
                   icon="kanban"
                   label={t("task.trackOnBoard")}
@@ -1164,7 +1178,7 @@ export default function ThreadView(props: ThreadViewProps) {
             </MenuPanel>
           </div>
         </Show>
-        <Show when={!props.mobile}>
+        <Show when={!compact()}>
           <IconButton
             icon="x"
             label={props.openedFromBoard ? t("group.thread.backToBoard") : t("group.thread.close")}
@@ -1224,7 +1238,9 @@ export default function ThreadView(props: ThreadViewProps) {
                       type="button"
                       class="thread-root__image"
                       aria-label={t("chat.file.view", { name: file.name })}
-                      onClick={() => setRootLightbox(index())}
+                      onClick={(event) =>
+                        setRootLightbox({ index: index(), trigger: event.currentTarget })
+                      }
                     >
                       <img src={fileThumbUrl(file.id, "md")} alt={file.name} />
                     </button>
@@ -1233,13 +1249,14 @@ export default function ThreadView(props: ThreadViewProps) {
               </div>
             </Show>
             <Show when={rootLightbox()} keyed>
-              {(index) => (
+              {(lightbox) => (
                 <FileLightbox
                   images={rootImageFiles().map((file) => ({
                     id: file.id,
                     name: file.name,
                   }))}
-                  index={index}
+                  index={lightbox.index}
+                  restoreFocus={lightbox.trigger}
                   onClose={() => setRootLightbox(null)}
                 />
               )}
@@ -1473,7 +1490,7 @@ export default function ThreadView(props: ThreadViewProps) {
             authorPicture={identity.botOf(question.bot)?.picture}
             count={pendingQuestions().length}
             pending={props.decidingQuestion !== null}
-            error={props.mobile || props.wide ? props.error : null}
+            error={compact() || props.wide ? props.error : null}
             onDecide={props.onDecideQuestion}
             initialDraft={props.questionDrafts?.[question.question]}
             onDraftChange={(draft) =>

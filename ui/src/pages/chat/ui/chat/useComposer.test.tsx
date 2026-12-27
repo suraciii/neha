@@ -3,6 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Group, MessageRoute, SendOutcome, User } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { stubMatchMedia } from "@/test/browserEnv";
 import type { ChatQuote } from "../../model/chatQuote";
 import { createChatIdentity } from "./identity";
 import {
@@ -14,6 +15,7 @@ import {
   isImageFile,
   type PendingAttachment,
 } from "./useComposer";
+import { useComposerFit } from "./useComposerFit";
 
 function namedBot(id: string, computer: string, name = id): Bot {
   return { id, name, computer } as unknown as Bot;
@@ -1222,5 +1224,76 @@ describe("isImageFile", () => {
     expect(isImageFile(new File(["x"], "notes.txt", { type: "text/plain" }))).toBe(false);
     expect(isImageFile(new File(["x"], "notes.txt", { type: "" }))).toBe(false);
     expect(isImageFile(new File(["x"], "photo.png", { type: "text/plain" }))).toBe(false);
+  });
+});
+
+describe("useComposerFit", () => {
+  it("tracks multi-line drafts for a mobile Thread composer inside .chat--group without .composer--group", async () => {
+    const media = stubMatchMedia({ width: 390 });
+    const [draft, setDraft] = createSignal("");
+    let multiline: (() => boolean) | undefined;
+    let textarea: HTMLTextAreaElement | undefined;
+    let form: HTMLFormElement | undefined;
+    let scrollHeight = 24;
+
+    render(() => {
+      const [formEl, setFormEl] = createSignal<HTMLFormElement>();
+      const [inputEl, setInputEl] = createSignal<HTMLTextAreaElement>();
+      multiline = useComposerFit({ draft, form: formEl, input: inputEl });
+      return (
+        <section class="chat chat--group">
+          <form
+            class="composer"
+            ref={(el) => {
+              form = el;
+              setFormEl(el);
+            }}
+          >
+            <textarea
+              ref={(el) => {
+                textarea = el;
+                Object.defineProperty(el, "clientHeight", { configurable: true, get: () => 24 });
+                Object.defineProperty(el, "scrollHeight", {
+                  configurable: true,
+                  get: () => scrollHeight,
+                });
+                setInputEl(el);
+              }}
+            />
+          </form>
+        </section>
+      );
+    });
+
+    expect(form?.classList.contains("composer--group")).toBe(false);
+    expect(textarea).toBeTruthy();
+    expect(multiline?.()).toBe(false);
+
+    // Single-line draft fits without switching to multi-line.
+    flush(() => setDraft("short reply"));
+    await Promise.resolve();
+    flush();
+    expect(multiline?.()).toBe(false);
+
+    // Explicit newline switches to multi-line.
+    flush(() => setDraft("line one\nline two"));
+    await waitFor(() => expect(multiline?.()).toBe(true));
+
+    // Wrapped single-line draft switches to multi-line based on measured scrollHeight.
+    scrollHeight = 52;
+    flush(() => setDraft("a much longer single-line reply that wraps in the thread composer"));
+    await waitFor(() => expect(multiline?.()).toBe(true));
+
+    // Clearing the draft collapses back to single-line.
+    scrollHeight = 24;
+    flush(() => setDraft(""));
+    await waitFor(() => expect(multiline?.()).toBe(false));
+
+    // Desktop width (> 900px) keeps multiline disabled even with a newline.
+    flush(() => media.setWidth(1200));
+    flush(() => setDraft("line one\nline two"));
+    await Promise.resolve();
+    flush();
+    expect(multiline?.()).toBe(false);
   });
 });

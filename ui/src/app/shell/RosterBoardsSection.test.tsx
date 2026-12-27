@@ -112,7 +112,7 @@ describe("RosterBoardsSection", () => {
     );
   });
 
-  it("keeps a phone Board's active subline, moves its dot to the trailing column, and drops its row action", () => {
+  it("keeps a phone Board's active subline, moves its dot to the trailing column, and keeps its row action focus-reachable", () => {
     const active = {
       ...board("board1", "Launch Board"),
       description: "Launch the new release",
@@ -136,7 +136,7 @@ describe("RosterBoardsSection", () => {
     const activeRow = view.container.querySelector<HTMLElement>('[data-board-row="board1"]');
     const otherRow = view.container.querySelector<HTMLElement>('[data-board-row="board2"]');
     expect(activeRow?.textContent).toContain("Launch the new release");
-    expect(activeRow?.parentElement?.querySelector("[data-board-menu]")).toBeNull();
+    expect(activeRow?.parentElement?.querySelector("[data-board-menu]")).toBeTruthy();
     expect(activeRow?.querySelector("svg")?.classList.contains("icon--md")).toBe(true);
     const dot = otherRow?.querySelector("[data-roster-dot]");
     expect(dot?.classList.contains("roster__dot--trail")).toBe(true);

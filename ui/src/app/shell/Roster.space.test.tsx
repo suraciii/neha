@@ -500,12 +500,26 @@ describe("retained Chat rows", () => {
 });
 
 describe("the roster's row action", () => {
-  it("hides the … action on a phone, opens the sheet on a long press, and keeps it quiet on a wide viewport", async () => {
+  it("keeps the … action keyboard-reachable on a phone, opens the sheet on a long press or trigger click, and keeps it quiet on a wide viewport", async () => {
     const phone = render(() => <Roster {...base} bots={[space.bot]} chats={[space.chat]} mobile />);
     const phoneRow = phone.container.querySelector<HTMLButtonElement>(
       `[data-bot-row="${space.bot.id}"]`,
     );
-    expect(phoneRow?.parentElement?.querySelector("button[data-bot-menu]")).toBeNull();
+    const phoneMore =
+      phoneRow?.parentElement?.querySelector<HTMLButtonElement>("button[data-bot-menu]");
+    expect(phoneMore).toBeTruthy();
+    expect(phoneMore?.classList.contains("roster__row-more")).toBe(true);
+
+    // Keyboard / AT users can activate the mobile … button directly to open the bottom sheet.
+    flush(() => fireEvent.click(phoneMore!));
+    const triggerSheet = phone.baseElement.querySelector<HTMLElement>(
+      `[data-bot-menu-panel="${space.bot.id}"]`,
+    );
+    expect(triggerSheet?.classList.contains("popover--sheet")).toBe(true);
+    expect(triggerSheet?.classList.contains("roster-sheet")).toBe(true);
+    expect(triggerSheet?.previousElementSibling?.classList.contains("popover-scrim")).toBe(true);
+    flush(() => expect(closeShortcutLayer()).toBe(true));
+    expect(phone.baseElement.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`)).toBeNull();
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -524,6 +538,7 @@ describe("the roster's row action", () => {
         `[data-bot-menu-panel="${space.bot.id}"]`,
       );
       expect(sheet?.classList.contains("roster-sheet")).toBe(true);
+      expect(sheet?.classList.contains("popover--sheet")).toBe(true);
       expect(sheet?.querySelector('[role="presentation"]')?.textContent).toContain("Scout");
       expect(sheet?.querySelector('[role="menuitem"]')?.textContent).toContain("Bot settings");
     } finally {

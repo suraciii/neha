@@ -348,4 +348,77 @@ describe("Popover", () => {
       expect(panel && Number.parseFloat(panel.style.top)).toBe(426);
     });
   });
+
+  it("renders sheet mode with a scrim, omits inline positioning, syncs focus owner, and absorbs scrim taps", async () => {
+    const modal = document.createElement("div");
+    modal.dataset.focusOwner = "modal-1";
+    const anchor = document.createElement("button");
+    modal.append(anchor);
+    document.body.append(modal);
+    const closed = vi.fn();
+
+    render(() => (
+      <Popover
+        anchor={anchor}
+        point={{ x: 100, y: 120 }}
+        open={true}
+        sheet={true}
+        role="menu"
+        label="Sheet actions"
+        minWidth={200}
+        maxWidth={280}
+        onClose={closed}
+      >
+        <div>Sheet menu</div>
+      </Popover>
+    ));
+
+    const panel = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!found) throw new Error("no sheet popover");
+      return found;
+    });
+    const scrim = panel.previousElementSibling as HTMLElement | null;
+    if (!scrim) throw new Error("no popover scrim");
+    expect(scrim.classList.contains("popover-scrim")).toBe(true);
+    expect(scrim.getAttribute("aria-hidden")).toBe("true");
+    expect(scrim.nextElementSibling).toBe(panel);
+    expect(panel.classList.contains("popover--sheet")).toBe(true);
+    expect(panel.dataset.focusOwner).toBe("modal-1");
+    expect(panel.style.left).toBe("");
+    expect(panel.style.top).toBe("");
+    expect(panel.style.minWidth).toBe("");
+    expect(panel.style.maxWidth).toBe("");
+    expect(panel.style.maxHeight).toBe("");
+
+    // Scrolling the window must neither close nor write inline coordinates onto a sheet.
+    window.dispatchEvent(new Event("scroll"));
+    expect(closed).not.toHaveBeenCalled();
+    expect(panel.style.left).toBe("");
+    expect(panel.style.top).toBe("");
+
+    // Pressing the scrim prevents default/propagation directly on the scrim
+    // node (before reaching document.body) without closing early on
+    // pointerdown, then closes on click so nothing underneath is activated.
+    const bodyPointerDown = vi.fn();
+    const bodyClick = vi.fn();
+    document.body.addEventListener("pointerdown", bodyPointerDown);
+    document.body.addEventListener("click", bodyClick);
+    try {
+      const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+      scrim.dispatchEvent(down);
+      expect(down.defaultPrevented).toBe(true);
+      expect(bodyPointerDown).not.toHaveBeenCalled();
+      expect(closed).not.toHaveBeenCalled();
+
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+      scrim.dispatchEvent(click);
+      expect(bodyClick).not.toHaveBeenCalled();
+      expect(closed).toHaveBeenCalledTimes(1);
+      expect(closed).toHaveBeenCalledWith("outside");
+    } finally {
+      document.body.removeEventListener("pointerdown", bodyPointerDown);
+      document.body.removeEventListener("click", bodyClick);
+    }
+  });
 });
