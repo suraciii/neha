@@ -2363,7 +2363,7 @@ export default function ChatView(props: ChatViewProps) {
         deploymentCredit={quotaStatus()?.deployment_credit ?? null}
         hasDeploymentModels={hasDeploymentModels()}
         deploymentModelBlocked={activeDeploymentModelBlocked()}
-        quotaBannerShown={visibleQuotaBanner() !== null}
+        quotaBannerShown={visibleQuotaBanner()?.key.startsWith("credit-") ?? false}
         billingUrl={props.billingUrl ?? null}
         billingSupportUrl={quotaStatus()?.deployment_credit?.billing_support_url ?? null}
         modelReadiness={modelReadiness()}

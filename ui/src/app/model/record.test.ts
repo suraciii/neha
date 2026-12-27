@@ -462,17 +462,9 @@ describe("the workspace read", () => {
     });
     let currentQuota = quotaOf({ exhausted: true });
     let currentModels = [{ id: "m-free", is_default: true }];
-    let holdModelList: (() => void) | null = null;
     const command = vi.fn(async (name: string) => {
       if (name === "quota_status") return currentQuota;
-      if (name === "model_list") {
-        if (holdModelList) {
-          await new Promise<void>((resolve) => {
-            holdModelList = resolve;
-          });
-        }
-        return currentModels;
-      }
+      if (name === "model_list") return currentModels;
       if (name === "bot_list") return [primaryBot];
       if (name === "chat_list") return [primaryChat];
       return [];
@@ -501,12 +493,19 @@ describe("the workspace read", () => {
       models: currentModels,
     });
 
-    // Flipping global_paused -> re-reads model_list again.
+    // If model_list fails during a gate flip, quotaStatus still publishes and the next refresh retries model_list.
     currentQuota = quotaOf({ global_paused: true, exhausted: true });
     currentModels = [{ id: "m-paid", is_default: false }];
+    command.mockImplementationOnce(async () => currentQuota);
+    command.mockRejectedValueOnce(new Error("transient model_list failure"));
     updateShell.mockClear();
     await feed.refreshQuotaStatus();
     expect(command.mock.calls.filter(([name]) => name === "model_list")).toHaveLength(3);
+    expect(updateShell).toHaveBeenCalledWith({ quotaStatus: currentQuota });
+
+    updateShell.mockClear();
+    await feed.refreshQuotaStatus();
+    expect(command.mock.calls.filter(([name]) => name === "model_list")).toHaveLength(4);
     expect(updateShell).toHaveBeenCalledWith({
       quotaStatus: currentQuota,
       models: currentModels,
@@ -516,7 +515,6 @@ describe("the workspace read", () => {
     currentQuota = quotaOf({ suspended: true, exhausted: true });
     currentModels = [{ id: "stale", is_default: false }];
     let releaseStale!: () => void;
-    holdModelList = () => {};
     command.mockImplementationOnce(async (name: string) => {
       if (name === "quota_status") return currentQuota;
       return [];
@@ -527,7 +525,6 @@ describe("the workspace read", () => {
           releaseStale = () => resolve(currentModels);
         }),
     );
-    holdModelList = null;
     updateShell.mockClear();
     const staleRefresh = feed.refreshQuotaStatus();
     await Promise.resolve();
