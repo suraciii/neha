@@ -255,6 +255,9 @@ pub struct LinkedIdentityView {
 pub struct LinkedIdentityResponse {
     /// The provider the new link signs in through.
     pub provider_id: String,
+    /// Whether this link also verified the Account's email address.
+    #[serde(default)]
+    pub verified_email: bool,
 }
 
 /// The external identities linked to the signed-in Account.

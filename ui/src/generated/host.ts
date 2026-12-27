@@ -1501,7 +1501,11 @@ export type LinkedIdentityResponse = {
 /**
  * The provider the new link signs in through.
  */
-provider_id: string, };
+provider_id: string,
+/**
+ * Whether this link also verified the Account's email address.
+ */
+verified_email: boolean, };
 
 /**
  * One external identity the signed-in Account has linked.

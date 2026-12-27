@@ -58,6 +58,8 @@ function jsonAnswer(body: unknown, status = 200): Response {
 function renderView(
   options: {
     invitations?: Partial<ConsoleInvitationsCapability>;
+    emailDelivery?: boolean;
+    hasExternalProviders?: boolean;
     onJoin?: (url: string) => void;
     onOpenAccount?: () => void;
     onPendingCount?: (count: number, accountId?: string) => void;
@@ -69,6 +71,8 @@ function renderView(
     <InvitationsView
       capabilities={capabilities(options.invitations)}
       rootOrigin={window.location.origin}
+      emailDelivery={options.emailDelivery}
+      hasExternalProviders={options.hasExternalProviders}
       accountId={options.accountId}
       onJoin={options.onJoin ?? (() => {})}
       onOpenAccount={options.onOpenAccount}
@@ -410,7 +414,7 @@ describe("InvitationsView received inbox", () => {
         403,
       ),
     );
-    const view = renderView({ invitations: { pending_count: 0 } });
+    const view = renderView({ invitations: { pending_count: 0 }, emailDelivery: true });
 
     const prompt = await waitFor(() => {
       const text = view.baseElement.querySelector(".host__unverified");
@@ -433,7 +437,11 @@ describe("InvitationsView received inbox", () => {
       ),
     );
     const onOpenAccount = vi.fn();
-    const view = renderView({ invitations: { pending_count: 0 }, onOpenAccount });
+    const view = renderView({
+      invitations: { pending_count: 0 },
+      emailDelivery: true,
+      onOpenAccount,
+    });
 
     const link = await waitFor(() =>
       view.getByRole("link", { name: "Verify email in Account & security" }),
@@ -442,6 +450,47 @@ describe("InvitationsView received inbox", () => {
 
     expect(onOpenAccount).toHaveBeenCalledTimes(1);
     expect(dispatched).toBe(false);
+  });
+
+  it("guides to external sign-in linking when mail delivery is off and providers exist", async () => {
+    mockApi(() =>
+      jsonAnswer(
+        { code: "email_unverified", message: "verify your email before reading invitations" },
+        403,
+      ),
+    );
+    const onOpenAccount = vi.fn();
+    const view = renderView({
+      invitations: { pending_count: 0 },
+      emailDelivery: false,
+      hasExternalProviders: true,
+      onOpenAccount,
+    });
+
+    const prompt = await view.findByRole("alert");
+    expect(prompt.textContent).toContain("Link an external sign-in that uses the same email");
+    const link = view.getByRole("link", { name: "Open Account & security" });
+    expect(link.getAttribute("href")).toBe("/console/account");
+    fireEvent.click(link);
+    expect(onOpenAccount).toHaveBeenCalledTimes(1);
+  });
+
+  it("omits the Account & security dead-end link when neither mail delivery nor external providers exist", async () => {
+    mockApi(() =>
+      jsonAnswer(
+        { code: "email_unverified", message: "verify your email before reading invitations" },
+        403,
+      ),
+    );
+    const view = renderView({
+      invitations: { pending_count: 0 },
+      emailDelivery: false,
+      hasExternalProviders: false,
+    });
+
+    const prompt = await view.findByRole("alert");
+    expect(prompt.textContent).toContain("This deployment cannot verify email addresses");
+    expect(view.queryByRole("link", { name: /Account & security/ })).toBeNull();
   });
 
   it("shows the server message on a failed read and retries the inbox", async () => {

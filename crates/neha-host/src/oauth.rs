@@ -141,6 +141,10 @@ pub struct PendingLink {
     pub subject: String,
     /// The address the provider proved, when it proved one.
     pub email: Option<String>,
+    /// Whether the provider explicitly asserted that `email` is verified.
+    /// `trust_unverified_email` never sets this flag.
+    #[serde(default)]
+    pub email_verified: bool,
 }
 
 impl std::fmt::Debug for PendingLink {
@@ -153,6 +157,7 @@ impl std::fmt::Debug for PendingLink {
             // person, so a log line gets neither.
             .field("subject", &"<redacted>")
             .field("email", &self.email.as_ref().map(|_| "<redacted>"))
+            .field("email_verified", &self.email_verified)
             .finish()
     }
 }
@@ -209,5 +214,19 @@ mod tests {
         let refused = ExternalSignIn::new(&auth, policy(Some("not a proxy address")));
         let message = refused.err().expect("a refused start");
         assert!(message.contains("NEHA_OUTBOUND_PROXY"), "{message}");
+    }
+
+    #[test]
+    fn legacy_pending_link_json_without_email_verified_defaults_to_false() {
+        let raw = r#"{
+            "account_id": "acc-1",
+            "session_id": "sess-1",
+            "provider_id": "github",
+            "subject": "sub-1",
+            "email": "alice@example.com"
+        }"#;
+        let parsed: PendingLink = serde_json::from_str(raw).expect("legacy PendingLink JSON");
+        assert!(!parsed.email_verified);
+        assert_eq!(parsed.email.as_deref(), Some("alice@example.com"));
     }
 }

@@ -87,6 +87,7 @@ export type HostRouteHandler = (
 export interface HostAuthOptions {
   loginAccount?: TestAccount;
   emailVerification?: boolean;
+  externalProviders?: { id: string; kind: string; display_name: string }[];
   initialCredit?: boolean;
   emailVerificationRequestFailures?: number;
   emailVerificationFailures?: number;
@@ -324,7 +325,7 @@ export function hostAuthRoutes(options: HostAuthOptions = {}): HostRouteHandler 
           initial_credit_enabled: options.initialCredit ?? false,
           password_login: true,
           default_space_id: null,
-          external_providers: [],
+          external_providers: options.externalProviders ?? [],
           account: state.account,
         }),
         ...(options.consoleCapabilities === undefined

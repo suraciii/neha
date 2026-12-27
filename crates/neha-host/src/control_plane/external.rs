@@ -106,6 +106,15 @@ pub struct ExternalStep {
     pub cookies: Vec<String>,
 }
 
+/// The outcome of confirming one pending external identity link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletedIdentityLink {
+    /// The provider the new link signs in through.
+    pub provider_id: String,
+    /// Whether this link transitioned the Account's email to verified.
+    pub verified_email: bool,
+}
+
 impl std::fmt::Debug for ExternalStep {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExternalStep")
@@ -662,6 +671,7 @@ impl ControlPlane {
             .ok_or("expired")?
             .to_owned();
         let email = resolve_provider_email(provider, identity, self.policy.security.require_email)?;
+        let email_verified = email.is_some() && identity.email_verified == Some(true);
         // The Host Session cookie is `SameSite=Strict`, so this cross-site
         // navigation cannot read it. The proved identity waits for one
         // same-origin request from the browser that started the link, and only
@@ -673,6 +683,7 @@ impl ControlPlane {
             provider_id: provider.id.clone(),
             subject: identity.subject.clone(),
             email,
+            email_verified,
         };
         let expires_at =
             auth_state_now() + i64::try_from(PENDING_LINK_TTL.as_micros()).unwrap_or(0);
@@ -702,7 +713,7 @@ impl ControlPlane {
         account: &HostAccount,
         session: &HostSession,
         token: &str,
-    ) -> Result<String, HostingError> {
+    ) -> Result<CompletedIdentityLink, HostingError> {
         let Some(raw) = self
             .auth_state
             .consume(PENDING_LINK_KIND, token)
@@ -723,19 +734,31 @@ impl ControlPlane {
                 "the link expired; start again",
             ));
         }
-        self.store
+        let linked = self
+            .store
             .link_identity(
                 account.id,
                 &waiting.provider_id,
                 &waiting.subject,
                 waiting.email.as_deref(),
+                waiting.email_verified,
             )
             .await
             .map_err(|error| match error {
                 crate::store::HostError::IdentityTaken => HostingError::IdentityTaken,
                 other => HostingError::Host(other),
             })?;
-        Ok(waiting.provider_id)
+        let verified_email = if let Some(verified_account) = linked.verified_account {
+            self.grant_initial_credit_if_eligible(&verified_account)
+                .await;
+            true
+        } else {
+            false
+        };
+        Ok(CompletedIdentityLink {
+            provider_id: waiting.provider_id,
+            verified_email,
+        })
     }
 
     /// Resolves one proved identity to an Account and signs it in.

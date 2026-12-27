@@ -719,6 +719,14 @@ const core: Record<CoreKey, string> = {
   "console.verify.action": "验证",
   "console.verify.code": "验证码",
   "console.verify.code_hint": "输入发送到邮箱的 6 位验证码。",
+  "console.verify.external.action": "关联 {provider} 并验证",
+  "console.verify.external.done": "已关联 {provider}，并已验证邮箱。",
+  "console.verify.external.hint":
+    "当前部署未启用验证邮件。关联使用同一邮箱的外部登录即可验证此邮箱。",
+  "console.verify.external.mismatch":
+    "已关联的外部登录使用的是其他邮箱，无法验证 {email}。可在下方将账号邮箱更换为同一邮箱，再解除并重新关联该外部登录，或直接通过邀请链接加入 Space。",
+  "console.verify.external.relink":
+    "已关联的外部登录使用的是 {email}，但尚未完成验证。请在下方“外部登录”中先解除关联并重新关联，即可验证此邮箱，或直接通过邀请链接加入 Space。",
   "console.verify.failed": "验证码无效或已过期。请重新发送验证码后再试。",
   "console.verify.hint": "验证邮箱后才能重置密码。验证前无法重置密码。",
   "console.verify.hint_credit": "验证邮箱后才能重置密码并领取初始积分。验证前两者都不可用。",
@@ -726,6 +734,7 @@ const core: Record<CoreKey, string> = {
   "console.verify.resend": "重新发送验证码",
   "console.verify.send": "发送验证码",
   "console.verify.title": "验证邮箱",
+  "console.verify.viewInvitations": "查看邀请",
   "level.high": "高",
   "level.low": "低",
   "level.max": "最高",

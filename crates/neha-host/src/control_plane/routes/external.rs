@@ -256,10 +256,13 @@ pub(super) async fn complete_identity_link(
     Json(request): Json<CompleteLinkRequest>,
 ) -> Result<Json<LinkedIdentityResponse>, HostApiError> {
     require_origin(&headers, &hosting)?;
-    let provider_id = hosting
+    let completed = hosting
         .complete_identity_link(&account, &session, &request.token)
         .await?;
-    Ok(Json(LinkedIdentityResponse { provider_id }))
+    Ok(Json(LinkedIdentityResponse {
+        provider_id: completed.provider_id,
+        verified_email: completed.verified_email,
+    }))
 }
 
 /// Removes one external identity, refusing the Account's last way in.

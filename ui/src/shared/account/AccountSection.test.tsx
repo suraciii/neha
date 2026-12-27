@@ -455,7 +455,7 @@ describe("AccountSection external sign-in", () => {
     identitiesSpy.mockResolvedValue({ identities: [linkedGoogle()] });
     const complete = vi
       .spyOn(api, "completeIdentityLink")
-      .mockResolvedValue({ provider_id: "google" });
+      .mockResolvedValue({ provider_id: "google", verified_email: false });
     const view = renderSection({ external_providers: [google] });
 
     const status = await view.findByText("Linked Google.");
@@ -466,6 +466,194 @@ describe("AccountSection external sign-in", () => {
     expect(await view.findByText("ada@gmail.test")).toBeTruthy();
     expect(identitiesSpy).toHaveBeenCalledOnce();
     expect(window.location.search).toBe("?keep=1");
+  });
+
+  it("offers external sign-in verification at the top when mail delivery is off and starts the link", async () => {
+    const github: ExternalProviderView = { id: "github", kind: "github", display_name: "GitHub" };
+    identitiesSpy.mockResolvedValue({ identities: [] });
+    const start = vi
+      .spyOn(api, "linkIdentity")
+      .mockResolvedValue({ url: "https://github.com/login/oauth/authorize" });
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = renderSection({ email_delivery: false, external_providers: [github] });
+
+    const button = await view.findByRole("button", { name: "Link GitHub to verify" });
+    expect(view.getByText(/This deployment does not send verification emails/)).toBeTruthy();
+    expect(identitiesSpy).toHaveBeenCalledOnce();
+
+    fireEvent.click(button);
+    await waitFor(() => expect(start).toHaveBeenCalledWith("github"));
+    expect(assign).toHaveBeenCalledWith("https://github.com/login/oauth/authorize");
+  });
+
+  it("explains an email mismatch when every configured external provider is already linked with a different email", async () => {
+    identitiesSpy.mockResolvedValue({ identities: [linkedGoogle()] });
+    const view = renderSection({ email_delivery: false, external_providers: [google] });
+
+    expect(
+      await view.findByText(/Your linked sign-in uses a different email, so it cannot verify/),
+    ).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Link Google to verify/ })).toBeNull();
+  });
+
+  it("instructs unlinking and re-linking when a linked provider already matches the unverified email", async () => {
+    identitiesSpy.mockResolvedValue({
+      identities: [linkedGoogle({ email: "ADA@EXAMPLE.TEST" })],
+    });
+    const view = renderSection({ email_delivery: false, external_providers: [google] });
+
+    expect(
+      await view.findByText(
+        /Your linked sign-in already uses ada@example.test, but it has not verified this email yet/,
+      ),
+    ).toBeTruthy();
+    expect(view.queryByText(/uses a different email/)).toBeNull();
+  });
+
+  it("keeps provider verify actions when loading linked identities fails and surfaces link errors above the fold", async () => {
+    const github: ExternalProviderView = { id: "github", kind: "github", display_name: "GitHub" };
+    identitiesSpy.mockRejectedValueOnce(new Error("offline"));
+    vi.spyOn(api, "linkIdentity").mockRejectedValueOnce(new Error("down"));
+    const view = renderSection({ email_delivery: false, external_providers: [github] });
+
+    const button = await view.findByRole("button", { name: "Link GitHub to verify" });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    expect(view.queryByText(/uses a different email/)).toBeNull();
+
+    fireEvent.click(button);
+    await waitFor(() => {
+      const alerts = view
+        .getAllByRole("alert")
+        .filter((el) => el.textContent?.includes("Could not link GitHub"));
+      expect(alerts).toHaveLength(1);
+    });
+  });
+
+  it("keeps the verification success banner and invitation shortcut when linking verifies the email, and clears it on email change", async () => {
+    const github: ExternalProviderView = { id: "github", kind: "github", display_name: "GitHub" };
+    history.replaceState(null, "", `/account?oauth_pending=${LINK_TOKEN}`);
+    let current: HostMe = { ...identity, email_verified: false };
+    hostMe.mockImplementation(async () => ({ ...current }));
+    identitiesSpy.mockResolvedValue({
+      identities: [
+        {
+          id: "id-gh",
+          provider_id: "github",
+          kind: "github",
+          display_name: "GitHub",
+          email: "ada@example.test",
+          created_at: 1,
+        },
+      ],
+    });
+    vi.spyOn(api, "completeIdentityLink").mockImplementation(async () => {
+      current = { ...current, email_verified: true };
+      return { provider_id: "github", verified_email: true };
+    });
+    const onEmailVerified = vi.fn();
+    const onOpenInvitations = vi.fn();
+    const view = renderSection(
+      { email_delivery: false, external_providers: [github] },
+      { onEmailVerified, pendingInvitationsCount: 2, onOpenInvitations },
+    );
+
+    const status = await view.findByText("Linked GitHub and verified your email.");
+    expect(status.closest('[role="status"]')).toBeTruthy();
+    expect(onEmailVerified).toHaveBeenCalledOnce();
+    expect(view.queryByText("Verify your email")).toBeNull();
+
+    const invitationsButton = view.getByRole("button", { name: "View invitations" });
+    fireEvent.click(invitationsButton);
+    expect(onOpenInvitations).toHaveBeenCalledOnce();
+
+    // Changing email to a new unverified address clears the old verification banner.
+    vi.spyOn(api, "requestEmailChange").mockResolvedValueOnce({
+      sent: false,
+      account: { ...current, email: "new@example.test", email_verified: false },
+    });
+    current = { ...current, email: "new@example.test", email_verified: false };
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Change email" })));
+    const newEmailInput = await view.findByLabelText("New email");
+    flush(() =>
+      fireEvent.input(newEmailInput, {
+        target: { value: "new@example.test" },
+      }),
+    );
+    flush(() => fireEvent.submit(newEmailInput.closest("form") as HTMLFormElement));
+
+    await waitFor(() =>
+      expect(view.queryByText("Linked GitHub and verified your email.")).toBeNull(),
+    );
+    expect(await view.findByText("Verify your email")).toBeTruthy();
+  });
+
+  it("omits View invitations when verified via external link with zero pending invitations, and never leaks busy across remounts", async () => {
+    const github: ExternalProviderView = { id: "github", kind: "github", display_name: "GitHub" };
+    history.replaceState(null, "", `/account?oauth_pending=${LINK_TOKEN}`);
+    let resolveComplete!: (value: { provider_id: string; verified_email: boolean }) => void;
+    vi.spyOn(api, "completeIdentityLink").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveComplete = resolve;
+        }),
+    );
+    identitiesSpy.mockResolvedValue({ identities: [] });
+    const [shown, setShown] = createSignal(true);
+    const onEmailVerified = vi.fn();
+    const view = renderSection(
+      { email_delivery: false, external_providers: [github] },
+      { onEmailVerified, pendingInvitationsCount: 0, onOpenInvitations: vi.fn() },
+      undefined,
+      shown,
+    );
+
+    // Unmount while completeIdentityLink is still in flight, then remount.
+    await waitFor(() => expect(api.completeIdentityLink).toHaveBeenCalledOnce());
+    flush(() => setShown(false));
+    resolveComplete({ provider_id: "github", verified_email: true });
+    await settle();
+    expect(onEmailVerified).not.toHaveBeenCalled();
+
+    flush(() => setShown(true));
+    const verifyButton = await view.findByRole("button", { name: "Link GitHub to verify" });
+    await waitFor(() => expect((verifyButton as HTMLButtonElement).disabled).toBe(false));
+
+    // A fresh completed verification with pendingInvitationsCount=0 omits View invitations.
+    cleanup();
+    history.replaceState(null, "", `/account?oauth_pending=${LINK_TOKEN}`);
+    vi.spyOn(api, "completeIdentityLink").mockResolvedValueOnce({
+      provider_id: "github",
+      verified_email: true,
+    });
+    hostMe.mockResolvedValueOnce({ ...identity, email_verified: false });
+    hostMe.mockRejectedValueOnce(new Error("transient refresh failure"));
+    const second = renderSection(
+      { email_delivery: false, external_providers: [github] },
+      { onEmailVerified, pendingInvitationsCount: 0, onOpenInvitations: vi.fn() },
+    );
+
+    expect(await second.findByText("Linked GitHub and verified your email.")).toBeTruthy();
+    expect(second.queryByText("Verify your email")).toBeNull();
+    expect(second.queryByRole("button", { name: "View invitations" })).toBeNull();
+  });
+
+  it("does not trigger email verification when linking returns verified_email false on an unverified Account", async () => {
+    history.replaceState(null, "", `/account?oauth_pending=${LINK_TOKEN}`);
+    identitiesSpy.mockResolvedValue({ identities: [linkedGoogle()] });
+    vi.spyOn(api, "completeIdentityLink").mockResolvedValueOnce({
+      provider_id: "google",
+      verified_email: false,
+    });
+    const onEmailVerified = vi.fn();
+    const view = renderSection(
+      { email_delivery: false, external_providers: [google] },
+      { onEmailVerified },
+    );
+
+    expect(await view.findByText("Linked Google.")).toBeTruthy();
+    expect(view.queryByText(/and verified your email/)).toBeNull();
+    expect(onEmailVerified).not.toHaveBeenCalled();
+    expect(await view.findByText("Verify your email")).toBeTruthy();
   });
 
   it("names an external account another Account already linked", async () => {

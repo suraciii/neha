@@ -25,6 +25,10 @@ export default function HostAccountPage(props: {
   onEmailChanged?: (account: HostAccount) => void;
   /** Runs after the Account verifies its email address. */
   onEmailVerified?: () => void | Promise<void>;
+  /** Pending direct Space invitations waiting in the Console inbox. */
+  pendingInvitationsCount?: number;
+  /** Moves to the Console Invitations section without a page load. */
+  onOpenInvitations?: () => void;
 }) {
   const [sessions, setSessions] = createSignal<Session[]>([]);
   const [sessionsStatus, setSessionsStatus] = createSignal<SessionsStatus>("idle");
@@ -247,6 +251,8 @@ export default function HostAccountPage(props: {
           props.onEmailChanged?.(account);
         }}
         onEmailVerified={props.onEmailVerified}
+        pendingInvitationsCount={props.pendingInvitationsCount}
+        onOpenInvitations={props.onOpenInvitations}
       />
       <Show when={error()}>{(reason) => <Banner tone="error">{messageFor(reason())}</Banner>}</Show>
     </section>

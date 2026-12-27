@@ -1626,6 +1626,7 @@ fn the_external_sign_in_debug_impls_print_no_secret() {
         provider_id: PROVIDER.to_owned(),
         subject: "subject-secret".to_owned(),
         email: Some(MEMBER_EMAIL.to_owned()),
+        email_verified: true,
     };
 
     let printed = [
@@ -2092,7 +2093,7 @@ async fn a_cross_site_origin_cannot_link_or_unlink_an_identity() {
         .hosting
         .cp
         .store
-        .link_identity(account, PROVIDER, "second-subject", None)
+        .link_identity(account, PROVIDER, "second-subject", None, false)
         .await
         .expect("a second linked identity");
     let linked = fixture
@@ -2275,6 +2276,21 @@ async fn linking_a_provider_adds_it_to_the_account_that_started_the_link() {
     assert_eq!(confirmed.status(), StatusCode::OK);
     let answer: Value = confirmed.json().await.expect("the linked provider");
     assert_eq!(answer["provider_id"].as_str(), Some(PROVIDER));
+    assert_eq!(answer["verified_email"], json!(false));
+
+    let refreshed = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .account(account.id)
+        .await
+        .expect("read account")
+        .expect("account exists");
+    assert!(
+        !refreshed.email_verified,
+        "linking a different provider email must not verify the Account email"
+    );
 
     let identities = fixture
         ._running
@@ -3127,4 +3143,315 @@ async fn email_less_external_account_receives_initial_credit_even_when_deploymen
         .unwrap()
         .expect("email-less external account must receive initial credit");
     assert_eq!(credit.granted_micro_usd, 5_000_000);
+}
+
+async fn setup_multi_space_operator(fixture: &Fixture) -> String {
+    let token = std::fs::read_to_string(fixture._directory.path().join("host/operator-token"))
+        .expect("operator token")
+        .trim()
+        .to_owned();
+    let setup = fixture
+        .post(
+            "/api/host/setup",
+            DOMAIN,
+            None,
+            json!({
+                "token": token,
+                "email": "operator@example.com",
+                "display_name": "Operator",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), StatusCode::OK);
+    signed_in_cookie(&setup)
+}
+
+#[tokio::test]
+async fn linking_a_verified_matching_email_verifies_the_account_and_unlocks_invitations() {
+    let idp = MockIdp::start().await;
+    let fixture = uninitialized_fixture_with_mode(auth(provider(&idp)), true).await;
+    let operator_cookie = setup_multi_space_operator(&fixture).await;
+
+    let store = &fixture._running.hosting.cp.store;
+    let operator: Value = fixture
+        .get("/api/host/me", DOMAIN, Some(&operator_cookie))
+        .await
+        .json()
+        .await
+        .expect("the Operator");
+    let operator_id: Id = operator["id"].as_str().unwrap().parse().unwrap();
+    let space = fixture.create_space(&operator_cookie, "Team").await;
+    let space_id: Id = space["id"].as_str().unwrap().parse().unwrap();
+
+    // A password-created Account in a no-SMTP deployment starts unverified and
+    // cannot read direct Space invitations addressed to its email.
+    let (account, cookie) = password_account(&fixture, MEMBER_EMAIL).await;
+    assert!(!account.email_verified);
+    let seeded = store
+        .create_direct_space_invitation(
+            operator_id,
+            space_id,
+            Duration::from_secs(3600),
+            None,
+            MEMBER_EMAIL,
+            None,
+        )
+        .await
+        .expect("direct space invitation");
+
+    let blocked = fixture
+        .get(
+            "/api/host/space-invitations/received",
+            DOMAIN,
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        blocked.json::<Value>().await.expect("error body")["code"],
+        json!("email_unverified")
+    );
+
+    // Linking a provider that explicitly proves the same email (matching
+    // case-insensitively) verifies the Account atomically and unlocks received
+    // invitations.
+    let started = begin_link(&fixture, &idp, &cookie).await;
+    idp.issue_identity(&started.nonce, Some("Member@Example.COM"), Some(true));
+    let response = callback(
+        &fixture,
+        &started,
+        Some(TEST_CODE),
+        None,
+        Some(&started.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let waiting = waiting_token(&response);
+    let confirmed = fixture
+        .post(
+            "/api/host/identities/link/complete",
+            DOMAIN,
+            Some(&cookie),
+            json!({"token": waiting}),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    let answer: Value = confirmed.json().await.expect("linked response");
+    assert_eq!(answer["provider_id"].as_str(), Some(PROVIDER));
+    assert_eq!(answer["verified_email"], json!(true));
+
+    let refreshed = me(&fixture, &cookie).await;
+    assert_eq!(refreshed["email_verified"], json!(true));
+
+    let received = fixture
+        .get(
+            "/api/host/space-invitations/received",
+            DOMAIN,
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(received.status(), StatusCode::OK);
+    let list: Value = received.json().await.expect("received invitations");
+    let invitations = list["invitations"].as_array().expect("invitation list");
+    assert_eq!(invitations.len(), 1);
+    assert_eq!(
+        invitations[0]["id"].as_str(),
+        Some(seeded.id.to_string().as_str())
+    );
+
+    let accepted = fixture
+        .post(
+            &format!("/api/host/space-invitations/received/{}/accept", seeded.id),
+            DOMAIN,
+            Some(&cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+
+    // Linking a second matching identity on an already-verified Account
+    // succeeds without claiming this link verified the email again.
+    let second_started = begin_link(&fixture, &idp, &cookie).await;
+    idp.issue_identity_for(
+        "second-subject",
+        &second_started.nonce,
+        Some(MEMBER_EMAIL),
+        Some(true),
+    );
+    let second_cb = callback(
+        &fixture,
+        &second_started,
+        Some(TEST_CODE),
+        None,
+        Some(&second_started.binding),
+    )
+    .await;
+    assert_eq!(second_cb.status(), StatusCode::FOUND);
+    let second_waiting = waiting_token(&second_cb);
+    let second_confirmed = fixture
+        .post(
+            "/api/host/identities/link/complete",
+            DOMAIN,
+            Some(&cookie),
+            json!({"token": second_waiting}),
+        )
+        .await;
+    assert_eq!(second_confirmed.status(), StatusCode::OK);
+    let second_answer: Value = second_confirmed.json().await.expect("second answer");
+    assert_eq!(second_answer["provider_id"].as_str(), Some(PROVIDER));
+    assert_eq!(second_answer["verified_email"], json!(false));
+}
+
+#[tokio::test]
+async fn linking_a_trust_unverified_email_provider_never_verifies_the_account() {
+    let idp = MockIdp::start().await;
+    let mut trust_provider = provider(&idp);
+    trust_provider.trust_unverified_email = true;
+    let (fixture, _operator) = fixture_with_operator(auth(trust_provider)).await;
+
+    let (account, cookie) = password_account(&fixture, MEMBER_EMAIL).await;
+    assert!(!account.email_verified);
+
+    let started = begin_link(&fixture, &idp, &cookie).await;
+    // Provider returns the same email without asserting email_verified = true.
+    idp.issue_identity(&started.nonce, Some(MEMBER_EMAIL), None);
+    let response = callback(
+        &fixture,
+        &started,
+        Some(TEST_CODE),
+        None,
+        Some(&started.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let waiting = waiting_token(&response);
+    let confirmed = fixture
+        .post(
+            "/api/host/identities/link/complete",
+            DOMAIN,
+            Some(&cookie),
+            json!({"token": waiting}),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    let answer: Value = confirmed.json().await.expect("linked answer");
+    assert_eq!(answer["provider_id"].as_str(), Some(PROVIDER));
+    assert_eq!(answer["verified_email"], json!(false));
+
+    let refreshed = me(&fixture, &cookie).await;
+    assert_eq!(refreshed["email_verified"], json!(false));
+}
+
+#[tokio::test]
+async fn changing_email_before_completing_a_link_does_not_verify_the_new_email() {
+    let idp = MockIdp::start().await;
+    let fixture = uninitialized_fixture_with_mode(auth(provider(&idp)), true).await;
+    let operator_cookie = setup_multi_space_operator(&fixture).await;
+
+    let (_account, cookie) = fixture
+        .redeem_account(&operator_cookie, MEMBER_EMAIL, 1)
+        .await;
+    let started = begin_link(&fixture, &idp, &cookie).await;
+    idp.issue_identity(&started.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &started,
+        Some(TEST_CODE),
+        None,
+        Some(&started.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let waiting = waiting_token(&response);
+
+    // Concurrently change the Account's unverified address before completion.
+    let changed = fixture
+        .post(
+            "/api/host/email/change/request",
+            DOMAIN,
+            Some(&cookie),
+            json!({
+                "email": "changed@example.com",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(changed.status(), StatusCode::OK);
+
+    let confirmed = fixture
+        .post(
+            "/api/host/identities/link/complete",
+            DOMAIN,
+            Some(&cookie),
+            json!({"token": waiting}),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    let answer: Value = confirmed.json().await.expect("linked answer");
+    assert_eq!(answer["verified_email"], json!(false));
+
+    let refreshed = me(&fixture, &cookie).await;
+    assert_eq!(refreshed["email"], json!("changed@example.com"));
+    assert_eq!(refreshed["email_verified"], json!(false));
+}
+
+#[tokio::test]
+async fn linking_a_verified_matching_email_grants_initial_credit_when_smtp_verification_gates_it() {
+    let idp = MockIdp::start().await;
+    let mail = MailServer::start().await;
+    let fixture = uninitialized_fixture_with_mode_and_mailer(
+        auth(provider(&idp)),
+        true,
+        Some(Mailer::http(mail.url(), None, "no-reply@neha.test")),
+    )
+    .await;
+    let operator_cookie = setup_multi_space_operator(&fixture).await;
+
+    let store = &fixture._running.hosting.cp.store;
+    let mut dep_cfg = store.deployment_config().await.expect("deployment config");
+    dep_cfg.default_initial_credit_micro_usd = 3_000_000;
+    dep_cfg.updated_at = neha::time::Timestamp::now().as_microseconds();
+    store
+        .set_deployment_config(&dep_cfg)
+        .await
+        .expect("save deployment config");
+
+    // Seed an unverified password Account (mirrors an Operator/invited Account
+    // that has not yet verified its email via code).
+    let (account, cookie) = password_account(&fixture, MEMBER_EMAIL).await;
+    assert!(!account.email_verified);
+    assert!(store.account_credit(account.id).await.unwrap().is_none());
+
+    let started = begin_link(&fixture, &idp, &cookie).await;
+    idp.issue_identity(&started.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &started,
+        Some(TEST_CODE),
+        None,
+        Some(&started.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let waiting = waiting_token(&response);
+    let confirmed = fixture
+        .post(
+            "/api/host/identities/link/complete",
+            DOMAIN,
+            Some(&cookie),
+            json!({"token": waiting}),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    let answer: Value = confirmed.json().await.expect("linked answer");
+    assert_eq!(answer["verified_email"], json!(true));
+
+    let credit = store
+        .account_credit(account.id)
+        .await
+        .unwrap()
+        .expect("linking a matching verified email must grant initial credit");
+    assert_eq!(credit.granted_micro_usd, 3_000_000);
+    let _ = operator_cookie;
 }

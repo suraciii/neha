@@ -26,6 +26,10 @@ import type {
 export interface InvitationsViewProps {
   capabilities: ConsoleCapabilities;
   rootOrigin: string;
+  /** Whether the Deployment can send verification emails. */
+  emailDelivery?: boolean;
+  /** Whether the Deployment configures at least one external sign-in provider. */
+  hasExternalProviders?: boolean;
   onJoin: (url: string) => void;
   /** Moves to Account & security inside the Console, without a page load. */
   onOpenAccount?: () => void;
@@ -243,6 +247,19 @@ export default function InvitationsView(props: InvitationsViewProps) {
     props.onJoin(link.url);
   }
 
+  const canVerifyByEmail = () => props.emailDelivery === true;
+  const canVerifyByExternal = () => !canVerifyByEmail() && props.hasExternalProviders === true;
+  const unverifiedMessage = () => {
+    if (canVerifyByEmail()) return t("console.invitations.received.unverified");
+    if (canVerifyByExternal()) return t("console.invitations.received.unverified.external");
+    return t("console.invitations.received.unverified.unavailable");
+  };
+  const unverifiedActionLabel = () => {
+    if (canVerifyByEmail()) return t("console.invitations.received.unverified.action");
+    if (canVerifyByExternal()) return t("console.invitations.received.unverified.externalAction");
+    return null;
+  };
+
   return (
     <section class="host__section" aria-labelledby="console-invitations-title">
       <div class="host__spaces-head">
@@ -263,29 +280,33 @@ export default function InvitationsView(props: InvitationsViewProps) {
               tone="warning"
               class="host__unverified"
               action={
-                <Button
-                  variant="quiet"
-                  href="/console/account"
-                  onClick={(event) => {
-                    if (!props.onOpenAccount) return;
-                    if (
-                      event.button !== 0 ||
-                      event.metaKey ||
-                      event.ctrlKey ||
-                      event.altKey ||
-                      event.shiftKey
-                    ) {
-                      return;
-                    }
-                    event.preventDefault();
-                    props.onOpenAccount();
-                  }}
-                >
-                  {t("console.invitations.received.unverified.action")}
-                </Button>
+                <Show when={unverifiedActionLabel()}>
+                  {(label) => (
+                    <Button
+                      variant="quiet"
+                      href="/console/account"
+                      onClick={(event) => {
+                        if (!props.onOpenAccount) return;
+                        if (
+                          event.button !== 0 ||
+                          event.metaKey ||
+                          event.ctrlKey ||
+                          event.altKey ||
+                          event.shiftKey
+                        ) {
+                          return;
+                        }
+                        event.preventDefault();
+                        props.onOpenAccount();
+                      }}
+                    >
+                      {label()}
+                    </Button>
+                  )}
+                </Show>
               }
             >
-              {t("console.invitations.received.unverified")}
+              {unverifiedMessage()}
             </Banner>
           </Show>
 

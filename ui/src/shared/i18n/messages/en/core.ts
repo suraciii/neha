@@ -787,6 +787,14 @@ const core = {
   "console.verify.action": "Verify",
   "console.verify.code": "Verification code",
   "console.verify.code_hint": "Enter the 6-digit code sent to your email.",
+  "console.verify.external.action": "Link {provider} to verify",
+  "console.verify.external.done": "Linked {provider} and verified your email.",
+  "console.verify.external.hint":
+    "This deployment does not send verification emails. Link an external sign-in that uses this email to verify it.",
+  "console.verify.external.mismatch":
+    "Your linked sign-in uses a different email, so it cannot verify {email}. Change your Account email below to match, then unlink and link that external sign-in again, or join Spaces with an invitation link.",
+  "console.verify.external.relink":
+    "Your linked sign-in already uses {email}, but it has not verified this email yet. Unlink it under External sign-in below and link it again to verify, or join Spaces with an invitation link.",
   "console.verify.failed":
     "The code is not valid or has expired. Request a new code and try again.",
   "console.verify.hint":
@@ -797,6 +805,7 @@ const core = {
   "console.verify.resend": "Resend code",
   "console.verify.send": "Send code",
   "console.verify.title": "Verify your email",
+  "console.verify.viewInvitations": "View invitations",
   "level.high": "High",
   "level.low": "Low",
   "level.max": "Max",
