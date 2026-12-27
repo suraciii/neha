@@ -1,4 +1,4 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { PlanPeekSource } from "@/pages/chat";
 
 interface HistoryState {
@@ -250,6 +250,21 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     setFocusAction(null);
     if (history.state !== null) history.replaceState(withoutRunDetails(), "");
   }
+
+  // A card opened on a wide window gains its phone step when the window
+  // narrows, so a detail sheet's Back lands on the Run card beneath it.
+  createEffect(
+    () => isMobile(),
+    (mobile) => {
+      if (!mobile) return;
+      untrack(() => {
+        if (disposed || closing) return;
+        const current = run();
+        if (current === null || recordedRun() !== null) return;
+        history.pushState(markerState(current), "");
+      });
+    },
+  );
 
   window.addEventListener("popstate", onPopState);
   onCleanup(teardown);

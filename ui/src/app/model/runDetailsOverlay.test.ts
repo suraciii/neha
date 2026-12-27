@@ -1,4 +1,4 @@
-import { createRoot, flush } from "solid-js";
+import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, expect, it } from "vitest";
 import type { PlanPeekSource } from "@/pages/chat";
 import { createRunDetailsOverlay } from "./runDetailsOverlay";
@@ -231,6 +231,30 @@ it("keeps another dialog's markers and its dialog flag when clearing Run details
     nehaBoardInbox: true,
     nehaBoardInboxSession: "other",
   });
+  trigger.remove();
+});
+
+it("takes a phone history step when a card opened wide becomes narrow", () => {
+  history.replaceState({ chat: "c1" }, "");
+  const trigger = document.createElement("button");
+  document.body.append(trigger);
+  const [phone, setPhone] = createSignal(false);
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: phone });
+  });
+  flush(() => overlay.open("run-1", trigger));
+  expect(history.state).toEqual({ chat: "c1" });
+  flush(() => setPhone(true));
+  expect(history.state).toMatchObject({
+    chat: "c1",
+    nehaDialog: true,
+    nehaRunDetails: "run-1",
+  });
+  dispose();
+  expect(history.state).toEqual({ chat: "c1" });
   trigger.remove();
 });
 
