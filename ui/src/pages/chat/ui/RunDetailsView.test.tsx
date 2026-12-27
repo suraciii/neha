@@ -1324,6 +1324,93 @@ describe("RunDetailsView", () => {
     expect(bare.view.baseElement.querySelector(".run-details__model-line")).toBeNull();
   });
 
+  it("shows steps beside calls in Glance with singular forms and legacy fallback", async () => {
+    const plural = setup(
+      trace({
+        step_count: 6,
+        run: runItem({ action_count: 14 }),
+      }),
+    );
+    await waitFor(() =>
+      expect(plural.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy(),
+    );
+    expect(
+      element<HTMLElement>(plural.view.baseElement, "[data-run-glance]").textContent,
+    ).toContain("6 steps · 14 calls");
+    cleanup();
+
+    const singular = setup(
+      trace({
+        step_count: 1,
+        run: runItem({ action_count: 1 }),
+      }),
+    );
+    await waitFor(() =>
+      expect(singular.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy(),
+    );
+    expect(
+      element<HTMLElement>(singular.view.baseElement, "[data-run-glance]").textContent,
+    ).toContain("1 step · 1 call");
+    cleanup();
+
+    setLocale("zh-CN");
+    const chinese = setup(
+      trace({
+        step_count: 6,
+        run: runItem({ action_count: 14 }),
+      }),
+    );
+    await waitFor(() =>
+      expect(chinese.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy(),
+    );
+    const chineseGlance = element<HTMLElement>(chinese.view.baseElement, "[data-run-glance]");
+    expect(chineseGlance.textContent).toContain("6 步 · 14 次");
+    expect(chineseGlance.textContent).not.toContain("次调用");
+    cleanup();
+
+    const chineseOne = setup(
+      trace({
+        step_count: 1,
+        run: runItem({ action_count: 1 }),
+      }),
+    );
+    await waitFor(() =>
+      expect(chineseOne.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy(),
+    );
+    expect(
+      element<HTMLElement>(chineseOne.view.baseElement, "[data-run-glance]").textContent,
+    ).toContain("1 步 · 1 次");
+    cleanup();
+    setLocale("en-US");
+
+    const zeroSteps = setup(
+      trace({
+        step_count: 0,
+        run: runItem({ action_count: 4 }),
+      }),
+    );
+    await waitFor(() =>
+      expect(zeroSteps.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy(),
+    );
+    const zeroGlance = element<HTMLElement>(zeroSteps.view.baseElement, "[data-run-glance]");
+    expect(zeroGlance.textContent).toContain("4 calls");
+    expect(zeroGlance.textContent).not.toContain("step");
+    cleanup();
+
+    const missingSteps = setup(
+      trace({
+        run: runItem({ action_count: 2 }),
+        step_count: undefined as unknown as number,
+      }),
+    );
+    await waitFor(() =>
+      expect(missingSteps.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy(),
+    );
+    const missingGlance = element<HTMLElement>(missingSteps.view.baseElement, "[data-run-glance]");
+    expect(missingGlance.textContent).toContain("2 calls");
+    expect(missingGlance.textContent).not.toContain("step");
+  });
+
   it("uses a compact mobile time, avoids orphaned separator dots, and isolates Stop from Close", async () => {
     const original = window.matchMedia;
     window.matchMedia = ((query: string) => ({

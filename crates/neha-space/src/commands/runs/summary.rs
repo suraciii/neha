@@ -2264,6 +2264,164 @@ mod tests {
     }
 
     #[test]
+    fn process_followups_use_the_run_start_label_on_live_and_projected_paths() {
+        let state = State::default();
+        let start = |label: &str, output: &str| {
+            let mut action = action(
+                "process_start",
+                json!({"label": label, "command": "sleep 1"}),
+            );
+            action.output = output.to_owned();
+            action
+        };
+        let followup = |tool: &str, session: &str| action(tool, json!({"session_id": session}));
+        let actions = vec![
+            start("运行测试", r#"{"session":"sess-1"}"#),
+            followup("process_read", "sess-1"),
+            followup("process_write", "sess-1"),
+            followup("process_stop", "sess-1"),
+        ];
+        let labels = ProcessLabels::from_actions(&actions);
+        assert_eq!(
+            live_charms(&state, &actions[0], &labels).summary.as_deref(),
+            Some("运行测试")
+        );
+        for action in &actions[1..] {
+            assert_eq!(
+                live_charms(&state, action, &labels).summary.as_deref(),
+                Some("运行测试"),
+                "{} uses the process_start label",
+                action.tool
+            );
+        }
+        let unknown = followup("process_read", "sess-2");
+        assert_eq!(
+            live_charms(&state, &unknown, &labels).summary,
+            None,
+            "an unknown session falls back to no summary, never the session id"
+        );
+
+        // A session started in another Run never resolves in this Run.
+        let other_run = ProcessLabels::from_actions(&[start("其他进程", r#"{"session":"other"}"#)]);
+        assert_eq!(live_charms(&state, &actions[1], &other_run).summary, None);
+
+        for (label, output, truncated, omitted) in [
+            ("  ", r#"{"session":"sess-1"}"#, false, 0),
+            ("运行测试", "not json", false, 0),
+            ("运行测试", r#"{"session":"sess-1"}"#, true, 0),
+            ("运行测试", r#"{"session":"sess-1"}"#, false, 4),
+        ] {
+            let mut bad = start(label, output);
+            bad.truncated = truncated;
+            bad.omitted_bytes = omitted;
+            let labels = ProcessLabels::from_actions(&[bad]);
+            assert_eq!(
+                live_charms(&state, &actions[1], &labels).summary,
+                None,
+                "label {label:?}, output {output:?}, truncated {truncated}, omitted {omitted}"
+            );
+        }
+        let mut failed = start("运行测试", r#"{"session":"sess-1"}"#);
+        failed.status = ActionStatus::Failed;
+        let labels = ProcessLabels::from_actions(&[failed]);
+        assert_eq!(live_charms(&state, &actions[1], &labels).summary, None);
+
+        // The projection carries the same extracted session and label.
+        let mut snap_start = snapshot("process_start");
+        snap_start.intent = Some("运行测试".to_owned());
+        snap_start.process_session = Some("sess-1".to_owned());
+        let mut snap_read = snapshot("process_read");
+        snap_read.process_session = Some("sess-1".to_owned());
+        let mut snap_write = snapshot("process_write");
+        snap_write.process_session = Some("sess-1".to_owned());
+        let mut snap_stop = snapshot("process_stop");
+        snap_stop.process_session = Some("sess-1".to_owned());
+        let snapshots = vec![snap_start, snap_read, snap_write, snap_stop];
+        let snap_labels = ProcessLabels::from_snapshots(&snapshots);
+        for action in &snapshots[1..] {
+            assert_eq!(
+                snapshot_charms(&state, action, &snap_labels)
+                    .summary
+                    .as_deref(),
+                Some("运行测试"),
+                "projected {} uses the start label",
+                action.tool
+            );
+        }
+        let mut snap_unknown = snapshot("process_read");
+        snap_unknown.process_session = Some("sess-2".to_owned());
+        assert_eq!(
+            snapshot_charms(&state, &snap_unknown, &snap_labels).summary,
+            None
+        );
+        let mut blank_start = snapshot("process_start");
+        blank_start.intent = Some("  ".to_owned());
+        blank_start.process_session = Some("sess-1".to_owned());
+        let blank_labels = ProcessLabels::from_snapshots(&[blank_start]);
+        let mut snap_read = snapshot("process_read");
+        snap_read.process_session = Some("sess-1".to_owned());
+        assert_eq!(
+            snapshot_charms(&state, &snap_read, &blank_labels).summary,
+            None
+        );
+    }
+
+    #[test]
+    fn process_list_summary_counts_complete_sessions_only() {
+        let state = State::default();
+        let list = |output: &str| {
+            let mut action = action("process_list", json!({}));
+            action.output = output.to_owned();
+            action
+        };
+        assert_eq!(
+            summary(&state, &list(r#"{"sessions":[]}"#)).as_deref(),
+            Some("0 sessions")
+        );
+        assert_eq!(
+            summary(&state, &list(r#"{"sessions":[{"session":"a"}]}"#)).as_deref(),
+            Some("1 session")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &list(r#"{"sessions":[{"session":"a"},{"session":"b"}]}"#)
+            )
+            .as_deref(),
+            Some("2 sessions")
+        );
+        for output in ["", "not json", r#"{"other":[]}"#, r#"{"sessions":{}}"#] {
+            assert_eq!(summary(&state, &list(output)), None, "output {output:?}");
+        }
+        let mut truncated = list(r#"{"sessions":[{"session":"a"}]}"#);
+        truncated.truncated = true;
+        assert_eq!(summary(&state, &truncated), None);
+        let mut failed = list(r#"{"sessions":[{"session":"a"}]}"#);
+        failed.status = ActionStatus::Failed;
+        assert_eq!(summary(&state, &failed), None);
+
+        let mut snap = snapshot("process_list");
+        snap.listing_output = Some(r#"{"sessions":[{"session":"a"},{"session":"b"}]}"#.to_owned());
+        assert_eq!(
+            snapshot_charms(&state, &snap, &ProcessLabels::default())
+                .summary
+                .as_deref(),
+            Some("2 sessions")
+        );
+        snap.status = ActionStatus::Failed;
+        assert_eq!(
+            snapshot_charms(&state, &snap, &ProcessLabels::default()).summary,
+            None
+        );
+        snap.status = ActionStatus::Succeeded;
+        snap.listing_output = None;
+        assert_eq!(
+            snapshot_charms(&state, &snap, &ProcessLabels::default()).summary,
+            None
+        );
+    }
+
+    #[test]
     fn visible_tools_cover_external_work_and_hide_internal_mechanisms() {
         let visible = [
             "shell",

@@ -40,6 +40,34 @@ fn process_session_requests_reject_unknown_fields() {
 }
 
 #[test]
+fn an_old_run_trace_without_step_count_reads_zero() {
+    let trace = serde_json::json!({
+        "run": {
+            "run": Id::new(),
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "message": Id::new(),
+            "origin": "user",
+            "status": "succeeded",
+            "action_count": 4,
+            "has_reasoning": false,
+            "has_details": true,
+            "total_tokens": 0,
+        },
+        "steps": [],
+        "has_earlier": false,
+        "has_later": false,
+    });
+    let old: super::RunTraceResult = serde_json::from_value(trace).unwrap();
+    assert_eq!(old.step_count, 0);
+    let mut current = serde_json::to_value(&old).unwrap();
+    assert_eq!(current["step_count"], serde_json::json!(0));
+    current["step_count"] = serde_json::json!(6);
+    let parsed: super::RunTraceResult = serde_json::from_value(current).unwrap();
+    assert_eq!(parsed.step_count, 6);
+}
+
+#[test]
 fn board_list_defaults_to_active_boards_with_empty_arguments() {
     assert_eq!(
         serde_json::from_str::<CommandCall>(r#"{"name":"board_list","args":{}}"#).unwrap(),
