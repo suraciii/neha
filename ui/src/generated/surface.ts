@@ -3952,6 +3952,10 @@ question?: string,
  */
 cwd?: string,
 /**
+ * How many steps the whole Run has, not only the steps on this page.
+ */
+step_count: number,
+/**
  * The steps the page holds, oldest first.
  */
 steps: Array<TraceStep>,

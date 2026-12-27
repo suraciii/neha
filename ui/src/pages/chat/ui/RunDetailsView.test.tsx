@@ -121,6 +121,7 @@ function runItem(overrides: Partial<RunListItem> = {}): RunListItem {
 function trace(overrides: Partial<RunTraceResult> = {}): RunTraceResult {
   return {
     run: runItem(),
+    step_count: 0,
     steps: [],
     has_earlier: false,
     has_later: false,

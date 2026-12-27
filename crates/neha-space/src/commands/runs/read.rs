@@ -1284,6 +1284,7 @@ fn trace(
             approval: run.approval,
             question: run.question,
             cwd: cwd.clone(),
+            step_count: u32::try_from(step_count).unwrap_or(u32::MAX),
             steps: built.iter().map(|step| step.trace.clone()).collect(),
             has_earlier,
             has_later,
