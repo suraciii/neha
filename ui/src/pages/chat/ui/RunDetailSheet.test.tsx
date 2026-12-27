@@ -935,11 +935,14 @@ describe("RunDetailSheet", () => {
       { name: "background_process_list", args: { computer: "c1" } },
     ]);
     fireEvent.click(entry);
-    expect(h.onOpenConversation).toHaveBeenCalledWith({
-      computer: "c1",
-      sessionId: "session-dsh",
-      item: sessionItem,
-    });
+    expect(h.onOpenConversation).toHaveBeenCalledWith(
+      {
+        computer: "c1",
+        sessionId: "session-dsh",
+        item: sessionItem,
+      },
+      false,
+    );
   });
 
   it("caches the process session lookup across sheet opens", async () => {
@@ -1463,5 +1466,21 @@ describe("RunDetailSheet", () => {
     const dialog = await waitFor(() => screen.getByRole("dialog", { name: /终端命令/ }));
     expect(within(dialog).getByText("退出码 2")).toBeTruthy();
     expect(within(dialog).getByText("第 1 步")).toBeTruthy();
+  });
+
+  it("marks sibling layers inert on narrow viewports while keeping desktop siblings interactive", async () => {
+    const wide = setup({ kind: "usage" });
+    await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    expect(Boolean(wide.view.container.inert)).toBe(false);
+    cleanup();
+
+    const restore = stubNarrowViewport();
+    try {
+      const mobile = setup({ kind: "usage" });
+      await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+      expect(mobile.view.container.inert).toBe(true);
+    } finally {
+      restore();
+    }
   });
 });

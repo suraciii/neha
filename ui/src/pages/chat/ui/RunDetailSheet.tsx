@@ -86,8 +86,14 @@ export interface RunDetailSheetProps {
   processCache?: Map<string, BackgroundProcessItem | null>;
   opener?: () => HTMLElement | undefined;
   stepBackRef?: (fn: (() => boolean) | undefined) => void;
+  // Reuses the current mobile history entry instead of pushing a new one when
+  // replacing an already-open sheet target directly.
+  replaceHistory?: boolean;
+  // Dismisses an overlay above the sheet (such as an image lightbox) before
+  // mobile system Back steps back inside or closes the sheet.
+  onDismissOverlay?: () => boolean;
   onClose: () => void;
-  onOpenConversation: (target: ProcessConversationTarget) => void;
+  onOpenConversation: (target: ProcessConversationTarget, replaceHistory: boolean) => void;
   onOpenApproval: (approval: string) => void;
   onImage: (src: string, name: string) => void;
 }
@@ -728,21 +734,37 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
 
   props.stepBackRef?.(stepBack);
 
+  let pendingApproval: string | null = null;
   const dialog = createHistoryDialog({
     isMobile: narrow,
     key: "RunDetailSheet",
-    // A system Back in full text steps back to the summary instead of
-    // closing the card, matching Escape.
-    onBack: () => stepBack() === false,
-    onClose: () => props.onClose(),
+    // A system Back first dismisses an overlay above the sheet (such as a
+    // lightbox), then steps back from full text to summary, matching Escape.
+    onBack: () => {
+      if (props.onDismissOverlay?.()) return true;
+      return stepBack() === false;
+    },
+    onClose: () => {
+      const approval = pendingApproval;
+      pendingApproval = null;
+      if (approval !== null) {
+        props.onOpenApproval(approval);
+        return;
+      }
+      props.onClose();
+    },
   });
-  onSettled(() => dialog.show());
+  onSettled(() => dialog.show({ replace: props.replaceHistory === true }));
 
-  // Navigation away replaces this dialog's step itself; drop the sheet marker
-  // before handing over so the closed sheet cannot reopen on Back or Forward.
-  function leaveForNavigation(action: () => void) {
-    dialog.leave();
-    action();
+  // Unwind the sheet's own history step first on mobile before asking the
+  // parent Run card to close and focus the approval card in Chat.
+  function openApprovalTarget(approval: string) {
+    if (!dialog.open()) {
+      props.onOpenApproval(approval);
+      return;
+    }
+    pendingApproval = approval;
+    dialog.close();
   }
 
   function showFull() {
@@ -814,7 +836,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
             variant="primary"
             size="sm"
             iconEnd="arrow-up-right"
-            onClick={() => leaveForNavigation(() => props.onOpenApproval(approvalTarget.approval))}
+            onClick={() => openApprovalTarget(approvalTarget.approval)}
           >
             {t("runDetails.approvalGo")}
           </Button>
@@ -1074,6 +1096,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   }
 
   onCleanup(() => {
+    pendingApproval = null;
     generation += 1;
     conversationGeneration += 1;
     props.stepBackRef?.(undefined);
@@ -1092,6 +1115,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
       layerClass="run-detail-sheet-layer"
       rawBody
       hideClose={false}
+      inertSiblings={narrow()}
       closeLabel={t("common.close")}
       labelledBy={titleId}
       data-run-detail-sheet={target.kind}
@@ -1288,15 +1312,17 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                   const sessionId = () => item().session_id;
                   return (
                     <ViewConversationButton
-                      onClick={() =>
-                        leaveForNavigation(() =>
-                          props.onOpenConversation({
+                      onClick={() => {
+                        const replaceHistory = dialog.leave();
+                        props.onOpenConversation(
+                          {
                             computer: conversationComputer(),
                             sessionId: sessionId(),
                             item: item(),
-                          }),
-                        )
-                      }
+                          },
+                          replaceHistory,
+                        );
+                      }}
                     />
                   );
                 }}
