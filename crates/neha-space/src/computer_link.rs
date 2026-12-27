@@ -5628,7 +5628,7 @@ mod tests {
     fn apply_update_frame(request_id: &str) -> HostFrame {
         HostFrame::ApplyUpdate {
             request_id: request_id.to_owned(),
-            target_version: "2026.12.1".to_owned(),
+            target_version: neha::build_info::APP_VERSION.to_owned(),
             target_build_id: Some("build-a".to_owned()),
             manifest_path: "/api/computer/update/manifest".to_owned(),
             expected_sha256: Some("abc".to_owned()),
@@ -5725,7 +5725,7 @@ mod tests {
             computer,
             TrackedUpdate {
                 request_id: "update-1".to_owned(),
-                target_version: "2026.12.1".to_owned(),
+                target_version: neha::build_info::APP_VERSION.to_owned(),
                 target_build_id: Some("build-a".to_owned()),
                 started_at: now - std::time::Duration::from_secs(55 * 60),
                 last_progress_at: now - std::time::Duration::from_secs(50 * 60),
@@ -5840,7 +5840,10 @@ mod tests {
         ));
         let info = links.update_info(computer).expect("online");
         assert_eq!(info.status, ComputerUpdateStatus::Updating);
-        assert_eq!(info.target_version.as_deref(), Some("2026.12.1"));
+        assert_eq!(
+            info.target_version.as_deref(),
+            Some(neha::build_info::APP_VERSION)
+        );
         assert_eq!(info.progress, Some(progress(UpdateStage::Queued, None)));
 
         assert!(
@@ -5972,7 +5975,7 @@ mod tests {
             computer,
             CHANNEL_VERSION,
             metadata(
-                Some("2026.12.1"),
+                Some(neha::build_info::APP_VERSION),
                 Some("build-a"),
                 Some(ComputerUpdateCapability::OneClick),
             ),
@@ -6239,7 +6242,7 @@ mod tests {
                 computer,
                 TrackedUpdate {
                     request_id: "ask-timeout".to_owned(),
-                    target_version: "2026.12.1".to_owned(),
+                    target_version: neha::build_info::APP_VERSION.to_owned(),
                     target_build_id: None,
                     started_at: std::time::Instant::now()
                         - UPDATE_REPORT_TIMEOUT
