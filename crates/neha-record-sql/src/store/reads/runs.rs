@@ -103,6 +103,11 @@ async fn load_run_actions(
         q.push(", 1, 512) ELSE NULL END AS browser_url, CASE WHEN server_id IS NULL AND tool = 'browser_snapshot' THEN SUBSTR(");
         push_safe_json_string(&mut q, "arguments_json", "query");
         q.push(", 1, 200) ELSE NULL END AS browser_query, ");
+        q.push("SUBSTR(CASE WHEN server_id IS NULL AND tool = 'process_start' AND status = 'succeeded' AND truncated = 0 AND omitted_bytes = 0 THEN ");
+        push_safe_json_string(&mut q, "output", "session");
+        q.push(" WHEN server_id IS NULL AND tool IN ('process_read', 'process_write', 'process_stop') THEN ");
+        push_safe_json_string(&mut q, "arguments_json", "session_id");
+        q.push(" ELSE NULL END, 1, 512) AS process_session, ");
         push_mcp_arg(&mut q);
         q.push(
             " AS mcp_arg, SUBSTR(CASE WHEN server_id IS NULL AND tool = 'run_skill_script' THEN ",
@@ -160,6 +165,7 @@ async fn load_run_actions(
                 from_path: row.get_opt_str("from_path")?,
                 to_path: row.get_opt_str("to_path")?,
                 command: row.get_opt_str("shell_command")?,
+                process_session: row.get_opt_str("process_session")?,
                 exit_code,
                 script: row.get_opt_str("skill_script")?,
                 listing_output: row.get_opt_str("listing_output")?,

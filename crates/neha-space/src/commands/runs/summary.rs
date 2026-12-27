@@ -5,6 +5,8 @@
 //! Message summaries, and the trace a Run details view reads — goes through
 //! this module, so the same action reads the same way everywhere.
 
+use std::collections::HashMap;
+
 use neha::id::Id;
 use neha::record::ActionStatus;
 use neha::tool::{MCP_ARGUMENT_KEYS, MCP_FALLBACK_MAX_CHARS, sensitive_argument_key};
@@ -31,18 +33,88 @@ pub(crate) struct Charms {
     pub result_hint: Option<String>,
 }
 
-/// Derives the visible summary and result cue of one live or detail action.
-pub(crate) fn for_action(state: &State, action: &ActionView) -> Charms {
-    let summary = match action.server {
-        Some(server) => mcp_summary(state, server, &action.tool, Some(&action.arguments)),
-        None => {
-            model_intent(&action.tool, &action.arguments).or_else(|| builtin_summary(state, action))
+/// The process labels a Run's `process_start` calls gave their sessions.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProcessLabels {
+    sessions: HashMap<String, String>,
+}
+
+impl ProcessLabels {
+    /// Builds the session-to-label map from one Run's live actions.
+    pub(crate) fn from_actions(actions: &[ActionView]) -> Self {
+        let mut labels = Self::default();
+        for action in actions {
+            if action.server.is_none() && action.tool == tools::PROCESS_START {
+                let session = (action.status == ActionStatus::Succeeded
+                    && !action.truncated
+                    && action.omitted_bytes == 0)
+                    .then(|| process_session_from_output(&action.output))
+                    .flatten();
+                labels.insert(
+                    session.as_deref(),
+                    model_intent(&action.tool, &action.arguments),
+                );
+            }
         }
-    };
+        labels
+    }
+
+    /// Builds the session-to-label map from one Run's projected actions.
+    pub(crate) fn from_snapshots(actions: &[RunActionTool]) -> Self {
+        let mut labels = Self::default();
+        for action in actions {
+            if action.server.is_none() && action.tool == tools::PROCESS_START {
+                labels.insert(action.process_session.as_deref(), snapshot_intent(action));
+            }
+        }
+        labels
+    }
+
+    fn insert(&mut self, session: Option<&str>, label: Option<String>) {
+        let Some(session) = session.map(str::trim).filter(|session| !session.is_empty()) else {
+            return;
+        };
+        match label {
+            Some(label) => {
+                self.sessions.insert(session.to_owned(), label);
+            }
+            None => {
+                self.sessions.remove(session);
+            }
+        }
+    }
+
+    fn label(&self, session: Option<&str>) -> Option<String> {
+        let session = session?.trim();
+        if session.is_empty() {
+            return None;
+        }
+        self.sessions.get(session).cloned()
+    }
+}
+
+/// Returns the session a complete `process_start` result names.
+fn process_session_from_output(output: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(output).ok()?;
+    let session = value.get("session")?.as_str()?.trim();
+    (!session.is_empty()).then(|| session.to_owned())
+}
+
+/// Derives the visible summary and result cue of one live or detail action.
+pub(crate) fn for_action(
+    state: &State,
+    action: &ActionView,
+    process_labels: &ProcessLabels,
+) -> Charms {
     let complete_output = (action.status == ActionStatus::Succeeded
         && !action.truncated
         && action.omitted_bytes == 0)
         .then_some(action.output.as_str());
+    let summary = match action.server {
+        Some(server) => mcp_summary(state, server, &action.tool, Some(&action.arguments)),
+        None => model_intent(&action.tool, &action.arguments)
+            .or_else(|| builtin_summary(state, action, process_labels, complete_output)),
+    };
     let result_hint = result_hint_for(
         action.server,
         &action.tool,
@@ -61,10 +133,16 @@ pub(crate) fn for_action(state: &State, action: &ActionView) -> Charms {
 /// The projection carries the small extracted summary fields plus the older
 /// path/command/script hints, so the same rules work without a size limit on
 /// the call's arguments or a complete listing.
-pub(crate) fn for_snapshot(state: &State, action: &RunActionTool) -> Charms {
+pub(crate) fn for_snapshot(
+    state: &State,
+    action: &RunActionTool,
+    process_labels: &ProcessLabels,
+) -> Charms {
     let summary = match action.server {
         Some(server) => mcp_summary_value(state, server, &action.tool, action.mcp_arg.as_deref()),
-        None => snapshot_intent(action).or_else(|| snapshot_builtin_summary(action)),
+        None => {
+            snapshot_intent(action).or_else(|| snapshot_builtin_summary(action, process_labels))
+        }
     };
     let result_hint = result_hint_for(
         action.server,
@@ -136,7 +214,12 @@ fn intent_text(text: Option<&str>) -> Option<String> {
 }
 
 /// Applies the deterministic built-in rules to one live action.
-fn builtin_summary(state: &State, action: &ActionView) -> Option<String> {
+fn builtin_summary(
+    state: &State,
+    action: &ActionView,
+    process_labels: &ProcessLabels,
+    complete_output: Option<&str>,
+) -> Option<String> {
     let arguments = &action.arguments;
     match action.tool.as_str() {
         tools::READ_FILE | tools::WRITE_FILE | tools::EDIT_FILE | tools::LIST_FILES => {
@@ -176,6 +259,10 @@ fn builtin_summary(state: &State, action: &ActionView) -> Option<String> {
         tools::APP_ACT => app_act_summary(arguments),
         "app_snapshot" => app_snapshot_summary(arguments),
         "app_click" | "app_type" | "app_set_value" | "app_scroll" => app_target_summary(arguments),
+        tools::PROCESS_READ | tools::PROCESS_WRITE | tools::PROCESS_STOP => {
+            process_labels.label(argument_str(arguments, "session_id"))
+        }
+        tools::PROCESS_LIST => process_list_summary(complete_output),
         // A secret-typing tool never names its Vault entry or field, and a
         // process start without a label has no deterministic description.
         tools::APP_TYPE_SECRET | tools::PROCESS_START => None,
@@ -184,7 +271,10 @@ fn builtin_summary(state: &State, action: &ActionView) -> Option<String> {
 }
 
 /// Applies the deterministic built-in rules to one projected action.
-fn snapshot_builtin_summary(action: &RunActionTool) -> Option<String> {
+fn snapshot_builtin_summary(
+    action: &RunActionTool,
+    process_labels: &ProcessLabels,
+) -> Option<String> {
     match action.tool.as_str() {
         tools::READ_FILE | tools::WRITE_FILE | tools::EDIT_FILE | tools::LIST_FILES => {
             file_path_summary(action.path.as_deref())
@@ -203,11 +293,24 @@ fn snapshot_builtin_summary(action: &RunActionTool) -> Option<String> {
             browser_snapshot_snapshot_summary(action.browser_query.as_deref())
         }
         tools::BROWSER_ACT => browser_act_snapshot_summary(action.browser_kinds.as_deref()),
+        tools::PROCESS_READ | tools::PROCESS_WRITE | tools::PROCESS_STOP => {
+            process_labels.label(action.process_session.as_deref())
+        }
+        tools::PROCESS_LIST => process_list_summary(
+            (action.status == ActionStatus::Succeeded)
+                .then_some(action.listing_output.as_deref())
+                .flatten(),
+        ),
         // A secret-typing tool never names its Vault entry or field, and a
         // process start without a label has no deterministic description.
         tools::APP_TYPE_SECRET | tools::PROCESS_START => None,
         _ => None,
     }
+}
+
+/// Summarizes a `process_list` call by the number of sessions it returned.
+fn process_list_summary(output: Option<&str>) -> Option<String> {
+    json_array_count(output?, "sessions", "session", "sessions")
 }
 
 /// Formats an MCP call from its server name, tool name, and parsed arguments.
@@ -866,7 +969,10 @@ mod tests {
     use neha::seq::Seq;
     use serde_json::{Value, json};
 
-    use super::{clipped, for_action, for_snapshot, mcp_argument, one_line, visible_tool};
+    use super::{
+        Charms, ProcessLabels, clipped, for_action as live_charms, for_snapshot as snapshot_charms,
+        mcp_argument, one_line, visible_tool,
+    };
     use neha::tool::sensitive_argument_key;
     use neha_bot::run::redaction::{VAULT_WITHHELD_FAILURE, VAULT_WITHHELD_SUCCESS};
     use neha_record::state::{ActionView, McpServerView, SkillView, State};
@@ -921,6 +1027,7 @@ mod tests {
             from_path: None,
             to_path: None,
             command: None,
+            process_session: None,
             exit_code: None,
             script: None,
             listing_output: None,
@@ -979,6 +1086,14 @@ mod tests {
 
     fn hint(state: &State, action: &ActionView) -> Option<String> {
         for_action(state, action).result_hint
+    }
+
+    fn for_action(state: &State, action: &ActionView) -> Charms {
+        live_charms(state, action, &ProcessLabels::default())
+    }
+
+    fn for_snapshot(state: &State, action: &RunActionTool) -> Charms {
+        snapshot_charms(state, action, &ProcessLabels::default())
     }
 
     #[test]

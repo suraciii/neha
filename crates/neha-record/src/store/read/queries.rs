@@ -599,6 +599,10 @@ pub struct RunActionTool {
     pub to_path: Option<String>,
     /// A bounded prefix of a `shell` call's command, when it is a shell call.
     pub command: Option<String>,
+    /// The session a process call names: the `session` key of a complete
+    /// `process_start` output, or the `session_id` argument of a follow-up
+    /// process call.
+    pub process_session: Option<String>,
     /// The process exit code a `shell` call recorded, when it recorded one.
     pub exit_code: Option<i32>,
     /// The script name a `run_skill_script` call invoked, when it did.

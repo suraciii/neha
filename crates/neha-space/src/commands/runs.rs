@@ -900,10 +900,11 @@ pub(crate) async fn run_show(
         .filter(|selected| selected.acting == account.id)
         .cloned()
         .ok_or_else(|| ApiError::not_found("no such run"))?;
+        let process_labels = summary::ProcessLabels::from_actions(&selected.actions);
         let charms = selected
             .actions
             .iter()
-            .map(|action| summary::for_action(&state, action))
+            .map(|action| summary::for_action(&state, action, &process_labels))
             .collect::<Vec<_>>();
         (selected, charms)
     };

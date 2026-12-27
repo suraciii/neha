@@ -143,7 +143,7 @@ const WIDE_SUMMARY_TOOLS: &str = "'shell', 'screen_act', 'run_skill_script'";
 
 /// Listing tools whose complete output feeds count result hints.
 const LISTING_OUTPUT_TOOLS: &str =
-    "'list_files', 'list_computers', 'space_list_computers', 'space_list_bots'";
+    "'list_files', 'list_computers', 'space_list_computers', 'space_list_bots', 'process_list'";
 
 /// `RUN_COLUMNS` for standalone Run detail reads (full actions load from `run_actions`).
 const RUN_DETAIL_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
