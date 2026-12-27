@@ -103,9 +103,7 @@ async fn load_run_actions(
         q.push(", 1, 512) ELSE NULL END AS browser_url, CASE WHEN server_id IS NULL AND tool = 'browser_snapshot' THEN SUBSTR(");
         push_safe_json_string(&mut q, "arguments_json", "query");
         q.push(", 1, 200) ELSE NULL END AS browser_query, ");
-        q.push("SUBSTR(CASE WHEN server_id IS NULL AND tool = 'process_start' AND status = 'succeeded' AND truncated = 0 AND omitted_bytes = 0 THEN ");
-        push_safe_json_string(&mut q, "output", "session");
-        q.push(" WHEN server_id IS NULL AND tool IN ('process_read', 'process_write', 'process_stop') THEN ");
+        q.push("CASE WHEN server_id IS NULL AND tool = 'process_start' AND status = 'succeeded' AND truncated = 0 AND omitted_bytes = 0 THEN output ELSE NULL END AS process_start_output, SUBSTR(CASE WHEN server_id IS NULL AND tool IN ('process_read', 'process_write', 'process_stop') THEN ");
         push_safe_json_string(&mut q, "arguments_json", "session_id");
         q.push(" ELSE NULL END, 1, 512) AS process_session, ");
         push_mcp_arg(&mut q);
@@ -150,6 +148,16 @@ async fn load_run_actions(
                 args.get("instructions")?.as_str()?;
                 args.get("bot")?.as_str()?.parse().ok()
             });
+            // `process_start` output is free text (a withheld result is not JSON),
+            // so parse it here instead of casting it to jsonb in SQL.
+            let process_start_session = row.get_opt_str("process_start_output")?.and_then(|text| {
+                let result = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+                let session = result.get("session")?.as_str()?;
+                Some(session.chars().take(512).collect::<String>())
+            });
+            let process_session = row
+                .get_opt_str("process_session")?
+                .or(process_start_session);
             actions.entry(run).or_default().push(RunActionTool {
                 tool: row.get_str("tool")?,
                 server: optional_id(row.get_opt_str("server_id")?)?,
@@ -165,7 +173,7 @@ async fn load_run_actions(
                 from_path: row.get_opt_str("from_path")?,
                 to_path: row.get_opt_str("to_path")?,
                 command: row.get_opt_str("shell_command")?,
-                process_session: row.get_opt_str("process_session")?,
+                process_session,
                 exit_code,
                 script: row.get_opt_str("skill_script")?,
                 listing_output: row.get_opt_str("listing_output")?,

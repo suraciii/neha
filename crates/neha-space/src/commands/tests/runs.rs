@@ -8163,6 +8163,112 @@ mod read_details {
     }
 
     #[tokio::test]
+    async fn non_json_process_start_output_reads_without_a_session_or_error() {
+        let details = Details::open().await;
+        let reply = Id::new();
+        let mut run = details.run.clone();
+        run.reply = Some(reply);
+        details.record_run(&run, true).await;
+
+        let start_action = Id::new();
+        let read_action = Id::new();
+        let pair = |action: Id, tool: &str, start: Value, finish: Value| -> Vec<EventDraft> {
+            let mut started = start;
+            started["run"] = json!(run.id);
+            started["step"] = json!(1);
+            started["action"] = json!(action);
+            started["tool"] = json!(tool);
+            let mut finished = finish;
+            finished["run"] = json!(run.id);
+            finished["step"] = json!(1);
+            finished["action"] = json!(action);
+            finished["tool"] = json!(tool);
+            vec![
+                EventDraft::new(EventKind::ActionStarted, Author::Bot(details.bot), started)
+                    .acting(details.owner.id),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(details.bot),
+                    finished,
+                )
+                .acting(details.owner.id),
+            ]
+        };
+        let mut drafts = Vec::new();
+        drafts.extend(pair(
+            start_action,
+            "process_start",
+            json!({"arguments": {"command": "sleep 1", "label": "run tests"}}),
+            json!({
+                "status": "succeeded",
+                "output": "the action ran, but its output was withheld",
+            }),
+        ));
+        drafts.extend(pair(
+            read_action,
+            "process_read",
+            json!({"arguments": {"session_id": "sess-secret"}}),
+            json!({"status": "succeeded", "output": "ok"}),
+        ));
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "status": "succeeded",
+                    "reply": reply,
+                    "usage": neha::usage::Usage::default(),
+                    "error": null,
+                }),
+            )
+            .acting(details.owner.id),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(details.bot),
+                json!({"message": reply, "chat": details.chat, "text": "done", "run": run.id}),
+            )
+            .acting(details.owner.id),
+        );
+        details
+            .space
+            .record(Id::new(), "process-withheld", drafts, json!({}))
+            .await;
+
+        let read = details
+            .call(
+                &details.owner,
+                CommandCall::ConversationRead {
+                    conversation: details.chat,
+                    from: None,
+                    thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
+                },
+            )
+            .await
+            .unwrap();
+        let actions = read["messages"][0]["run_summary"]["actions"]
+            .as_array()
+            .unwrap();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0]["tool"], json!("process_start"));
+        assert_eq!(actions[0]["summary"], json!("run tests"));
+        assert_eq!(actions[1]["tool"], json!("process_read"));
+        assert_eq!(
+            actions[1]["summary"],
+            Value::Null,
+            "a withheld start output yields no label, never the raw session id"
+        );
+        assert!(!actions[0]["summary"].to_string().contains("sess-secret"));
+        assert!(!actions[1]["summary"].to_string().contains("sess-secret"));
+    }
+
+    #[tokio::test]
     async fn internal_tools_are_hidden_unless_the_raw_trace_asks_for_them() {
         let details = Details::open().await;
         let mut run = details.run.clone();
