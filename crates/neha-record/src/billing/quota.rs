@@ -271,6 +271,19 @@ pub async fn check_quota_allowed(ctx: QuotaCheckContext<'_>) -> Result<(), Quota
     evaluate_quota(ctx, None, false).await.map(|_| ())
 }
 
+/// Checks whether a Model call is permitted right now without acquiring a
+/// reservation guard, allowing an explicitly free (`0`-credit) Deployment Model
+/// to proceed without a positive credit balance while still enforcing global
+/// pause and Account suspension.
+pub async fn check_quota_allowed_for_model(
+    ctx: QuotaCheckContext<'_>,
+    model_free: bool,
+) -> Result<(), QuotaRefusal> {
+    evaluate_quota(ctx, model_free.then_some(0), model_free)
+        .await
+        .map(|_| ())
+}
+
 /// Checks whether a Model call is permitted right now and atomically acquires
 /// an RAII [`ReservationGuard`] when a reservation tracker is attached.
 /// An explicitly free call reserves zero and needs no Deployment credit, but

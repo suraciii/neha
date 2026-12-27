@@ -502,11 +502,38 @@ pub struct AdminProviderUpdatedResponse {
     pub provider: AdminProviderView,
 }
 
-/// The Models one endpoint listed in a read-only preview.
+/// The answer that refreshes one Deployment hosted Provider's Models.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminProviderRefreshedResponse {
+    pub provider: AdminProviderView,
+    pub models: Vec<AdminModelView>,
+    pub added_count: usize,
+}
+
+/// The Models one endpoint or catalog listed in a read-only preview.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 pub struct AdminPreviewModelsResponse {
     pub models: Vec<AdminPreviewModelView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub protocol: Option<neha::surface::ProviderProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub metadata_vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub suggested_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub discovery_mode: Option<String>,
 }
 
 /// The answer that updates one Deployment hosted Model.

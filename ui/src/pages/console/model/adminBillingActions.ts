@@ -2,6 +2,7 @@
 
 import { createSignal } from "solid-js";
 import type {
+  ProviderTestResult,
   StoredWebSearchConfig,
   UsagePeriod,
   WebSearchConfigView,
@@ -9,12 +10,13 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
-import type { UsageKind } from "@/shared/lib/usage";
-import { call } from "./hostApi";
+import { pricingIsFree, type UsageKind } from "@/shared/lib/usage";
+import { call, HostError } from "./hostApi";
 import type {
   AccountBillingOverview,
   AdminAccountCreditDetail,
   AdminAccountCreditRow,
+  AdminAddModelInput,
   AdminAddProviderInput,
   AdminCatalogResponse,
   AdminCatalogVendor,
@@ -26,9 +28,14 @@ import type {
   AdminPreviewModelsResponse,
   AdminPreviewProviderInput,
   AdminProviderCreatedResponse,
+  AdminProviderRefreshedResponse,
   AdminProvidersResponse,
+  AdminProviderTestResponse,
+  AdminProviderUpdatedResponse,
   AdminProviderView,
+  AdminTestProviderDraftInput,
   AdminUpdateModelInput,
+  AdminUpdateProviderInput,
   AdminUsageSummary,
   AdminWebSearchKeyInput,
   AdminWebSearchUpdateInput,
@@ -36,11 +43,56 @@ import type {
   HostDeploymentConfig,
 } from "./hostTypes";
 
+/**
+ * Converts a Deployment Provider probe response into the shared ProviderTestResult
+ * shape. Unknown statuses (such as `credential_echo`) pass through verbatim so
+ * `providerTestMessage` displays the server's security warning instead of hiding
+ * it behind `"unreachable"`.
+ */
+export function toDeploymentProviderTestResult(
+  response: AdminProviderTestResponse,
+): ProviderTestResult {
+  const status = (
+    response.status && response.status.trim() !== ""
+      ? response.status
+      : response.ok
+        ? "ok"
+        : "unreachable"
+  ) as ProviderTestResult["status"];
+  return {
+    ok: response.ok,
+    status,
+    http_status: response.http_status,
+    model_count: response.ok || response.status === "missing_v1" ? response.model_count : undefined,
+    models: response.models,
+    model_found: response.model_found,
+    suggested_base_url: response.suggested_base_url,
+    latency_ms: response.latency_ms ?? 0,
+    message: response.error ?? undefined,
+  };
+}
+
+/**
+ * Mirrors Control Plane `build_delegated_catalog`: whether a 0-credit Account
+ * can chat immediately without an initial credit grant.
+ */
+export function hasEffectiveFreeDefaultModel(models: readonly AdminModelView[]): boolean {
+  const published = models.filter((model) => model.published && model.pricing !== null);
+  const pinnedDefault = published.find((model) => model.is_default && model.tools);
+  if (pinnedDefault) {
+    return pinnedDefault.pricing !== null && pricingIsFree(pinnedDefault.pricing);
+  }
+  return published.some(
+    (model) => model.tools && model.pricing !== null && pricingIsFree(model.pricing),
+  );
+}
+
 export interface AdminBillingDeps {
   busy: () => boolean;
   withBusy: <T>(action: () => Promise<T>) => Promise<T | undefined>;
   setNotice: (message: string | null) => void;
   setError: (message: string | null) => void;
+  onAdminForbidden?: () => void;
 }
 
 // The Host route names its periods in the wire's short form.
@@ -66,6 +118,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   const [loadingAccountBilling, setLoadingAccountBilling] = createSignal(false);
   const [accountBillingPeriod, setAccountBillingPeriod] = createSignal<UsagePeriod>("days30");
   const [loadingModels, setLoadingModels] = createSignal(false);
+  const [modelsLoaded, setModelsLoaded] = createSignal(false);
   const [previewingProvider, setPreviewingProvider] = createSignal(false);
   const [loadingCredits, setLoadingCredits] = createSignal(false);
   const [adminUsage, setAdminUsage] = createSignal<AdminUsageSummary | null>(null);
@@ -88,6 +141,13 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   const [armedRemoveProvider, setArmedRemoveProvider] = createSignal<string | null>(null);
   const [armedSuspendCredit, setArmedSuspendCredit] = createSignal<string | null>(null);
 
+  function reportAdminError(reason: unknown) {
+    deps.setError(messageFor(reason));
+    if (reason instanceof HostError && reason.status === 403) {
+      deps.onAdminForbidden?.();
+    }
+  }
+
   async function loadAdminModels() {
     const generation = ++modelsGeneration;
     setLoadingModels(true);
@@ -104,10 +164,26 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
       setAdminProviders(providersAnswer.providers);
       setAdminModels(modelsAnswer.models);
       setCatalogVendors(catalogAnswer.vendors);
+      setModelsLoaded(true);
     } catch (reason) {
-      if (generation === modelsGeneration) deps.setError(messageFor(reason));
+      if (generation === modelsGeneration) reportAdminError(reason);
     } finally {
       if (generation === modelsGeneration) setLoadingModels(false);
+    }
+  }
+
+  /** Quietly probes Deployment Models & config for the Invitations readiness hint. */
+  async function peekAdminModels() {
+    if (modelsLoaded() || loadingModels()) return;
+    const generation = ++modelsGeneration;
+    try {
+      const modelsAnswer = await call<AdminModelsResponse>("GET", "/api/host/admin/models");
+      if (generation !== modelsGeneration) return;
+      setDeploymentConfig(modelsAnswer.config);
+      setAdminModels(modelsAnswer.models);
+      setModelsLoaded(true);
+    } catch {
+      // Readiness probe is advisory only; never surface a banner on Invitations.
     }
   }
 
@@ -117,7 +193,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
       const answer = await call<BillingConfigResponse>("GET", "/api/host/admin/billing/config");
       if (generation === billingConfigGeneration) setDeploymentConfig(answer.config);
     } catch (reason) {
-      if (generation === billingConfigGeneration) deps.setError(messageFor(reason));
+      if (generation === billingConfigGeneration) reportAdminError(reason);
     }
   }
 
@@ -130,7 +206,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
       setCreditsOverview(overview);
       setDeploymentConfig(overview.config);
     } catch (reason) {
-      if (generation === creditsGeneration) deps.setError(messageFor(reason));
+      if (generation === creditsGeneration) reportAdminError(reason);
     } finally {
       if (generation === creditsGeneration) setLoadingCredits(false);
     }
@@ -163,7 +239,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
       if (generation !== creditDetailGeneration) return;
       setCreditDetails((current) => ({ ...current, [accountId]: detail }));
     } catch (reason) {
-      if (generation === creditDetailGeneration) deps.setError(messageFor(reason));
+      if (generation === creditDetailGeneration) reportAdminError(reason);
     }
   }
 
@@ -176,7 +252,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
       const answer = await call<WebSearchConfigView>("GET", "/api/host/admin/web-search");
       if (generation === webSearchGeneration) setWebSearch(answer);
     } catch (reason) {
-      if (generation === webSearchGeneration) deps.setError(messageFor(reason));
+      if (generation === webSearchGeneration) reportAdminError(reason);
     } finally {
       if (generation === webSearchGeneration) setLoadingWebSearch(false);
     }
@@ -248,9 +324,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
       );
       if (generation === usageGeneration) setAdminUsage(usage);
     } catch (reason) {
-      if (generation === usageGeneration) {
-        deps.setError(messageFor(reason));
-      }
+      if (generation === usageGeneration) reportAdminError(reason);
     } finally {
       if (generation === usageGeneration) setLoadingUsage(false);
     }
@@ -351,20 +425,106 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     return added;
   }
 
-  async function previewProviderModels(
+  async function previewProvider(
     input: AdminPreviewProviderInput,
-  ): Promise<AdminPreviewModel[]> {
+  ): Promise<AdminPreviewModelsResponse> {
     setPreviewingProvider(true);
     try {
-      const answer = await call<AdminPreviewModelsResponse>(
+      return await call<AdminPreviewModelsResponse>(
         "POST",
         "/api/host/admin/providers/preview",
         input,
       );
-      return answer.models;
     } finally {
       setPreviewingProvider(false);
     }
+  }
+
+  async function previewProviderModels(
+    input: AdminPreviewProviderInput,
+  ): Promise<AdminPreviewModel[]> {
+    const answer = await previewProvider(input);
+    return answer.models;
+  }
+
+  async function testProviderDraft(
+    input: AdminTestProviderDraftInput,
+  ): Promise<AdminProviderTestResponse> {
+    return await call<AdminProviderTestResponse>("POST", "/api/host/admin/providers/test", input);
+  }
+
+  async function testProvider(providerId: string): Promise<AdminProviderTestResponse> {
+    return await call<AdminProviderTestResponse>(
+      "POST",
+      `/api/host/admin/providers/${encodeURIComponent(providerId)}/test`,
+    );
+  }
+
+  async function updateProvider(
+    providerId: string,
+    patch: AdminUpdateProviderInput,
+  ): Promise<boolean> {
+    if (deps.busy()) return false;
+    let updated = false;
+    await deps.withBusy(async () => {
+      await call<AdminProviderUpdatedResponse>(
+        "PATCH",
+        `/api/host/admin/providers/${encodeURIComponent(providerId)}`,
+        patch,
+      );
+      await Promise.all([loadAdminModels(), loadAdminWebSearch()]);
+      deps.setNotice(t("console.admin.models.providerUpdated"));
+      updated = true;
+    });
+    return updated;
+  }
+
+  async function refreshProvider(
+    providerId: string,
+  ): Promise<AdminProviderRefreshedResponse | null> {
+    if (deps.busy()) return null;
+    let result: AdminProviderRefreshedResponse | null = null;
+    await deps.withBusy(async () => {
+      result = await call<AdminProviderRefreshedResponse>(
+        "POST",
+        `/api/host/admin/providers/${encodeURIComponent(providerId)}/refresh`,
+      );
+      await loadAdminModels();
+      deps.setNotice(
+        result.added_count > 0
+          ? t("console.admin.models.refreshedAdded", { count: result.added_count })
+          : t("console.admin.models.refreshedUpToDate"),
+      );
+    });
+    return result;
+  }
+
+  async function addModel(providerId: string, input: AdminAddModelInput): Promise<boolean> {
+    if (deps.busy()) return false;
+    let added = false;
+    await deps.withBusy(async () => {
+      await call<AdminModelUpdatedResponse>(
+        "POST",
+        `/api/host/admin/providers/${encodeURIComponent(providerId)}/models`,
+        input,
+      );
+      await loadAdminModels();
+      deps.setNotice(t("console.admin.models.modelAdded"));
+      added = true;
+    });
+    return added;
+  }
+
+  async function removeModel(modelId: string): Promise<boolean> {
+    if (deps.busy()) return false;
+    let removed = false;
+    await deps.withBusy(async () => {
+      await call("DELETE", `/api/host/admin/models/${encodeURIComponent(modelId)}`);
+      await loadAdminModels();
+      deps.setNotice(t("console.admin.models.modelRemoved"));
+      removed = true;
+    });
+    return removed;
   }
 
   async function removeProvider(provider: AdminProviderView): Promise<void> {
@@ -473,6 +633,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     setUsagePeriod("month");
     setUsageKind("all");
     setLoadingModels(false);
+    setModelsLoaded(false);
     setLoadingCredits(false);
     setLoadingUsage(false);
     disarmBilling();
@@ -490,6 +651,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     loadingAccountBilling,
     accountBillingPeriod,
     loadingModels,
+    modelsLoaded,
     previewingProvider,
     loadingCredits,
     adminUsage,
@@ -506,6 +668,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     setArmedSuspendCredit,
     loadBillingConfig,
     loadAdminModels,
+    peekAdminModels,
     loadAdminCredits,
     loadAccountBilling,
     loadAdminWebSearch,
@@ -516,9 +679,16 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     saveHostedComputeRate,
     toggleHostedComputePaused,
     addProvider,
+    updateProvider,
+    refreshProvider,
+    testProvider,
+    testProviderDraft,
+    previewProvider,
     previewProviderModels,
     removeProvider,
+    addModel,
     updateModel,
+    removeModel,
     updateWebSearch,
     setWebSearchKey,
     clearWebSearchKey,

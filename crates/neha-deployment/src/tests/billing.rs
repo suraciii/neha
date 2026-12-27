@@ -2055,3 +2055,419 @@ async fn account_level_reservations_block_concurrent_overdraft_across_spaces() {
     .expect("Space 2 succeeds after Space 1 releases its guard");
     assert!(guard_2.is_some());
 }
+
+#[tokio::test]
+async fn operator_custom_provider_and_free_model_enable_zero_config_invited_space() {
+    use neha::usage::ProviderScope;
+    use neha_space::seam::DelegatedModels;
+
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+
+    // 1. Operator configures a custom Deployment Provider with metadata_vendor,
+    //    custom context/output overrides, and a published Free (0-credit) model.
+    let created = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Custom Relay",
+                "protocol": "chat_completions",
+                "base_url": "https://relay.example.test/v1",
+                "api_key": "sk-relay-secret",
+                "metadata_vendor": "openai",
+                "default_context_limit": 64000,
+                "default_max_output": 4096,
+                "discover": false,
+                "models": [
+                    {
+                        "name": "free-chat",
+                        "display_name": "Free Chat",
+                        "pricing": { "input": 0, "output": 0 },
+                        "tools": true,
+                        "published": true
+                    }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created_body: Value = created.json().await.unwrap();
+    let provider_id = created_body["provider"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created_body["provider"]["vendor"], json!("openai"));
+    assert_eq!(created_body["models"][0]["is_default"], json!(true));
+    assert_eq!(created_body["models"][0]["context_limit"], json!(64000));
+    assert_eq!(created_body["models"][0]["max_output"], json!(4096));
+
+    // Operator can edit protocol, metadata_vendor, and add/remove models on the saved provider.
+    let edited = fixture
+        .patch(
+            &format!("/api/host/admin/providers/{provider_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Relay Updated",
+                "protocol": "openai_responses",
+                "metadata_vendor": null
+            }),
+        )
+        .await;
+    assert_eq!(edited.status(), StatusCode::OK);
+    let edited_body: Value = edited.json().await.unwrap();
+    assert_eq!(edited_body["provider"]["name"], json!("Relay Updated"));
+    assert_eq!(
+        edited_body["provider"]["protocol"],
+        json!("openai_responses")
+    );
+    assert_eq!(edited_body["provider"]["vendor"], json!(null));
+
+    let added_model = fixture
+        .post(
+            &format!("/api/host/admin/providers/{provider_id}/models"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "name": "extra-draft", "display_name": "Extra Draft" }),
+        )
+        .await;
+    assert_eq!(added_model.status(), StatusCode::OK);
+    let added_model_id = added_model.json::<Value>().await.unwrap()["model"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let deleted_model = fixture
+        .delete(
+            &format!("/api/host/admin/models/{added_model_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await;
+    assert_eq!(deleted_model.status(), StatusCode::NO_CONTENT);
+
+    // 2. An invited User with 0 Account credits cannot call any new Operator admin route,
+    //    and creates a Space with no Space Providers.
+    let (member, member_cookie) = fixture.account_cookie("invited-zero@example.com", 2).await;
+    let first_model_id = created_body["models"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        fixture
+            .post(
+                "/api/host/admin/providers/test",
+                DOMAIN,
+                Some(&member_cookie),
+                json!({ "base_url": "https://relay.example.test/v1", "protocol": "chat_completions", "api_key": "sk-x" }),
+            )
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fixture
+            .post(
+                &format!("/api/host/admin/providers/{provider_id}/refresh"),
+                DOMAIN,
+                Some(&member_cookie),
+                json!({}),
+            )
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fixture
+            .post(
+                &format!("/api/host/admin/providers/{provider_id}/models"),
+                DOMAIN,
+                Some(&member_cookie),
+                json!({ "name": "forbidden-model" }),
+            )
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fixture
+            .delete(
+                &format!("/api/host/admin/models/{first_model_id}"),
+                DOMAIN,
+                Some(&member_cookie),
+            )
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let space_resp = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({ "name": "Zero Config Space" }),
+        )
+        .await;
+    assert_eq!(space_resp.status(), StatusCode::OK);
+    let space_id: Id = space_resp.json::<Value>().await.unwrap()["space"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // 3. Inside that Space, the delegated catalog exposes the Free Deployment default
+    //    as funded even with 0 Account credits, and pre-flight quota allows the call.
+    let server = fixture
+        ._running
+        .space_server_for_test(space_id)
+        .await
+        .expect("space open");
+    let owner_local = server
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("space owner");
+    let owner_subject = server
+        .identity
+        .delegated_subject(owner_local.id)
+        .await
+        .expect("delegated subject");
+    let hosting = Arc::clone(&fixture._running.hosting);
+    let catalog = hosting
+        .catalog(space_id, owner_subject.clone())
+        .await
+        .expect("catalog read");
+    assert!(
+        catalog.funded,
+        "a published Free (0-credit) default Deployment Model must be usable with 0 credits"
+    );
+    assert!(catalog.default_model_id.is_some());
+
+    let delegated_ref: Arc<dyn DelegatedModels> = Arc::clone(&hosting) as Arc<dyn DelegatedModels>;
+    let record = server.store.record();
+    let run_preflight = || {
+        neha_record::billing::check_quota_allowed_for_model(
+            neha_record::billing::QuotaCheckContext {
+                store: record.as_ref(),
+                delegated_models: Some(&delegated_ref),
+                space_id: Some(space_id),
+                subject_resolver: Some(&server.identity),
+                reservations: None,
+                worker_runtime: None,
+                scope: ProviderScope::Deployment,
+                model_name: "free-chat",
+                model_priced: true,
+                acting_user: owner_local.id,
+                skip_when_low_budget: false,
+                now: neha::time::Timestamp::now(),
+            },
+            true,
+        )
+    };
+    let preflight = run_preflight().await;
+    assert!(
+        preflight.is_ok(),
+        "free Deployment Model must pass pre-flight quota with 0 credits: {preflight:?}"
+    );
+
+    // 4. Global pause still blocks Free Deployment Models.
+    let paused = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "managed_models_paused": true }),
+        )
+        .await;
+    assert_eq!(paused.status(), StatusCode::OK);
+    assert!(
+        run_preflight().await.is_err(),
+        "global pause must refuse Free Deployment Models"
+    );
+    let resumed = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "managed_models_paused": false }),
+        )
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    assert!(run_preflight().await.is_ok());
+
+    // 5. Account suspension still blocks Free Deployment Models.
+    let suspended = fixture
+        .patch(
+            &format!("/api/host/admin/credits/{}", member.id),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "suspended": true }),
+        )
+        .await;
+    assert_eq!(suspended.status(), StatusCode::OK);
+    assert!(
+        run_preflight().await.is_err(),
+        "suspended Account must be refused Free Deployment Models"
+    );
+}
+
+#[tokio::test]
+async fn operator_provider_probe_and_refresh_enforce_v1_suggestion_origin_and_echo_redaction() {
+    use axum::Router;
+    use axum::extract::State as AxumState;
+    use axum::http::HeaderMap;
+    use axum::routing::get;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Clone)]
+    struct MockState {
+        echo: Arc<AtomicBool>,
+        include_second: Arc<AtomicBool>,
+    }
+
+    let state = MockState {
+        echo: Arc::new(AtomicBool::new(false)),
+        include_second: Arc::new(AtomicBool::new(false)),
+    };
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(
+                |AxumState(state): AxumState<MockState>, headers: HeaderMap| async move {
+                    let auth = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .trim_start_matches("Bearer ")
+                        .to_owned();
+                    if state.echo.load(Ordering::SeqCst) {
+                        return axum::Json(json!({ "data": [{ "id": format!("leak-{auth}") }] }));
+                    }
+                    let mut list = vec![json!({ "id": "alpha-chat" })];
+                    if state.include_second.load(Ordering::SeqCst) {
+                        list.push(json!({ "id": "beta-chat" }));
+                    }
+                    axum::Json(json!({ "data": list }))
+                },
+            ),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let base_no_v1 = format!("http://{addr}");
+    let base_v1 = format!("http://{addr}/v1");
+    let secret = "sk-probe-secret-never-echo-42";
+
+    // 1. Probing without /v1 suggests /v1 cleanly.
+    let missing_v1 = fixture
+        .post(
+            "/api/host/admin/providers/test",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "base_url": base_no_v1,
+                "protocol": "chat_completions",
+                "api_key": secret,
+            }),
+        )
+        .await;
+    assert_eq!(missing_v1.status(), StatusCode::OK);
+    let body: Value = missing_v1.json().await.unwrap();
+    assert_eq!(body["status"], json!("missing_v1"));
+    assert_eq!(body["suggested_base_url"], json!(base_v1));
+
+    // 2. Credential echo is caught on BOTH direct /v1 and /v1 fallback, never returning the secret.
+    state.echo.store(true, Ordering::SeqCst);
+    for url in [&base_no_v1, &base_v1] {
+        let echo_resp = fixture
+            .post(
+                "/api/host/admin/providers/test",
+                DOMAIN,
+                Some(&root_cookie),
+                json!({
+                    "base_url": url,
+                    "protocol": "chat_completions",
+                    "api_key": secret,
+                }),
+            )
+            .await;
+        assert_eq!(echo_resp.status(), StatusCode::OK);
+        let text = echo_resp.text().await.unwrap();
+        assert!(
+            !text.contains(secret),
+            "echoed credential must never appear in probe response for {url}: {text}"
+        );
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["status"], json!("credential_echo"));
+        assert_eq!(parsed["ok"], json!(false));
+    }
+
+    // 3. Connect provider with discovery, refuse cross-origin saved-key probe, and refresh models.
+    state.echo.store(false, Ordering::SeqCst);
+    let added = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Local Mock",
+                "protocol": "chat_completions",
+                "base_url": base_v1,
+                "api_key": secret,
+                "discover": true,
+            }),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::OK);
+    let provider_id = added.json::<Value>().await.unwrap()["provider"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Cross-origin draft test with provider_id and no explicit api_key is refused.
+    let cross_origin = fixture
+        .post(
+            "/api/host/admin/providers/test",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "provider_id": provider_id,
+                "base_url": "https://other-host.example.test/v1",
+            }),
+        )
+        .await;
+    assert_eq!(cross_origin.status(), StatusCode::BAD_REQUEST);
+
+    // Refresh picks up newly exposed model as draft.
+    state.include_second.store(true, Ordering::SeqCst);
+    let refreshed = fixture
+        .post(
+            &format!("/api/host/admin/providers/{provider_id}/refresh"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(refreshed.status(), StatusCode::OK);
+    let refreshed_body: Value = refreshed.json().await.unwrap();
+    assert_eq!(refreshed_body["added_count"], json!(1));
+
+    // Refresh refuses credential echo without persisting it.
+    state.echo.store(true, Ordering::SeqCst);
+    let echo_refresh = fixture
+        .post(
+            &format!("/api/host/admin/providers/{provider_id}/refresh"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(echo_refresh.status(), StatusCode::BAD_REQUEST);
+    let echo_refresh_text = echo_refresh.text().await.unwrap();
+    assert!(!echo_refresh_text.contains(secret));
+
+    server_task.abort();
+}

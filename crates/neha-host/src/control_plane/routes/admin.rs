@@ -17,9 +17,10 @@ use serde_json::{Value, json};
 use super::{
     AdminAccountView, AdminAccountsResponse, AdminCatalogResponse, AdminModelUpdatedResponse,
     AdminModelsResponse, AdminPreviewModelsResponse, AdminProviderCreatedResponse,
-    AdminProviderUpdatedResponse, AdminProvidersResponse, AdminSpacesResponse, AdminSystemView,
-    BillingConfigResponse, ExternalProviderView, HostApiError, HostAuthed, MailTestResponse,
-    admin_space_json, mail_locale, require_admin_origin, require_origin,
+    AdminProviderRefreshedResponse, AdminProviderUpdatedResponse, AdminProvidersResponse,
+    AdminSpacesResponse, AdminSystemView, BillingConfigResponse, ExternalProviderView,
+    HostApiError, HostAuthed, MailTestResponse, admin_space_json, mail_locale,
+    require_admin_origin, require_origin,
 };
 
 use crate::control_plane::{
@@ -312,10 +313,75 @@ pub(super) async fn admin_preview_deployment_provider_models(
     Json(request): Json<super::AdminPreviewProviderRequest>,
 ) -> Result<Json<AdminPreviewModelsResponse>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
-    let models = hosting
+    let response = hosting
         .admin_preview_deployment_models(&authed.account, request)
         .await?;
-    Ok(Json(AdminPreviewModelsResponse { models }))
+    Ok(Json(response))
+}
+
+pub(super) async fn admin_test_deployment_provider_draft(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<super::AdminTestProviderDraftRequest>,
+) -> Result<Json<super::AdminProviderTestResponse>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let result = hosting
+        .admin_test_deployment_provider_draft(&authed.account, request)
+        .await?;
+    Ok(Json(result))
+}
+
+pub(super) async fn admin_refresh_deployment_provider(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<AdminProviderRefreshedResponse>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Deployment Provider"))?;
+    let refreshed = hosting
+        .admin_refresh_deployment_provider(&authed.account, id)
+        .await?;
+    Ok(Json(refreshed))
+}
+
+pub(super) async fn admin_add_deployment_model(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(decl): Json<super::AdminModelDeclaration>,
+) -> Result<Json<AdminModelUpdatedResponse>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Deployment Provider"))?;
+    let model = hosting
+        .admin_add_deployment_model(&authed.account, id, decl)
+        .await?;
+    Ok(Json(AdminModelUpdatedResponse { model }))
+}
+
+pub(super) async fn admin_delete_deployment_model(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Deployment Model"))?;
+    let removed = hosting
+        .admin_delete_deployment_model(&authed.account, id)
+        .await?;
+    if !removed {
+        return Err(HostApiError::not_found("no such Deployment Model"));
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 pub(super) async fn admin_update_deployment_provider(

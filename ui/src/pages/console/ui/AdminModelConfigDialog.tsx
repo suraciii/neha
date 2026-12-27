@@ -4,8 +4,9 @@
 //! survive, and an edited pair preserves them.
 
 import { createSignal, Show } from "solid-js";
-import type { ModelPricing } from "@/shared/api";
+import type { ModelPricing, ProviderProtocol, Thinking, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { defaultThinkingApi } from "@/shared/lib/models";
 import { milliCreditsToInput, parseCreditsInputToMilli } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Checkbox from "@/shared/ui/Checkbox";
@@ -15,9 +16,22 @@ import type { AdminModelView, AdminUpdateModelInput } from "../model/hostTypes";
 
 interface AdminModelConfigDialogProps {
   model: AdminModelView;
+  protocol?: ProviderProtocol | string;
   busy: boolean;
   onClose: () => void;
   onSave: (modelId: string, patch: AdminUpdateModelInput) => Promise<boolean>;
+}
+
+const STANDARD_THINKING_LEVELS: readonly ThinkingLevel[] = ["low", "medium", "high"];
+
+function buildStandardThinking(protocol: ProviderProtocol | string): Thinking {
+  const isAnthropic = protocol === "anthropic_messages";
+  return {
+    levels: STANDARD_THINKING_LEVELS.map((level) => {
+      const raw = defaultThinkingApi(level, protocol);
+      return { level, api: isAnthropic ? Number(raw) : raw };
+    }),
+  };
 }
 
 function positiveInteger(raw: string): boolean {
@@ -30,10 +44,13 @@ function priceText(milliCredits: number | null | undefined): string {
 }
 
 export default function AdminModelConfigDialog(props: AdminModelConfigDialogProps) {
+  const [displayName, setDisplayName] = createSignal(props.model.display_name ?? "");
   const [contextLimit, setContextLimit] = createSignal(String(props.model.context_limit));
   const [maxOutput, setMaxOutput] = createSignal(String(props.model.max_output));
   const [readsImages, setReadsImages] = createSignal(props.model.reads_images);
   const [tools, setTools] = createSignal(props.model.tools);
+  const initialHasThinking = (props.model.thinking?.levels?.length ?? 0) > 0;
+  const [thinkingEnabled, setThinkingEnabled] = createSignal(initialHasThinking);
   const [priceInput, setPriceInput] = createSignal(priceText(props.model.pricing?.input));
   const [priceOutput, setPriceOutput] = createSignal(priceText(props.model.pricing?.output));
   const [priceCacheRead, setPriceCacheRead] = createSignal(
@@ -102,12 +119,22 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
     setError(null);
     const pricing = buildPricing();
     if (!pricing.ok) return;
+    const trimmedName = displayName().trim();
+    const nextDisplayName = trimmedName === "" ? null : trimmedName;
     const patch: AdminUpdateModelInput = {
       context_limit: Number(contextLimit()),
       max_output: Number(maxOutput()),
       reads_images: readsImages(),
       tools: tools(),
     };
+    if (nextDisplayName !== (props.model.display_name ?? null)) {
+      patch.display_name = nextDisplayName;
+    }
+    if (thinkingEnabled() !== initialHasThinking) {
+      patch.thinking = thinkingEnabled()
+        ? buildStandardThinking(props.protocol ?? "chat_completions")
+        : null;
+    }
     if (pricing.dirty && pricing.pricing !== null) patch.pricing = pricing.pricing;
     const saved = await props.onSave(props.model.id, patch);
     if (saved) {
@@ -138,6 +165,17 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
         >
           <p class="host__muted mono">{props.model.name}</p>
         </Show>
+
+        <Field label={t("console.admin.models.displayName")}>
+          <Input
+            type="text"
+            name="admin_model_display_name"
+            placeholder={props.model.name}
+            value={displayName()}
+            disabled={props.busy}
+            onInput={(event) => setDisplayName(event.currentTarget.value)}
+          />
+        </Field>
 
         <div class="host__billing-grid">
           <Field label={t("setup.contextLimit")}>
@@ -186,6 +224,14 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
           onChange={setTools}
         >
           <span>{t("bot.model.callsTools")}</span>
+        </Checkbox>
+        <Checkbox
+          name="admin_model_thinking"
+          checked={thinkingEnabled()}
+          disabled={props.busy}
+          onChange={setThinkingEnabled}
+        >
+          <span>{t("console.admin.models.thinkingSupported")}</span>
         </Checkbox>
 
         <section class="host__billing-form" aria-label={t("settings.models.pricing.title")}>

@@ -1290,6 +1290,7 @@ const app: Record<AppKey, string> = {
   "chat.onboarding.creditNeededMember":
     "当前账号暂无可用积分。你可以前往控制台「积分」查看，或在下方连接个人模型。",
   "chat.onboarding.checking": "正在检查…",
+  "chat.onboarding.connectOwnSpace": "改用自有 API 密钥",
   "chat.onboarding.connectPersonal": "连接我的个人模型",
   "chat.onboarding.member": "当前 Space 还没有可用的模型。请联系 Space 管理员接入模型。",
   "chat.onboarding.openModels": "打开模型设置",

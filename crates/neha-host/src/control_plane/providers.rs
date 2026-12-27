@@ -2,16 +2,22 @@
 //! discovery/publishing, and Space-facing Model resolution (DP6).
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use neha::id::Id;
 use neha::surface::{
-    StoredWebSearchConfig, WebSearchConfigView, WebSearchMode, WebSearchProviderKind,
+    ProviderProtocol, StoredWebSearchConfig, WebSearchConfigView, WebSearchMode,
+    WebSearchProviderKind,
 };
 use neha::time::Timestamp;
-use neha::usage::DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD;
+use neha::usage::{DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD, ModelPricing};
 
-use neha_model_client::{discover_models, discover_models_with_timeout};
+use neha_model_client::{
+    DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
+    is_unsupported_listing, suggested_v1_base,
+};
 
+use super::routes::AdminProviderRefreshedResponse;
 use super::seam::{DeploymentCatalog, ResolvedDeploymentModel, ResolvedDeploymentWebSearch};
 use super::store::{
     HostAccountCreditRecord, HostDefaultModelUpdate, HostDeploymentConfig, HostModelRecord,
@@ -51,9 +57,103 @@ fn deployment_provider_is_deepseek(provider: &HostProviderRecord) -> bool {
 pub use neha_host_api::providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
     AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderTestResponse,
-    AdminProviderView, AdminUpdateModelRequest, AdminUpdateProviderRequest,
-    AdminWebSearchKeyRequest, AdminWebSearchTestResponse, AdminWebSearchUpdate,
+    AdminProviderView, AdminTestProviderDraftRequest, AdminUpdateModelRequest,
+    AdminUpdateProviderRequest, AdminWebSearchKeyRequest, AdminWebSearchTestResponse,
+    AdminWebSearchUpdate,
 };
+
+const CREDENTIAL_ECHO_MESSAGE: &str =
+    "the endpoint echoed the credential in its Model list; check it before trusting the address";
+
+fn discovered_echoes_credential(discovered: &[DiscoveredModel], api_key: &str) -> bool {
+    let trimmed = api_key.trim();
+    !trimmed.is_empty()
+        && discovered.iter().any(|item| {
+            item.name.contains(trimmed)
+                || item
+                    .display_name
+                    .as_deref()
+                    .is_some_and(|name| name.contains(trimmed))
+        })
+}
+
+fn reject_credential_echo(
+    discovered: &[DiscoveredModel],
+    api_key: &str,
+) -> Result<(), HostingError> {
+    if discovered_echoes_credential(discovered, api_key) {
+        return Err(HostingError::Message(CREDENTIAL_ECHO_MESSAGE.to_owned()));
+    }
+    Ok(())
+}
+
+fn same_url_origin(left: &str, right: &str) -> bool {
+    let (Ok(a), Ok(b)) = (reqwest::Url::parse(left), reqwest::Url::parse(right)) else {
+        return false;
+    };
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str()
+            .zip(b.host_str())
+            .is_some_and(|(ha, hb)| ha.eq_ignore_ascii_case(hb))
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn probe_model_names(models: &[DiscoveredModel]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut bytes = 0usize;
+    for model in models {
+        bytes = bytes.saturating_add(model.name.len());
+        if names.len() >= 500 || bytes > 64 * 1024 {
+            break;
+        }
+        names.push(model.name.clone());
+    }
+    names
+}
+
+fn probe_model_found(models: &[DiscoveredModel], requested: Option<&str>) -> Option<bool> {
+    let name = requested.map(str::trim).filter(|name| !name.is_empty())?;
+    Some(models.iter().any(|model| model.name == name))
+}
+
+fn admin_model_view(
+    model: HostModelRecord,
+    provider_name: String,
+    default_model_id: Option<Id>,
+) -> AdminModelView {
+    AdminModelView {
+        is_default: default_model_id == Some(model.id),
+        provider_name,
+        id: model.id,
+        provider_id: model.provider_id,
+        name: model.name,
+        display_name: model.display_name,
+        context_limit: model.context_limit,
+        max_output: model.max_output,
+        reads_images: model.reads_images,
+        tools: model.tools,
+        thinking: model.thinking,
+        pricing: model.pricing,
+        published: model.published,
+        created_at: model.created_at,
+        updated_at: model.updated_at,
+    }
+}
+
+fn protocol_to_str(protocol: ProviderProtocol) -> Result<String, HostingError> {
+    serde_json::to_value(protocol)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .ok_or_else(|| HostingError::Message("invalid protocol".to_owned()))
+}
+
+fn protocol_from_str(protocol: &str) -> Result<ProviderProtocol, HostingError> {
+    serde_json::from_value(serde_json::Value::String(protocol.to_owned())).map_err(|_| {
+        HostingError::Message(format!(
+            "unsupported Deployment Provider protocol {protocol:?}"
+        ))
+    })
+}
 
 const WEB_SEARCH_KEY_AAD: &[u8] = b"neha/host-web-search-key/v1\0";
 const DEEPSEEK_SEARCH_BASE_URL: &str = "https://api.deepseek.com";
@@ -135,9 +235,10 @@ fn build_delegated_catalog(
     models: Vec<HostModelRecord>,
     sealed_search_key: Option<&[u8]>,
 ) -> DeploymentCatalog {
+    let suspended = credit.is_some_and(|c| c.suspended);
     let ever_funded = credit.is_some_and(|c| c.granted_micro_usd > 0 || c.suspended);
-    let funded = !config.managed_models_paused
-        && credit.is_some_and(|c| !c.suspended && c.granted_micro_usd > c.spent_micro_usd);
+    let has_positive_credit =
+        credit.is_some_and(|c| !c.suspended && c.granted_micro_usd > c.spent_micro_usd);
     let enabled_providers: HashMap<Id, HostProviderRecord> = providers
         .into_iter()
         .filter(|provider| provider.enabled)
@@ -172,15 +273,32 @@ fn build_delegated_catalog(
             ..DeploymentCatalog::default()
         };
     }
+    let is_free_model =
+        |model: &HostModelRecord| model.pricing.as_ref().is_some_and(ModelPricing::is_free);
     let default_model_id = config
         .default_model_id
         .filter(|id| published.iter().any(|model| model.id == *id && model.tools))
+        .or_else(|| {
+            (!has_positive_credit)
+                .then(|| {
+                    published
+                        .iter()
+                        .find(|model| model.tools && is_free_model(model))
+                        .map(|model| model.id)
+                })
+                .flatten()
+        })
         .or_else(|| {
             published
                 .iter()
                 .find(|model| model.tools)
                 .map(|model| model.id)
         });
+    let default_is_free = default_model_id
+        .and_then(|id| published.iter().find(|model| model.id == id))
+        .is_some_and(is_free_model);
+    let funded =
+        !config.managed_models_paused && !suspended && (has_positive_credit || default_is_free);
     let active_provider_ids: HashSet<Id> =
         published.iter().map(|model| model.provider_id).collect();
     let mut providers: Vec<HostProviderRecord> = enabled_providers
@@ -224,6 +342,8 @@ impl ControlPlane {
                 name: entry.name.clone(),
                 protocol: entry.protocol(),
                 base_url: entry.base_url(),
+                doc: entry.doc.clone(),
+                default_model: entry.default_model_name(),
                 model_count: entry.models.len(),
                 priced_model_count: entry
                     .models
@@ -324,9 +444,31 @@ impl ControlPlane {
         let discover = request.discover.unwrap_or(false);
         let models = request.models.take().unwrap_or_default();
         let publish_models = request.publish_models.take().unwrap_or_default();
-        if selected_models.is_some() && (!discover || request.vendor.is_some()) {
+        let publish_all_priced = request.publish_all_priced.unwrap_or(false);
+        let default_context_limit = request.default_context_limit;
+        let default_max_output = request.default_max_output;
+        if default_context_limit == Some(0) {
             return Err(HostingError::Message(
-                "selected_models only apply to a discovered custom Deployment Provider".to_owned(),
+                "default_context_limit must be positive".to_owned(),
+            ));
+        }
+        if default_max_output == Some(0) {
+            return Err(HostingError::Message(
+                "default_max_output must be positive".to_owned(),
+            ));
+        }
+        if selected_models.is_some() && !discover && request.vendor.is_none() {
+            return Err(HostingError::Message(
+                "selected_models only apply to a catalog or discovered Deployment Provider"
+                    .to_owned(),
+            ));
+        }
+        if selected_models
+            .as_deref()
+            .is_some_and(|selected| selected.is_empty())
+        {
+            return Err(HostingError::Message(
+                "selected_models must name at least one Model".to_owned(),
             ));
         }
 
@@ -373,45 +515,139 @@ impl ControlPlane {
                 .filter(|n| !n.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| entry.name.clone());
-            let mut models = Vec::new();
-            for item in entry.models.values() {
-                let want_publish = publish_set.contains(item.id.as_str());
-                if want_publish && item.pricing.is_none() {
-                    return Err(HostingError::Message(format!(
-                        "Model {:?} has no catalog pricing and cannot be published until pricing is set",
-                        item.id
-                    )));
+            let mut built = Vec::new();
+            let live_discovered = if discover {
+                match discover_models(
+                    &base_url,
+                    &request.api_key,
+                    protocol,
+                    self.policy.security.trusted_operator(),
+                )
+                .await
+                {
+                    Ok(list) => {
+                        reject_credential_echo(&list, &request.api_key)?;
+                        Some(list)
+                    }
+                    Err(error) if is_unsupported_listing(&error) => None,
+                    Err(error) => return Err(HostingError::Message(error.to_string())),
                 }
-                models.push(HostModelRecord {
-                    id: Id::new(),
-                    provider_id,
-                    name: item.id.clone(),
-                    display_name: (item.name != item.id).then(|| item.name.clone()),
-                    context_limit: if item.context_limit_stated {
-                        item.context_limit
-                    } else {
-                        FALLBACK_CONTEXT_LIMIT
-                    },
-                    max_output: if item.max_output_stated {
-                        item.max_output
-                    } else {
-                        FALLBACK_MAX_OUTPUT
-                    },
-                    reads_images: item.reads_images,
-                    tools: item.tool_call,
-                    thinking: item.thinking_for(protocol),
-                    pricing: item.pricing.clone(),
-                    published: want_publish && item.pricing.is_some(),
-                    created_at: now,
-                    updated_at: now,
-                });
+            } else {
+                None
+            };
+            if let Some(mut discovered) = live_discovered {
+                if let Some(selected) = selected_models.as_deref() {
+                    let keep: HashSet<&str> = selected.iter().map(String::as_str).collect();
+                    discovered.retain(|model| keep.contains(model.name.as_str()));
+                    if discovered.is_empty() {
+                        return Err(HostingError::Message(
+                            "none of selected_models appeared in the endpoint listing".to_owned(),
+                        ));
+                    }
+                }
+                if discovered.is_empty() {
+                    return Err(HostingError::Message(
+                        "the endpoint discovered no Models".to_owned(),
+                    ));
+                }
+                for item in discovered {
+                    let matched = catalog.lookup_model(Some(vendor_id), &item.name, protocol);
+                    let pricing = matched.as_ref().and_then(|m| m.pricing.clone());
+                    let explicit_publish = publish_set.contains(item.name.as_str());
+                    if explicit_publish && pricing.is_none() {
+                        return Err(HostingError::Message(format!(
+                            "Model {:?} has no catalog pricing and cannot be published until pricing is set",
+                            item.name
+                        )));
+                    }
+                    let published = pricing.is_some() && (explicit_publish || publish_all_priced);
+                    built.push(HostModelRecord {
+                        id: Id::new(),
+                        provider_id,
+                        name: item.name,
+                        display_name: item
+                            .display_name
+                            .or_else(|| matched.as_ref().and_then(|m| m.display_name.clone())),
+                        context_limit: item
+                            .context_limit
+                            .or_else(|| matched.as_ref().and_then(|m| m.context_limit))
+                            .unwrap_or(FALLBACK_CONTEXT_LIMIT),
+                        max_output: item
+                            .max_output
+                            .or_else(|| matched.as_ref().and_then(|m| m.max_output))
+                            .unwrap_or(FALLBACK_MAX_OUTPUT),
+                        reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
+                        tools: matched.as_ref().is_none_or(|m| m.tools),
+                        thinking: matched.and_then(|m| m.thinking),
+                        pricing,
+                        published,
+                        created_at: now,
+                        updated_at: now,
+                    });
+                }
+            } else {
+                let selected_set: Option<HashSet<&str>> = selected_models
+                    .as_deref()
+                    .map(|selected| selected.iter().map(String::as_str).collect());
+                if let Some(selected) = selected_models.as_deref() {
+                    let missing: Vec<&str> = selected
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|name| !entry.models.values().any(|item| item.id == *name))
+                        .collect();
+                    if !missing.is_empty() {
+                        return Err(HostingError::Message(format!(
+                            "the catalog vendor {vendor_id:?} does not list {}",
+                            missing.join(", ")
+                        )));
+                    }
+                }
+                for item in entry.models.values() {
+                    if let Some(keep) = &selected_set
+                        && !keep.contains(item.id.as_str())
+                    {
+                        continue;
+                    }
+                    let explicit_publish = publish_set.contains(item.id.as_str());
+                    if explicit_publish && item.pricing.is_none() {
+                        return Err(HostingError::Message(format!(
+                            "Model {:?} has no catalog pricing and cannot be published until pricing is set",
+                            item.id
+                        )));
+                    }
+                    let published =
+                        item.pricing.is_some() && (explicit_publish || publish_all_priced);
+                    built.push(HostModelRecord {
+                        id: Id::new(),
+                        provider_id,
+                        name: item.id.clone(),
+                        display_name: (item.name != item.id).then(|| item.name.clone()),
+                        context_limit: if item.context_limit_stated {
+                            item.context_limit
+                        } else {
+                            FALLBACK_CONTEXT_LIMIT
+                        },
+                        max_output: if item.max_output_stated {
+                            item.max_output
+                        } else {
+                            FALLBACK_MAX_OUTPUT
+                        },
+                        reads_images: item.reads_images,
+                        tools: item.tool_call,
+                        thinking: item.thinking_for(protocol),
+                        pricing: item.pricing.clone(),
+                        published,
+                        created_at: now,
+                        updated_at: now,
+                    });
+                }
             }
-            if models.is_empty() {
+            if built.is_empty() {
                 return Err(HostingError::Message(format!(
                     "the catalog vendor {vendor_id:?} names no Models"
                 )));
             }
-            (name, protocol, base_url, Some(vendor_id.to_owned()), models)
+            (name, protocol, base_url, Some(vendor_id.to_owned()), built)
         } else {
             let protocol = request.protocol.ok_or_else(|| {
                 HostingError::Message(
@@ -439,6 +675,22 @@ impl ControlPlane {
                 .unwrap_or_else(|| base_url.clone());
 
             let catalog = self.catalog.catalog().await.ok();
+            let metadata_vendor = request
+                .metadata_vendor
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned);
+            if let Some(ref vendor_id) = metadata_vendor
+                && catalog
+                    .as_deref()
+                    .and_then(|cat| cat.provider(vendor_id))
+                    .is_none()
+            {
+                return Err(HostingError::Message(format!(
+                    "the catalog has no vendor {vendor_id:?}"
+                )));
+            }
             let models = if discover {
                 let mut discovered = discover_models(
                     &base_url,
@@ -448,12 +700,8 @@ impl ControlPlane {
                 )
                 .await
                 .map_err(|error| HostingError::Message(error.to_string()))?;
+                reject_credential_echo(&discovered, &request.api_key)?;
                 if let Some(selected) = selected_models.as_deref() {
-                    if selected.is_empty() {
-                        return Err(HostingError::Message(
-                            "selected_models must name at least one Model".to_owned(),
-                        ));
-                    }
                     let missing: Vec<&str> = selected
                         .iter()
                         .map(String::as_str)
@@ -473,35 +721,47 @@ impl ControlPlane {
                         "the endpoint discovered no Models".to_owned(),
                     ));
                 }
-                discovered
-                    .into_iter()
-                    .map(|item| {
-                        let matched = catalog
-                            .as_deref()
-                            .and_then(|cat| cat.lookup_model(None, &item.name, protocol));
-                        HostModelRecord {
-                            id: Id::new(),
-                            provider_id,
-                            name: item.name,
-                            display_name: item.display_name,
-                            context_limit: item
-                                .context_limit
-                                .or_else(|| matched.as_ref().and_then(|m| m.context_limit))
-                                .unwrap_or(FALLBACK_CONTEXT_LIMIT),
-                            max_output: item
-                                .max_output
-                                .or_else(|| matched.as_ref().and_then(|m| m.max_output))
-                                .unwrap_or(FALLBACK_MAX_OUTPUT),
-                            reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
-                            tools: matched.as_ref().is_none_or(|m| m.tools),
-                            thinking: matched.and_then(|m| m.thinking),
-                            pricing: None,
-                            published: false,
-                            created_at: now,
-                            updated_at: now,
-                        }
-                    })
-                    .collect()
+                let mut rows = Vec::with_capacity(discovered.len());
+                for item in discovered {
+                    let matched = catalog.as_deref().and_then(|cat| {
+                        cat.lookup_model(metadata_vendor.as_deref(), &item.name, protocol)
+                    });
+                    let pricing = matched.as_ref().and_then(|m| m.pricing.clone());
+                    let explicit_publish = publish_set.contains(item.name.as_str());
+                    if explicit_publish && pricing.is_none() {
+                        return Err(HostingError::Message(format!(
+                            "Model {:?} needs pricing before it can be published (use $0 for free models)",
+                            item.name
+                        )));
+                    }
+                    let published = pricing.is_some() && (explicit_publish || publish_all_priced);
+                    rows.push(HostModelRecord {
+                        id: Id::new(),
+                        provider_id,
+                        name: item.name,
+                        display_name: item
+                            .display_name
+                            .or_else(|| matched.as_ref().and_then(|m| m.display_name.clone())),
+                        context_limit: item
+                            .context_limit
+                            .or(default_context_limit)
+                            .or_else(|| matched.as_ref().and_then(|m| m.context_limit))
+                            .unwrap_or(FALLBACK_CONTEXT_LIMIT),
+                        max_output: item
+                            .max_output
+                            .or(default_max_output)
+                            .or_else(|| matched.as_ref().and_then(|m| m.max_output))
+                            .unwrap_or(FALLBACK_MAX_OUTPUT),
+                        reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
+                        tools: matched.as_ref().is_none_or(|m| m.tools),
+                        thinking: matched.and_then(|m| m.thinking),
+                        pricing,
+                        published,
+                        created_at: now,
+                        updated_at: now,
+                    });
+                }
+                rows
             } else {
                 if models.is_empty() {
                     return Err(HostingError::Message(
@@ -521,28 +781,49 @@ impl ControlPlane {
                             "Model {model_name:?} is declared twice"
                         )));
                     }
-                    let want_publish = decl
+                    if decl.context_limit == Some(0) {
+                        return Err(HostingError::Message(
+                            "context_limit must be greater than 0".to_owned(),
+                        ));
+                    }
+                    if decl.max_output == Some(0) {
+                        return Err(HostingError::Message(
+                            "max_output must be greater than 0".to_owned(),
+                        ));
+                    }
+                    let matched = catalog.as_deref().and_then(|cat| {
+                        cat.lookup_model(metadata_vendor.as_deref(), &model_name, protocol)
+                    });
+                    let pricing = decl
+                        .pricing
+                        .or_else(|| matched.as_ref().and_then(|m| m.pricing.clone()));
+                    let explicit_publish = decl
                         .published
                         .unwrap_or_else(|| publish_set.contains(model_name.as_str()));
-                    if want_publish && decl.pricing.is_none() {
+                    if explicit_publish && pricing.is_none() {
                         return Err(HostingError::Message(format!(
                             "Model {model_name:?} needs pricing before it can be published (use $0 for free models)"
                         )));
                     }
-                    let matched = catalog
-                        .as_deref()
-                        .and_then(|cat| cat.lookup_model(None, &model_name, protocol));
+                    let published = pricing.is_some()
+                        && (decl.published.unwrap_or(false)
+                            || publish_set.contains(model_name.as_str())
+                            || (decl.published.is_none() && publish_all_priced));
                     rows.push(HostModelRecord {
                         id: Id::new(),
                         provider_id,
                         name: model_name,
-                        display_name: decl.display_name,
+                        display_name: decl
+                            .display_name
+                            .or_else(|| matched.as_ref().and_then(|m| m.display_name.clone())),
                         context_limit: decl
                             .context_limit
+                            .or(default_context_limit)
                             .or_else(|| matched.as_ref().and_then(|m| m.context_limit))
                             .unwrap_or(FALLBACK_CONTEXT_LIMIT),
                         max_output: decl
                             .max_output
+                            .or(default_max_output)
                             .or_else(|| matched.as_ref().and_then(|m| m.max_output))
                             .unwrap_or(FALLBACK_MAX_OUTPUT),
                         reads_images: decl
@@ -553,16 +834,16 @@ impl ControlPlane {
                             .tools
                             .or_else(|| matched.as_ref().map(|m| m.tools))
                             .unwrap_or(true),
-                        thinking: matched.and_then(|m| m.thinking),
-                        pricing: decl.pricing,
-                        published: want_publish,
+                        thinking: decl.thinking.or_else(|| matched.and_then(|m| m.thinking)),
+                        pricing,
+                        published,
                         created_at: now,
                         updated_at: now,
                     });
                 }
                 rows
             };
-            (name, protocol, base_url, None, models)
+            (name, protocol, base_url, metadata_vendor, models)
         };
 
         for wanted in &publish_set {
@@ -573,10 +854,7 @@ impl ControlPlane {
             }
         }
 
-        let protocol_str = serde_json::to_value(protocol)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .ok_or_else(|| HostingError::Message("invalid protocol".to_owned()))?;
+        let protocol_str = protocol_to_str(protocol)?;
         let sealed_api_key = self.seal_provider_key(provider_id, &request.api_key)?;
         let provider = HostProviderRecord {
             id: provider_id,
@@ -613,32 +891,17 @@ impl ControlPlane {
         };
         let model_views = models
             .into_iter()
-            .map(|m| AdminModelView {
-                is_default: default_model_id == Some(m.id),
-                provider_name: name.clone(),
-                id: m.id,
-                provider_id: m.provider_id,
-                name: m.name,
-                display_name: m.display_name,
-                context_limit: m.context_limit,
-                max_output: m.max_output,
-                reads_images: m.reads_images,
-                tools: m.tools,
-                pricing: m.pricing,
-                published: m.published,
-                created_at: m.created_at,
-                updated_at: m.updated_at,
-            })
+            .map(|m| admin_model_view(m, name.clone(), default_model_id))
             .collect();
         Ok((provider_view, model_views))
     }
 
-    /// Lists the Models an endpoint reports without writing anything (Operator only).
+    /// Lists the Models an endpoint or catalog vendor reports without writing anything (Operator only).
     pub async fn admin_preview_deployment_models(
         &self,
         operator: &HostAccount,
         request: AdminPreviewProviderRequest,
-    ) -> Result<Vec<AdminPreviewModelView>, HostingError> {
+    ) -> Result<super::routes::AdminPreviewModelsResponse, HostingError> {
         self.require_fresh_operator(operator, "only an Operator manages Deployment Providers")
             .await?;
         let vendor = request
@@ -646,12 +909,18 @@ impl ControlPlane {
             .as_deref()
             .map(str::trim)
             .filter(|vendor| !vendor.is_empty());
-        let (protocol, base_url) = if let Some(vendor_id) = vendor {
-            let catalog = self
-                .catalog
-                .catalog()
-                .await
-                .map_err(|error| HostingError::Message(error.to_string()))?;
+        let metadata_vendor = request
+            .metadata_vendor
+            .as_deref()
+            .map(str::trim)
+            .filter(|vendor| !vendor.is_empty());
+        let catalog = self.catalog.catalog().await.ok();
+        let (protocol, base_url, effective_vendor, catalog_default) = if let Some(vendor_id) =
+            vendor
+        {
+            let catalog = catalog.as_ref().ok_or_else(|| {
+                HostingError::Message("the built-in Model catalog is unavailable".to_owned())
+            })?;
             let entry = catalog.provider(vendor_id).ok_or_else(|| {
                 HostingError::Message(format!("the catalog has no vendor {vendor_id:?}"))
             })?;
@@ -675,13 +944,43 @@ impl ControlPlane {
                         "the catalog vendor {vendor_id:?} names no usable base URL; pass base_url"
                     ))
                 })?;
-            (protocol, base_url)
+            if request.discover == Some(false) {
+                let models = entry
+                    .models
+                    .values()
+                    .map(|item| AdminPreviewModelView {
+                        name: item.id.clone(),
+                        display_name: (item.name != item.id).then(|| item.name.clone()),
+                        context_limit: item.context_limit_stated.then_some(item.context_limit),
+                        max_output: item.max_output_stated.then_some(item.max_output),
+                        reads_images: item.reads_images,
+                        tools: item.tool_call,
+                        thinking: item.thinking_for(protocol),
+                        pricing: item.pricing.clone(),
+                    })
+                    .collect();
+                return Ok(super::routes::AdminPreviewModelsResponse {
+                    models,
+                    protocol: Some(protocol),
+                    base_url: Some(base_url),
+                    metadata_vendor: Some(vendor_id.to_owned()),
+                    default_model: entry.default_model_name(),
+                    suggested_base_url: None,
+                    discovery_mode: Some("catalog".to_owned()),
+                });
+            }
+            (
+                protocol,
+                base_url,
+                Some(vendor_id),
+                entry.default_model_name(),
+            )
         } else {
             let protocol = request.protocol.ok_or_else(|| {
-                HostingError::Message(
-                    "a custom Deployment Provider requires protocol (chat_completions, openai_responses, or anthropic_messages)".to_owned(),
-                )
-            })?;
+                    HostingError::Message(
+                        "a custom Deployment Provider requires protocol (chat_completions, openai_responses, or anthropic_messages)".to_owned(),
+                    )
+                })?;
             let base_url = request
                 .base_url
                 .as_deref()
@@ -693,44 +992,107 @@ impl ControlPlane {
                     )
                 })?
                 .to_owned();
-            (protocol, base_url)
+            if let Some(vendor_id) = metadata_vendor
+                && catalog
+                    .as_deref()
+                    .and_then(|cat| cat.provider(vendor_id))
+                    .is_none()
+            {
+                return Err(HostingError::Message(format!(
+                    "the catalog has no vendor {vendor_id:?}"
+                )));
+            }
+            (protocol, base_url, metadata_vendor, None)
         };
         validate_deployment_provider_url(&base_url)?;
         let api_key = request.api_key.unwrap_or_default();
-        let discovered = discover_models_with_timeout(
+        let trimmed_key = api_key.trim();
+        let mut suggested_base_url = None;
+        let discover_result = match discover_models_with_timeout(
             &base_url,
-            api_key.trim(),
+            trimmed_key,
             protocol,
             self.policy.security.trusted_operator(),
             std::time::Duration::from_secs(10),
         )
         .await
-        .map_err(|error| HostingError::Message(error.to_string()))?;
-        if !api_key.trim().is_empty()
-            && discovered.iter().any(|model| {
-                model.name.contains(api_key.trim())
-                    || model
-                        .display_name
-                        .as_deref()
-                        .is_some_and(|name| name.contains(api_key.trim()))
-            })
         {
-            return Err(HostingError::Message(
-                "the endpoint echoed the credential in its Model list; check it before trusting the address"
-                    .to_owned(),
-            ));
-        }
-        let catalog = self.catalog.catalog().await.ok();
-        Ok(discovered
+            Ok(list) => Ok(list),
+            Err(DiscoveryError::HttpStatus(404))
+                if matches!(
+                    protocol,
+                    ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses
+                ) =>
+            {
+                if let Some(suggested) = suggested_v1_base(&base_url) {
+                    match discover_models_with_timeout(
+                        &suggested,
+                        trimmed_key,
+                        protocol,
+                        self.policy.security.trusted_operator(),
+                        std::time::Duration::from_secs(10),
+                    )
+                    .await
+                    {
+                        Ok(list) => {
+                            suggested_base_url = Some(suggested);
+                            Ok(list)
+                        }
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    Err(DiscoveryError::HttpStatus(404))
+                }
+            }
+            Err(error) => Err(error),
+        };
+        let discovered = match discover_result {
+            Ok(list) => list,
+            Err(error) if vendor.is_some() && is_unsupported_listing(&error) => {
+                if let Some(vendor_id) = vendor
+                    && let Some(entry) = catalog.as_deref().and_then(|cat| cat.provider(vendor_id))
+                {
+                    let models = entry
+                        .models
+                        .values()
+                        .map(|item| AdminPreviewModelView {
+                            name: item.id.clone(),
+                            display_name: (item.name != item.id).then(|| item.name.clone()),
+                            context_limit: item.context_limit_stated.then_some(item.context_limit),
+                            max_output: item.max_output_stated.then_some(item.max_output),
+                            reads_images: item.reads_images,
+                            tools: item.tool_call,
+                            thinking: item.thinking_for(protocol),
+                            pricing: item.pricing.clone(),
+                        })
+                        .collect();
+                    return Ok(super::routes::AdminPreviewModelsResponse {
+                        models,
+                        protocol: Some(protocol),
+                        base_url: Some(base_url),
+                        metadata_vendor: Some(vendor_id.to_owned()),
+                        default_model: entry.default_model_name(),
+                        suggested_base_url: None,
+                        discovery_mode: Some("catalog".to_owned()),
+                    });
+                }
+                return Err(HostingError::Message(error.to_string()));
+            }
+            Err(error) => return Err(HostingError::Message(error.to_string())),
+        };
+        reject_credential_echo(&discovered, trimmed_key)?;
+        let models: Vec<AdminPreviewModelView> = discovered
             .into_iter()
             .take(500)
             .map(|model| {
                 let matched = catalog
                     .as_deref()
-                    .and_then(|cat| cat.lookup_model(vendor, &model.name, protocol));
+                    .and_then(|cat| cat.lookup_model(effective_vendor, &model.name, protocol));
                 AdminPreviewModelView {
                     name: model.name,
-                    display_name: model.display_name,
+                    display_name: model
+                        .display_name
+                        .or_else(|| matched.as_ref().and_then(|m| m.display_name.clone())),
                     context_limit: model
                         .context_limit
                         .or_else(|| matched.as_ref().and_then(|m| m.context_limit)),
@@ -739,13 +1101,221 @@ impl ControlPlane {
                         .or_else(|| matched.as_ref().and_then(|m| m.max_output)),
                     reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
                     tools: matched.as_ref().is_none_or(|m| m.tools),
+                    thinking: matched.as_ref().and_then(|m| m.thinking.clone()),
                     pricing: matched.and_then(|m| m.pricing),
                 }
             })
-            .collect())
+            .collect();
+        let default_model = catalog_default
+            .filter(|name| models.iter().any(|m| m.name == *name))
+            .or_else(|| models.iter().find(|m| m.tools).map(|m| m.name.clone()));
+        Ok(super::routes::AdminPreviewModelsResponse {
+            models,
+            protocol: Some(protocol),
+            base_url: Some(base_url),
+            metadata_vendor: effective_vendor.map(str::to_owned),
+            default_model,
+            suggested_base_url,
+            discovery_mode: Some("live".to_owned()),
+        })
     }
 
-    /// Updates one Deployment Provider's label, base URL, API key, or enabled state (Operator only).
+    async fn probe_deployment_endpoint(
+        &self,
+        base_url: &str,
+        protocol: ProviderProtocol,
+        api_key: &str,
+        model: Option<&str>,
+    ) -> AdminProviderTestResponse {
+        let trimmed_key = api_key.trim();
+        let started = Instant::now();
+        let classify =
+            |result: Result<Vec<DiscoveredModel>, DiscoveryError>| -> AdminProviderTestResponse {
+                let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                match result {
+                    Ok(discovered) => {
+                        if discovered_echoes_credential(&discovered, trimmed_key) {
+                            return AdminProviderTestResponse {
+                                ok: false,
+                                model_count: 0,
+                                error: Some(CREDENTIAL_ECHO_MESSAGE.to_owned()),
+                                status: Some("credential_echo".to_owned()),
+                                http_status: None,
+                                models: Vec::new(),
+                                model_found: None,
+                                suggested_base_url: None,
+                                latency_ms: Some(latency_ms),
+                            };
+                        }
+                        AdminProviderTestResponse {
+                            ok: true,
+                            model_count: discovered.len(),
+                            error: None,
+                            status: Some("ok".to_owned()),
+                            http_status: None,
+                            models: probe_model_names(&discovered),
+                            model_found: probe_model_found(&discovered, model),
+                            suggested_base_url: None,
+                            latency_ms: Some(latency_ms),
+                        }
+                    }
+                    Err(error) => {
+                        let (ok, status, http_status, raw_message) = match &error {
+                        DiscoveryError::HttpStatus(code @ (401 | 403)) => (
+                            false,
+                            "auth_failed",
+                            Some(*code),
+                            "the API key was rejected; check it and try again".to_owned(),
+                        ),
+                        DiscoveryError::HttpStatus(404) => (
+                            false,
+                            "not_found",
+                            Some(404),
+                            "the endpoint answered 404 for its Model list; check the base URL"
+                                .to_owned(),
+                        ),
+                        DiscoveryError::HttpStatus(code) if *code >= 500 => (
+                            false,
+                            "server_error",
+                            Some(*code),
+                            "the Provider failed; retry later or check its status".to_owned(),
+                        ),
+                        DiscoveryError::HttpStatus(code) => (
+                            false,
+                            "not_found",
+                            Some(*code),
+                            "the Provider refused the Model list".to_owned(),
+                        ),
+                        DiscoveryError::InvalidJson | DiscoveryError::InvalidListing => (
+                            true,
+                            "unsupported_listing",
+                            None,
+                            "the endpoint answered, but its /models listing is not readable; connect it manually"
+                                .to_owned(),
+                        ),
+                        _ => (false, "unreachable", None, error.to_string()),
+                    };
+                        let sanitized = if trimmed_key.is_empty() {
+                            raw_message
+                        } else {
+                            raw_message.replace(trimmed_key, "<redacted>")
+                        };
+                        AdminProviderTestResponse {
+                            ok,
+                            model_count: 0,
+                            error: Some(sanitized),
+                            status: Some(status.to_owned()),
+                            http_status,
+                            models: Vec::new(),
+                            model_found: None,
+                            suggested_base_url: None,
+                            latency_ms: Some(latency_ms),
+                        }
+                    }
+                }
+            };
+
+        let first = discover_models_with_timeout(
+            base_url,
+            trimmed_key,
+            protocol,
+            self.policy.security.trusted_operator(),
+            std::time::Duration::from_secs(10),
+        )
+        .await;
+        let mut response = classify(first);
+        if response.http_status == Some(404)
+            && matches!(
+                protocol,
+                ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses
+            )
+            && let Some(suggested) = suggested_v1_base(base_url)
+        {
+            match discover_models_with_timeout(
+                &suggested,
+                trimmed_key,
+                protocol,
+                self.policy.security.trusted_operator(),
+                std::time::Duration::from_secs(10),
+            )
+            .await
+            {
+                Ok(models) => {
+                    let latency_ms =
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    if discovered_echoes_credential(&models, trimmed_key) {
+                        response = AdminProviderTestResponse {
+                            ok: false,
+                            model_count: 0,
+                            error: Some(CREDENTIAL_ECHO_MESSAGE.to_owned()),
+                            status: Some("credential_echo".to_owned()),
+                            http_status: None,
+                            models: Vec::new(),
+                            model_found: None,
+                            suggested_base_url: None,
+                            latency_ms: Some(latency_ms),
+                        };
+                    } else {
+                        response = AdminProviderTestResponse {
+                            ok: false,
+                            model_count: models.len(),
+                            error: Some(
+                                "the endpoint lists its Models under /v1; adopt the suggested base URL"
+                                    .to_owned(),
+                            ),
+                            status: Some("missing_v1".to_owned()),
+                            http_status: Some(404),
+                            models: probe_model_names(&models),
+                            model_found: probe_model_found(&models, model),
+                            suggested_base_url: Some(suggested),
+                            latency_ms: Some(latency_ms),
+                        };
+                    }
+                }
+                Err(DiscoveryError::HttpStatus(code @ (401 | 403))) => {
+                    let latency_ms =
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    response = AdminProviderTestResponse {
+                        ok: false,
+                        model_count: 0,
+                        error: Some(
+                            "the endpoint answers under /v1; adopt the suggested base URL"
+                                .to_owned(),
+                        ),
+                        status: Some("missing_v1".to_owned()),
+                        http_status: Some(code),
+                        models: Vec::new(),
+                        model_found: None,
+                        suggested_base_url: Some(suggested),
+                        latency_ms: Some(latency_ms),
+                    };
+                }
+                Err(error) if is_unsupported_listing(&error) => {
+                    let latency_ms =
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    response = AdminProviderTestResponse {
+                        ok: true,
+                        model_count: 0,
+                        error: Some(
+                            "the endpoint answered, but its /models listing is not readable; connect it manually"
+                                .to_owned(),
+                        ),
+                        status: Some("unsupported_listing".to_owned()),
+                        http_status: Some(404),
+                        models: Vec::new(),
+                        model_found: None,
+                        suggested_base_url: None,
+                        latency_ms: Some(latency_ms),
+                    };
+                }
+                Err(_) => {}
+            }
+        }
+        response
+    }
+
+    /// Updates one Deployment Provider's label, base URL, protocol, metadata vendor,
+    /// API key, or enabled state (Operator only).
     pub async fn admin_update_deployment_provider(
         &self,
         operator: &HostAccount,
@@ -757,11 +1327,13 @@ impl ControlPlane {
         self.reject_single_origin_mutation()?;
         if patch.name.is_none()
             && patch.base_url.is_none()
+            && patch.protocol.is_none()
+            && patch.metadata_vendor.is_none()
             && patch.api_key.is_none()
             && patch.enabled.is_none()
         {
             return Err(HostingError::Message(
-                "specify at least one field to update (name, base_url, api_key, or enabled)"
+                "specify at least one field to update (name, base_url, protocol, metadata_vendor, api_key, or enabled)"
                     .to_owned(),
             ));
         }
@@ -783,6 +1355,33 @@ impl ControlPlane {
             let trimmed = base_url.trim();
             validate_deployment_provider_url(trimmed)?;
             provider.base_url = trimmed.to_owned();
+        }
+        if let Some(protocol) = patch.protocol {
+            provider.protocol = protocol_to_str(protocol)?;
+        }
+        if let Some(metadata_vendor) = patch.metadata_vendor {
+            match metadata_vendor
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                Some(vendor_id) => {
+                    let catalog = self
+                        .catalog
+                        .catalog()
+                        .await
+                        .map_err(|error| HostingError::Message(error.to_string()))?;
+                    if catalog.provider(vendor_id).is_none() {
+                        return Err(HostingError::Message(format!(
+                            "the catalog has no vendor {vendor_id:?}"
+                        )));
+                    }
+                    provider.vendor = Some(vendor_id.to_owned());
+                }
+                None => {
+                    provider.vendor = None;
+                }
+            }
         }
         if let Some(api_key) = patch.api_key {
             let trimmed = api_key.trim();
@@ -831,63 +1430,331 @@ impl ControlPlane {
             .host_provider(provider_id)
             .await?
             .ok_or(HostingError::NotFound("no such Deployment Provider"))?;
-        let protocol: neha::surface::ProviderProtocol = serde_json::from_value(
-            serde_json::Value::String(provider.protocol.clone()),
-        )
-        .map_err(|_| {
-            HostingError::Message(format!(
-                "unsupported Deployment Provider protocol {:?}",
-                provider.protocol
-            ))
-        })?;
+        let protocol = protocol_from_str(&provider.protocol)?;
         let api_key = self.open_provider_key(provider.id, &provider.sealed_api_key)?;
-        let trimmed_key = api_key.trim();
-        match discover_models_with_timeout(
+        Ok(self
+            .probe_deployment_endpoint(&provider.base_url, protocol, &api_key, None)
+            .await)
+    }
+
+    /// Tests an unsaved Deployment Provider draft or a saved Deployment Provider
+    /// with optional draft overrides (Operator only).
+    pub async fn admin_test_deployment_provider_draft(
+        &self,
+        operator: &HostAccount,
+        request: AdminTestProviderDraftRequest,
+    ) -> Result<AdminProviderTestResponse, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Providers")
+            .await?;
+        let (base_url, protocol, api_key) = if let Some(provider_id) = request.provider_id {
+            let provider = self
+                .store
+                .host_provider(provider_id)
+                .await?
+                .ok_or(HostingError::NotFound("no such Deployment Provider"))?;
+            let saved_protocol = protocol_from_str(&provider.protocol)?;
+            let explicit_key = request
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(str::to_owned);
+            let base_url = request
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| provider.base_url.clone());
+            validate_deployment_provider_url(&base_url)?;
+            if explicit_key.is_none() && !same_url_origin(&provider.base_url, &base_url) {
+                return Err(HostingError::Message(
+                    "provide an API key when testing a different host or origin".to_owned(),
+                ));
+            }
+            let protocol = request.protocol.unwrap_or(saved_protocol);
+            let api_key = match explicit_key {
+                Some(key) => key,
+                None => self.open_provider_key(provider.id, &provider.sealed_api_key)?,
+            };
+            (base_url, protocol, api_key)
+        } else {
+            let vendor = request
+                .vendor
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let (vendor_base, vendor_protocol) = if let Some(vendor_id) = vendor {
+                let catalog = self
+                    .catalog
+                    .catalog()
+                    .await
+                    .map_err(|error| HostingError::Message(error.to_string()))?;
+                let entry = catalog.provider(vendor_id).ok_or_else(|| {
+                    HostingError::Message(format!("the catalog has no vendor {vendor_id:?}"))
+                })?;
+                (entry.base_url(), entry.protocol())
+            } else {
+                (None, None)
+            };
+            let base_url = request
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .map(str::to_owned)
+                .or(vendor_base)
+                .ok_or_else(|| {
+                    HostingError::Message(
+                        "testing a Deployment Provider draft needs a base_url".to_owned(),
+                    )
+                })?;
+            let protocol = request
+                .protocol
+                .or(vendor_protocol)
+                .unwrap_or(ProviderProtocol::ChatCompletions);
+            let api_key = request.api_key.unwrap_or_default();
+            (base_url, protocol, api_key)
+        };
+        validate_deployment_provider_url(&base_url)?;
+        Ok(self
+            .probe_deployment_endpoint(&base_url, protocol, &api_key, request.model.as_deref())
+            .await)
+    }
+
+    /// Re-discovers Models from one Deployment Provider's endpoint (or catalog)
+    /// and inserts any newly listed Models as draft without disturbing existing
+    /// Models, pricing, or publish state (Operator only).
+    pub async fn admin_refresh_deployment_provider(
+        &self,
+        operator: &HostAccount,
+        provider_id: Id,
+    ) -> Result<AdminProviderRefreshedResponse, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Providers")
+            .await?;
+        self.reject_single_origin_mutation()?;
+        let provider = self
+            .store
+            .host_provider(provider_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Deployment Provider"))?;
+        let protocol = protocol_from_str(&provider.protocol)?;
+        let api_key = self.open_provider_key(provider.id, &provider.sealed_api_key)?;
+        let existing = self.store.list_host_models(Some(provider.id)).await?;
+        let existing_names: HashSet<String> = existing.iter().map(|m| m.name.clone()).collect();
+        let catalog = self.catalog.catalog().await.ok();
+        let now = Timestamp::now().as_microseconds();
+
+        let live = discover_models_with_timeout(
             &provider.base_url,
-            trimmed_key,
+            api_key.trim(),
             protocol,
             self.policy.security.trusted_operator(),
             std::time::Duration::from_secs(10),
         )
-        .await
-        {
+        .await;
+
+        let new_models: Vec<HostModelRecord> = match live {
             Ok(discovered) => {
-                if !trimmed_key.is_empty()
-                    && discovered.iter().any(|model| {
-                        model.name.contains(trimmed_key)
-                            || model
+                reject_credential_echo(&discovered, &api_key)?;
+                discovered
+                    .into_iter()
+                    .filter(|item| !existing_names.contains(&item.name))
+                    .map(|item| {
+                        let matched = catalog.as_deref().and_then(|cat| {
+                            cat.lookup_model(provider.vendor.as_deref(), &item.name, protocol)
+                        });
+                        HostModelRecord {
+                            id: Id::new(),
+                            provider_id: provider.id,
+                            name: item.name,
+                            display_name: item
                                 .display_name
-                                .as_deref()
-                                .is_some_and(|name| name.contains(trimmed_key))
+                                .or_else(|| matched.as_ref().and_then(|m| m.display_name.clone())),
+                            context_limit: item
+                                .context_limit
+                                .or_else(|| matched.as_ref().and_then(|m| m.context_limit))
+                                .unwrap_or(FALLBACK_CONTEXT_LIMIT),
+                            max_output: item
+                                .max_output
+                                .or_else(|| matched.as_ref().and_then(|m| m.max_output))
+                                .unwrap_or(FALLBACK_MAX_OUTPUT),
+                            reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
+                            tools: matched.as_ref().is_none_or(|m| m.tools),
+                            thinking: matched.as_ref().and_then(|m| m.thinking.clone()),
+                            pricing: matched.and_then(|m| m.pricing),
+                            published: false,
+                            created_at: now,
+                            updated_at: now,
+                        }
                     })
-                {
-                    return Ok(AdminProviderTestResponse {
-                        ok: false,
-                        model_count: 0,
-                        error: Some(
-                            "the endpoint echoed the credential in its Model list; check it before trusting the address"
-                                .to_owned(),
-                        ),
-                    });
-                }
-                Ok(AdminProviderTestResponse {
-                    ok: true,
-                    model_count: discovered.len(),
-                    error: None,
-                })
+                    .collect()
             }
             Err(error) => {
-                let mut text = error.to_string();
-                if !trimmed_key.is_empty() {
-                    text = text.replace(trimmed_key, "<redacted>");
+                if let Some(vendor_id) = provider.vendor.as_deref()
+                    && let Some(entry) = catalog.as_deref().and_then(|cat| cat.provider(vendor_id))
+                {
+                    entry
+                        .models
+                        .values()
+                        .filter(|item| !existing_names.contains(&item.id))
+                        .map(|item| HostModelRecord {
+                            id: Id::new(),
+                            provider_id: provider.id,
+                            name: item.id.clone(),
+                            display_name: (item.name != item.id).then(|| item.name.clone()),
+                            context_limit: if item.context_limit_stated {
+                                item.context_limit
+                            } else {
+                                FALLBACK_CONTEXT_LIMIT
+                            },
+                            max_output: if item.max_output_stated {
+                                item.max_output
+                            } else {
+                                FALLBACK_MAX_OUTPUT
+                            },
+                            reads_images: item.reads_images,
+                            tools: item.tool_call,
+                            thinking: item.thinking_for(protocol),
+                            pricing: item.pricing.clone(),
+                            published: false,
+                            created_at: now,
+                            updated_at: now,
+                        })
+                        .collect()
+                } else {
+                    return Err(HostingError::Message(error.to_string()));
                 }
-                Ok(AdminProviderTestResponse {
-                    ok: false,
-                    model_count: 0,
-                    error: Some(text),
-                })
             }
+        };
+
+        let added_count = new_models.len();
+        if !new_models.is_empty() {
+            self.store.insert_host_models(&new_models, None).await?;
         }
+        let config = self.store.deployment_config().await?;
+        let all_models = self.store.list_host_models(Some(provider.id)).await?;
+        let published_count = all_models.iter().filter(|m| m.published).count();
+        let provider_view = AdminProviderView {
+            id: provider.id,
+            name: provider.name.clone(),
+            protocol: provider.protocol,
+            base_url: provider.base_url,
+            vendor: provider.vendor,
+            enabled: provider.enabled,
+            created_at: provider.created_at,
+            updated_at: provider.updated_at,
+            model_count: all_models.len(),
+            published_count,
+        };
+        let model_views = all_models
+            .into_iter()
+            .map(|m| admin_model_view(m, provider.name.clone(), config.default_model_id))
+            .collect();
+        Ok(AdminProviderRefreshedResponse {
+            provider: provider_view,
+            models: model_views,
+            added_count,
+        })
+    }
+
+    /// Manually adds one Model to an existing Deployment Provider (Operator only).
+    pub async fn admin_add_deployment_model(
+        &self,
+        operator: &HostAccount,
+        provider_id: Id,
+        decl: AdminModelDeclaration,
+    ) -> Result<AdminModelView, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Models")
+            .await?;
+        self.reject_single_origin_mutation()?;
+        let provider = self
+            .store
+            .host_provider(provider_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Deployment Provider"))?;
+        let protocol = protocol_from_str(&provider.protocol)?;
+        let model_name = decl.name.trim().to_owned();
+        if model_name.is_empty() {
+            return Err(HostingError::Message("a Model needs a name".to_owned()));
+        }
+        if decl.context_limit == Some(0) {
+            return Err(HostingError::Message(
+                "context_limit must be greater than 0".to_owned(),
+            ));
+        }
+        if decl.max_output == Some(0) {
+            return Err(HostingError::Message(
+                "max_output must be greater than 0".to_owned(),
+            ));
+        }
+        let existing = self.store.list_host_models(Some(provider.id)).await?;
+        if existing.iter().any(|m| m.name == model_name) {
+            return Err(HostingError::Message(format!(
+                "Model {model_name:?} already exists on this Deployment Provider"
+            )));
+        }
+        let catalog = self.catalog.catalog().await.ok();
+        let matched = catalog
+            .as_deref()
+            .and_then(|cat| cat.lookup_model(provider.vendor.as_deref(), &model_name, protocol));
+        let pricing = decl
+            .pricing
+            .or_else(|| matched.as_ref().and_then(|m| m.pricing.clone()));
+        let published = decl.published.unwrap_or(false);
+        if published && pricing.is_none() {
+            return Err(HostingError::Message(format!(
+                "Model {model_name:?} needs pricing before it can be published (use $0 for free models)"
+            )));
+        }
+        let now = Timestamp::now().as_microseconds();
+        let record = HostModelRecord {
+            id: Id::new(),
+            provider_id: provider.id,
+            name: model_name,
+            display_name: decl
+                .display_name
+                .or_else(|| matched.as_ref().and_then(|m| m.display_name.clone())),
+            context_limit: decl
+                .context_limit
+                .or_else(|| matched.as_ref().and_then(|m| m.context_limit))
+                .unwrap_or(FALLBACK_CONTEXT_LIMIT),
+            max_output: decl
+                .max_output
+                .or_else(|| matched.as_ref().and_then(|m| m.max_output))
+                .unwrap_or(FALLBACK_MAX_OUTPUT),
+            reads_images: decl
+                .reads_images
+                .or_else(|| matched.as_ref().map(|m| m.reads_images))
+                .unwrap_or(false),
+            tools: decl
+                .tools
+                .or_else(|| matched.as_ref().map(|m| m.tools))
+                .unwrap_or(true),
+            thinking: decl.thinking.or_else(|| matched.and_then(|m| m.thinking)),
+            pricing,
+            published,
+            created_at: now,
+            updated_at: now,
+        };
+        let adopt_default = (record.published && record.tools).then_some(record.id);
+        let default_model_id = self
+            .store
+            .insert_host_models(std::slice::from_ref(&record), adopt_default)
+            .await?;
+        Ok(admin_model_view(record, provider.name, default_model_id))
+    }
+
+    /// Deletes one Deployment Model (Operator only).
+    pub async fn admin_delete_deployment_model(
+        &self,
+        operator: &HostAccount,
+        model_id: Id,
+    ) -> Result<bool, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Models")
+            .await?;
+        self.reject_single_origin_mutation()?;
+        Ok(self.store.delete_host_model(model_id).await?)
     }
 
     /// Deletes one Deployment Provider and its Models (Operator only).
@@ -920,30 +1787,18 @@ impl ControlPlane {
         let models = self.store.list_host_models(None).await?;
         let views = models
             .into_iter()
-            .map(|m| AdminModelView {
-                is_default: config.default_model_id == Some(m.id),
-                provider_name: providers
+            .map(|m| {
+                let provider_name = providers
                     .get(&m.provider_id)
                     .cloned()
-                    .unwrap_or_else(|| "Deployment".to_owned()),
-                id: m.id,
-                provider_id: m.provider_id,
-                name: m.name,
-                display_name: m.display_name,
-                context_limit: m.context_limit,
-                max_output: m.max_output,
-                reads_images: m.reads_images,
-                tools: m.tools,
-                pricing: m.pricing,
-                published: m.published,
-                created_at: m.created_at,
-                updated_at: m.updated_at,
+                    .unwrap_or_else(|| "Deployment".to_owned());
+                admin_model_view(m, provider_name, config.default_model_id)
             })
             .collect();
         Ok((config, views))
     }
 
-    /// Updates pricing, publish state, or recommended default status of one Deployment Model.
+    /// Updates pricing, specs, thinking, publish state, or recommended default status of one Deployment Model.
     pub async fn admin_update_deployment_model(
         &self,
         operator: &HostAccount,
@@ -964,6 +1819,9 @@ impl ControlPlane {
         }
         if let Some(pricing) = patch.pricing {
             model.pricing = pricing;
+        }
+        if let Some(thinking) = patch.thinking {
+            model.thinking = thinking;
         }
         if let Some(tools) = patch.tools {
             model.tools = tools;
@@ -1041,22 +1899,11 @@ impl ControlPlane {
             .host_provider(model.provider_id)
             .await?
             .map_or_else(|| "Deployment".to_owned(), |p| p.name);
-        Ok(AdminModelView {
-            is_default: config.default_model_id == Some(model.id),
+        Ok(admin_model_view(
+            model,
             provider_name,
-            id: model.id,
-            provider_id: model.provider_id,
-            name: model.name,
-            display_name: model.display_name,
-            context_limit: model.context_limit,
-            max_output: model.max_output,
-            reads_images: model.reads_images,
-            tools: model.tools,
-            pricing: model.pricing,
-            published: model.published,
-            created_at: model.created_at,
-            updated_at: model.updated_at,
-        })
+            config.default_model_id,
+        ))
     }
 
     async fn current_web_search_view(&self) -> Result<WebSearchConfigView, HostingError> {
@@ -1771,9 +2618,27 @@ mod web_search_tests {
                 }
 
                 // Default model selection: configured default if returned & tool-capable,
-                // else first returned tool-capable model, else None.
+                // else for an Account without positive credit the first free tool-capable
+                // model if any, else first returned tool-capable model, else None.
+                let has_positive_credit = credit
+                    .as_ref()
+                    .is_some_and(|c| !c.suspended && c.granted_micro_usd > c.spent_micro_usd);
+                let is_free_model = |m: &HostModelRecord| {
+                    m.pricing.as_ref().is_some_and(ModelPricing::is_free)
+                };
                 let expected_default = default_model_id
                     .filter(|id| catalog.models.iter().any(|m| m.id == *id && m.tools))
+                    .or_else(|| {
+                        (!has_positive_credit)
+                            .then(|| {
+                                catalog
+                                    .models
+                                    .iter()
+                                    .find(|m| m.tools && is_free_model(m))
+                                    .map(|m| m.id)
+                            })
+                            .flatten()
+                    })
                     .or_else(|| catalog.models.iter().find(|m| m.tools).map(|m| m.id));
                 prop_assert_eq!(catalog.default_model_id, expected_default);
 
@@ -1785,10 +2650,12 @@ mod web_search_tests {
                     let expected_ever_funded = credit
                         .as_ref()
                         .is_some_and(|c| c.granted_micro_usd > 0 || c.suspended);
-                    let expected_funded = !paused
-                        && credit
-                            .as_ref()
-                            .is_some_and(|c| !c.suspended && c.granted_micro_usd > c.spent_micro_usd);
+                    let suspended = credit.as_ref().is_some_and(|c| c.suspended);
+                    let default_is_free = expected_default
+                        .and_then(|id| catalog.models.iter().find(|m| m.id == id))
+                        .is_some_and(is_free_model);
+                    let expected_funded =
+                        !paused && !suspended && (has_positive_credit || default_is_free);
                     prop_assert_eq!(catalog.ever_funded, expected_ever_funded);
                     prop_assert_eq!(catalog.funded, expected_funded);
                 }

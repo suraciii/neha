@@ -1671,6 +1671,74 @@ pub async fn admin_update_provider(
         .context("the deployment did not answer with JSON")
 }
 
+/// Refreshes one Deployment hosted Provider's Model listing (Operator only).
+pub async fn admin_refresh_provider(
+    credential: &HostCredential,
+    id: &str,
+) -> Result<neha_host_api::AdminProviderRefreshedResponse> {
+    let id = path_segment(id)?;
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/admin/providers/{id}/refresh",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Adds one Model manually to an existing Deployment Provider (Operator only).
+pub async fn admin_add_model(
+    credential: &HostCredential,
+    provider_id: &str,
+    body: &Value,
+) -> Result<AdminModelUpdatedResponse> {
+    let provider_id = path_segment(provider_id)?;
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/admin/providers/{provider_id}/models",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(body)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Deletes one Deployment hosted Model (Operator only).
+pub async fn admin_delete_model(credential: &HostCredential, id: &str) -> Result<()> {
+    let id = path_segment(id)?;
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .delete(format!("{}/api/host/admin/models/{id}", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
 /// Tests one Deployment hosted Provider's stored endpoint and sealed API key (Operator only).
 pub async fn admin_test_provider(
     credential: &HostCredential,

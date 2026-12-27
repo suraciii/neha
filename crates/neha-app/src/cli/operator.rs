@@ -209,9 +209,15 @@ pub(super) enum OperatorProviderCommand {
         /// Optional protocol override.
         #[arg(long, value_parser = parse_protocol)]
         protocol: Option<ProviderProtocol>,
+        /// Restrict imported Models to these names (repeat for multiple).
+        #[arg(long = "model", value_name = "MODEL")]
+        selected_models: Vec<String>,
         /// Model name to publish immediately (repeat for multiple).
         #[arg(long = "publish", value_name = "MODEL")]
         publish: Vec<String>,
+        /// Immediately publish every connected Model that has catalog pricing.
+        #[arg(long)]
+        publish_all_priced: bool,
     },
     /// Add a custom Deployment hosted Provider.
     Add {
@@ -224,6 +230,15 @@ pub(super) enum OperatorProviderCommand {
         /// Protocol: chat-completions, openai-responses, or anthropic-messages.
         #[arg(long, default_value = "chat-completions", value_parser = parse_protocol)]
         protocol: ProviderProtocol,
+        /// Optional catalog vendor id for Model specs and reference pricing.
+        #[arg(long)]
+        metadata_vendor: Option<String>,
+        /// Optional default context window override for custom Models.
+        #[arg(long)]
+        context_limit: Option<u32>,
+        /// Optional default max output tokens override for custom Models.
+        #[arg(long)]
+        max_output: Option<u32>,
         /// Declared Model name (repeat for multiple, or pass --discover).
         #[arg(
             long = "model",
@@ -234,8 +249,11 @@ pub(super) enum OperatorProviderCommand {
         /// Discover Models from the endpoint.
         #[arg(long, conflicts_with = "models")]
         discover: bool,
+        /// Immediately publish every connected Model that has catalog pricing.
+        #[arg(long)]
+        publish_all_priced: bool,
     },
-    /// Edit a Deployment hosted Provider's label, base URL, API key, or enabled state.
+    /// Edit a Deployment hosted Provider's label, base URL, protocol, metadata vendor, API key, or enabled state.
     Edit {
         /// Deployment Provider identifier.
         id: Id,
@@ -245,6 +263,12 @@ pub(super) enum OperatorProviderCommand {
         /// New endpoint base URL.
         #[arg(long)]
         base_url: Option<String>,
+        /// New protocol override: chat-completions, openai-responses, or anthropic-messages.
+        #[arg(long, value_parser = parse_protocol)]
+        protocol: Option<ProviderProtocol>,
+        /// Catalog metadata vendor id (pass empty string to clear).
+        #[arg(long)]
+        metadata_vendor: Option<String>,
         /// Rotate the Provider's sealed API key (reads from NEHA_PROVIDER_KEY or hidden prompt).
         #[arg(long)]
         rotate_key: bool,
@@ -257,6 +281,14 @@ pub(super) enum OperatorProviderCommand {
         /// Enable or disable the Provider (`true` or `false`).
         #[arg(long, value_name = "BOOL")]
         enabled: Option<bool>,
+        /// Print raw JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Refresh one Deployment hosted Provider to import newly listed Models as drafts.
+    Refresh {
+        /// Deployment Provider identifier.
+        id: Id,
         /// Print raw JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -444,6 +476,30 @@ pub(super) enum OperatorModelCommand {
     Default {
         /// Deployment Model id or exact name.
         model: String,
+    },
+    /// Add one Model manually to an existing Deployment Provider.
+    Add {
+        /// Deployment Provider identifier.
+        provider: Id,
+        /// Upstream Model name.
+        name: String,
+        /// Optional friendly display name.
+        #[arg(long)]
+        display_name: Option<String>,
+        /// Mark this Deployment Model explicitly free (0 / 0 credits).
+        #[arg(long)]
+        free: bool,
+        /// Publish immediately when pricing is set or catalog pricing is known.
+        #[arg(long)]
+        publish: bool,
+    },
+    /// Remove one Deployment hosted Model.
+    Remove {
+        /// Deployment Model id or exact name.
+        model: String,
+        /// Remove without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -1517,21 +1573,22 @@ async fn operator_provider(
             name,
             base_url,
             protocol,
+            selected_models,
             publish,
+            publish_all_priced,
         } => {
             let api_key = provider_key()?;
-            let body = host::admin_add_provider(
-                &credential,
-                &json!({
-                    "name": name,
-                    "vendor": vendor,
-                    "base_url": base_url,
-                    "protocol": protocol,
-                    "api_key": api_key,
-                    "publish_models": publish,
-                }),
-            )
-            .await?;
+            let payload = json!({
+                "name": name,
+                "vendor": vendor,
+                "base_url": base_url,
+                "protocol": protocol,
+                "api_key": api_key,
+                "selected_models": (!selected_models.is_empty()).then_some(selected_models),
+                "publish_models": publish,
+                "publish_all_priced": publish_all_priced,
+            });
+            let body = host::admin_add_provider(&credential, &payload).await?;
             println!(
                 "Added Deployment Provider {} ({}) with {} model(s) ({} published).",
                 body.provider.id,
@@ -1544,8 +1601,12 @@ async fn operator_provider(
             name,
             base_url,
             protocol,
+            metadata_vendor,
+            context_limit,
+            max_output,
             models,
             discover,
+            publish_all_priced,
         } => {
             let api_key = provider_key()?;
             let declarations: Vec<Value> = models.into_iter().map(|m| json!({"name": m})).collect();
@@ -1555,23 +1616,30 @@ async fn operator_provider(
                     "name": name,
                     "base_url": base_url,
                     "protocol": protocol,
+                    "metadata_vendor": metadata_vendor,
+                    "default_context_limit": context_limit,
+                    "default_max_output": max_output,
                     "api_key": api_key,
                     "discover": discover,
                     "models": declarations,
+                    "publish_all_priced": publish_all_priced,
                 }),
             )
             .await?;
             println!(
-                "Added Deployment Provider {} ({}) with {} model(s). Set pricing and publish with `neha operator model`.",
+                "Added Deployment Provider {} ({}) with {} model(s) ({} published).",
                 body.provider.id,
                 escape_text(&body.provider.name),
                 body.provider.model_count,
+                body.provider.published_count,
             );
         }
         OperatorProviderCommand::Edit {
             id,
             name,
             base_url,
+            protocol,
+            metadata_vendor,
             rotate_key,
             api_key_stdin,
             api_key_file,
@@ -1590,6 +1658,17 @@ async fn operator_provider(
             if let Some(base_url) = base_url {
                 patch.insert("base_url".to_owned(), json!(base_url));
             }
+            if let Some(protocol) = protocol {
+                patch.insert("protocol".to_owned(), json!(protocol));
+            }
+            if let Some(vendor) = metadata_vendor {
+                let value = if vendor.trim().is_empty() {
+                    Value::Null
+                } else {
+                    json!(vendor.trim())
+                };
+                patch.insert("metadata_vendor".to_owned(), value);
+            }
             if let Some(api_key) = api_key {
                 patch.insert("api_key".to_owned(), json!(api_key));
             }
@@ -1598,7 +1677,7 @@ async fn operator_provider(
             }
             if patch.is_empty() {
                 bail!(
-                    "specify at least one of --name, --base-url, --rotate-key, --api-key-stdin, --api-key-file, or --enabled"
+                    "specify at least one of --name, --base-url, --protocol, --metadata-vendor, --rotate-key, --api-key-stdin, --api-key-file, or --enabled"
                 );
             }
             let updated =
@@ -1617,6 +1696,20 @@ async fn operator_provider(
                 } else {
                     "disabled"
                 }
+            );
+        }
+        OperatorProviderCommand::Refresh { id, json: json_out } => {
+            let refreshed = host::admin_refresh_provider(&credential, &id.to_string()).await?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&refreshed)?);
+                return Ok(());
+            }
+            println!(
+                "Refreshed Deployment Provider {} ({}): added {} new model(s) ({} total).",
+                refreshed.provider.id,
+                escape_text(&refreshed.provider.name),
+                refreshed.added_count,
+                refreshed.provider.model_count,
             );
         }
         OperatorProviderCommand::Test { id, json: json_out } => {
@@ -2025,6 +2118,52 @@ async fn operator_model(credential: HostCredential, command: OperatorModelComman
                 id,
                 escape_text(&updated.model.name)
             );
+        }
+        OperatorModelCommand::Add {
+            provider,
+            name,
+            display_name,
+            free,
+            publish,
+        } => {
+            let pricing = free.then_some(ModelPricing {
+                input: 0,
+                output: 0,
+                cache_read: None,
+                cache_write: None,
+                reasoning: None,
+                context_over_200k: None,
+                audio_input_per_minute: None,
+                tts_per_million_chars: None,
+                web_search_per_1k: None,
+            });
+            let added = host::admin_add_model(
+                &credential,
+                &provider.to_string(),
+                &json!({
+                    "name": name,
+                    "display_name": display_name,
+                    "pricing": pricing,
+                    "published": publish,
+                }),
+            )
+            .await?;
+            println!(
+                "Added Deployment Model {} ({}, {}).",
+                added.model.id,
+                escape_text(&added.model.name),
+                if added.model.published {
+                    "published"
+                } else {
+                    "draft"
+                }
+            );
+        }
+        OperatorModelCommand::Remove { model, yes } => {
+            let id = resolve_operator_model(&credential, &model).await?;
+            confirm_destructive(yes, &format!("Remove Deployment Model {model}?"))?;
+            host::admin_delete_model(&credential, &id).await?;
+            println!("Removed Deployment Model {id}.");
         }
     }
     Ok(())
@@ -3362,14 +3501,15 @@ mod tests {
 
     use super::{
         AccountCommand, AddressCommand, OAuthClientAuthMethod, OAuthSecretChoice, OperatorCommand,
-        OperatorComputeCommand, OperatorMailCommand, OperatorOAuthClientCommand,
-        OperatorPluginsCommand, OperatorWebSearchCommand, OperatorWebSearchMode,
-        OperatorWebSearchProvider, PluginSettingsUpdate, PublicDirectoryFlag, SpaceCommand,
-        apply_plugin_settings_update, build_oauth_client_input, client_secret_line,
-        credit_grant_row, find_oauth_client, hosted_compute_text, import_refusal,
-        invitation_status, invitation_token, normalized_client_url, oauth_client_lines,
-        oauth_secret_choice, operator_usage_text, parse_bool_flag, plugin_settings_lines,
-        resolve_web_search_price, select_owner_account, update_web_search_config,
+        OperatorComputeCommand, OperatorMailCommand, OperatorModelCommand,
+        OperatorOAuthClientCommand, OperatorPluginsCommand, OperatorProviderCommand,
+        OperatorWebSearchCommand, OperatorWebSearchMode, OperatorWebSearchProvider,
+        PluginSettingsUpdate, PublicDirectoryFlag, SpaceCommand, apply_plugin_settings_update,
+        build_oauth_client_input, client_secret_line, credit_grant_row, find_oauth_client,
+        hosted_compute_text, import_refusal, invitation_status, invitation_token,
+        normalized_client_url, oauth_client_lines, oauth_secret_choice, operator_usage_text,
+        parse_bool_flag, plugin_settings_lines, resolve_web_search_price, select_owner_account,
+        update_web_search_config,
     };
     use crate::cli::usage::UsageKind;
     use crate::cli::{Cli, Top};
@@ -5188,5 +5328,95 @@ mod tests {
             unknown.contains("the deployment refused (teapot): the deployment explains itself"),
             "{unknown}"
         );
+    }
+
+    #[test]
+    fn operator_provider_and_model_customization_flags_parse() {
+        let parsed = Cli::try_parse_from([
+            "neha",
+            "operator",
+            "provider",
+            "add",
+            "--name",
+            "Corp Gateway",
+            "--base-url",
+            "https://gateway.example.test/v1",
+            "--protocol",
+            "openai_responses",
+            "--metadata-vendor",
+            "deepseek",
+            "--context-limit",
+            "200000",
+            "--max-output",
+            "16384",
+            "--discover",
+            "--publish-all-priced",
+        ])
+        .expect("provider add with customization flags");
+        assert!(matches!(
+            parsed.command,
+            Top::Operator {
+                command: OperatorCommand::Provider {
+                    command: OperatorProviderCommand::Add {
+                        metadata_vendor: Some(_),
+                        context_limit: Some(200_000),
+                        max_output: Some(16_384),
+                        discover: true,
+                        publish_all_priced: true,
+                        ..
+                    },
+                },
+            }
+        ));
+
+        let provider_id = Id::new().to_string();
+        let refresh =
+            Cli::try_parse_from(["neha", "operator", "provider", "refresh", &provider_id])
+                .expect("provider refresh");
+        assert!(matches!(
+            refresh.command,
+            Top::Operator {
+                command: OperatorCommand::Provider {
+                    command: OperatorProviderCommand::Refresh { .. },
+                },
+            }
+        ));
+
+        let add_model = Cli::try_parse_from([
+            "neha",
+            "operator",
+            "model",
+            "add",
+            &provider_id,
+            "deepseek-chat",
+            "--display-name",
+            "DeepSeek Free",
+            "--free",
+            "--publish",
+        ])
+        .expect("model add");
+        assert!(matches!(
+            add_model.command,
+            Top::Operator {
+                command: OperatorCommand::Model {
+                    command: OperatorModelCommand::Add {
+                        free: true,
+                        publish: true,
+                        ..
+                    },
+                },
+            }
+        ));
+
+        let remove_model = Cli::try_parse_from(["neha", "operator", "model", "remove", "hm-1"])
+            .expect("model remove");
+        assert!(matches!(
+            remove_model.command,
+            Top::Operator {
+                command: OperatorCommand::Model {
+                    command: OperatorModelCommand::Remove { .. },
+                },
+            }
+        ));
     }
 }

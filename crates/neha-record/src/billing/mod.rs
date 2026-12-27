@@ -30,7 +30,7 @@ pub use ports::{
 pub use quota::{
     ComputeCheckContext, ComputeRefusal, QuotaCheckContext, build_credit_summary,
     build_credit_summary_with_compute, check_and_reserve_quota, check_compute_allowed,
-    check_quota_allowed, resolve_member_quota_status,
+    check_quota_allowed, check_quota_allowed_for_model, resolve_member_quota_status,
 };
 pub use reconcile::{
     clear_space_unsynced, fill_bot_usage_costs, has_space_unsynced, mark_space_unsynced,

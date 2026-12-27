@@ -15,7 +15,10 @@ import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
 import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
 import Tooltip from "@/shared/ui/Tooltip";
-import type { AdminBillingController } from "../model/adminBillingActions";
+import {
+  type AdminBillingController,
+  hasEffectiveFreeDefaultModel,
+} from "../model/adminBillingActions";
 import { activeAdminTab, adminTabs } from "../model/adminTabs";
 import { invitationTime, statusLabel } from "../model/hostFormat";
 import type {
@@ -172,6 +175,19 @@ export default function AdminView(props: AdminViewProps) {
   const tabs = (): AdminTab[] => adminTabs(props.capabilities);
   const activeTab = () => activeAdminTab(props.capabilities, props.adminTab);
 
+  // Quiet readiness advisory on the Invitations tab so an Operator knows before
+  // sharing links whether invited users will land directly on a working Primary
+  // Bot or will be asked for an API key / credits.
+  const inviteReadiness = () => {
+    if (!props.capabilities.models || !props.billing.modelsLoaded()) return null;
+    const published = props.billing.adminModels().filter((model) => model.published);
+    if (published.length === 0) return "no_models" as const;
+    const hasFree = hasEffectiveFreeDefaultModel(props.billing.adminModels());
+    const initialCredit = props.billing.deploymentConfig()?.default_initial_credit_micro_usd ?? 0;
+    if (!hasFree && initialCredit === 0 && props.capabilities.credits) return "no_credits" as const;
+    return null;
+  };
+
   function submitAdmission(event: SubmitEvent) {
     event.preventDefault();
     const parsed = Number.parseInt(draftQuota(), 10);
@@ -289,6 +305,30 @@ export default function AdminView(props: AdminViewProps) {
           <section class="host__section host__operator">
             <h2>{t("console.admin.invitations.title")}</h2>
             <p class="host__muted">{t("console.admin.invitations.hint")}</p>
+            <Show when={inviteReadiness()}>
+              {(state) => (
+                <div class="host__invite-readiness" role="status">
+                  <p class="host__muted">
+                    {t(
+                      state() === "no_models"
+                        ? "console.admin.invitations.readinessNoModels"
+                        : "console.admin.invitations.readinessNoCredits",
+                    )}
+                  </p>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    onClick={() => props.onTab(state() === "no_models" ? "models" : "credits")}
+                  >
+                    {t(
+                      state() === "no_models"
+                        ? "console.admin.invitations.openModels"
+                        : "console.admin.invitations.openCredits",
+                    )}
+                  </Button>
+                </div>
+              )}
+            </Show>
             {props.invitationControls()}
           </section>
         </TabPanel>

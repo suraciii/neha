@@ -1353,6 +1353,7 @@ const app = {
   "chat.onboarding.creditNeededMember":
     "No Credits are active on this Account yet. Open Credits in Console, or connect a personal model below.",
   "chat.onboarding.checking": "Checking…",
+  "chat.onboarding.connectOwnSpace": "Connect my own API key",
   "chat.onboarding.connectPersonal": "Connect my personal model",
   "chat.onboarding.member":
     "This Space doesn't have a model yet. Ask a Space Admin to connect one.",

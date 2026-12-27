@@ -336,8 +336,12 @@ impl HostStore {
         let mut q = exec.sql();
         q.push("UPDATE host_providers SET name = ")
             .bind(&provider.name)
+            .push(", protocol = ")
+            .bind(&provider.protocol)
             .push(", base_url = ")
             .bind(&provider.base_url)
+            .push(", vendor = ")
+            .bind(provider.vendor.as_deref())
             .push(", sealed_api_key = ")
             .bind(&provider.sealed_api_key)
             .push(", enabled = ")
@@ -349,6 +353,96 @@ impl HostStore {
         let updated = exec.execute(q).await?;
         tx.commit().await?;
         Ok(updated > 0)
+    }
+
+    pub async fn insert_host_models(
+        &self,
+        models: &[HostModelRecord],
+        adopt_default_model: Option<Id>,
+    ) -> Result<Option<Id>, HostError> {
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        for model in models {
+            let thinking_json = model
+                .thinking
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| HostError::Invalid(e.to_string()))?;
+            let pricing_json = model
+                .pricing
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| HostError::Invalid(e.to_string()))?;
+            let mut q = exec.sql();
+            q.insert("host_models")
+                .col("id", model.id)
+                .col("provider_id", model.provider_id)
+                .col("name", &model.name)
+                .col("display_name", model.display_name.as_deref())
+                .col("context_limit", i64::from(model.context_limit))
+                .col("max_output", i64::from(model.max_output))
+                .col_flag("reads_images", model.reads_images)
+                .col_flag("tools", model.tools)
+                .col("thinking_json", thinking_json)
+                .col("pricing_json", pricing_json)
+                .col_flag("published", model.published)
+                .col("created_at", model.created_at)
+                .col("updated_at", model.updated_at)
+                .finish();
+            exec.execute(q).await?;
+        }
+        if let Some(candidate) = adopt_default_model {
+            let now = models.first().map_or(0, |m| m.updated_at);
+            let mut q = exec.sql();
+            q.push(
+                "INSERT INTO host_deployment_config \
+                 (config_key, managed_models_paused, default_initial_credit_micro_usd, \
+                  default_model_id, updated_at) \
+                 VALUES ('default', 0, 0, ",
+            )
+            .bind(candidate)
+            .push(", ")
+            .bind(now)
+            .push(
+                ") ON CONFLICT (config_key) DO UPDATE SET \
+                    default_model_id = COALESCE(host_deployment_config.default_model_id, EXCLUDED.default_model_id), \
+                    updated_at = CASE \
+                        WHEN host_deployment_config.default_model_id IS NULL THEN EXCLUDED.updated_at \
+                        ELSE host_deployment_config.updated_at \
+                    END",
+            );
+            exec.execute(q).await?;
+        }
+        let mut q = exec.sql();
+        q.push("SELECT default_model_id FROM host_deployment_config WHERE config_key = 'default'");
+        let default_model_id = exec
+            .fetch_optional(q)
+            .await?
+            .map(|row| row.get_opt_id("default_model_id"))
+            .transpose()?
+            .flatten();
+        tx.commit().await?;
+        Ok(default_model_id)
+    }
+
+    pub async fn delete_host_model(&self, id: Id) -> Result<bool, HostError> {
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let mut clear = exec.sql();
+        clear
+            .push(
+                "UPDATE host_deployment_config SET default_model_id = NULL \
+                 WHERE config_key = 'default' AND default_model_id = ",
+            )
+            .bind(id);
+        exec.execute(clear).await?;
+        let mut del = exec.sql();
+        del.push("DELETE FROM host_models WHERE id = ").bind(id);
+        let deleted = exec.execute(del).await?;
+        tx.commit().await?;
+        Ok(deleted > 0)
     }
 
     pub async fn delete_host_provider(&self, id: Id) -> Result<bool, HostError> {

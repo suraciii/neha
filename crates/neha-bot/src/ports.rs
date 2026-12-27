@@ -542,6 +542,7 @@ pub trait BotQuotaPort: Send + Sync {
         scope: ProviderScope,
         model_name: &'a str,
         model_priced: bool,
+        model_free: bool,
         acting: Id,
         now: Timestamp,
         in_group: bool,

@@ -1,28 +1,41 @@
 //! Operator Deployment hosted Providers & Models management tab.
+//!
+//! Reuses the shared `ProviderConnectForm` so Operators get the exact same
+//! vendor catalog, live discovery, connection testing, custom-endpoint, and
+//! metadata-vendor customization as Space Admins, layered with Deployment
+//! Credit pricing, immediate publishing, and initial-credit readiness.
 
-import { createSignal, For, Show } from "solid-js";
-import type { ProviderProtocol } from "@/shared/api";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import type {
+  CatalogVendor,
+  ProviderPreviewResult,
+  ProviderProtocol,
+  ProviderTestResult,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { formatDeploymentModelRate } from "@/shared/lib/usage";
-import Badge from "@/shared/ui/Badge";
+import { parseCreditsInputToMilli } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
-import Disclosure from "@/shared/ui/Disclosure";
 import EmptyState from "@/shared/ui/EmptyState";
-import { Field, Input, Select } from "@/shared/ui/Field";
-import IconButton from "@/shared/ui/IconButton";
+import { Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import PasswordInput from "@/shared/ui/PasswordInput";
-import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
 import { TabPanel } from "@/shared/ui/TabBar";
-import Tooltip from "@/shared/ui/Tooltip";
-import VendorPicker from "@/shared/ui/VendorPicker";
-import type { AdminBillingController } from "../model/adminBillingActions";
-import type { AdminModelView, AdminPreviewModel, AdminUpdateModelInput } from "../model/hostTypes";
+import ProviderConnectForm, {
+  type CustomProviderInput,
+  type ProviderConnectInput,
+  type ProviderPreviewInput,
+} from "@/widgets/provider-connect";
+import {
+  type AdminBillingController,
+  hasEffectiveFreeDefaultModel,
+  toDeploymentProviderTestResult,
+} from "../model/adminBillingActions";
+import type { AdminModelView, AdminUpdateModelInput } from "../model/hostTypes";
 import AdminModelConfigDialog from "./AdminModelConfigDialog";
+import AdminProviderCard from "./AdminProviderCard";
 import AdminWebSearchSection from "./AdminWebSearchSection";
 
 interface AdminModelsTabProps {
@@ -31,152 +44,168 @@ interface AdminModelsTabProps {
 }
 
 export default function AdminModelsTab(props: AdminModelsTabProps) {
-  const [providerMode, setProviderMode] = createSignal<"catalog" | "custom">("catalog");
-  const [vendor, setVendor] = createSignal("");
-  const [providerName, setProviderName] = createSignal("");
-  const [protocol, setProtocol] = createSignal<ProviderProtocol>("chat_completions");
-  const [baseUrl, setBaseUrl] = createSignal("");
-  const [apiKey, setApiKey] = createSignal("");
-  const [customModels, setCustomModels] = createSignal("");
-  const [discoveredModels, setDiscoveredModels] = createSignal<AdminPreviewModel[]>([]);
-  const [selectedModels, setSelectedModels] = createSignal<string[]>([]);
-  const [modelFilter, setModelFilter] = createSignal("");
-  const [discoveryError, setDiscoveryError] = createSignal<string | null>(null);
-  const [formError, setFormError] = createSignal<string | null>(null);
-
-  const [configuringModel, setConfiguringModel] = createSignal<AdminModelView | null>(null);
+  const [addingProvider, setAddingProvider] = createSignal(false);
+  const [publishOnConnect, setPublishOnConnect] = createSignal(true);
+  const [configuring, setConfiguring] = createSignal<{
+    model: AdminModelView;
+    protocol: string;
+  } | null>(null);
+  const [initialCreditDraft, setInitialCreditDraft] = createSignal("");
+  const [initialCreditError, setInitialCreditError] = createSignal<string | null>(null);
 
   const paused = () => props.billing.deploymentConfig()?.managed_models_paused === true;
+  const showAddForm = () => addingProvider() || props.billing.adminProviders().length === 0;
 
-  function selectedVendor(): string {
-    const chosen = vendor().trim();
-    if (chosen !== "") return chosen;
-    return props.billing.catalogVendors()[0]?.id ?? "";
-  }
+  const catalogVendors = createMemo<CatalogVendor[]>(() =>
+    props.billing.catalogVendors().map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      npm: "",
+      protocol: entry.protocol ?? null,
+      selectable: entry.protocol !== null,
+      api: entry.base_url ?? null,
+      env: [],
+      doc: entry.doc ?? null,
+      model_count: entry.model_count,
+    })),
+  );
 
-  let discoveryGeneration = 0;
-
-  function resetDiscovery() {
-    discoveryGeneration += 1;
-    setDiscoveredModels([]);
-    setSelectedModels([]);
-    setModelFilter("");
-    setDiscoveryError(null);
-  }
-
-  function filteredModels(): AdminPreviewModel[] {
-    const query = modelFilter().trim().toLowerCase();
-    if (query === "") return discoveredModels();
-    return discoveredModels().filter(
-      (model) =>
-        model.name.toLowerCase().includes(query) ||
-        (model.display_name ?? "").toLowerCase().includes(query),
-    );
-  }
-
-  function toggleModelSelection(name: string) {
-    setSelectedModels((current) =>
-      current.includes(name) ? current.filter((entry) => entry !== name) : [...current, name],
-    );
-  }
-
-  function selectFilteredModels() {
-    setSelectedModels((current) => [
-      ...new Set([...current, ...filteredModels().map((model) => model.name)]),
-    ]);
-  }
-
-  async function fetchAvailableModels() {
-    setFormError(null);
-    setDiscoveryError(null);
-    const url = baseUrl().trim();
-    if (url === "") {
-      setDiscoveryError(t("console.admin.models.discoverUrlRequired"));
-      return;
+  const modelsByProvider = createMemo(() => {
+    const grouped = new Map<string, AdminModelView[]>();
+    for (const model of props.billing.adminModels()) {
+      const list = grouped.get(model.provider_id);
+      if (list) list.push(model);
+      else grouped.set(model.provider_id, [model]);
     }
-    const generation = discoveryGeneration;
-    try {
-      const models = await props.billing.previewProviderModels({
-        base_url: url,
-        protocol: protocol(),
-        ...(apiKey().trim() === "" ? {} : { api_key: apiKey().trim() }),
-      });
-      if (generation !== discoveryGeneration) return;
-      setDiscoveredModels(models);
-      setSelectedModels([]);
-      setModelFilter("");
-      if (models.length === 0) setDiscoveryError(t("console.admin.models.discoverEmpty"));
-    } catch (reason) {
-      if (generation !== discoveryGeneration) return;
-      resetDiscovery();
-      setDiscoveryError(reason instanceof Error ? reason.message : t("console.error.generic"));
-    }
-  }
+    return grouped;
+  });
 
-  function clearCustomForm() {
-    setApiKey("");
-    setProviderName("");
-    setBaseUrl("");
-    setCustomModels("");
-    resetDiscovery();
-  }
+  const publishedModels = createMemo(() =>
+    props.billing.adminModels().filter((model) => model.published),
+  );
+  const hasFreeDefault = createMemo(() =>
+    hasEffectiveFreeDefaultModel(props.billing.adminModels()),
+  );
+  const needsInitialCredit = createMemo(
+    () =>
+      props.billing.modelsLoaded() &&
+      !paused() &&
+      publishedModels().length > 0 &&
+      !hasFreeDefault() &&
+      (props.billing.deploymentConfig()?.default_initial_credit_micro_usd ?? 0) === 0,
+  );
 
-  async function submitProvider(event: SubmitEvent) {
-    event.preventDefault();
-    setFormError(null);
-    const key = apiKey().trim();
-    if (key === "") return;
-    if (providerMode() === "catalog") {
-      const chosenVendor = selectedVendor();
-      if (chosenVendor === "") return;
-      const ok = await props.billing.addProvider({
-        vendor: chosenVendor,
-        ...(providerName().trim() === "" ? {} : { name: providerName().trim() }),
-        ...(baseUrl().trim() === "" ? {} : { base_url: baseUrl().trim() }),
-        api_key: key,
-      });
-      if (ok) {
-        setApiKey("");
-        setProviderName("");
-        setBaseUrl("");
-      }
-      return;
-    }
-    const url = baseUrl().trim();
-    const modelNames = customModels()
-      .split(",")
-      .map((entry) => entry.trim())
-      .filter((entry) => entry !== "");
-    if (url === "") {
-      setFormError(t("console.admin.models.providerUrlRequired"));
-      return;
-    }
-    const selected = selectedModels();
-    if (selected.length > 0) {
-      const ok = await props.billing.addProvider({
-        ...(providerName().trim() === "" ? {} : { name: providerName().trim() }),
-        protocol: protocol(),
-        base_url: url,
-        api_key: key,
-        discover: true,
-        selected_models: selected,
-      });
-      if (ok) clearCustomForm();
-      return;
-    }
-    if (modelNames.length === 0) {
-      setFormError(t("console.admin.models.modelsRequired"));
-      return;
-    }
+  async function handleConnectCatalog(input: ProviderConnectInput): Promise<boolean> {
+    const selected =
+      input.enabledModels && input.enabledModels.length > 0 ? input.enabledModels : undefined;
     const ok = await props.billing.addProvider({
-      ...(providerName().trim() === "" ? {} : { name: providerName().trim() }),
-      protocol: protocol(),
-      base_url: url,
-      api_key: key,
-      discover: false,
-      models: modelNames.map((name) => ({ name })),
+      vendor: input.vendor,
+      ...(input.name ? { name: input.name } : {}),
+      ...(input.baseUrl ? { base_url: input.baseUrl } : {}),
+      ...(input.protocol ? { protocol: input.protocol } : {}),
+      api_key: input.apiKey,
+      ...(input.discover ? { discover: true } : {}),
+      ...(selected ? { selected_models: selected } : {}),
+      publish_all_priced: publishOnConnect(),
     });
-    if (ok) clearCustomForm();
+    if (ok) setAddingProvider(false);
+    return ok;
+  }
+
+  async function handleConnectCustom(input: CustomProviderInput): Promise<boolean> {
+    const selected =
+      input.enabledModels && input.enabledModels.length > 0 ? input.enabledModels : undefined;
+    const manualModels = (input.models && input.models.length > 0 ? input.models : [input.model])
+      .map((name) => name.trim())
+      .filter((name) => name !== "");
+    const contextLimit = input.overrides?.context_limit ?? undefined;
+    const maxOutput = input.overrides?.max_output ?? undefined;
+    const readsImages = input.overrides?.reads_images;
+    const ok = await props.billing.addProvider({
+      ...(input.name ? { name: input.name } : {}),
+      protocol: input.protocol,
+      base_url: input.baseUrl,
+      api_key: input.apiKey,
+      ...(input.metadataVendor ? { metadata_vendor: input.metadataVendor } : {}),
+      ...(contextLimit !== undefined ? { default_context_limit: contextLimit } : {}),
+      ...(maxOutput !== undefined ? { default_max_output: maxOutput } : {}),
+      ...(input.discover
+        ? { discover: true, ...(selected ? { selected_models: selected } : {}) }
+        : {
+            discover: false,
+            models: manualModels.map((name) => ({
+              name,
+              ...(readsImages !== undefined ? { reads_images: readsImages } : {}),
+            })),
+          }),
+      publish_all_priced: publishOnConnect(),
+    });
+    if (ok) setAddingProvider(false);
+    return ok;
+  }
+
+  async function handlePreviewProvider(
+    input: ProviderPreviewInput,
+  ): Promise<ProviderPreviewResult> {
+    const response = await props.billing.previewProvider({
+      ...(input.vendor ? { vendor: input.vendor } : {}),
+      ...(input.baseUrl ? { base_url: input.baseUrl } : {}),
+      ...(input.protocol ? { protocol: input.protocol } : {}),
+      ...(input.apiKey ? { api_key: input.apiKey } : {}),
+      ...(input.metadataVendor ? { metadata_vendor: input.metadataVendor } : {}),
+    });
+    const protocol: ProviderProtocol = response.protocol ?? input.protocol ?? "chat_completions";
+    return {
+      ...(input.vendor ? { vendor: input.vendor } : {}),
+      protocol,
+      base_url: response.base_url ?? input.baseUrl ?? "",
+      metadata_vendor: response.metadata_vendor ?? input.metadataVendor ?? null,
+      default_model: response.default_model ?? null,
+      ...(response.suggested_base_url ? { suggested_base_url: response.suggested_base_url } : {}),
+      discovery_mode: response.discovery_mode === "catalog" ? "catalog" : "discover",
+      models: response.models.map((model) => {
+        const thinking = model.thinking ?? null;
+        const levels = thinking?.levels.map((entry) => entry.level) ?? [];
+        return {
+          name: model.name,
+          display_name: model.display_name,
+          context_limit: model.context_limit ?? 128_000,
+          max_output: model.max_output ?? 8_192,
+          reads_images: model.reads_images,
+          thinks: levels.length > 0,
+          tools: model.tools,
+          thinking,
+          thinking_levels: levels,
+        };
+      }),
+    };
+  }
+
+  async function handleTestProvider(input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    model?: string;
+  }): Promise<ProviderTestResult> {
+    const response = await props.billing.testProviderDraft({
+      base_url: input.baseUrl,
+      api_key: input.apiKey,
+      protocol: input.protocol,
+      ...(input.model ? { model: input.model } : {}),
+    });
+    return toDeploymentProviderTestResult(response);
+  }
+
+  async function submitInlineInitialCredit(event: SubmitEvent) {
+    event.preventDefault();
+    setInitialCreditError(null);
+    const parsed = parseCreditsInputToMilli(initialCreditDraft());
+    if (parsed === null || parsed === 0) {
+      setInitialCreditError(t("console.admin.credits.invalidAmount"));
+      return;
+    }
+    const ok = await props.billing.saveInitialCredit(parsed);
+    if (ok) setInitialCreditDraft("");
   }
 
   function saveModelConfig(modelId: string, patch: AdminUpdateModelInput): Promise<boolean> {
@@ -193,10 +222,18 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
           </div>
           <div class="host__billing-status">
             <StatePill
-              class="host__status"
               state={paused() ? "attention" : "connected"}
               label={t(paused() ? "console.admin.models.paused" : "console.admin.models.active")}
             />
+            <Show when={props.billing.adminProviders().length > 0 && !addingProvider()}>
+              <Button
+                variant="primary"
+                disabled={props.busy}
+                onClick={() => setAddingProvider(true)}
+              >
+                {t("console.admin.models.addProvider")}
+              </Button>
+            </Show>
             <InlineConfirm
               armed={props.billing.armedGlobalPause()}
               label={t(paused() ? "console.admin.models.resume" : "console.admin.models.pause")}
@@ -215,276 +252,72 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
           </div>
         </div>
 
-        <Show when={props.billing.loadingModels() && props.billing.adminProviders().length === 0}>
-          <LoadingState label={t("common.loading")} />
+        <Show when={needsInitialCredit()}>
+          <Banner tone="info" role="status" class="host__readiness-banner">
+            <div class="host__readiness-body">
+              <p>{t("console.admin.models.initialCreditNeeded")}</p>
+              <form
+                class="host__readiness-form"
+                onSubmit={(event) => void submitInlineInitialCredit(event)}
+              >
+                <Input
+                  class="mono host__readiness-input"
+                  type="text"
+                  inputmode="decimal"
+                  name="inline_default_initial_credit"
+                  ariaLabel={t("console.admin.models.initialCreditPlaceholder")}
+                  placeholder={t("console.admin.models.initialCreditPlaceholder")}
+                  value={initialCreditDraft()}
+                  disabled={props.busy}
+                  onInput={(event) => setInitialCreditDraft(event.currentTarget.value)}
+                />
+                <Button variant="primary" size="sm" type="submit" disabled={props.busy}>
+                  {t("console.admin.credits.saveInitial")}
+                </Button>
+              </form>
+              <Show when={initialCreditError()}>
+                {(message) => <p class="field__error">{message()}</p>}
+              </Show>
+            </div>
+          </Banner>
         </Show>
 
-        <div class="host__card">
-          <h3>{t("console.admin.models.addProvider")}</h3>
-          <SegmentedControl<"catalog" | "custom">
-            label={t("console.admin.models.addProvider")}
-            value={providerMode()}
-            items={[
-              { value: "catalog", label: t("console.admin.models.providerMode.catalog") },
-              { value: "custom", label: t("console.admin.models.providerMode.custom") },
-            ]}
-            onChange={(next) => {
-              setProviderMode(next);
-              setApiKey("");
-              setFormError(null);
-              resetDiscovery();
-            }}
-          />
+        <Show when={props.billing.loadingModels() && props.billing.adminProviders().length === 0}>
+          <LoadingState label={t("console.admin.loading")} />
+        </Show>
 
-          <form class="host__billing-form" onSubmit={(event) => void submitProvider(event)}>
-            <Show
-              when={providerMode() === "catalog"}
-              fallback={
-                <>
-                  <div class="host__billing-grid">
-                    <Field label={t("console.admin.models.providerName")}>
-                      <Input
-                        type="text"
-                        name="deployment_provider_name"
-                        value={providerName()}
-                        disabled={props.busy}
-                        onInput={(event) => setProviderName(event.currentTarget.value)}
-                      />
-                    </Field>
-                    <Field label={t("console.admin.models.providerProtocol")}>
-                      <Select
-                        name="deployment_provider_protocol"
-                        value={protocol()}
-                        disabled={props.busy}
-                        onChange={(event) => {
-                          setProtocol(event.currentTarget.value as ProviderProtocol);
-                          resetDiscovery();
-                        }}
-                      >
-                        <option value="chat_completions">
-                          {t("settings.protocol.chat_completions")}
-                        </option>
-                        <option value="openai_responses">
-                          {t("settings.protocol.openai_responses")}
-                        </option>
-                        <option value="anthropic_messages">
-                          {t("settings.protocol.anthropic_messages")}
-                        </option>
-                      </Select>
-                    </Field>
-                    <Field label={t("console.admin.models.providerUrl")}>
-                      <Input
-                        type="url"
-                        name="deployment_provider_url"
-                        required
-                        value={baseUrl()}
-                        disabled={props.busy}
-                        onInput={(event) => {
-                          setBaseUrl(event.currentTarget.value);
-                          resetDiscovery();
-                        }}
-                      />
-                    </Field>
-                    <Field label={t("console.admin.models.providerKey")}>
-                      <PasswordInput
-                        name="deployment_provider_key"
-                        required
-                        autocomplete="off"
-                        value={apiKey()}
-                        disabled={props.busy}
-                        onInput={(event) => {
-                          setApiKey(event.currentTarget.value);
-                          resetDiscovery();
-                        }}
-                        showLabel={t("common.showSecret")}
-                        hideLabel={t("common.hideSecret")}
-                      />
-                    </Field>
-                  </div>
-
-                  <div class="host__billing-actions">
-                    <Button
-                      variant="quiet"
-                      disabled={props.busy || props.billing.previewingProvider()}
-                      onClick={() => void fetchAvailableModels()}
-                    >
-                      {t(
-                        props.billing.previewingProvider()
-                          ? "common.loading"
-                          : "console.admin.models.discover",
-                      )}
-                    </Button>
-                  </div>
-
-                  <Show when={discoveryError()}>
-                    {(message) => <Banner tone="error">{message()}</Banner>}
-                  </Show>
-
-                  <Show when={discoveredModels().length > 0}>
-                    <fieldset class="host__billing-discovery">
-                      <legend>{t("console.admin.models.discovered")}</legend>
-                      <div class="host__billing-discovery-tools">
-                        <Input
-                          type="search"
-                          ariaLabel={t("console.admin.models.searchModels")}
-                          placeholder={t("console.admin.models.searchModels")}
-                          value={modelFilter()}
-                          disabled={props.busy}
-                          onInput={(event) => setModelFilter(event.currentTarget.value)}
-                        />
-                        <Button
-                          variant="quiet"
-                          disabled={props.busy}
-                          onClick={selectFilteredModels}
-                        >
-                          {t("console.admin.models.selectAll")}
-                        </Button>
-                        <Button
-                          variant="quiet"
-                          disabled={props.busy}
-                          onClick={() => setSelectedModels([])}
-                        >
-                          {t("console.admin.models.clearSelection")}
-                        </Button>
-                        <span class="host__muted">
-                          {t("console.admin.models.selectedCount", {
-                            selected: selectedModels().length,
-                            total: discoveredModels().length,
-                          })}
-                        </span>
-                      </div>
-                      <Show when={filteredModels().length > 0}>
-                        <ul class="host__billing-model-options">
-                          <For each={filteredModels()}>
-                            {(model) => (
-                              <li>
-                                <Checkbox
-                                  class="host__billing-model-option"
-                                  ariaLabel={model.name}
-                                  checked={selectedModels().includes(model.name)}
-                                  disabled={props.busy}
-                                  onChange={() => toggleModelSelection(model.name)}
-                                >
-                                  <span>{model.display_name ?? model.name}</span>
-                                  <Show
-                                    when={
-                                      model.display_name !== null &&
-                                      model.display_name !== model.name
-                                    }
-                                  >
-                                    <code class="host__id">{model.name}</code>
-                                  </Show>
-                                </Checkbox>
-                              </li>
-                            )}
-                          </For>
-                        </ul>
-                      </Show>
-                      <Show when={filteredModels().length === 0}>
-                        <EmptyState
-                          align="start"
-                          size="sm"
-                          title={t("console.admin.models.noMatch")}
-                        />
-                      </Show>
-                    </fieldset>
-                  </Show>
-
-                  <Disclosure title={t("console.admin.models.manualModels")}>
-                    <Field label={t("console.admin.models.providerModels")}>
-                      <Input
-                        class="mono"
-                        type="text"
-                        name="deployment_provider_models"
-                        placeholder="gpt-4o-mini, claude-sonnet-4-5"
-                        value={customModels()}
-                        disabled={props.busy}
-                        onInput={(event) => setCustomModels(event.currentTarget.value)}
-                      />
-                    </Field>
-                  </Disclosure>
-                </>
-              }
+        <Show when={showAddForm()}>
+          <div class="host__card host__billing-form">
+            <h3>{t("console.admin.models.addProvider")}</h3>
+            <Checkbox
+              name="deployment_publish_on_connect"
+              checked={publishOnConnect()}
+              disabled={props.busy}
+              onChange={setPublishOnConnect}
             >
-              <div class="host__billing-grid">
-                <Field label={t("console.admin.models.providerVendor")}>
-                  <Show
-                    when={props.billing.catalogVendors().length > 0}
-                    fallback={
-                      <Input
-                        type="text"
-                        name="deployment_provider_vendor"
-                        required
-                        placeholder="openai"
-                        value={vendor()}
-                        disabled={props.busy}
-                        onInput={(event) => setVendor(event.currentTarget.value)}
-                      />
-                    }
-                  >
-                    <VendorPicker
-                      name="deployment_provider_vendor"
-                      ariaLabel={t("console.admin.models.providerVendor")}
-                      searchPlaceholder={t("settings.models.quick.search")}
-                      value={selectedVendor()}
-                      disabled={props.busy}
-                      options={props.billing.catalogVendors().map((entry) => ({
-                        value: entry.id,
-                        label: entry.name,
-                        meta: `${entry.priced_model_count}/${entry.model_count}`,
-                      }))}
-                      onChange={setVendor}
-                    />
-                  </Show>
-                </Field>
-                <Field label={t("console.admin.models.providerKey")}>
-                  <PasswordInput
-                    name="deployment_provider_key"
-                    required
-                    autocomplete="off"
-                    value={apiKey()}
-                    disabled={props.busy}
-                    onInput={(event) => {
-                      setApiKey(event.currentTarget.value);
-                      resetDiscovery();
-                    }}
-                    showLabel={t("common.showSecret")}
-                    hideLabel={t("common.hideSecret")}
-                  />
-                </Field>
-                <Field label={t("console.admin.models.providerName")}>
-                  <Input
-                    type="text"
-                    name="deployment_provider_name"
-                    value={providerName()}
-                    disabled={props.busy}
-                    onInput={(event) => setProviderName(event.currentTarget.value)}
-                  />
-                </Field>
-                <Field label={t("console.admin.models.providerUrl")}>
-                  <Input
-                    type="url"
-                    name="deployment_provider_url"
-                    value={baseUrl()}
-                    disabled={props.busy}
-                    onInput={(event) => setBaseUrl(event.currentTarget.value)}
-                  />
-                </Field>
-              </div>
-            </Show>
-
-            <Show when={formError()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
-            <div class="host__billing-actions">
-              <Button
-                variant="primary"
-                type="submit"
-                disabled={props.busy || props.billing.previewingProvider()}
-              >
-                {t("console.admin.models.providerConnect")}
-              </Button>
-            </div>
-          </form>
-        </div>
+              <span>{t("console.admin.models.publishOnConnect")}</span>
+            </Checkbox>
+            <p class="host__muted">{t("console.admin.models.publishOnConnectHint")}</p>
+            <ProviderConnectForm
+              vendors={catalogVendors()}
+              vendorsLoading={props.billing.loadingModels() && catalogVendors().length === 0}
+              busy={props.busy}
+              onConnect={handleConnectCatalog}
+              onProvider={handleConnectCustom}
+              onPreviewProvider={handlePreviewProvider}
+              onTestProvider={handleTestProvider}
+              onCancel={
+                props.billing.adminProviders().length > 0
+                  ? () => setAddingProvider(false)
+                  : undefined
+              }
+              showCancel={props.billing.adminProviders().length > 0}
+              cancelInCustom={props.billing.adminProviders().length > 0}
+              personal
+              submitLabel={t("console.admin.models.providerConnect")}
+            />
+          </div>
+        </Show>
 
         <Show
           when={props.billing.adminProviders().length > 0}
@@ -498,156 +331,32 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
             </Show>
           }
         >
-          <ul class="host__spaces">
+          <div class="host__provider-list">
             <For each={props.billing.adminProviders()}>
               {(provider) => (
-                <li class="host__space">
-                  <div class="host__space-main">
-                    <strong>{provider.name}</strong>
-                    <span class="host__address">
-                      {provider.protocol} · {provider.base_url}
-                    </span>
-                    <span class="host__muted">
-                      {provider.published_count}/{provider.model_count}{" "}
-                      {t("console.admin.models.published")}
-                    </span>
-                  </div>
-                  <div class="host__space-actions">
-                    <InlineConfirm
-                      armed={props.billing.armedRemoveProvider() === provider.id}
-                      label={t("console.admin.models.removeProvider")}
-                      confirmLabel={t("console.admin.models.removeProvider_armed")}
-                      hint={t("console.admin.models.removeProvider_hint", { name: provider.name })}
-                      tone="danger"
-                      disabled={props.busy}
-                      onArm={() => void props.billing.removeProvider(provider)}
-                      onCancel={() => props.billing.setArmedRemoveProvider(null)}
-                      onConfirm={() => props.billing.removeProvider(provider)}
-                    />
-                  </div>
-                </li>
+                <AdminProviderCard
+                  provider={provider}
+                  models={modelsByProvider().get(provider.id) ?? []}
+                  billing={props.billing}
+                  busy={props.busy}
+                  onConfigureModel={(model, protocol) => setConfiguring({ model, protocol })}
+                />
               )}
             </For>
-          </ul>
-        </Show>
-
-        <Show
-          when={props.billing.adminModels().length > 0}
-          fallback={
-            <Show when={!props.billing.loadingModels()}>
-              <EmptyState align="start" size="sm" title={t("console.admin.models.modelsEmpty")} />
-            </Show>
-          }
-        >
-          <div class="host__table-wrap">
-            <table class="host__table">
-              <thead>
-                <tr>
-                  <th scope="col">{t("console.admin.tabs.models")}</th>
-                  <th scope="col">{t("settings.models.pricing.title")}</th>
-                  <th scope="col">{t("console.admin.credits.col.status")}</th>
-                  <th scope="col">{t("console.admin.credits.col.actions")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={props.billing.adminModels()}>
-                  {(model) => {
-                    const rate = () => formatDeploymentModelRate(model.pricing);
-                    return (
-                      <tr>
-                        <td data-label={t("console.admin.tabs.models")}>
-                          <div class="host__billing-model">
-                            <strong>{model.display_name ?? model.name}</strong>
-                            <code class="host__id">{model.name}</code>
-                            <span class="host__muted">{model.provider_name}</span>
-                          </div>
-                        </td>
-                        <td data-label={t("settings.models.pricing.title")}>
-                          <div class="host__billing-price-view">
-                            <span class="host__num">
-                              {rate() ?? t("settings.models.pricing.unpriced")}
-                            </span>
-                            <IconButton
-                              icon="edit"
-                              size="sm"
-                              label={t("console.admin.models.edit_aria", {
-                                name: model.display_name ?? model.name,
-                              })}
-                              disabled={props.busy}
-                              onClick={() => setConfiguringModel(model)}
-                            />
-                          </div>
-                        </td>
-                        <td data-label={t("console.admin.credits.col.status")}>
-                          <div class="host__billing-badges">
-                            <Badge class="host__badge">
-                              {t(
-                                model.published
-                                  ? "console.admin.models.published"
-                                  : "console.admin.models.draft",
-                              )}
-                            </Badge>
-                            <Show when={model.is_default}>
-                              <Badge class="host__badge">{t("console.admin.models.default")}</Badge>
-                            </Show>
-                          </div>
-                        </td>
-                        <td data-label={t("console.admin.credits.col.actions")}>
-                          <div class="host__billing-row-actions">
-                            <Tooltip
-                              content={t("console.admin.models.priceHint")}
-                              disabled={model.published || model.pricing !== null}
-                            >
-                              <Button
-                                variant="quiet"
-                                disabled={
-                                  props.busy || (!model.published && model.pricing === null)
-                                }
-                                onClick={() =>
-                                  void props.billing.updateModel(model.id, {
-                                    published: !model.published,
-                                  })
-                                }
-                              >
-                                {t(
-                                  model.published
-                                    ? "console.admin.models.unpublish"
-                                    : "console.admin.models.publish",
-                                )}
-                              </Button>
-                            </Tooltip>
-                            <Show when={model.published && !model.is_default && model.tools}>
-                              <Button
-                                variant="quiet"
-                                disabled={props.busy}
-                                onClick={() =>
-                                  void props.billing.updateModel(model.id, { is_default: true })
-                                }
-                              >
-                                {t("console.admin.models.setDefault")}
-                              </Button>
-                            </Show>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  }}
-                </For>
-              </tbody>
-            </table>
           </div>
         </Show>
 
         <AdminWebSearchSection billing={props.billing} busy={props.busy} />
       </section>
 
-      <Show when={configuringModel()} keyed>
-        {(model) => (
+      <Show when={configuring()} keyed>
+        {(target) => (
           <AdminModelConfigDialog
-            model={model}
+            model={target.model}
+            protocol={target.protocol}
             busy={props.busy}
             onSave={saveModelConfig}
-            onClose={() => setConfiguringModel(null)}
+            onClose={() => setConfiguring(null)}
           />
         )}
       </Show>

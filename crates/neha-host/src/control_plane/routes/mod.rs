@@ -31,11 +31,12 @@ use super::{ControlPlane, HostAccount, HostSpace};
 // the bodies moved out of this file; the facade imports them so those
 // paths keep resolving unchanged.
 use super::{
-    AdminAddProviderRequest, AdminBillingConfigPatch, AdminPreviewProviderRequest,
-    AdminProviderTestResponse, AdminUpdateModelRequest, AdminUpdateProviderRequest,
-    AdminWebSearchKeyRequest, AdminWebSearchTestResponse, AdminWebSearchUpdate, AdmissionSettings,
-    DeviceLoginState, EMAIL_UNCONFIGURED, HostError, HostLogin, HostingError, SpaceInvitationInfo,
-    connect, cookie_token, direct, store,
+    AdminAddProviderRequest, AdminBillingConfigPatch, AdminModelDeclaration,
+    AdminPreviewProviderRequest, AdminProviderTestResponse, AdminTestProviderDraftRequest,
+    AdminUpdateModelRequest, AdminUpdateProviderRequest, AdminWebSearchKeyRequest,
+    AdminWebSearchTestResponse, AdminWebSearchUpdate, AdmissionSettings, DeviceLoginState,
+    EMAIL_UNCONFIGURED, HostError, HostLogin, HostingError, SpaceInvitationInfo, connect,
+    cookie_token, direct, store,
 };
 
 use account::{
@@ -45,16 +46,18 @@ use account::{
 };
 
 use admin::{
-    account_billing, admin_account_credit_detail, admin_accounts, admin_add_deployment_provider,
-    admin_add_oauth_client, admin_billing_catalog, admin_clear_web_search_key,
-    admin_delete_deployment_provider, admin_delete_oauth_client, admin_deployment_usage,
-    admin_get_admission, admin_get_billing_config, admin_get_plugin_settings, admin_get_web_search,
+    account_billing, admin_account_credit_detail, admin_accounts, admin_add_deployment_model,
+    admin_add_deployment_provider, admin_add_oauth_client, admin_billing_catalog,
+    admin_clear_web_search_key, admin_delete_deployment_model, admin_delete_deployment_provider,
+    admin_delete_oauth_client, admin_deployment_usage, admin_get_admission,
+    admin_get_billing_config, admin_get_plugin_settings, admin_get_web_search,
     admin_grant_account_credit, admin_list_account_credits, admin_list_deployment_models,
     admin_list_deployment_providers, admin_list_oauth_clients,
-    admin_preview_deployment_provider_models, admin_reset_oauth_clients,
-    admin_reset_plugin_settings, admin_revoke_account_credit, admin_set_account_credit_suspended,
-    admin_set_web_search_key, admin_spaces, admin_system, admin_test_deployment_provider,
-    admin_test_mail, admin_test_web_search, admin_update_admission, admin_update_billing_config,
+    admin_preview_deployment_provider_models, admin_refresh_deployment_provider,
+    admin_reset_oauth_clients, admin_reset_plugin_settings, admin_revoke_account_credit,
+    admin_set_account_credit_suspended, admin_set_web_search_key, admin_spaces, admin_system,
+    admin_test_deployment_provider, admin_test_deployment_provider_draft, admin_test_mail,
+    admin_test_web_search, admin_update_admission, admin_update_billing_config,
     admin_update_deployment_model, admin_update_deployment_provider, admin_update_oauth_client,
     admin_update_plugin_settings, admin_update_web_search, reset_authenticator, update_account,
 };
@@ -248,12 +251,24 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
             post(admin_preview_deployment_provider_models),
         )
         .route(
+            "/api/host/admin/providers/test",
+            post(admin_test_deployment_provider_draft),
+        )
+        .route(
             "/api/host/admin/providers/{id}",
             patch(admin_update_deployment_provider).delete(admin_delete_deployment_provider),
         )
         .route(
             "/api/host/admin/providers/{id}/test",
             post(admin_test_deployment_provider),
+        )
+        .route(
+            "/api/host/admin/providers/{id}/refresh",
+            post(admin_refresh_deployment_provider),
+        )
+        .route(
+            "/api/host/admin/providers/{id}/models",
+            post(admin_add_deployment_model),
         )
         .route("/api/host/admin/models", get(admin_list_deployment_models))
         .route(
@@ -270,7 +285,7 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
         )
         .route(
             "/api/host/admin/models/{id}",
-            patch(admin_update_deployment_model),
+            patch(admin_update_deployment_model).delete(admin_delete_deployment_model),
         )
         .route(
             "/api/host/admin/billing/config",
@@ -371,17 +386,17 @@ async fn api_not_found() -> HostApiError {
 pub use neha_host_api::routes::{
     AcceptInvitationResponse, AcceptReceivedSpaceInvitationRequest, AdminAccountView,
     AdminAccountsResponse, AdminCatalogResponse, AdminModelUpdatedResponse, AdminModelsResponse,
-    AdminPreviewModelsResponse, AdminProviderCreatedResponse, AdminProviderUpdatedResponse,
-    AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse, AdminSystemView,
-    AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
-    BrowserConnectStarted, ConnectPairResponse, ConnectPairState, ConsoleAccountCapability,
-    ConsoleAdminCapabilities, ConsoleCapabilities, ConsoleInvitationsCapability, ConsoleSection,
-    ConsoleSpacesCapability, CreatedInvitation, CreatedSpaceResponse, DeploymentConfig,
-    DeviceApprovalResponse, DirectPairRequest, DirectPairResponse, DirectPairState,
-    EmailChangeResponse, ExternalProviderView, HostMe, IdentitiesResponse, InvitationsResponse,
-    LinkedIdentityResponse, LinkedIdentityView, MailTestResponse, ReceivedSpaceInvitationAccepted,
-    ReceivedSpaceInvitationsResponse, SessionView, SpaceInvitationComplete, SpaceView,
-    SpacesResponse, UrlResponse,
+    AdminPreviewModelsResponse, AdminProviderCreatedResponse, AdminProviderRefreshedResponse,
+    AdminProviderUpdatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
+    AdminSystemView, AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled,
+    BrowserConnectStart, BrowserConnectStarted, ConnectPairResponse, ConnectPairState,
+    ConsoleAccountCapability, ConsoleAdminCapabilities, ConsoleCapabilities,
+    ConsoleInvitationsCapability, ConsoleSection, ConsoleSpacesCapability, CreatedInvitation,
+    CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, DirectPairRequest,
+    DirectPairResponse, DirectPairState, EmailChangeResponse, ExternalProviderView, HostMe,
+    IdentitiesResponse, InvitationsResponse, LinkedIdentityResponse, LinkedIdentityView,
+    MailTestResponse, ReceivedSpaceInvitationAccepted, ReceivedSpaceInvitationsResponse,
+    SessionView, SpaceInvitationComplete, SpaceView, SpacesResponse, UrlResponse,
 };
 
 pub fn account_json(account: &HostAccount) -> Value {

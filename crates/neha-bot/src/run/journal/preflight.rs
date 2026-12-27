@@ -265,6 +265,7 @@ mod tests {
             _scope: ProviderScope,
             _model_name: &'a str,
             _model_priced: bool,
+            _model_free: bool,
             _acting: Id,
             _now: Timestamp,
             _in_group: bool,
