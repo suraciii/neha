@@ -711,6 +711,9 @@
     }
 
     .run-details__glance-cell {
+      /* Phone widths let the cells size to their content, so a longer value
+         such as "7 steps · 6 calls" stays whole without wrapping or clipping. */
+      flex: 1 1 auto;
       padding: var(--sp-2);
     }
 

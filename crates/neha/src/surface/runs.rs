@@ -189,6 +189,9 @@ pub struct RunTraceResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cwd: Option<String>,
+    /// How many steps the whole Run has, not only the steps on this page.
+    #[serde(default)]
+    pub step_count: u32,
     /// The steps the page holds, oldest first.
     pub steps: Vec<TraceStep>,
     /// Whether steps older than the page exist.

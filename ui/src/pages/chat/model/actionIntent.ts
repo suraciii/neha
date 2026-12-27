@@ -148,6 +148,13 @@ export function localizeResultHint(hint: string | null | undefined): string | nu
     const count = Number(bots[1]);
     return t(count === 1 ? "chat.activity.hint.bots.one" : "chat.activity.hint.bots", { count });
   }
+  const sessions = /^(\d+) sessions?$/.exec(value);
+  if (sessions?.[1] !== undefined) {
+    const count = Number(sessions[1]);
+    return t(count === 1 ? "chat.activity.hint.sessions.one" : "chat.activity.hint.sessions", {
+      count,
+    });
+  }
   const sources = /^(\d+) sources?$/.exec(value);
   if (sources?.[1] !== undefined) {
     const count = Number(sources[1]);
@@ -408,6 +415,8 @@ export function liveActionResultHint(fields: ActionResultFields): string | null 
       return jsonArrayCount(output, "computers", "computer", "computers");
     case "space_list_bots":
       return jsonArrayCount(output, "bots", "bot", "bots");
+    case "process_list":
+      return jsonArrayCount(output, "sessions", "session", "sessions");
     case WEB_SEARCH_TOOL: {
       // A successful search names how many sources it returned, so the row
       // says what the expanded source list holds.

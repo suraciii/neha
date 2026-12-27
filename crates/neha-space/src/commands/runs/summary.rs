@@ -5,6 +5,8 @@
 //! Message summaries, and the trace a Run details view reads — goes through
 //! this module, so the same action reads the same way everywhere.
 
+use std::collections::HashMap;
+
 use neha::id::Id;
 use neha::record::ActionStatus;
 use neha::tool::{MCP_ARGUMENT_KEYS, MCP_FALLBACK_MAX_CHARS, sensitive_argument_key};
@@ -31,18 +33,88 @@ pub(crate) struct Charms {
     pub result_hint: Option<String>,
 }
 
-/// Derives the visible summary and result cue of one live or detail action.
-pub(crate) fn for_action(state: &State, action: &ActionView) -> Charms {
-    let summary = match action.server {
-        Some(server) => mcp_summary(state, server, &action.tool, Some(&action.arguments)),
-        None => {
-            model_intent(&action.tool, &action.arguments).or_else(|| builtin_summary(state, action))
+/// The process labels a Run's `process_start` calls gave their sessions.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProcessLabels {
+    sessions: HashMap<String, String>,
+}
+
+impl ProcessLabels {
+    /// Builds the session-to-label map from one Run's live actions.
+    pub(crate) fn from_actions(actions: &[ActionView]) -> Self {
+        let mut labels = Self::default();
+        for action in actions {
+            if action.server.is_none() && action.tool == tools::PROCESS_START {
+                let session = (action.status == ActionStatus::Succeeded
+                    && !action.truncated
+                    && action.omitted_bytes == 0)
+                    .then(|| process_session_from_output(&action.output))
+                    .flatten();
+                labels.insert(
+                    session.as_deref(),
+                    model_intent(&action.tool, &action.arguments),
+                );
+            }
         }
-    };
+        labels
+    }
+
+    /// Builds the session-to-label map from one Run's projected actions.
+    pub(crate) fn from_snapshots(actions: &[RunActionTool]) -> Self {
+        let mut labels = Self::default();
+        for action in actions {
+            if action.server.is_none() && action.tool == tools::PROCESS_START {
+                labels.insert(action.process_session.as_deref(), snapshot_intent(action));
+            }
+        }
+        labels
+    }
+
+    fn insert(&mut self, session: Option<&str>, label: Option<String>) {
+        let Some(session) = session.map(str::trim).filter(|session| !session.is_empty()) else {
+            return;
+        };
+        match label {
+            Some(label) => {
+                self.sessions.insert(session.to_owned(), label);
+            }
+            None => {
+                self.sessions.remove(session);
+            }
+        }
+    }
+
+    fn label(&self, session: Option<&str>) -> Option<String> {
+        let session = session?.trim();
+        if session.is_empty() {
+            return None;
+        }
+        self.sessions.get(session).cloned()
+    }
+}
+
+/// Returns the session a complete `process_start` result names.
+fn process_session_from_output(output: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(output).ok()?;
+    let session = value.get("session")?.as_str()?.trim();
+    (!session.is_empty()).then(|| session.to_owned())
+}
+
+/// Derives the visible summary and result cue of one live or detail action.
+pub(crate) fn for_action(
+    state: &State,
+    action: &ActionView,
+    process_labels: &ProcessLabels,
+) -> Charms {
     let complete_output = (action.status == ActionStatus::Succeeded
         && !action.truncated
         && action.omitted_bytes == 0)
         .then_some(action.output.as_str());
+    let summary = match action.server {
+        Some(server) => mcp_summary(state, server, &action.tool, Some(&action.arguments)),
+        None => model_intent(&action.tool, &action.arguments)
+            .or_else(|| builtin_summary(state, action, process_labels)),
+    };
     let result_hint = result_hint_for(
         action.server,
         &action.tool,
@@ -61,10 +133,16 @@ pub(crate) fn for_action(state: &State, action: &ActionView) -> Charms {
 /// The projection carries the small extracted summary fields plus the older
 /// path/command/script hints, so the same rules work without a size limit on
 /// the call's arguments or a complete listing.
-pub(crate) fn for_snapshot(state: &State, action: &RunActionTool) -> Charms {
+pub(crate) fn for_snapshot(
+    state: &State,
+    action: &RunActionTool,
+    process_labels: &ProcessLabels,
+) -> Charms {
     let summary = match action.server {
         Some(server) => mcp_summary_value(state, server, &action.tool, action.mcp_arg.as_deref()),
-        None => snapshot_intent(action).or_else(|| snapshot_builtin_summary(action)),
+        None => {
+            snapshot_intent(action).or_else(|| snapshot_builtin_summary(action, process_labels))
+        }
     };
     let result_hint = result_hint_for(
         action.server,
@@ -136,7 +214,11 @@ fn intent_text(text: Option<&str>) -> Option<String> {
 }
 
 /// Applies the deterministic built-in rules to one live action.
-fn builtin_summary(state: &State, action: &ActionView) -> Option<String> {
+fn builtin_summary(
+    state: &State,
+    action: &ActionView,
+    process_labels: &ProcessLabels,
+) -> Option<String> {
     let arguments = &action.arguments;
     match action.tool.as_str() {
         tools::READ_FILE | tools::WRITE_FILE | tools::EDIT_FILE | tools::LIST_FILES => {
@@ -176,6 +258,9 @@ fn builtin_summary(state: &State, action: &ActionView) -> Option<String> {
         tools::APP_ACT => app_act_summary(arguments),
         "app_snapshot" => app_snapshot_summary(arguments),
         "app_click" | "app_type" | "app_set_value" | "app_scroll" => app_target_summary(arguments),
+        tools::PROCESS_READ | tools::PROCESS_WRITE | tools::PROCESS_STOP => {
+            process_labels.label(argument_str(arguments, "session_id"))
+        }
         // A secret-typing tool never names its Vault entry or field, and a
         // process start without a label has no deterministic description.
         tools::APP_TYPE_SECRET | tools::PROCESS_START => None,
@@ -184,7 +269,10 @@ fn builtin_summary(state: &State, action: &ActionView) -> Option<String> {
 }
 
 /// Applies the deterministic built-in rules to one projected action.
-fn snapshot_builtin_summary(action: &RunActionTool) -> Option<String> {
+fn snapshot_builtin_summary(
+    action: &RunActionTool,
+    process_labels: &ProcessLabels,
+) -> Option<String> {
     match action.tool.as_str() {
         tools::READ_FILE | tools::WRITE_FILE | tools::EDIT_FILE | tools::LIST_FILES => {
             file_path_summary(action.path.as_deref())
@@ -203,6 +291,9 @@ fn snapshot_builtin_summary(action: &RunActionTool) -> Option<String> {
             browser_snapshot_snapshot_summary(action.browser_query.as_deref())
         }
         tools::BROWSER_ACT => browser_act_snapshot_summary(action.browser_kinds.as_deref()),
+        tools::PROCESS_READ | tools::PROCESS_WRITE | tools::PROCESS_STOP => {
+            process_labels.label(action.process_session.as_deref())
+        }
         // A secret-typing tool never names its Vault entry or field, and a
         // process start without a label has no deterministic description.
         tools::APP_TYPE_SECRET | tools::PROCESS_START => None,
@@ -810,6 +901,7 @@ fn result_hint_for(
             json_array_count(output, "computers", "computer", "computers")
         }
         tools::SPACE_LIST_BOTS => json_array_count(output, "bots", "bot", "bots"),
+        tools::PROCESS_LIST => json_array_count(output, "sessions", "session", "sessions"),
         _ => None,
     }
 }
@@ -866,7 +958,10 @@ mod tests {
     use neha::seq::Seq;
     use serde_json::{Value, json};
 
-    use super::{clipped, for_action, for_snapshot, mcp_argument, one_line, visible_tool};
+    use super::{
+        Charms, ProcessLabels, clipped, for_action as live_charms, for_snapshot as snapshot_charms,
+        mcp_argument, one_line, visible_tool,
+    };
     use neha::tool::sensitive_argument_key;
     use neha_bot::run::redaction::{VAULT_WITHHELD_FAILURE, VAULT_WITHHELD_SUCCESS};
     use neha_record::state::{ActionView, McpServerView, SkillView, State};
@@ -921,6 +1016,7 @@ mod tests {
             from_path: None,
             to_path: None,
             command: None,
+            process_session: None,
             exit_code: None,
             script: None,
             listing_output: None,
@@ -979,6 +1075,14 @@ mod tests {
 
     fn hint(state: &State, action: &ActionView) -> Option<String> {
         for_action(state, action).result_hint
+    }
+
+    fn for_action(state: &State, action: &ActionView) -> Charms {
+        live_charms(state, action, &ProcessLabels::default())
+    }
+
+    fn for_snapshot(state: &State, action: &RunActionTool) -> Charms {
+        snapshot_charms(state, action, &ProcessLabels::default())
     }
 
     #[test]
@@ -2092,6 +2196,7 @@ mod tests {
             "list_computers",
             "space_list_computers",
             "space_list_bots",
+            "process_list",
         ] {
             for withheld in [VAULT_WITHHELD_SUCCESS, VAULT_WITHHELD_FAILURE] {
                 let mut live = action(tool, json!({}));
@@ -2146,6 +2251,164 @@ mod tests {
         secret_snapshot.mcp_arg = Some("password".to_owned());
         secret_snapshot.skill_arg = Some("vault-entry".to_owned());
         assert_eq!(for_snapshot(&state, &secret_snapshot).summary, None);
+    }
+
+    #[test]
+    fn process_followups_use_the_run_start_label_on_live_and_projected_paths() {
+        let state = State::default();
+        let start = |label: &str, output: &str| {
+            let mut action = action(
+                "process_start",
+                json!({"label": label, "command": "sleep 1"}),
+            );
+            action.output = output.to_owned();
+            action
+        };
+        let followup = |tool: &str, session: &str| action(tool, json!({"session_id": session}));
+        let actions = vec![
+            start("运行测试", r#"{"session":"sess-1"}"#),
+            followup("process_read", "sess-1"),
+            followup("process_write", "sess-1"),
+            followup("process_stop", "sess-1"),
+        ];
+        let labels = ProcessLabels::from_actions(&actions);
+        assert_eq!(
+            live_charms(&state, &actions[0], &labels).summary.as_deref(),
+            Some("运行测试")
+        );
+        for action in &actions[1..] {
+            assert_eq!(
+                live_charms(&state, action, &labels).summary.as_deref(),
+                Some("运行测试"),
+                "{} uses the process_start label",
+                action.tool
+            );
+        }
+        let unknown = followup("process_read", "sess-2");
+        assert_eq!(
+            live_charms(&state, &unknown, &labels).summary,
+            None,
+            "an unknown session falls back to no summary, never the session id"
+        );
+
+        // A session started in another Run never resolves in this Run.
+        let other_run = ProcessLabels::from_actions(&[start("其他进程", r#"{"session":"other"}"#)]);
+        assert_eq!(live_charms(&state, &actions[1], &other_run).summary, None);
+
+        for (label, output, truncated, omitted) in [
+            ("  ", r#"{"session":"sess-1"}"#, false, 0),
+            ("运行测试", "not json", false, 0),
+            ("运行测试", r#"{"session":"sess-1"}"#, true, 0),
+            ("运行测试", r#"{"session":"sess-1"}"#, false, 4),
+        ] {
+            let mut bad = start(label, output);
+            bad.truncated = truncated;
+            bad.omitted_bytes = omitted;
+            let labels = ProcessLabels::from_actions(&[bad]);
+            assert_eq!(
+                live_charms(&state, &actions[1], &labels).summary,
+                None,
+                "label {label:?}, output {output:?}, truncated {truncated}, omitted {omitted}"
+            );
+        }
+        let mut failed = start("运行测试", r#"{"session":"sess-1"}"#);
+        failed.status = ActionStatus::Failed;
+        let labels = ProcessLabels::from_actions(&[failed]);
+        assert_eq!(live_charms(&state, &actions[1], &labels).summary, None);
+
+        // The projection carries the same extracted session and label.
+        let mut snap_start = snapshot("process_start");
+        snap_start.intent = Some("运行测试".to_owned());
+        snap_start.process_session = Some("sess-1".to_owned());
+        let mut snap_read = snapshot("process_read");
+        snap_read.process_session = Some("sess-1".to_owned());
+        let mut snap_write = snapshot("process_write");
+        snap_write.process_session = Some("sess-1".to_owned());
+        let mut snap_stop = snapshot("process_stop");
+        snap_stop.process_session = Some("sess-1".to_owned());
+        let snapshots = vec![snap_start, snap_read, snap_write, snap_stop];
+        let snap_labels = ProcessLabels::from_snapshots(&snapshots);
+        for action in &snapshots[1..] {
+            assert_eq!(
+                snapshot_charms(&state, action, &snap_labels)
+                    .summary
+                    .as_deref(),
+                Some("运行测试"),
+                "projected {} uses the start label",
+                action.tool
+            );
+        }
+        let mut snap_unknown = snapshot("process_read");
+        snap_unknown.process_session = Some("sess-2".to_owned());
+        assert_eq!(
+            snapshot_charms(&state, &snap_unknown, &snap_labels).summary,
+            None
+        );
+        let mut blank_start = snapshot("process_start");
+        blank_start.intent = Some("  ".to_owned());
+        blank_start.process_session = Some("sess-1".to_owned());
+        let blank_labels = ProcessLabels::from_snapshots(&[blank_start]);
+        let mut snap_read = snapshot("process_read");
+        snap_read.process_session = Some("sess-1".to_owned());
+        assert_eq!(
+            snapshot_charms(&state, &snap_read, &blank_labels).summary,
+            None
+        );
+    }
+
+    #[test]
+    fn process_list_hint_counts_complete_sessions_only() {
+        let state = State::default();
+        let list = |output: &str| {
+            let mut action = action("process_list", json!({}));
+            action.output = output.to_owned();
+            action
+        };
+        assert_eq!(
+            hint(&state, &list(r#"{"sessions":[]}"#)).as_deref(),
+            Some("0 sessions")
+        );
+        assert_eq!(
+            hint(&state, &list(r#"{"sessions":[{"session":"a"}]}"#)).as_deref(),
+            Some("1 session")
+        );
+        assert_eq!(
+            hint(
+                &state,
+                &list(r#"{"sessions":[{"session":"a"},{"session":"b"}]}"#)
+            )
+            .as_deref(),
+            Some("2 sessions")
+        );
+        for output in ["", "not json", r#"{"other":[]}"#, r#"{"sessions":{}}"#] {
+            assert_eq!(hint(&state, &list(output)), None, "output {output:?}");
+        }
+        let mut truncated = list(r#"{"sessions":[{"session":"a"}]}"#);
+        truncated.truncated = true;
+        assert_eq!(hint(&state, &truncated), None);
+        let mut failed = list(r#"{"sessions":[{"session":"a"}]}"#);
+        failed.status = ActionStatus::Failed;
+        assert_eq!(hint(&state, &failed), None);
+        assert_eq!(
+            summary(&state, &list(r#"{"sessions":[{"session":"a"}]}"#)),
+            None,
+            "process_list summary stays empty; the localized hint owns the count"
+        );
+
+        let mut snap = snapshot("process_list");
+        snap.listing_output = Some(r#"{"sessions":[{"session":"a"},{"session":"b"}]}"#.to_owned());
+        let charms = snapshot_charms(&state, &snap, &ProcessLabels::default());
+        assert_eq!(charms.summary, None);
+        assert_eq!(charms.result_hint.as_deref(), Some("2 sessions"));
+        snap.status = ActionStatus::Failed;
+        let failed_charms = snapshot_charms(&state, &snap, &ProcessLabels::default());
+        assert_eq!(failed_charms.summary, None);
+        assert_eq!(failed_charms.result_hint, None);
+        snap.status = ActionStatus::Succeeded;
+        snap.listing_output = None;
+        let empty_charms = snapshot_charms(&state, &snap, &ProcessLabels::default());
+        assert_eq!(empty_charms.summary, None);
+        assert_eq!(empty_charms.result_hint, None);
     }
 
     #[test]

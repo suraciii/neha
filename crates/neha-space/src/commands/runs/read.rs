@@ -443,40 +443,45 @@ fn summary_actions(
         return (Vec::new(), Vec::new(), None);
     }
     let calls: Vec<neha::surface::RunSummaryAction> = match run {
-        ResolvedRun::Hot(run) => run
-            .actions
-            .iter()
-            .filter(|action| visible(action))
-            .map(|action| {
-                let charms = summary::for_action(state, action);
-                neha::surface::RunSummaryAction {
-                    tool: action.tool.clone(),
-                    server: action.server,
-                    path: action_path(action),
-                    status: Some(action.status),
-                    summary: charms.summary,
-                    result_hint: charms.result_hint,
-                    error: summary_error(action.error.as_deref()),
-                }
-            })
-            .collect(),
-        ResolvedRun::Projected(snapshot) => snapshot
-            .action_tools
-            .iter()
-            .filter(|action| summary::visible_tool(&action.tool, action.server))
-            .map(|action| {
-                let charms = summary::for_snapshot(state, action);
-                neha::surface::RunSummaryAction {
-                    tool: action.tool.clone(),
-                    server: action.server,
-                    path: action.path.clone(),
-                    status: Some(action.status),
-                    summary: charms.summary,
-                    result_hint: charms.result_hint,
-                    error: summary_error(action.error.as_deref()),
-                }
-            })
-            .collect(),
+        ResolvedRun::Hot(run) => {
+            let process_labels = summary::ProcessLabels::from_actions(&run.actions);
+            run.actions
+                .iter()
+                .filter(|action| visible(action))
+                .map(|action| {
+                    let charms = summary::for_action(state, action, &process_labels);
+                    neha::surface::RunSummaryAction {
+                        tool: action.tool.clone(),
+                        server: action.server,
+                        path: action_path(action),
+                        status: Some(action.status),
+                        summary: charms.summary,
+                        result_hint: charms.result_hint,
+                        error: summary_error(action.error.as_deref()),
+                    }
+                })
+                .collect()
+        }
+        ResolvedRun::Projected(snapshot) => {
+            let process_labels = summary::ProcessLabels::from_snapshots(&snapshot.action_tools);
+            snapshot
+                .action_tools
+                .iter()
+                .filter(|action| summary::visible_tool(&action.tool, action.server))
+                .map(|action| {
+                    let charms = summary::for_snapshot(state, action, &process_labels);
+                    neha::surface::RunSummaryAction {
+                        tool: action.tool.clone(),
+                        server: action.server,
+                        path: action.path.clone(),
+                        status: Some(action.status),
+                        summary: charms.summary,
+                        result_hint: charms.result_hint,
+                        error: summary_error(action.error.as_deref()),
+                    }
+                })
+                .collect()
+        }
     };
     let failed = calls
         .iter()
@@ -946,6 +951,7 @@ struct TracePage<'a> {
     cap: usize,
     summaries: &'a HashMap<u32, ReasoningSummary>,
     reasoning_text: &'a HashMap<u32, String>,
+    process_labels: &'a summary::ProcessLabels,
 }
 
 /// One Step of a trace page, with its first included call and total count.
@@ -974,6 +980,7 @@ fn build_steps(
         cap,
         summaries,
         reasoning_text,
+        process_labels,
     } = page;
     let mut plans = Vec::new();
     for step in steps {
@@ -1074,6 +1081,7 @@ fn build_steps(
                 run_active,
                 serde_json::to_string(&action.arguments).map_err(json_error)?,
                 &mut inline,
+                process_labels,
             ));
         }
         let used = plan.end.saturating_sub(plan.start);
@@ -1152,8 +1160,9 @@ fn trace_action(
     run_active: bool,
     arguments: String,
     inline: &mut InlinePage,
+    process_labels: &summary::ProcessLabels,
 ) -> TraceAction {
-    let charms = summary::for_action(state, action);
+    let charms = summary::for_action(state, action, process_labels);
     TraceAction {
         action: action.id,
         computer: action.computer,
@@ -1242,6 +1251,7 @@ fn trace(
     let run = &plan.run;
     let cwd = trace_cwd_for(state, run, account);
     let step_count = plan.all_steps.len();
+    let process_labels = summary::ProcessLabels::from_actions(&run.actions);
     let (start, end) = (plan.start, plan.end);
 
     // A page must stay well inside one frame even when every field needs JSON
@@ -1261,6 +1271,7 @@ fn trace(
                 cap,
                 summaries,
                 reasoning_text,
+                process_labels: &process_labels,
             },
         )?;
         let first_start = built.first().map_or(0, |step| step.start);
@@ -1284,6 +1295,7 @@ fn trace(
             approval: run.approval,
             question: run.question,
             cwd: cwd.clone(),
+            step_count: u32::try_from(step_count).unwrap_or(u32::MAX),
             steps: built.iter().map(|step| step.trace.clone()).collect(),
             has_earlier,
             has_later,

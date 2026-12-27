@@ -8302,6 +8302,8 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
     let update_act = Id::new();
     let nul_shell_act = Id::new();
     let listed_act = Id::new();
+    let process_start_act = Id::new();
+    let process_read_act = Id::new();
     let mcp_server = Id::new();
     let skill_id = Id::new();
     let large_listing = (0..1500)
@@ -8433,6 +8435,32 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
                         json!({"run": summary_run, "step": 3, "action": listed_act, "tool": "list_files", "status": "succeeded", "output": large_listing.clone()}),
                     )
                     .acting(owner),
+                    // Vault-withheld or otherwise non-JSON process_start output
+                    // stays free text instead of being cast to jsonb.
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 4, "action": process_start_act, "tool": "process_start", "arguments": {"command": "sleep 1", "label": "run tests"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 4, "action": process_start_act, "tool": "process_start", "status": "succeeded", "output": "the action ran, but its output was withheld"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 4, "action": process_read_act, "tool": "process_read", "arguments": {"session_id": "sess-1"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 4, "action": process_read_act, "tool": "process_read", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
                     EventDraft::new(
                         EventKind::RunFinished,
                         Author::Bot(bot),
@@ -8448,7 +8476,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
     fixture.rebuild_projections().await;
     let summary_by_id = reader.runs_by_ids(&[summary_run]).await.unwrap();
     let summary_tools = &summary_by_id.runs[0].action_tools;
-    assert_eq!(summary_tools.len(), 7);
+    assert_eq!(summary_tools.len(), 9);
     assert_eq!(summary_tools[4].instructions_bot, Some(bot));
     assert_eq!(summary_tools[0].status, neha::record::ActionStatus::Failed);
     assert_eq!(summary_tools[0].command.as_deref(), Some("echo 沧州天气"));
@@ -8501,6 +8529,17 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
         summary_tools[6].listing_output.as_deref(),
         Some(large_listing.as_str()),
         "a complete listing above 4 KiB keeps its whole output for count hints"
+    );
+    assert_eq!(summary_tools[7].tool, "process_start");
+    assert_eq!(
+        summary_tools[7].process_session, None,
+        "non-JSON process_start output must not fail the read or yield a session"
+    );
+    assert_eq!(summary_tools[8].tool, "process_read");
+    assert_eq!(
+        summary_tools[8].process_session.as_deref(),
+        Some("sess-1"),
+        "follow-up actions keep their session_id argument"
     );
 }
 

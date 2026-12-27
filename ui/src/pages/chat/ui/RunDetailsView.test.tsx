@@ -126,6 +126,7 @@ function runItem(overrides: Partial<RunListItem> = {}): RunListItem {
 function trace(overrides: Partial<RunTraceResult> = {}): RunTraceResult {
   return {
     run: runItem(),
+    step_count: 0,
     steps: [],
     has_earlier: false,
     has_later: false,
@@ -1333,6 +1334,101 @@ describe("RunDetailsView", () => {
     expect(bare.view.baseElement.querySelector(".run-details__model-line")).toBeNull();
   });
 
+  it("shows steps beside calls in Glance with singular forms and legacy fallback", async () => {
+    const plural = setup(
+      trace({
+        step_count: 6,
+        run: runItem({ action_count: 14 }),
+      }),
+    );
+    await waitFor(() =>
+      expect(plural.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy(),
+    );
+    expect(
+      element<HTMLElement>(plural.view.baseElement, "[data-run-glance]").textContent,
+    ).toContain("6 steps · 14 calls");
+    expect(
+      element<HTMLElement>(plural.view.baseElement, "[data-run-glance]").textContent,
+    ).toContain("Steps & calls");
+    cleanup();
+
+    const singular = setup(
+      trace({
+        step_count: 1,
+        run: runItem({ action_count: 1 }),
+      }),
+    );
+    await waitFor(() =>
+      expect(singular.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy(),
+    );
+    expect(
+      element<HTMLElement>(singular.view.baseElement, "[data-run-glance]").textContent,
+    ).toContain("1 step · 1 call");
+    cleanup();
+
+    setLocale("zh-CN");
+    const chinese = setup(
+      trace({
+        step_count: 6,
+        run: runItem({ action_count: 14 }),
+      }),
+    );
+    await waitFor(() =>
+      expect(chinese.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy(),
+    );
+    const chineseGlance = element<HTMLElement>(chinese.view.baseElement, "[data-run-glance]");
+    expect(chineseGlance.textContent).toContain("6 步 · 14 次");
+    expect(chineseGlance.textContent).toContain("步骤与调用");
+    expect(chineseGlance.textContent).not.toContain("次调用");
+    cleanup();
+
+    const chineseOne = setup(
+      trace({
+        step_count: 1,
+        run: runItem({ action_count: 1 }),
+      }),
+    );
+    await waitFor(() =>
+      expect(chineseOne.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy(),
+    );
+    expect(
+      element<HTMLElement>(chineseOne.view.baseElement, "[data-run-glance]").textContent,
+    ).toContain("1 步 · 1 次");
+    cleanup();
+    setLocale("en-US");
+
+    const zeroSteps = setup(
+      trace({
+        step_count: 0,
+        run: runItem({ action_count: 4 }),
+      }),
+    );
+    await waitFor(() =>
+      expect(zeroSteps.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy(),
+    );
+    const zeroGlance = element<HTMLElement>(zeroSteps.view.baseElement, "[data-run-glance]");
+    expect(zeroGlance.textContent).toContain("4 calls");
+    expect(zeroGlance.textContent).toContain("Calls");
+    expect(zeroGlance.textContent).not.toContain("Steps & calls");
+    expect(zeroGlance.textContent).not.toContain("step");
+    cleanup();
+
+    const missingSteps = setup(
+      trace({
+        run: runItem({ action_count: 2 }),
+        step_count: undefined as unknown as number,
+      }),
+    );
+    await waitFor(() =>
+      expect(missingSteps.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy(),
+    );
+    const missingGlance = element<HTMLElement>(missingSteps.view.baseElement, "[data-run-glance]");
+    expect(missingGlance.textContent).toContain("2 calls");
+    expect(missingGlance.textContent).toContain("Calls");
+    expect(missingGlance.textContent).not.toContain("Steps & calls");
+    expect(missingGlance.textContent).not.toContain("step");
+  });
+
   it("uses a compact mobile time, avoids orphaned separator dots, and isolates Stop from Close", async () => {
     const original = window.matchMedia;
     window.matchMedia = ((query: string) => ({
@@ -1727,6 +1823,45 @@ describe("RunDetailsView", () => {
     expect(text("a5").match(/Shell command/g)).toHaveLength(1);
     expect(text("a6")).toBe("Shell command on this Computer");
     expect(text("a6").match(/Shell command/g)).toHaveLength(1);
+  });
+
+  it("localizes a process_list session hint instead of showing an English summary", async () => {
+    setLocale("zh-CN");
+    const initial = trace({
+      steps: [
+        step({
+          actions: [
+            action({
+              action: "p1",
+              tool: "process_list",
+              summary: "process_list",
+              result_hint: "2 sessions",
+            }),
+            action({
+              action: "p2",
+              tool: "process_list",
+              summary: "process_list",
+              result_hint: "1 session",
+            }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".run-details__title").textContent).toBe("运行详情"),
+    );
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="p2"]')).toBeTruthy(),
+    );
+    const text = (id: string) =>
+      element<HTMLElement>(h.view.baseElement, `[data-action="${id}"]`).querySelector(
+        ".run-details__action-text",
+      )?.textContent ?? "";
+    expect(text("p1")).toContain("列出进程");
+    expect(text("p1")).toContain("2 个会话");
+    expect(text("p1")).not.toContain("2 sessions");
+    expect(text("p2")).toContain("1 个会话");
   });
 
   it("folds localized legacy summary shapes without repeating the tool name", async () => {

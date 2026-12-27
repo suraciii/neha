@@ -722,6 +722,7 @@ mod tests {
             approval: None,
             question: None,
             cwd: None,
+            step_count: 0,
             steps,
             has_earlier: false,
             has_later: false,

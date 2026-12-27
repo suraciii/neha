@@ -7526,6 +7526,11 @@ mod read_details {
         assert_eq!(first["steps"].as_array().unwrap().len(), 30);
         assert_eq!(first["steps"][0]["step"], json!(1));
         assert_eq!(first["steps"][29]["step"], json!(30));
+        assert_eq!(
+            first["step_count"],
+            json!(60),
+            "a page keeps the whole Run's step count"
+        );
         assert_eq!(first["cwd"], json!("/tmp/work"));
         assert_eq!(first["has_earlier"], json!(false));
         assert_eq!(first["has_later"], json!(true));
@@ -7547,6 +7552,11 @@ mod read_details {
             .unwrap();
         assert_eq!(second["steps"][0]["step"], json!(31));
         assert_eq!(second["steps"][29]["step"], json!(60));
+        assert_eq!(
+            second["step_count"],
+            json!(60),
+            "the later page reports the same whole Run's step count"
+        );
         assert_eq!(second["has_earlier"], json!(true));
         assert_eq!(second["has_later"], json!(false));
 
@@ -7965,6 +7975,305 @@ mod read_details {
                 .iter()
                 .all(|summary| !summary.contains(['\n', '\r']))
         );
+    }
+
+    #[tokio::test]
+    async fn process_followups_read_the_same_in_run_summary_trace_and_show() {
+        let details = Details::open().await;
+        let reply = Id::new();
+        let mut run = details.run.clone();
+        run.reply = Some(reply);
+        details.record_run(&run, true).await;
+
+        let pair = |action: Id,
+                    tool: &str,
+                    start: serde_json::Value,
+                    finish: serde_json::Value|
+         -> Vec<EventDraft> {
+            let mut started = start;
+            started["run"] = json!(run.id);
+            started["step"] = json!(1);
+            started["action"] = json!(action);
+            started["tool"] = json!(tool);
+            let mut finished = finish;
+            finished["run"] = json!(run.id);
+            finished["step"] = json!(1);
+            finished["action"] = json!(action);
+            finished["tool"] = json!(tool);
+            vec![
+                EventDraft::new(EventKind::ActionStarted, Author::Bot(details.bot), started)
+                    .acting(details.owner.id),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(details.bot),
+                    finished,
+                )
+                .acting(details.owner.id),
+            ]
+        };
+        let mut drafts = Vec::new();
+        drafts.extend(pair(
+            Id::new(),
+            "process_start",
+            json!({"arguments": {"command": "sleep 1", "label": "运行测试"}}),
+            json!({
+                "status": "succeeded",
+                "output": json!({"session": "sess-1"}).to_string(),
+            }),
+        ));
+        for tool in ["process_read", "process_write", "process_stop"] {
+            drafts.extend(pair(
+                Id::new(),
+                tool,
+                json!({"arguments": {"session_id": "sess-1"}}),
+                json!({"status": "succeeded", "output": "ok"}),
+            ));
+        }
+        drafts.extend(pair(
+            Id::new(),
+            "process_read",
+            json!({"arguments": {"session_id": "sess-other"}}),
+            json!({"status": "succeeded", "output": "ok"}),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "process_list",
+            json!({"arguments": {}}),
+            json!({
+                "status": "succeeded",
+                "output": json!({"sessions": [
+                    {"session": "sess-1"},
+                    {"session": "sess-2"},
+                ]})
+                .to_string(),
+            }),
+        ));
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "status": "succeeded",
+                    "reply": reply,
+                    "usage": neha::usage::Usage::default(),
+                    "error": null,
+                }),
+            )
+            .acting(details.owner.id),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(details.bot),
+                json!({"message": reply, "chat": details.chat, "text": "done", "run": run.id}),
+            )
+            .acting(details.owner.id),
+        );
+        details
+            .space
+            .record(Id::new(), "process-followups", drafts, json!({}))
+            .await;
+
+        let tools = [
+            "process_start",
+            "process_read",
+            "process_write",
+            "process_stop",
+            "process_read",
+            "process_list",
+        ];
+        let expected = [
+            Some("运行测试"),
+            Some("运行测试"),
+            Some("运行测试"),
+            Some("运行测试"),
+            None,
+            None,
+        ];
+        let action_text = |action: &serde_json::Value, key: &str| {
+            action
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        let assert_actions =
+            |actions: &[serde_json::Value], expected: &[Option<&str>], context: &str| {
+                assert_eq!(actions.len(), expected.len(), "{context}");
+                for (index, action) in actions.iter().enumerate() {
+                    assert_eq!(
+                        action["tool"],
+                        json!(tools[index]),
+                        "{context} action {index}"
+                    );
+                    assert_eq!(
+                        action_text(action, "summary"),
+                        expected[index].map(str::to_owned),
+                        "{context} action {index} summary"
+                    );
+                    if index == 5 {
+                        assert_eq!(
+                            action_text(action, "result_hint"),
+                            Some("2 sessions".to_owned()),
+                            "{context} process_list result_hint"
+                        );
+                    }
+                }
+                let summaries = actions
+                    .iter()
+                    .map(|action| action_text(action, "summary").unwrap_or_default())
+                    .collect::<Vec<_>>();
+                for session in ["sess-1", "sess-2", "sess-other"] {
+                    assert!(
+                        summaries.iter().all(|summary| !summary.contains(session)),
+                        "{session} leaked into {context} summaries: {summaries:?}"
+                    );
+                }
+            };
+
+        let read = details
+            .call(
+                &details.owner,
+                CommandCall::ConversationRead {
+                    conversation: details.chat,
+                    from: None,
+                    thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
+                },
+            )
+            .await
+            .unwrap();
+        let summary_actions = read["messages"][0]["run_summary"]["actions"]
+            .as_array()
+            .unwrap();
+        assert_actions(summary_actions, &expected, "projected summary");
+
+        let trace = details
+            .call(&details.owner, CommandCall::RunTrace(details.trace(run.id)))
+            .await
+            .unwrap();
+        assert_eq!(trace["step_count"], json!(1));
+        let trace_actions = trace["steps"][0]["actions"].as_array().unwrap();
+        let mut trace_expected = expected;
+        trace_expected[4] = Some("process_read");
+        trace_expected[5] = Some("process_list");
+        assert_actions(trace_actions, &trace_expected, "trace");
+
+        let shown = details
+            .call(&details.owner, CommandCall::RunShow { run: run.id })
+            .await
+            .unwrap();
+        let shown_actions = shown["actions"].as_array().unwrap();
+        assert_actions(shown_actions, &expected, "run_show");
+    }
+
+    #[tokio::test]
+    async fn non_json_process_start_output_reads_without_a_session_or_error() {
+        let details = Details::open().await;
+        let reply = Id::new();
+        let mut run = details.run.clone();
+        run.reply = Some(reply);
+        details.record_run(&run, true).await;
+
+        let start_action = Id::new();
+        let read_action = Id::new();
+        let pair = |action: Id, tool: &str, start: Value, finish: Value| -> Vec<EventDraft> {
+            let mut started = start;
+            started["run"] = json!(run.id);
+            started["step"] = json!(1);
+            started["action"] = json!(action);
+            started["tool"] = json!(tool);
+            let mut finished = finish;
+            finished["run"] = json!(run.id);
+            finished["step"] = json!(1);
+            finished["action"] = json!(action);
+            finished["tool"] = json!(tool);
+            vec![
+                EventDraft::new(EventKind::ActionStarted, Author::Bot(details.bot), started)
+                    .acting(details.owner.id),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(details.bot),
+                    finished,
+                )
+                .acting(details.owner.id),
+            ]
+        };
+        let mut drafts = Vec::new();
+        drafts.extend(pair(
+            start_action,
+            "process_start",
+            json!({"arguments": {"command": "sleep 1", "label": "run tests"}}),
+            json!({
+                "status": "succeeded",
+                "output": "the action ran, but its output was withheld",
+            }),
+        ));
+        drafts.extend(pair(
+            read_action,
+            "process_read",
+            json!({"arguments": {"session_id": "sess-secret"}}),
+            json!({"status": "succeeded", "output": "ok"}),
+        ));
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "status": "succeeded",
+                    "reply": reply,
+                    "usage": neha::usage::Usage::default(),
+                    "error": null,
+                }),
+            )
+            .acting(details.owner.id),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(details.bot),
+                json!({"message": reply, "chat": details.chat, "text": "done", "run": run.id}),
+            )
+            .acting(details.owner.id),
+        );
+        details
+            .space
+            .record(Id::new(), "process-withheld", drafts, json!({}))
+            .await;
+
+        let read = details
+            .call(
+                &details.owner,
+                CommandCall::ConversationRead {
+                    conversation: details.chat,
+                    from: None,
+                    thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
+                },
+            )
+            .await
+            .unwrap();
+        let actions = read["messages"][0]["run_summary"]["actions"]
+            .as_array()
+            .unwrap();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0]["tool"], json!("process_start"));
+        assert_eq!(actions[0]["summary"], json!("run tests"));
+        assert_eq!(actions[1]["tool"], json!("process_read"));
+        assert_eq!(
+            actions[1]["summary"],
+            Value::Null,
+            "a withheld start output yields no label, never the raw session id"
+        );
+        assert!(!actions[0]["summary"].to_string().contains("sess-secret"));
+        assert!(!actions[1]["summary"].to_string().contains("sess-secret"));
     }
 
     #[tokio::test]
