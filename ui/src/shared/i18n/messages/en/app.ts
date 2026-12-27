@@ -1831,6 +1831,7 @@ const app = {
   "group.aria": "Group {name}",
   "group.botDeleted": "{name} (deleted)",
   "group.composer.newThread": "Message…",
+  "group.composer.newThreadBot": "Message {name}…",
   "group.composer.groupDraft": "Group draft",
   "group.composer.writeGroup": "Write a Group message",
   "group.composer.groupAria": "Return to the Group and edit its message",

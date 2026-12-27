@@ -13,18 +13,18 @@ pub use neha::computer::{
 };
 
 /// How many sessions one Bot may keep on one Computer.
-pub const MAX_SESSIONS_PER_BOT: usize = 8;
+pub const MAX_SESSIONS_PER_BOT: usize = 14;
 /// How many background sessions one Bot may keep at once.
 ///
 /// Two of the Bot's slots always stay free for a Run's temporary sessions: a
 /// shared Bot must not let one member's long-lived programs starve the owner's
 /// own commands.
-pub const MAX_BACKGROUND_PER_BOT: usize = 6;
+pub const MAX_BACKGROUND_PER_BOT: usize = 12;
 /// How many background sessions one owner keeps for one Bot.
 ///
 /// A second, tighter bound: one conversation cannot take every background
 /// slot the Bot has, so another member of the same shared Bot still has room.
-pub const MAX_BACKGROUND_PER_OWNER_PER_BOT: usize = 4;
+pub const MAX_BACKGROUND_PER_OWNER_PER_BOT: usize = 8;
 /// The longest a Hosted Computer's background session may run.
 pub const HOSTED_BACKGROUND_MAX_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long a Hosted Computer's background session may sit with no watch and

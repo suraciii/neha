@@ -283,7 +283,7 @@ async fn an_exit_wakes_a_waiting_read() {
 }
 
 #[tokio::test]
-async fn a_ninth_session_for_one_bot_is_refused() {
+async fn a_session_past_the_bot_limit_is_refused() {
     let (_directory, runtime) = workspace();
     let manager = ProcessManager::new();
     let owner = Owner {
@@ -291,7 +291,7 @@ async fn a_ninth_session_for_one_bot_is_refused() {
         run: "run-1",
     };
     let mut sessions = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..MAX_SESSIONS_PER_BOT {
         let reply = manager
             .start_now(
                 &runtime,
@@ -339,7 +339,7 @@ async fn a_ninth_session_for_one_bot_is_refused() {
             },
         )
         .await;
-    assert!(refused.is_err(), "the ninth session is refused");
+    assert!(refused.is_err(), "a session past the bot limit is refused");
     for session in sessions {
         let _ = manager.stop(owner, &session, Cursors::default()).await;
     }

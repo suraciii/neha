@@ -81,6 +81,10 @@ fn zero_process_read_wait(call: &mut neha_computer::ProcessCall) {
     }
 }
 
+pub(super) fn clamp_background_process_read_wait(wait_ms: &mut u64) {
+    *wait_ms = (*wait_ms).min(neha_loop::tools::MAX_BACKGROUND_PROCESS_WAIT_MS);
+}
+
 /// Returns the session one managed process call addresses, when it names one.
 fn process_call_session(call: &neha_computer::ProcessCall) -> Option<&str> {
     match call {
@@ -372,19 +376,14 @@ impl RedactingRuntime<'_> {
                 wait_ms,
                 wait_for_exit,
                 ..
-            } = &call
+            } = &mut call
             {
                 if *wait_for_exit {
                     return ActionResult::failed(
                         "background processes cannot use wait_for_exit; reply briefly and end your turn to wake on notify_on_exit or watch_idle_secs",
                     );
                 }
-                if *wait_ms > neha_loop::tools::MAX_BACKGROUND_PROCESS_WAIT_MS {
-                    return ActionResult::failed(format!(
-                        "background process_read waits at most {} ms; use short reads to inspect output or rearm watch_idle_secs, and end your turn to wait for completion",
-                        neha_loop::tools::MAX_BACKGROUND_PROCESS_WAIT_MS
-                    ));
-                }
+                clamp_background_process_read_wait(wait_ms);
             }
             if let Some(reason) = watch_budget_refusal(&row, process_call_watch(&call)) {
                 // The Computer-side watch is spent after it fires, so refusing

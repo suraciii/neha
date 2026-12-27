@@ -330,7 +330,7 @@ impl RunRecorder<'_, '_> {
             self.reasoning_redactor,
         )
         .await;
-        record_approval_requested(
+        if let Some(refusal) = record_approval_requested(
             &self.log,
             self.reasoning_redactor,
             ApprovalCardCall {
@@ -343,7 +343,10 @@ impl RunRecorder<'_, '_> {
             },
             draft,
         )
-        .await?;
+        .await?
+        {
+            return Ok(neha_loop::Authorization::Refuse(refusal));
+        }
 
         Ok(neha_loop::Authorization::Wait(neha_loop::Dispatched {
             script: None,
@@ -727,7 +730,7 @@ impl RunRecorder<'_, '_> {
             self.reasoning_redactor,
         )
         .await;
-        record_approval_requested(
+        if let Some(refusal) = record_approval_requested(
             &self.log,
             self.reasoning_redactor,
             ApprovalCardCall {
@@ -740,7 +743,10 @@ impl RunRecorder<'_, '_> {
             },
             draft,
         )
-        .await?;
+        .await?
+        {
+            return Ok(neha_loop::Authorization::Refuse(refusal));
+        }
         Ok(neha_loop::Authorization::Wait(dispatched))
     }
 }

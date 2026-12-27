@@ -1116,10 +1116,17 @@ fn plan_approval_bound_with_taint(
         // A read changes nothing: it follows the stored rules and the
         // machine's first-use question, never a mutation boundary. Minimal
         // prompts skips the owner's first-use question for a paired Local
-        // Computer in the watched solo conversation.
+        // Computer in the watched solo conversation; a solo ProcessEvent wake
+        // for the same owner never traps read-only checks in an un-persisting
+        // FirstUseLocal card either.
+        let minimal_solo_process_wake = approval_mode == neha::record::ApprovalMode::NeverAsk
+            && solo
+            && run.origin == neha::record::RunOrigin::ProcessEvent;
         if !changes_machine {
-            let first_use_read =
-                first_use && policy == LocalExecutionPolicy::AskFirst && !never_ask;
+            let first_use_read = first_use
+                && policy == LocalExecutionPolicy::AskFirst
+                && !never_ask
+                && !minimal_solo_process_wake;
             if first_use_read {
                 if scheduled {
                     // Auto review leaves the owner's own scheduled reads and
@@ -1196,15 +1203,19 @@ fn plan_approval_bound_with_taint(
         // auto-reviewed one. Minimal prompts skips the first-use card of a
         // paired Local Computer only in the owner's watched solo conversation.
         // When the owner already configured this Local Computer to `Allow`
-        // ("Run directly"), a solo `ProcessEvent` wake is past the first-use
-        // gate and continues to the unattended/tainted boundary below instead
-        // of trapping every wake in a non-persisting `FirstUseLocal` loop.
+        // ("Run directly"), or uses Minimal prompts on a proven read-only
+        // shell command (never a declared-read-only Skill script, whose
+        // manifest vouches only for taint, not machine consent), a solo
+        // `ProcessEvent` wake is past the first-use gate and continues to the
+        // unattended/tainted boundary below instead of trapping every wake in
+        // a non-persisting `FirstUseLocal` loop.
         let process_wake_allowed = run.origin == neha::record::RunOrigin::ProcessEvent
-            && policy == LocalExecutionPolicy::Allow;
+            && (policy == LocalExecutionPolicy::Allow
+                || (minimal_solo_process_wake && !tainted_mutation && !read_only_script));
         let first_use_card = first_use
             && (!solo
-                || policy == LocalExecutionPolicy::AskFirst
-                || (!watched && !process_wake_allowed))
+                || (!process_wake_allowed
+                    && (policy == LocalExecutionPolicy::AskFirst || !watched)))
             && !never_ask;
         if first_use_card {
             return Ok(local_card(

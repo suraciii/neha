@@ -297,14 +297,40 @@ function renderNode(
   }
 }
 
+function detailTextWeight(text: string): number {
+  let weight = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    weight += code > 0x2e7f ? 2 : 1;
+  }
+  return weight;
+}
+
+function compactDetailFits(label: string, value: string): boolean {
+  if (label.includes("\n") || value.includes("\n")) return false;
+  const labelWeight = detailTextWeight(label.trim());
+  const valueWeight = detailTextWeight(value.trim());
+  return labelWeight <= 14 && valueWeight <= 22 && labelWeight + valueWeight <= 30;
+}
+
 function CardDetailRow(props: { node: Extract<ViewCardNode, { kind: "detail" }> }) {
   const node = () => props.node;
   const link = () => node().url ?? undefined;
+  const inlineOnNarrow = () => {
+    const detail = node();
+    return (
+      typeof detail.value === "string" &&
+      !detail.note &&
+      !link() &&
+      compactDetailFits(detail.label, detail.value)
+    );
+  };
   const classes = () =>
     [
       "view-card__detail",
       link() ? "view-card__detail--link" : "",
       node().value === undefined ? "view-card__detail--novalue" : "",
+      inlineOnNarrow() ? "view-card__detail--inline" : "",
       node().value !== undefined && node().tone ? `view-card__detail--${node().tone}` : "",
     ]
       .filter(Boolean)
