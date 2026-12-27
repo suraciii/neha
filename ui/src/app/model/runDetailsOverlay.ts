@@ -188,12 +188,20 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     const dismiss = closing;
     closing = false;
     const next = recordedRun();
+    if (dismiss) {
+      // Close stepped back onto another entry that still names this Run (a
+      // dialog over the card inherited its marker). Close the card and clear
+      // the marker from the entry Back landed on.
+      if (next !== null) history.replaceState(withoutRunDetails(), "");
+      closeNow();
+      return;
+    }
     if (next === run()) return;
     if (next === null) {
       // A phone has one step for the whole card. System Back from the trace
       // first reveals its live plan. Explicit Close still leaves in one step.
       const parent = layers.at(-2);
-      if (!dismiss && isMobile() && parent?.plan && parent.trigger?.isConnected) {
+      if (isMobile() && parent?.plan && parent.trigger?.isConnected) {
         back();
         history.pushState(markerState(parent.run), "");
         return;

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
-import { createSignal, Show } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoot, createSignal, Show } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
 import type {
   ActionDetail,
   ApprovalCard,
@@ -20,6 +21,7 @@ import type {
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
+import { stubMatchMedia } from "@/test/browserEnv";
 import RunDetailsView from "./RunDetailsView";
 
 function text(value?: string, inlined = true): TraceText {
@@ -172,6 +174,61 @@ function setup(
     />
   ));
   return { view, calls, command, onClose };
+}
+
+function setupMobile(initial: RunTraceResult, answer?: Answer) {
+  stubMatchMedia({ width: 390 });
+  history.replaceState({ chat: "h1" }, "");
+  const calls: Array<{ name: string; args: unknown }> = [];
+  const command = vi.fn(async (name: string, args?: object) => {
+    calls.push({ name, args });
+    if (name === "run_trace") return initial as never;
+    if (answer) return (await answer(name, args)) as never;
+    throw new Error(`unexpected ${name}`);
+  });
+  const commands = { command } as unknown as Commands;
+  let trigger: HTMLButtonElement | undefined;
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let disposeOverlay!: () => void;
+  createRoot((dispose) => {
+    disposeOverlay = dispose;
+    overlay = createRunDetailsOverlay({ isMobile: () => true });
+  });
+  onTestFinished(() => disposeOverlay());
+  const view = render(() => (
+    <div>
+      <button
+        type="button"
+        data-open-run
+        ref={(element) => {
+          trigger = element;
+        }}
+        onClick={() => {
+          if (trigger) overlay.open("r1", trigger);
+        }}
+      >
+        Open run
+      </button>
+      <button type="button" data-chat-visible>
+        Chat entry
+      </button>
+      <Show when={overlay.run()} keyed>
+        {(run) => (
+          <RunDetailsView
+            run={run}
+            focusAction={overlay.focusAction()}
+            initialScrollTop={overlay.restoreScroll()}
+            commands={commands}
+            onClose={overlay.close}
+            onBack={overlay.back}
+            hasParent={overlay.hasParent()}
+            onOpenRun={overlay.open}
+          />
+        )}
+      </Show>
+    </div>
+  ));
+  return { view, calls, command, overlay, trigger: () => trigger };
 }
 
 function element<T extends Element>(container: HTMLElement, selector: string): T {
@@ -2227,6 +2284,143 @@ describe("RunDetailsView", () => {
       approvalCard.remove();
     }
   });
+  it("steps phone Back from full text to the summary, the Run list, and Chat", async () => {
+    const longOutput = Array.from({ length: 240 }, (_, i) => `line ${i + 1}`).join("\n");
+    const initial = trace({
+      steps: [step({ actions: [action({ output: text(longOutput) })] })],
+    });
+    const h = setupMobile(initial);
+    const push = vi.spyOn(history, "pushState");
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, "[data-open-run]"));
+    await waitFor(() => expect(element(h.view.baseElement, '[data-action="a1"]')).toBeTruthy());
+    expect(history.state).toMatchObject({
+      chat: "h1",
+      nehaDialog: true,
+      nehaRunDetails: "r1",
+    });
+    expect(typeof history.state?.nehaRunDetailsSession).toBe("string");
+    expect(push).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="a1"] button'));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(history.state).toMatchObject({
+      chat: "h1",
+      nehaDialog: true,
+      nehaRunDetails: "r1",
+      nehaRunDetailSheet: true,
+    });
+    expect(push).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(within(sheet).getByRole("button", { name: "View full text" }));
+    await waitFor(() => expect(sheet.textContent).toContain("line 120"));
+    history.back();
+    await waitFor(() => expect(sheet.textContent).not.toContain("line 120"));
+    expect(sheet.isConnected).toBe(true);
+    expect(within(sheet).queryByRole("button", { name: "Back" })).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(sheet).getByRole("button", { name: "Close" })),
+    );
+    expect(history.state).toMatchObject({
+      nehaDialog: true,
+      nehaRunDetails: "r1",
+      nehaRunDetailSheet: true,
+    });
+
+    history.back();
+    await waitFor(() => expect(document.querySelector("[data-run-detail-sheet]")).toBeNull());
+    const list = element<HTMLElement>(h.view.baseElement, "[data-run-details]");
+    expect(list.querySelector('[data-action="a1"]')).toBeTruthy();
+    expect(history.state).toMatchObject({
+      chat: "h1",
+      nehaDialog: true,
+      nehaRunDetails: "r1",
+    });
+    expect(history.state?.nehaRunDetailSheet).toBeUndefined();
+
+    history.back();
+    await waitFor(() => expect(document.querySelector("[data-run-details]")).toBeNull());
+    expect(element(h.view.baseElement, "[data-chat-visible]")).toBeTruthy();
+    expect(h.overlay.run()).toBeNull();
+    expect(history.state).toEqual({ chat: "h1" });
+  });
+
+  it("keeps one detail-sheet history step when the same row is clicked again on a phone", async () => {
+    const initial = trace({
+      steps: [step({ actions: [action({ output: text("inline output") })] })],
+    });
+    const h = setupMobile(initial);
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, "[data-open-run]"));
+    await waitFor(() => expect(element(h.view.baseElement, '[data-action="a1"]')).toBeTruthy());
+    const row = element<HTMLButtonElement>(h.view.baseElement, '[data-action="a1"] button');
+    fireEvent.click(row);
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(history.state).toMatchObject({ nehaRunDetailSheet: true });
+    const push = vi.spyOn(history, "pushState");
+    fireEvent.click(row);
+    expect(screen.getByRole("dialog", { name: /Shell command/ })).toBe(sheet);
+    expect(push).not.toHaveBeenCalled();
+    expect(history.state).toMatchObject({ nehaRunDetailSheet: true });
+  });
+
+  it("closes the sheet and the Run list and focuses the approval card from a phone sheet", async () => {
+    const initial = trace({ approval: "ap1" });
+    const card: ApprovalCard = {
+      approval: "ap1",
+      run: "r1",
+      bot: "b1",
+      chat: "h1",
+      action: "a1",
+      step: 1,
+      tool: "shell",
+      arguments: { command: "rm -rf target" },
+      summary: "shell: rm -rf target",
+      reason: "rule",
+    };
+    const h = setupMobile(initial, (name) => {
+      if (name === "approval_list") return [card];
+      throw new Error(`unexpected ${name}`);
+    });
+    const approvalCard = document.createElement("article");
+    approvalCard.dataset.approval = "ap1";
+    approvalCard.tabIndex = -1;
+    approvalCard.textContent = "Approval card";
+    const scrolled = vi.fn();
+    Object.assign(approvalCard, { scrollIntoView: scrolled });
+    document.body.append(approvalCard);
+    onTestFinished(() => approvalCard.remove());
+
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, "[data-open-run]"));
+    const row = await waitFor(() =>
+      element<HTMLButtonElement>(h.view.baseElement, '[data-approval-row="ap1"]'),
+    );
+    await waitFor(() => expect(row.textContent).toContain("rm -rf target"));
+    fireEvent.click(row);
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Waiting for approval/ }));
+    expect(history.state).toMatchObject({
+      nehaDialog: true,
+      nehaRunDetails: "r1",
+      nehaRunDetailSheet: true,
+    });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Go to approval" }));
+
+    await waitFor(() => expect(document.querySelector("[data-run-details]")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(approvalCard));
+    expect(scrolled).toHaveBeenCalledWith({ block: "center" });
+    expect(document.querySelector("[data-run-detail-sheet]")).toBeNull();
+    expect(element(h.view.baseElement, "[data-chat-visible]")).toBeTruthy();
+    expect(h.overlay.run()).toBeNull();
+    expect(history.state).toEqual({ chat: "h1" });
+
+    const popped = new Promise<void>((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
+    });
+    history.back();
+    await popped;
+    expect(document.querySelector("[data-run-details]")).toBeNull();
+    expect(document.querySelector("[data-run-detail-sheet]")).toBeNull();
+    expect(h.overlay.run()).toBeNull();
+    expect(history.state).toEqual({ chat: "h1" });
+  });
 });
 
 describe("RunDetailsView web activity", () => {
@@ -2566,5 +2760,58 @@ describe("RunDetailsView conversation entry", () => {
     const dialog = await waitFor(() => element<HTMLElement>(document.body, ".coding-conv"));
     fireEvent.click(element<HTMLButtonElement>(dialog, ".dialog__close"));
     expect(h.onClose).toHaveBeenCalledOnce();
+  });
+
+  it("hands the sheet's phone step to the coding chat and returns to the Run list on Back", async () => {
+    const initial = trace({ steps: [step({ step: 1, actions: [processStart()] })] });
+    const h = setupMobile(initial, (name) => {
+      if (name === "background_process_list") return { sessions: [session()] };
+      if (name === "background_process_inspect") return conversationSnapshot;
+      throw new Error(`unexpected ${name}`);
+    });
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, "[data-open-run]"));
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="p1"]')).toBeTruthy(),
+    );
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="p1"] button'));
+    const sheet = await waitFor(() =>
+      screen.getByRole("dialog", { name: /Start the coding agent/ }),
+    );
+    const entry = await waitFor(() => within(sheet).getByRole("button", { name: "Coding chat" }));
+    expect(history.state).toMatchObject({
+      nehaDialog: true,
+      nehaRunDetails: "r1",
+      nehaRunDetailSheet: true,
+    });
+
+    const push = vi.spyOn(history, "pushState");
+    fireEvent.click(entry);
+    await waitFor(() => expect(document.querySelector(".coding-conv")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".coding-conv__prompt")).toBeTruthy());
+    expect(document.querySelector("[data-run-detail-sheet]")).toBeNull();
+    expect(push).not.toHaveBeenCalled();
+    expect(history.state).toMatchObject({
+      chat: "h1",
+      nehaDialog: true,
+      nehaRunDetails: "r1",
+      nehaCodingConversation: true,
+    });
+    expect(history.state?.nehaRunDetailSheet).toBeUndefined();
+
+    history.back();
+    await waitFor(() => expect(document.querySelector(".coding-conv")).toBeNull());
+    expect(document.querySelector("[data-run-details]")).toBeTruthy();
+    expect(document.querySelector("[data-run-detail-sheet]")).toBeNull();
+    expect(history.state).toMatchObject({
+      chat: "h1",
+      nehaDialog: true,
+      nehaRunDetails: "r1",
+    });
+    expect(history.state?.nehaCodingConversation).toBeUndefined();
+    expect(history.state?.nehaRunDetailSheet).toBeUndefined();
+
+    history.back();
+    await waitFor(() => expect(document.querySelector("[data-run-details]")).toBeNull());
+    expect(history.state).toEqual({ chat: "h1" });
   });
 });

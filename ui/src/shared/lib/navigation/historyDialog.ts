@@ -22,6 +22,16 @@ function withoutDialogMarkers(state: HistoryState): HistoryState {
   return next;
 }
 
+// A dialog step can sit over Run details, which marks the entry with the Run
+// id rather than as another history dialog. That overlay still needs
+// nehaDialog for Android's root test while it remains on the entry.
+function keepsDialogMarker(state: HistoryState): boolean {
+  if (typeof state.nehaRunDetails === "string" && state.nehaRunDetails !== "") return true;
+  return Object.entries(state).some(
+    ([key, value]) => key !== "nehaDialog" && key.startsWith("neha") && value === true,
+  );
+}
+
 // One modal that a phone's Back closes before the surface below it. The
 // marker rides on the route's existing Screen fields, so the Android shell
 // keeps treating the entry as the same surface, not as the app root. The
@@ -75,9 +85,9 @@ export function createHistoryDialog({
 
   function withoutMarker(): HistoryState {
     const state = { ...((history.state ?? {}) as HistoryState) };
-    delete state.nehaDialog;
     delete state[marker];
     delete state[stamp];
+    if (!keepsDialogMarker(state)) delete state.nehaDialog;
     return state;
   }
 

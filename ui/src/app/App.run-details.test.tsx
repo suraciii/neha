@@ -362,6 +362,7 @@ describe("App Run details", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
     expect(history.length).toBe(before + 1);
     expect(history.state?.nehaRunDetails).toBe("r1");
+    expect(history.state?.nehaDialog).toBe(true);
 
     history.back();
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
@@ -377,6 +378,7 @@ describe("App Run details", () => {
     flush(() => fireEvent.click(element(view, ".run-details__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(history.state?.nehaRunDetails).toBeUndefined();
+    expect(history.state?.nehaDialog).toBeUndefined();
   });
 
   it("opens a Subagent run and returns to its parent reader", async () => {
@@ -426,10 +428,12 @@ describe("App Run details", () => {
     );
     expect(history.length).toBe(before);
     expect(history.state?.nehaRunDetails).toBe("r2");
+    expect(history.state?.nehaDialog).toBe(true);
     flush(() => fireEvent.click(element(view, "[data-run-details-back]")));
     await waitFor(() => expect(element(view, '[data-run-details-subagent="r2"]')).toBeTruthy());
     expect(history.length).toBe(before);
     expect(history.state?.nehaRunDetails).toBe("r1");
+    expect(history.state?.nehaDialog).toBe(true);
     history.back();
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(document.activeElement).toBe(trigger);

@@ -93,6 +93,8 @@ export interface CodingConversationViewProps {
   positionKey?: string;
   /** True on phones, where the reader owns one history step for system Back. */
   mobile?: boolean;
+  /** Take over the current history entry instead of pushing a new step (opened from a dialog step). */
+  replaceHistory?: boolean;
   /** The host asks this layer to step back over its own history entry. */
   closing?: boolean;
 }
@@ -761,7 +763,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
       else props.onClose();
     },
   });
-  onSettled(() => dialog.show());
+  onSettled(() => dialog.show({ replace: props.replaceHistory === true }));
   createEffect(
     () => props.closing === true,
     (closing) => {

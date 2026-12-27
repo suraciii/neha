@@ -10,6 +10,7 @@ import {
   createUniqueId,
   For,
   onCleanup,
+  onSettled,
   Show,
 } from "solid-js";
 import type {
@@ -32,6 +33,7 @@ import {
 } from "@/shared/lib/computers";
 import { byteSize, cacheHitPercent, compactTokens, durationLabel } from "@/shared/lib/format";
 import { createCopyFeedback, createNarrowViewport } from "@/shared/lib/interaction";
+import { createHistoryDialog } from "@/shared/lib/navigation";
 import {
   toolDisplayName,
   webActionSources,
@@ -726,6 +728,23 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
 
   props.stepBackRef?.(stepBack);
 
+  const dialog = createHistoryDialog({
+    isMobile: narrow,
+    key: "RunDetailSheet",
+    // A system Back in full text steps back to the summary instead of
+    // closing the card, matching Escape.
+    onBack: () => stepBack() === false,
+    onClose: () => props.onClose(),
+  });
+  onSettled(() => dialog.show());
+
+  // Navigation away replaces this dialog's step itself; drop the sheet marker
+  // before handing over so the closed sheet cannot reopen on Back or Forward.
+  function leaveForNavigation(action: () => void) {
+    dialog.leave();
+    action();
+  }
+
   function showFull() {
     setFull(true);
     queueMicrotask(() => backButton?.focus());
@@ -795,7 +814,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
             variant="primary"
             size="sm"
             iconEnd="arrow-up-right"
-            onClick={() => props.onOpenApproval(approvalTarget.approval)}
+            onClick={() => leaveForNavigation(() => props.onOpenApproval(approvalTarget.approval))}
           >
             {t("runDetails.approvalGo")}
           </Button>
@@ -1015,7 +1034,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     const delta = event.clientY - dragStart;
     stopDrag();
     if (panel) panel.style.transform = "";
-    if (delta > 80) props.onClose();
+    if (delta > 80) dialog.close();
   }
 
   function dragCancel(event: PointerEvent) {
@@ -1081,7 +1100,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
         closeButton = element;
       }}
       restoreFocus={() => props.opener?.()}
-      onClose={props.onClose}
+      onClose={() => dialog.close()}
       onEscape={stepBack}
       onBackdrop={stepBack}
       headerStart={
@@ -1270,11 +1289,13 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                   return (
                     <ViewConversationButton
                       onClick={() =>
-                        props.onOpenConversation({
-                          computer: conversationComputer(),
-                          sessionId: sessionId(),
-                          item: item(),
-                        })
+                        leaveForNavigation(() =>
+                          props.onOpenConversation({
+                            computer: conversationComputer(),
+                            sessionId: sessionId(),
+                            item: item(),
+                          }),
+                        )
                       }
                     />
                   );
