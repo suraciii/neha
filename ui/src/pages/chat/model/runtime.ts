@@ -443,12 +443,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         if (version !== readStateVersion) return;
         readStateLoaded = true;
         applyReadStateSnapshot(setChatState, snapshot);
-        participatedThreads.clear();
+        const listed = new Set(snapshot.conversations.map((conv) => conv.conversation));
+        for (const key of [...participatedThreads]) {
+          const sep = key.indexOf("/");
+          const convId = sep > 0 ? key.slice(0, sep) : key;
+          if (!listed.has(convId)) participatedThreads.delete(key);
+        }
         for (const conv of snapshot.conversations) {
           for (const threadId of conv.participated_threads ?? []) {
             participatedThreads.add(threadScopeKey(conv.conversation, threadId));
           }
-          if (!conv.manual_unread && conv.read_seq !== "0") {
+          if (conv.manual_unread) {
+            lastSentReadSeq.delete(conv.conversation);
+          } else if (conv.read_seq !== "0") {
             lastSentReadSeq.set(
               conv.conversation,
               maxSeq(lastSentReadSeq.get(conv.conversation), conv.read_seq),
@@ -568,6 +575,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   function markConversationRead(conversationId: string, seq?: string | null): void {
     const hadManualUnread = chatState.manualUnread[conversationId] === true;
+    if (hadManualUnread) lastSentReadSeq.delete(conversationId);
     applyLocalConversationRead(setChatState, conversationId, seq);
     if (seq && seq !== "optimistic" && commands.supportsReadState?.() === true) {
       const prevSent = lastSentReadSeq.get(conversationId);

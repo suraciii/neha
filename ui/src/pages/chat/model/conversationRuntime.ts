@@ -196,13 +196,14 @@ export function createConversationRuntime(deps: ConversationDeps) {
     deps.setFocusMessage(message ?? null);
     // Capture the read watermark BEFORE clearing local main-stream unread so
     // the stream can draw the "New since last visit" divider above the first
-    // unread Message. Opening a Group clears only main-stream unread and
-    // preserves any unread Thread inside it. Only auto-read when the tab is
-    // visible and (for Groups) the main stream is visible.
+    // unread Message. For 1:1 Chats (which have no non-stream tabs), clear
+    // optimistically right away while the tab is visible; for Groups, defer
+    // until after `conversation_read` so ChatView's effect has reported
+    // whether the Group opened on its stream or on Threads/Board/Canvas.
     const wasManualUnread = deps.chat.manualUnread[conversation.id] === true;
-    const canAutoRead =
-      isTabVisible() && (!isGroup(conversation) || (deps.isGroupStreamVisible?.() ?? true));
-    if (canAutoRead) {
+    let optimisticallyRead = false;
+    if (!isGroup(conversation) && isTabVisible()) {
+      optimisticallyRead = true;
       deps.captureOpenReadSeq?.(conversation.id);
       deps.noteConversationRead(conversation.id);
       if (deps.markConversationRead) {
@@ -283,6 +284,8 @@ export function createConversationRuntime(deps: ConversationDeps) {
           newestSeq = item.seq;
         }
       }
+      const canAutoReadAfterLoad =
+        isTabVisible() && (!isGroup(answered) || (deps.isGroupStreamVisible?.() ?? true));
       if (newestSeq !== null) {
         deps.setChatState((draft) => {
           const prev = draft.latestSeqs[answered.id];
@@ -294,15 +297,33 @@ export function createConversationRuntime(deps: ConversationDeps) {
             draft.latestMainSeqs[answered.id] = newestSeq;
           }
         });
-        const canAutoReadAfterLoad =
-          isTabVisible() && (!isGroup(answered) || (deps.isGroupStreamVisible?.() ?? true));
         if (canAutoReadAfterLoad) {
-          deps.markConversationRead?.(answered.id, newestSeq);
+          if (!optimisticallyRead) {
+            deps.captureOpenReadSeq?.(answered.id);
+            deps.noteConversationRead(answered.id);
+          }
+          if (deps.markConversationRead) {
+            deps.markConversationRead(answered.id, newestSeq);
+          } else {
+            deps.setChatState((draft) => {
+              draft.unread[answered.id] = false;
+            });
+          }
         }
-      } else if (wasManualUnread || deps.chat.manualUnread[answered.id] === true) {
-        const canAutoReadAfterLoad =
-          isTabVisible() && (!isGroup(answered) || (deps.isGroupStreamVisible?.() ?? true));
-        if (canAutoReadAfterLoad) {
+      } else if (canAutoReadAfterLoad) {
+        const isManualUnread = wasManualUnread || deps.chat.manualUnread[answered.id] === true;
+        if (!optimisticallyRead) {
+          deps.captureOpenReadSeq?.(answered.id);
+          deps.noteConversationRead(answered.id);
+          if (deps.markConversationRead) {
+            deps.markConversationRead(answered.id);
+          } else {
+            deps.setChatState((draft) => {
+              draft.unread[answered.id] = false;
+            });
+          }
+        }
+        if (isManualUnread) {
           deps.setManualUnread?.(answered.id, false);
         }
       }

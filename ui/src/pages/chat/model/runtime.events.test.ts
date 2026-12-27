@@ -1835,4 +1835,181 @@ describe("read-state hardening", () => {
     fixture.value.markConversationRead("c1", "30");
     expect(fixture.readMarks).toHaveLength(2);
   });
+
+  it("re-sends read_mark after reconnect snapshot sets manual_unread even when optimistic open cleared it first", async () => {
+    const fixture = readStateRuntime({
+      readStateResult: {
+        baseline_seq: "10",
+        conversations: [
+          {
+            conversation: "c1",
+            read_seq: "100",
+            manual_unread: true,
+            has_unread: true,
+            has_main_unread: false,
+            has_mention: false,
+            unread_threads: [],
+          },
+        ],
+        threads: [],
+        participated_threads_complete: true,
+      },
+    });
+
+    // Previously sent read_mark at seq 100 in this session.
+    fixture.value.markConversationRead("c1", "100");
+    expect(fixture.readMarks).toEqual([{ conversation: "c1", seq: "100" }]);
+
+    // Reconnect snapshot reports manual_unread=true at read_seq=100.
+    await fixture.value.loadReadState();
+    flush();
+    expect(fixture.chatState.manualUnread.c1).toBe(true);
+
+    // Optimistic open calls markConversationRead("c1") without seq, then
+    // post-read calls markConversationRead("c1", "100"): must still send read_mark!
+    fixture.value.markConversationRead("c1");
+    fixture.value.markConversationRead("c1", "100");
+    expect(fixture.readMarks).toEqual([
+      { conversation: "c1", seq: "100" },
+      { conversation: "c1", seq: "100" },
+    ]);
+  });
+
+  it("preserves live thread participation recorded while read_state_list is in flight", async () => {
+    const group: Group = {
+      id: "g-race",
+      owner: "u2",
+      name: "Team",
+      created: "2026-01-01T00:00:00Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "post" },
+        { member: { kind: "user", id: "u2" }, role: "manage" },
+      ],
+      status: "idle",
+      active_runs: [],
+    };
+    let resolveReadState!: (value: Record<string, unknown>) => void;
+    const fixture = readStateRuntime({
+      groups: [group],
+      state: { groups: [group] },
+    });
+    fixture.command.mockImplementation(async (name: string) => {
+      if (name === "read_state_list") {
+        return new Promise<Record<string, unknown>>((resolve) => {
+          resolveReadState = resolve;
+        });
+      }
+      return {};
+    });
+
+    // Start read_state_list in flight.
+    const loadPromise = fixture.value.loadReadState();
+
+    // While in flight, user starts a new Thread `t_new`.
+    fixture.record.handleRecordEvent(
+      event(
+        "neha.message.added",
+        { chat: "g-race", message: "t_new", text: "new topic from u1" },
+        "20",
+        { kind: "user", id: "u1" },
+      ),
+    );
+
+    // Snapshot from before `t_new` arrives with participated_threads_complete=true.
+    resolveReadState({
+      baseline_seq: "10",
+      conversations: [
+        {
+          conversation: "g-race",
+          read_seq: "10",
+          manual_unread: false,
+          has_unread: false,
+          has_main_unread: false,
+          has_mention: false,
+          unread_threads: [],
+          participated_threads: [],
+        },
+      ],
+      threads: [],
+      participated_threads_complete: true,
+    });
+    await loadPromise;
+    flush();
+
+    // A live reply from u2 in `t_new` must still mark unreadThreads["g-race"]["t_new"].
+    fixture.record.handleRecordEvent(
+      event(
+        "neha.message.added",
+        {
+          chat: "g-race",
+          message: "r_new",
+          text: "reply on t_new",
+          thread_id: "t_new",
+          reply_to: "t_new",
+        },
+        "21",
+        { kind: "user", id: "u2" },
+      ),
+    );
+    flush();
+    expect(fixture.chatState.unreadThreads["g-race"]?.t_new?.latest_preview).toBe("reply on t_new");
+  });
+
+  it("defers Group unread clearing until conversation_read so opening on Threads/Board keeps local and server unread aligned", async () => {
+    const group: Group = {
+      id: "g-board",
+      owner: "u1",
+      name: "Team",
+      created: "2026-01-01T00:00:00Z",
+      members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+      status: "idle",
+      active_runs: [],
+    };
+    const fixture = readStateRuntime({
+      groups: [group],
+      state: {
+        groups: [group],
+        readBaselineSeq: "10",
+        readSeqs: { "g-board": "10" },
+        mainUnread: { "g-board": true },
+        mainUnreadSeq: { "g-board": "15" },
+        manualUnread: { "g-board": true },
+        unread: { "g-board": true },
+      },
+      messages: [
+        {
+          id: "m15",
+          chat: "g-board",
+          author: { kind: "bot", id: "b1" },
+          text: "unread root",
+          at: "2026-01-01T00:01:00Z",
+          seq: "15",
+          file: null,
+        } as Message,
+      ],
+    });
+    const baseImpl = fixture.command.getMockImplementation();
+    fixture.command.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === "conversation_read") {
+        // Simulate ChatView's effect reporting non-stream view (Board/Threads)
+        // while `conversation_read` is in flight.
+        fixture.value.onGroupStreamVisibleChange(false);
+      }
+      return baseImpl ? baseImpl(name, args) : {};
+    });
+
+    await fixture.value.selectGroup(group);
+    flush();
+    // Both local unread flags and server read_mark stay untouched while on non-stream view.
+    expect(fixture.chatState.mainUnread["g-board"]).toBe(true);
+    expect(fixture.chatState.manualUnread["g-board"]).toBe(true);
+    expect(fixture.readMarks).toHaveLength(0);
+
+    // Switching back to Stream flushes both local unread and server read_mark.
+    fixture.value.onGroupStreamVisibleChange(true);
+    flush();
+    expect(fixture.chatState.mainUnread["g-board"]).toBeUndefined();
+    expect(fixture.chatState.manualUnread["g-board"]).toBeUndefined();
+    expect(fixture.readMarks).toEqual([{ conversation: "g-board", seq: "15" }]);
+  });
 });
