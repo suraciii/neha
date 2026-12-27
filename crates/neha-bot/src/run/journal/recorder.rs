@@ -35,6 +35,7 @@ use super::approval::{self, ApprovalPlan};
 use super::approval_card::{
     ApprovalCardCall, ApprovalCardDraft, AutoReviewOutcome, AutoReviewPolicy, ReasoningRedactor,
     allow_for_approval, record_approval_requested, record_arguments, run_auto_review,
+    unattended_expired_wait_refusal,
 };
 use super::compaction::{
     Compactor, append_compacted_references, cap_mid_run_cut, mid_run_cut, summary_message,
@@ -2476,6 +2477,9 @@ impl Recorder for RunRecorder<'_, '_> {
             }
             Err(refusal) => return Ok(QuestionAnswer::Answered(refusal)),
         };
+        if let Some(refusal) = unattended_expired_wait_refusal(&self.log).await? {
+            return Ok(QuestionAnswer::Answered(refusal));
+        }
         let index = self.call_index(step, call)?;
         let question = Id::new();
         let message = Id::new();

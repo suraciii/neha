@@ -2045,6 +2045,126 @@ describe("RunDetailsView", () => {
     expect(h.onClose).toHaveBeenCalledOnce();
   });
 
+  it("steps back from full-text mode before closing the sheet on desktop backdrop presses", async () => {
+    const longOutput = Array.from({ length: 240 }, (_, i) => `line ${i + 1}`).join("\n");
+    const initial = trace({
+      steps: [step({ actions: [action({ output: text(longOutput) })] })],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a1"]')).toBeTruthy(),
+    );
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="a1"] button'));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "View full text" }));
+    await waitFor(() => expect(sheet.textContent).toContain("line 120"));
+
+    const panel = element<HTMLElement>(h.view.baseElement, '[data-run-details="r1"]');
+    const layer = panel.parentElement;
+    if (!layer) throw new Error("main layer missing");
+
+    fireEvent.pointerDown(layer);
+    await waitFor(() => expect(sheet.textContent).not.toContain("line 120"));
+    expect(sheet.isConnected).toBe(true);
+    expect(h.onClose).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(layer);
+    await waitFor(() => expect(sheet.isConnected).toBe(false));
+    expect(h.onClose).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(layer);
+    expect(h.onClose).toHaveBeenCalledOnce();
+  });
+
+  it("locates a focused action after loading finishes, scrolls it into view, and restores focus on close", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          step: 1,
+          actions: [
+            action({ action: "a1", summary: "first command" }),
+            action({ action: "a2", summary: "focused command", output: text("focused output") }),
+          ],
+        }),
+      ],
+    });
+    const scrolled = vi.fn();
+    const originalScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrolled;
+    try {
+      const h = setup(initial, undefined, undefined, undefined, [], "a2");
+      const sheet = await waitFor(() =>
+        screen.getByRole("dialog", { name: /Shell command.*focused command/ }),
+      );
+      expect(sheet.textContent).toContain("focused output");
+      expect(scrolled).toHaveBeenCalledWith({ block: "nearest" });
+      const rowButton = element<HTMLButtonElement>(h.view.baseElement, '[data-action="a2"] button');
+      fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(sheet.isConnected).toBe(false));
+      expect(document.activeElement).toBe(rowButton);
+    } finally {
+      Element.prototype.scrollIntoView = originalScroll;
+    }
+  });
+
+  it("uses singular call wording in the glance band and restores anchors with special action ids", async () => {
+    const specialId = 'a"1]';
+    const initial = trace({
+      run: runItem({ action_count: 1 }),
+      steps: [step({ step: 2, actions: [action({ action: specialId })] })],
+      has_earlier: true,
+    });
+    const h = setup(initial, (name, args) => {
+      if (name !== "run_trace") throw new Error(`unexpected ${name}`);
+      const request = args as RunTrace;
+      if (request.step_cursor === 1) {
+        return trace({
+          run: runItem({ action_count: 1 }),
+          steps: [step({ step: 1, actions: [action({ action: "a0" })] })],
+          has_earlier: false,
+          has_later: true,
+        });
+      }
+      return initial;
+    });
+    await waitFor(() => expect(h.view.baseElement.querySelector("[data-run-glance]")).toBeTruthy());
+    expect(element(h.view.baseElement, "[data-run-glance]").textContent).toContain("1 call");
+    expect(element(h.view.baseElement, "[data-run-glance]").textContent).not.toContain("1 calls");
+
+    let anchorTop = 40;
+    const rect = (top: number) =>
+      ({
+        top,
+        bottom: top + 20,
+        left: 0,
+        right: 100,
+        width: 100,
+        height: 20,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.classList.contains("run-details__body")) {
+        return { ...rect(0), top: 0, bottom: 800, height: 800 } as DOMRect;
+      }
+      if (this instanceof HTMLElement && this.dataset.action === specialId) return rect(anchorTop);
+      return rect(-100);
+    });
+    const body = element<HTMLElement>(h.view.baseElement, ".run-details__body");
+    body.scrollTop = 50;
+
+    fireEvent.click(button(h.view.baseElement, "Load earlier steps"));
+    anchorTop = 150;
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a0"]')).toBeTruthy(),
+    );
+    await Promise.resolve();
+    expect(body.scrollTop).toBe(160);
+  });
+
   it("shows a pending approval row and sheet, then closes and focuses the approval card", async () => {
     const initial = trace({ approval: "ap1" });
     const card: ApprovalCard = {
@@ -2150,6 +2270,43 @@ describe("RunDetailsView web activity", () => {
     expect(link.getAttribute("href")).toBe("https://weather.example/lisbon");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(sheet.textContent).not.toContain("Script");
+  });
+
+  it("opens distinct sheets for two native web activities in the same step with identical targets", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          step: 1,
+          web_activities: [
+            {
+              kind: "search",
+              queries: [],
+              sources: [{ title: "First source", url: "https://example.com/first" }],
+            },
+            {
+              kind: "search",
+              queries: [],
+              sources: [{ title: "Second source", url: "https://example.com/second" }],
+            },
+          ],
+        }),
+      ],
+    });
+    const { view } = setup(initial);
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll(".run-details__web")).toHaveLength(2),
+    );
+    const rows = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".run-details__web"));
+    fireEvent.click(element<HTMLButtonElement>(rows[0] as HTMLElement, "button"));
+    const firstSheet = await waitFor(() => screen.getByRole("dialog", { name: /Web search/ }));
+    expect(firstSheet.textContent).toContain("First source");
+
+    fireEvent.click(element<HTMLButtonElement>(rows[1] as HTMLElement, "button"));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: /Web search/ }).textContent).toContain(
+        "Second source",
+      ),
+    );
   });
 
   it("shows a web search action's sources inside its expanded details", async () => {
@@ -2391,7 +2548,8 @@ describe("RunDetailsView conversation entry", () => {
     fireEvent.click(await waitFor(() => screen.getByRole("button", { name: "Coding chat" })));
     await waitFor(() => expect(document.querySelector(".coding-conv")).toBeTruthy());
 
-    // Escape steps back to the Run it covers.
+    // Escape steps back to the Run it covers and restores focus to the process row.
+    const rowButton = element<HTMLButtonElement>(h.view.baseElement, '[data-action="p1"] button');
     const press = (key: string) => {
       const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
       document.activeElement?.dispatchEvent(event) ?? document.dispatchEvent(event);
@@ -2399,6 +2557,7 @@ describe("RunDetailsView conversation entry", () => {
     press("Escape");
     await waitFor(() => expect(document.querySelector(".coding-conv")).toBeNull());
     expect(document.querySelector(".run-details")).toBeTruthy();
+    expect(document.activeElement).toBe(rowButton);
     expect(h.onClose).not.toHaveBeenCalled();
 
     // Reopening and pressing Close closes the Run beneath it too.

@@ -12,6 +12,7 @@ use neha_record::state::VaultRequestView;
 use serde_json::json;
 
 use super::answers::{CredentialRequest, plan_credential_request_with_pending};
+use super::approval_card::unattended_expired_wait_refusal;
 use super::recorder::RunRecorder;
 
 impl RunRecorder<'_, '_> {
@@ -121,6 +122,9 @@ impl RunRecorder<'_, '_> {
                 "a credential request is not a request".to_owned(),
             ));
         };
+        if let Some(refusal) = unattended_expired_wait_refusal(&self.log).await? {
+            return Ok(Some(refusal));
+        }
         let request_id = Id::new();
         let derived_name = match name {
             Some(name) => name.clone(),

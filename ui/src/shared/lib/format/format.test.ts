@@ -213,6 +213,15 @@ describe("compactTokens", () => {
     expect(compactTokens(1_200_000_000)).toBe("1.2B");
   });
 
+  it("preserves trailing integer zeros when rounding uses zero decimal digits", () => {
+    expect(compactTokens(10_000)).toBe("10K");
+    expect(compactTokens(100_000)).toBe("100K");
+    expect(compactTokens(120_000)).toBe("120K");
+    expect(compactTokens(200_000)).toBe("200K");
+    expect(compactTokens(100_000_000)).toBe("100M");
+    expect(compactTokens(1_000_000_000_000)).toBe("1000B");
+  });
+
   it("carries rounding into the next unit instead of printing four digits", () => {
     expect(compactTokens(999_950)).toBe("1M");
     expect(compactTokens(999_999)).toBe("1M");

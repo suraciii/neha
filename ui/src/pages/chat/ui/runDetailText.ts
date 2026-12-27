@@ -68,7 +68,8 @@ export function actionHeadline(action: TraceAction): ActionHeadline {
 // JSON arguments, everything else keeps its JSON or plain text.
 export function argumentText(action: TraceAction, detail?: ActionDetail): string {
   const value = detail ? detail.arguments : action.arguments.text;
-  if (action.tool === "shell") {
+  const builtin = action.server == null;
+  if (builtin && action.tool === "shell") {
     let candidate = value;
     if (typeof candidate === "string") {
       const source = candidate;
@@ -85,7 +86,7 @@ export function argumentText(action: TraceAction, detail?: ActionDetail): string
   }
   // A file write's content is more readable as its own lines than as JSON
   // escapes, and the bounded detail body then slices it by lines.
-  if (action.tool === "write_file") {
+  if (builtin && action.tool === "write_file") {
     let candidate = value;
     if (typeof candidate === "string") {
       try {
@@ -112,6 +113,20 @@ export function argumentText(action: TraceAction, detail?: ActionDetail): string
 // A failure row's second line: the exit code and the first error sentence,
 // with the queue-exhausted sentence localized the same way the Run error is.
 export function actionErrorLine(action: TraceAction, detail?: ActionDetail): string {
+  return formatActionError(action, detail, true);
+}
+
+// Full failure text for the detail sheet: preserves multi-line errors while
+// escaping control/bidi characters, with the same exit code and fallback.
+export function actionErrorDetail(action: TraceAction, detail?: ActionDetail): string {
+  return formatActionError(action, detail, false);
+}
+
+function formatActionError(
+  action: TraceAction,
+  detail: ActionDetail | undefined,
+  singleLine: boolean,
+): string {
   const error = detail?.error ?? action.error;
   const exit = detail?.exit_code ?? action.exit_code;
   const parts: string[] = [];
@@ -119,7 +134,9 @@ export function actionErrorLine(action: TraceAction, detail?: ActionDetail): str
   if (error !== undefined && error.trim() !== "") {
     const message = failureLooksLikeQueueExhausted(error)
       ? t("chat.activity.queueExhausted")
-      : firstLine(escapeControls(error));
+      : singleLine
+        ? firstLine(escapeControls(error))
+        : escapeControls(error.trim());
     if (message !== "" && !parts.some((part) => part.includes(message))) parts.push(message);
   }
   if (parts.length === 0 && action.result_hint !== undefined && action.result_hint.trim() !== "") {
@@ -139,10 +156,10 @@ export function approvalTargetText(card: ApprovalCard | null): string {
   if (detail !== "") return detail;
   const value = card.arguments;
   if (value === undefined || value === null) return "";
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return escapeControls(value);
   const command = (value as { command?: unknown }).command;
-  if (typeof command === "string") return command;
-  return JSON.stringify(value, null, 2);
+  if (typeof command === "string") return escapeControls(command);
+  return escapeControls(JSON.stringify(value, null, 2));
 }
 
 // The session a `process_start` answer names. Only a whole JSON object names
