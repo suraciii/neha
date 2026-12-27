@@ -935,6 +935,8 @@ const app: Record<AppKey, string> = {
   "chat.activity.hint.entries": "{count} 项",
   "chat.activity.hint.entries.one": "{count} 项",
   "chat.activity.hint.exit": "退出码 {code}",
+  "chat.activity.hint.sessions": "{count} 个会话",
+  "chat.activity.hint.sessions.one": "{count} 个会话",
   "chat.activity.hint.sources": "{count} 个来源",
   "chat.activity.hint.sources.one": "{count} 个来源",
   "chat.activity.merged": "{label} ×{count}",

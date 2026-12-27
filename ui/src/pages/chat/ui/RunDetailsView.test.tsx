@@ -1807,6 +1807,45 @@ describe("RunDetailsView", () => {
     expect(text("a6").match(/Shell command/g)).toHaveLength(1);
   });
 
+  it("localizes a process_list session hint instead of showing an English summary", async () => {
+    setLocale("zh-CN");
+    const initial = trace({
+      steps: [
+        step({
+          actions: [
+            action({
+              action: "p1",
+              tool: "process_list",
+              summary: "process_list",
+              result_hint: "2 sessions",
+            }),
+            action({
+              action: "p2",
+              tool: "process_list",
+              summary: "process_list",
+              result_hint: "1 session",
+            }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".run-details__title").textContent).toBe("运行详情"),
+    );
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="p2"]')).toBeTruthy(),
+    );
+    const text = (id: string) =>
+      element<HTMLElement>(h.view.baseElement, `[data-action="${id}"]`).querySelector(
+        ".run-details__action-text",
+      )?.textContent ?? "";
+    expect(text("p1")).toContain("列出进程");
+    expect(text("p1")).toContain("2 个会话");
+    expect(text("p1")).not.toContain("2 sessions");
+    expect(text("p2")).toContain("1 个会话");
+  });
+
   it("folds localized legacy summary shapes without repeating the tool name", async () => {
     setLocale("zh-CN");
     const initial = trace({

@@ -262,7 +262,6 @@ fn builtin_summary(
         tools::PROCESS_READ | tools::PROCESS_WRITE | tools::PROCESS_STOP => {
             process_labels.label(argument_str(arguments, "session_id"))
         }
-        tools::PROCESS_LIST => process_list_summary(complete_output),
         // A secret-typing tool never names its Vault entry or field, and a
         // process start without a label has no deterministic description.
         tools::APP_TYPE_SECRET | tools::PROCESS_START => None,
@@ -296,21 +295,11 @@ fn snapshot_builtin_summary(
         tools::PROCESS_READ | tools::PROCESS_WRITE | tools::PROCESS_STOP => {
             process_labels.label(action.process_session.as_deref())
         }
-        tools::PROCESS_LIST => process_list_summary(
-            (action.status == ActionStatus::Succeeded)
-                .then_some(action.listing_output.as_deref())
-                .flatten(),
-        ),
         // A secret-typing tool never names its Vault entry or field, and a
         // process start without a label has no deterministic description.
         tools::APP_TYPE_SECRET | tools::PROCESS_START => None,
         _ => None,
     }
-}
-
-/// Summarizes a `process_list` call by the number of sessions it returned.
-fn process_list_summary(output: Option<&str>) -> Option<String> {
-    json_array_count(output?, "sessions", "session", "sessions")
 }
 
 /// Formats an MCP call from its server name, tool name, and parsed arguments.
@@ -913,6 +902,7 @@ fn result_hint_for(
             json_array_count(output, "computers", "computer", "computers")
         }
         tools::SPACE_LIST_BOTS => json_array_count(output, "bots", "bot", "bots"),
+        tools::PROCESS_LIST => json_array_count(output, "sessions", "session", "sessions"),
         _ => None,
     }
 }
@@ -2207,6 +2197,7 @@ mod tests {
             "list_computers",
             "space_list_computers",
             "space_list_bots",
+            "process_list",
         ] {
             for withheld in [VAULT_WITHHELD_SUCCESS, VAULT_WITHHELD_FAILURE] {
                 let mut live = action(tool, json!({}));
@@ -2367,7 +2358,7 @@ mod tests {
     }
 
     #[test]
-    fn process_list_summary_counts_complete_sessions_only() {
+    fn process_list_hint_counts_complete_sessions_only() {
         let state = State::default();
         let list = |output: &str| {
             let mut action = action("process_list", json!({}));
@@ -2375,15 +2366,15 @@ mod tests {
             action
         };
         assert_eq!(
-            summary(&state, &list(r#"{"sessions":[]}"#)).as_deref(),
+            hint(&state, &list(r#"{"sessions":[]}"#)).as_deref(),
             Some("0 sessions")
         );
         assert_eq!(
-            summary(&state, &list(r#"{"sessions":[{"session":"a"}]}"#)).as_deref(),
+            hint(&state, &list(r#"{"sessions":[{"session":"a"}]}"#)).as_deref(),
             Some("1 session")
         );
         assert_eq!(
-            summary(
+            hint(
                 &state,
                 &list(r#"{"sessions":[{"session":"a"},{"session":"b"}]}"#)
             )
@@ -2391,34 +2382,34 @@ mod tests {
             Some("2 sessions")
         );
         for output in ["", "not json", r#"{"other":[]}"#, r#"{"sessions":{}}"#] {
-            assert_eq!(summary(&state, &list(output)), None, "output {output:?}");
+            assert_eq!(hint(&state, &list(output)), None, "output {output:?}");
         }
         let mut truncated = list(r#"{"sessions":[{"session":"a"}]}"#);
         truncated.truncated = true;
-        assert_eq!(summary(&state, &truncated), None);
+        assert_eq!(hint(&state, &truncated), None);
         let mut failed = list(r#"{"sessions":[{"session":"a"}]}"#);
         failed.status = ActionStatus::Failed;
-        assert_eq!(summary(&state, &failed), None);
+        assert_eq!(hint(&state, &failed), None);
+        assert_eq!(
+            summary(&state, &list(r#"{"sessions":[{"session":"a"}]}"#)),
+            None,
+            "process_list summary stays empty; the localized hint owns the count"
+        );
 
         let mut snap = snapshot("process_list");
         snap.listing_output = Some(r#"{"sessions":[{"session":"a"},{"session":"b"}]}"#.to_owned());
-        assert_eq!(
-            snapshot_charms(&state, &snap, &ProcessLabels::default())
-                .summary
-                .as_deref(),
-            Some("2 sessions")
-        );
+        let charms = snapshot_charms(&state, &snap, &ProcessLabels::default());
+        assert_eq!(charms.summary, None);
+        assert_eq!(charms.result_hint.as_deref(), Some("2 sessions"));
         snap.status = ActionStatus::Failed;
-        assert_eq!(
-            snapshot_charms(&state, &snap, &ProcessLabels::default()).summary,
-            None
-        );
+        let failed_charms = snapshot_charms(&state, &snap, &ProcessLabels::default());
+        assert_eq!(failed_charms.summary, None);
+        assert_eq!(failed_charms.result_hint, None);
         snap.status = ActionStatus::Succeeded;
         snap.listing_output = None;
-        assert_eq!(
-            snapshot_charms(&state, &snap, &ProcessLabels::default()).summary,
-            None
-        );
+        let empty_charms = snapshot_charms(&state, &snap, &ProcessLabels::default());
+        assert_eq!(empty_charms.summary, None);
+        assert_eq!(empty_charms.result_hint, None);
     }
 
     #[test]

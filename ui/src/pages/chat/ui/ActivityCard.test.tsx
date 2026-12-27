@@ -798,6 +798,67 @@ describe("ActivityCard localized hints and row labels", () => {
     expect(rows[1]?.textContent).toContain("退出码 2");
     expect(rows[1]?.textContent?.match(/退出码 2/g)).toHaveLength(1);
   });
+
+  it("localizes process_list session hints from the server in both locales", () => {
+    useLocale("zh-CN");
+    const zh = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "b1", tool: "shell", summary: "first" }),
+          toolAction({
+            action: "p1",
+            tool: "process_list",
+            status: "succeeded",
+            resultHint: "2 sessions",
+          }),
+          toolAction({ action: "b2", tool: "shell", summary: "second" }),
+          toolAction({
+            action: "p2",
+            tool: "process_list",
+            status: "succeeded",
+            resultHint: "1 session",
+          }),
+        ],
+      }),
+      { expanded: true },
+    );
+    const zhRows = flowRows(zh.view);
+    expect(zhRows).toHaveLength(4);
+    expect(zhRows[1]?.textContent).toContain("列出进程");
+    expect(zhRows[1]?.textContent).toContain("2 个会话");
+    expect(zhRows[1]?.textContent).not.toContain("2 sessions");
+    expect(zhRows[3]?.textContent).toContain("列出进程");
+    expect(zhRows[3]?.textContent).toContain("1 个会话");
+    cleanup();
+
+    useLocale("en-US");
+    const en = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "b1", tool: "shell", summary: "first" }),
+          toolAction({
+            action: "p1",
+            tool: "process_list",
+            status: "succeeded",
+            resultHint: "2 sessions",
+          }),
+          toolAction({ action: "b2", tool: "shell", summary: "second" }),
+          toolAction({
+            action: "p2",
+            tool: "process_list",
+            status: "succeeded",
+            resultHint: "1 session",
+          }),
+        ],
+      }),
+      { expanded: true },
+    );
+    const enRows = flowRows(en.view);
+    expect(enRows).toHaveLength(4);
+    expect(enRows[1]?.textContent).toContain("List processes");
+    expect(enRows[1]?.textContent).toContain("2 sessions");
+    expect(enRows[3]?.textContent).toContain("1 session");
+  });
 });
 
 describe("ActivityCard details affordance", () => {

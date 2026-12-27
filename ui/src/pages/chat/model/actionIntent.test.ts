@@ -254,6 +254,21 @@ describe("liveActionResultHint", () => {
       }),
     ).toBe("2 bots");
     expect(
+      liveActionResultHint({
+        ...base,
+        tool: "process_list",
+        output: JSON.stringify({ sessions: [{ session: "s1" }] }),
+      }),
+    ).toBe("1 session");
+    expect(
+      liveActionResultHint({
+        ...base,
+        tool: "process_list",
+        output: JSON.stringify({ sessions: [{ session: "s1" }, { session: "s2" }] }),
+      }),
+    ).toBe("2 sessions");
+    expect(liveActionResultHint({ ...base, tool: "process_list", output: "not json" })).toBeNull();
+    expect(
       liveActionResultHint({ ...base, tool: "space_list_bots", output: "not json" }),
     ).toBeNull();
     expect(
@@ -271,6 +286,7 @@ describe("liveActionResultHint", () => {
       "the action failed, and its output was withheld",
     ]) {
       expect(liveActionResultHint({ ...base, tool: "list_files", output })).toBeNull();
+      expect(liveActionResultHint({ ...base, tool: "process_list", output })).toBeNull();
     }
     expect(
       liveActionResultHint({
@@ -310,6 +326,8 @@ describe("localizeResultHint", () => {
     expect(localizeResultHint("1 computer")).toBe("1 computer");
     expect(localizeResultHint("2 bots")).toBe("2 bots");
     expect(localizeResultHint("1 bot")).toBe("1 bot");
+    expect(localizeResultHint("2 sessions")).toBe("2 sessions");
+    expect(localizeResultHint("1 session")).toBe("1 session");
     expect(localizeResultHint("custom cue")).toBe("custom cue");
     expect(localizeResultHint("  custom cue  ")).toBe("custom cue");
     expect(localizeResultHint(null)).toBeNull();
@@ -326,6 +344,8 @@ describe("localizeResultHint", () => {
     expect(localizeResultHint("1 computer")).toBe("1 台电脑");
     expect(localizeResultHint("2 bots")).toBe("2 个 Bot");
     expect(localizeResultHint("1 bot")).toBe("1 个 Bot");
+    expect(localizeResultHint("2 sessions")).toBe("2 个会话");
+    expect(localizeResultHint("1 session")).toBe("1 个会话");
     expect(localizeResultHint("custom cue")).toBe("custom cue");
   });
 });

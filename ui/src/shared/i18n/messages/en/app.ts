@@ -977,6 +977,8 @@ const app = {
   "chat.activity.hint.entries": "{count} entries",
   "chat.activity.hint.entries.one": "{count} entry",
   "chat.activity.hint.exit": "exit {code}",
+  "chat.activity.hint.sessions": "{count} sessions",
+  "chat.activity.hint.sessions.one": "{count} session",
   "chat.activity.hint.sources": "{count} sources",
   "chat.activity.hint.sources.one": "{count} source",
   "chat.activity.merged": "{label} ×{count}",

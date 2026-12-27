@@ -8089,7 +8089,7 @@ mod read_details {
             Some("运行测试"),
             Some("运行测试"),
             None,
-            Some("2 sessions"),
+            None,
         ];
         let action_text = |action: &serde_json::Value, key: &str| {
             action
@@ -8111,6 +8111,13 @@ mod read_details {
                         expected[index].map(str::to_owned),
                         "{context} action {index} summary"
                     );
+                    if index == 5 {
+                        assert_eq!(
+                            action_text(action, "result_hint"),
+                            Some("2 sessions".to_owned()),
+                            "{context} process_list result_hint"
+                        );
+                    }
                 }
                 let summaries = actions
                     .iter()
@@ -8152,6 +8159,7 @@ mod read_details {
         let trace_actions = trace["steps"][0]["actions"].as_array().unwrap();
         let mut trace_expected = expected;
         trace_expected[4] = Some("process_read");
+        trace_expected[5] = Some("process_list");
         assert_actions(trace_actions, &trace_expected, "trace");
 
         let shown = details
