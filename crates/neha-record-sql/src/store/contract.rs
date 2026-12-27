@@ -12509,6 +12509,184 @@ async fn user_removed_memories_isolates_scope_ignores_bot_forgets_and_clears_on_
     );
 }
 
+/// `user_removed_memories` still resolves a memory separated from its deletion
+/// by > 2,000 Space-wide `MemoryAdded` events, does not evict a target scope's
+/// tombstones when another Bot/User performs 100+ deletions afterward, and
+/// restores a tombstone when a re-added memory is deleted again by the User.
+async fn user_removed_memories_survives_deep_history_cross_bot_deletions_and_readd_redelete<
+    F: ContractFixture,
+>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let other_user = Id::new();
+    let bot = Id::new();
+    let other_bot = Id::new();
+
+    let add_draft = |memory: Id, target_bot: Id, acting: Id, text: &str| {
+        EventDraft::new(
+            EventKind::MemoryAdded,
+            Author::Bot(target_bot),
+            json!({
+                "memory": memory,
+                "bot": target_bot,
+                "kind": "note",
+                "scope": "owner",
+                "scope_id": null,
+                "author": target_bot,
+                "author_bot": true,
+                "acting": acting,
+                "source": Id::new(),
+                "source_kind": "run",
+                "text": text,
+                "replaces": [],
+            }),
+        )
+        .acting(acting)
+    };
+
+    let m_old = Id::new();
+    let mut noise_other_bot_ids = Vec::with_capacity(100);
+    let mut seed = Vec::with_capacity(2_100);
+    seed.push(add_draft(
+        m_old,
+        bot,
+        owner,
+        "Legacy durable preference from long ago",
+    ));
+    // More than 2,000 Space-wide MemoryAdded events separate `m_old` from its
+    // deletion (old code stopped scanning MemoryAdded after 2,000 events).
+    for index in 0..2_050 {
+        let id = Id::new();
+        if index < 100 {
+            noise_other_bot_ids.push(id);
+        }
+        seed.push(add_draft(
+            id,
+            other_bot,
+            other_user,
+            &format!("Other bot memory #{index}"),
+        ));
+    }
+    fixture
+        .store
+        .append(AppendRequest::new(Id::new(), "tombstones:deep-seed", seed))
+        .await
+        .unwrap();
+
+    // Delete `m_old`, then perform 100 User deletions on `other_bot` so
+    // Space-wide User deletions exceed the old 80-event eviction floor.
+    let mut removals = Vec::with_capacity(101);
+    removals.push(
+        EventDraft::new(
+            EventKind::MemoryRemoved,
+            Author::User(owner),
+            json!({"memory": m_old}),
+        )
+        .acting(owner),
+    );
+    for noise_id in noise_other_bot_ids {
+        removals.push(
+            EventDraft::new(
+                EventKind::MemoryRemoved,
+                Author::User(other_user),
+                json!({"memory": noise_id}),
+            )
+            .acting(other_user),
+        );
+    }
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "tombstones:deep-removals",
+            removals,
+        ))
+        .await
+        .unwrap();
+
+    let reader = fixture.store.reader();
+    assert!(
+        reader
+            .user_removed_memories(bot, neha::memory::MemoryScope::Owner, None, owner, 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        reader
+            .user_removed_memories(bot, neha::memory::MemoryScope::Owner, None, owner, 20)
+            .await
+            .unwrap(),
+        vec!["Legacy durable preference from long ago".to_owned()]
+    );
+
+    // Re-adding the same normalized key (with `scope_id` omitted, matching
+    // `MemoryAdded`'s `skip_serializing_if = "Option::is_none"`) suppresses
+    // the tombstone.
+    let m_readded = Id::new();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "tombstones:deep-readd",
+            vec![
+                EventDraft::new(
+                    EventKind::MemoryAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "memory": m_readded,
+                        "bot": bot,
+                        "kind": "note",
+                        "scope": "owner",
+                        "author": bot,
+                        "author_bot": true,
+                        "acting": owner,
+                        "source": Id::new(),
+                        "source_kind": "run",
+                        "text": "  legacy   DURABLE preference from long ago ",
+                        "replaces": [],
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert!(
+        reader
+            .user_removed_memories(bot, neha::memory::MemoryScope::Owner, None, owner, 20)
+            .await
+            .unwrap()
+            .is_empty(),
+        "re-adding the memory must suppress the tombstone"
+    );
+
+    // Deleting the re-added memory again must restore the tombstone.
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "tombstones:deep-redelete",
+            vec![
+                EventDraft::new(
+                    EventKind::MemoryRemoved,
+                    Author::User(owner),
+                    json!({"memory": m_readded}),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        reader
+            .user_removed_memories(bot, neha::memory::MemoryScope::Owner, None, owner, 20)
+            .await
+            .unwrap(),
+        vec!["  legacy   DURABLE preference from long ago ".to_owned()]
+    );
+}
+
 /// Thread and Vault-request reads cross the per-statement row bound without
 /// truncating or reordering any row.
 async fn threads_and_vault_requests_read_every_row_past_one_batch<F: ContractFixture>() {
@@ -14967,6 +15145,9 @@ macro_rules! contract_tests {
             contract_case!(memories_and_vault_uses_read_every_row_past_one_batch);
             contract_case!(
                 user_removed_memories_isolates_scope_ignores_bot_forgets_and_clears_on_readd
+            );
+            contract_case!(
+                user_removed_memories_survives_deep_history_cross_bot_deletions_and_readd_redelete
             );
 
             contract_case!(threads_and_vault_requests_read_every_row_past_one_batch);
