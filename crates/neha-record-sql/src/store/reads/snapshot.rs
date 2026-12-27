@@ -2509,11 +2509,9 @@ fn push_safe_event_json_text(q: &mut Sql<'_>, column: &'static str, key: &'stati
         }
         #[cfg(feature = "postgres")]
         Dialect::Postgres => {
-            q.push("(CASE WHEN LENGTH(")
+            q.push("(CASE WHEN pg_input_is_valid(")
                 .push(column)
-                .push(") = LENGTH(REPLACE(")
-                .push(column)
-                .push(", '\\u0000', '')) THEN (CASE WHEN jsonb_typeof((")
+                .push(", 'jsonb') THEN (CASE WHEN jsonb_typeof((")
                 .push(column)
                 .push("::jsonb) -> '")
                 .push(key)
@@ -2643,44 +2641,45 @@ async fn read_user_removed_memories(
     };
 
     // Resolve User-authored `MemoryRemoved` events for the memories in this
-    // scope (ignoring Bot self-`forget` and other Bots'/Users' deletions).
+    // scope (ignoring Bot self-`forget` and other Bots'/Users' deletions) in
+    // one pass via `json_each` on SQLite and `= ANY($N)` on PostgreSQL.
     let memory_ids: Vec<String> = text_by_memory_id.keys().map(Id::to_string).collect();
     let mut removed_seq_by_id: HashMap<Id, Seq> = HashMap::new();
     for kind in EventKind::MemoryRemoved.wire_names() {
-        for chunk in batch_chunks(exec.dialect(), &memory_ids) {
-            let mut q = exec.sql();
-            q.push("SELECT seq, ");
-            push_safe_event_json_text(&mut q, "data", "memory");
-            q.push(" AS memory_id FROM events WHERE ")
-                .where_space()
-                .push("kind = ")
-                .bind(*kind)
-                .push(" AND seq > ")
-                .bind(min_added_seq.as_i64())
-                .push(" AND ");
-            push_safe_event_json_text(&mut q, "author", "kind");
-            q.push(" = 'user' AND ");
-            push_safe_event_json_text(&mut q, "data", "memory");
-            q.push(" ").in_strings(chunk).push(" ORDER BY seq DESC");
-            for row in exec.fetch_all(q).await? {
-                let Some(seq) = Seq::from_i64(row.get_i64("seq")?) else {
-                    continue;
-                };
-                let Some(memory_id) = row
-                    .get_opt_str("memory_id")?
-                    .and_then(|value| value.parse::<Id>().ok())
-                else {
-                    continue;
-                };
-                removed_seq_by_id
-                    .entry(memory_id)
-                    .and_modify(|existing| {
-                        if seq > *existing {
-                            *existing = seq;
-                        }
-                    })
-                    .or_insert(seq);
-            }
+        let mut q = exec.sql();
+        q.push("SELECT seq, ");
+        push_safe_event_json_text(&mut q, "data", "memory");
+        q.push(" AS memory_id FROM events WHERE ")
+            .where_space()
+            .push("kind = ")
+            .bind(*kind)
+            .push(" AND seq > ")
+            .bind(min_added_seq.as_i64())
+            .push(" AND ");
+        push_safe_event_json_text(&mut q, "author", "kind");
+        q.push(" = 'user' AND ");
+        push_safe_event_json_text(&mut q, "data", "memory");
+        q.push(" ")
+            .in_json_or_array(&memory_ids)
+            .push(" ORDER BY seq DESC");
+        for row in exec.fetch_all(q).await? {
+            let Some(seq) = Seq::from_i64(row.get_i64("seq")?) else {
+                continue;
+            };
+            let Some(memory_id) = row
+                .get_opt_str("memory_id")?
+                .and_then(|value| value.parse::<Id>().ok())
+            else {
+                continue;
+            };
+            removed_seq_by_id
+                .entry(memory_id)
+                .and_modify(|existing| {
+                    if seq > *existing {
+                        *existing = seq;
+                    }
+                })
+                .or_insert(seq);
         }
     }
 

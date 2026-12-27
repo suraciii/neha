@@ -12685,6 +12685,42 @@ async fn user_removed_memories_survives_deep_history_cross_bot_deletions_and_rea
             .unwrap(),
         vec!["  legacy   DURABLE preference from long ago ".to_owned()]
     );
+
+    // Literal `\u0000` text in a valid JSON string must NOT be dropped by the
+    // PostgreSQL `jsonb` safety guard (parity with SQLite).
+    let m_literal_escape = Id::new();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "tombstones:literal-u0000",
+            vec![
+                add_draft(
+                    m_literal_escape,
+                    bot,
+                    owner,
+                    r"PostgreSQL jsonb rejects \u0000",
+                ),
+                EventDraft::new(
+                    EventKind::MemoryRemoved,
+                    Author::User(owner),
+                    json!({"memory": m_literal_escape}),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        reader
+            .user_removed_memories(bot, neha::memory::MemoryScope::Owner, None, owner, 20)
+            .await
+            .unwrap(),
+        vec![
+            r"PostgreSQL jsonb rejects \u0000".to_owned(),
+            "  legacy   DURABLE preference from long ago ".to_owned(),
+        ]
+    );
 }
 
 /// Thread and Vault-request reads cross the per-statement row bound without

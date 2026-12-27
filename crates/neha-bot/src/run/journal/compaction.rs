@@ -382,15 +382,23 @@ impl<'a> Compactor<'a> {
         let cap = FLUSH_MAX_OUTPUT.min(self.output_cap());
         // Anthropic invalidates the cached prefix whenever `thinking` is
         // disabled on a thinking-enabled Run. Above the cache-diagnostic
-        // threshold, omit the tool table instead of paying cold input tokens
-        // for tool schemas that cannot be reused, and suppress the expected
-        // `compaction.cache_miss` diagnostic.
+        // threshold, suppress the expected `compaction.cache_miss` diagnostic,
+        // and omit the tool table when no `tool_use` / `tool_result` round is
+        // present (Anthropic returns HTTP 400 when tool blocks appear beside
+        // an empty tool table).
+        let carries_tool_round = messages
+            .iter()
+            .any(|m| m.role == neha_loop::model::Role::Tool || !m.tool_calls.is_empty());
         let cold_anthropic_thinking = self.protocol == ProviderProtocol::AnthropicMessages
             && self.run_used_thinking()
             && u64::from(neha_loop::estimate_tokens(&messages, tools))
                 >= COMPACTION_CACHE_DIAGNOSTIC_MIN_TOKENS;
         let (flush_tools, disable_tools, expect_cache_reuse) = if cold_anthropic_thinking {
-            (Vec::new(), false, false)
+            if carries_tool_round {
+                (tools.to_vec(), !tools.is_empty(), false)
+            } else {
+                (Vec::new(), false, false)
+            }
         } else {
             (tools.to_vec(), !tools.is_empty(), true)
         };
@@ -581,18 +589,23 @@ fn flush_prompt_with_tombstones(conversation: &[LoopMessage], tombstones: &[Stri
     if tombstones.is_empty() {
         return FLUSH_PROMPT.to_owned();
     }
+    let mut has_conversation_text = false;
     let mut conversation_tokens = std::collections::HashSet::new();
     for message in conversation {
         if message.role == neha_loop::model::Role::System {
             continue;
         }
-        if let Some(content) = message.content.as_deref() {
+        if let Some(content) = message.content.as_deref()
+            && !content.trim().is_empty()
+        {
+            has_conversation_text = true;
             collect_lexical_tokens(content, &mut conversation_tokens);
         }
     }
-    if conversation_tokens.is_empty() {
+    if !has_conversation_text {
         return FLUSH_PROMPT.to_owned();
     }
+    let mut conversation_lower: Option<String> = None;
     let mut block = String::from(
         "\n\nThe User explicitly deleted the following memories in this scope. \
          Do not re-add them or paraphrase them back into notes unless the User \
@@ -607,10 +620,37 @@ fn flush_prompt_with_tombstones(conversation: &[LoopMessage], tombstones: &[Stri
     for deleted in tombstones {
         tombstone_tokens.clear();
         collect_lexical_tokens(deleted, &mut tombstone_tokens);
-        if !tombstone_tokens
-            .iter()
-            .any(|token| conversation_tokens.contains(token))
-        {
+        let relevant = if tombstone_tokens.is_empty() {
+            // Short-only tombstones (e.g. "Go", "No AI", "猫") produce no
+            // >=3-char words or CJK bigrams; fall back to case-insensitive
+            // substring matching so they are not silently skipped.
+            let needle = deleted.trim().to_lowercase();
+            if needle.is_empty() {
+                false
+            } else {
+                let haystack = conversation_lower.get_or_insert_with(|| {
+                    let mut combined = String::new();
+                    for message in conversation {
+                        if message.role == neha_loop::model::Role::System {
+                            continue;
+                        }
+                        if let Some(content) = message.content.as_deref() {
+                            if !combined.is_empty() {
+                                combined.push('\n');
+                            }
+                            combined.push_str(&content.to_lowercase());
+                        }
+                    }
+                    combined
+                });
+                haystack.contains(&needle)
+            }
+        } else {
+            tombstone_tokens
+                .iter()
+                .any(|token| conversation_tokens.contains(token))
+        };
+        if !relevant {
             continue;
         }
         let line = neha_record::state::prompt_line(deleted);
@@ -2574,6 +2614,7 @@ mod tests {
     #[tokio::test]
     async fn anthropic_thinking_flush_skips_cold_tools_and_cache_miss_warning_above_threshold() {
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use tracing::instrument::WithSubscriber as _;
 
         struct CacheMissCounter(Arc<AtomicUsize>);
 
@@ -2637,23 +2678,21 @@ mod tests {
         ];
         let tools = flush_tools();
 
-        // Thinking-enabled Anthropic Run above threshold omits tools and does
-        // not emit a spurious `compaction.cache_miss` warning.
+        // Case 1: Thinking-enabled Anthropic Run above threshold with no tool
+        // rounds omits tools and suppresses `compaction.cache_miss`.
         let hits = Arc::new(AtomicUsize::new(0));
         let model = FakeModel::replying(Some("[]")).with_usage(cold_usage);
         let mut compactor = flush_compactor(&model, "http://provider.invalid/v1");
         compactor.protocol = ProviderProtocol::AnthropicMessages;
         compactor.run_thinking = Some(ThinkingLevel::High);
         compactor.context_window = 200_000;
-        {
-            let _guard = tracing::subscriber::set_default(CacheMissCounter(Arc::clone(&hits)));
-            assert!(
-                compactor
-                    .flush_with_tombstones(&conversation, &tools, &[])
-                    .await
-                    .is_empty()
-            );
-        }
+        assert!(
+            compactor
+                .flush_with_tombstones(&conversation, &tools, &[])
+                .with_subscriber(CacheMissCounter(Arc::clone(&hits)))
+                .await
+                .is_empty()
+        );
         assert_eq!(
             hits.load(Ordering::SeqCst),
             0,
@@ -2666,23 +2705,67 @@ mod tests {
             assert!(!calls[0].request.disable_tools);
         }
 
-        // `ThinkingLevel::Off` keeps tools and `expect_cache_reuse = true`, so
-        // an actual cold cache reply still emits `compaction.cache_miss`.
+        // Case 2: Thinking-enabled Anthropic Run above threshold WITH a tool
+        // round keeps `tools` non-empty and disabled (Anthropic rejects
+        // tool_use/tool_result alongside an empty tool table) while still
+        // suppressing `compaction.cache_miss`.
+        let tool_round_conversation = vec![
+            LoopMessage::system("system instructions"),
+            LoopMessage::user("x".repeat(70_000)),
+            LoopMessage::assistant_with_calls(
+                None,
+                vec![neha_loop::model::ToolCall {
+                    id: "call-1".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: "{}".to_owned(),
+                }],
+            ),
+            LoopMessage::tool_result("call-1", "Cargo.toml"),
+        ];
+        let tool_hits = Arc::new(AtomicUsize::new(0));
+        let tool_model = FakeModel::replying(Some("[]")).with_usage(cold_usage);
+        let mut tool_compactor = flush_compactor(&tool_model, "http://provider.invalid/v1");
+        tool_compactor.protocol = ProviderProtocol::AnthropicMessages;
+        tool_compactor.run_thinking = Some(ThinkingLevel::High);
+        tool_compactor.context_window = 200_000;
+        assert!(
+            tool_compactor
+                .flush_with_tombstones(&tool_round_conversation, &tools, &[])
+                .with_subscriber(CacheMissCounter(Arc::clone(&tool_hits)))
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            tool_hits.load(Ordering::SeqCst),
+            0,
+            "cold Anthropic thinking flush with tool round still suppresses compaction.cache_miss"
+        );
+        {
+            let calls = tool_model.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0].request.tools.len(),
+                1,
+                "Anthropic requires tools when messages carry tool_use/tool_result"
+            );
+            assert!(calls[0].request.disable_tools);
+        }
+
+        // Case 3: `ThinkingLevel::Off` keeps tools and `expect_cache_reuse = true`,
+        // so an actual cold cache reply still emits `compaction.cache_miss`.
         let off_hits = Arc::new(AtomicUsize::new(0));
         let off_model = FakeModel::replying(Some("[]")).with_usage(cold_usage);
         let mut off_compactor = flush_compactor(&off_model, "http://provider.invalid/v1");
         off_compactor.protocol = ProviderProtocol::AnthropicMessages;
         off_compactor.run_thinking = Some(ThinkingLevel::Off);
         off_compactor.context_window = 200_000;
-        {
-            let _guard = tracing::subscriber::set_default(CacheMissCounter(Arc::clone(&off_hits)));
-            assert!(
-                off_compactor
-                    .flush_with_tombstones(&conversation, &tools, &[])
-                    .await
-                    .is_empty()
-            );
-        }
+        assert!(
+            off_compactor
+                .flush_with_tombstones(&conversation, &tools, &[])
+                .with_subscriber(CacheMissCounter(Arc::clone(&off_hits)))
+                .await
+                .is_empty()
+        );
         assert_eq!(
             off_hits.load(Ordering::SeqCst),
             1,
@@ -2784,22 +2867,50 @@ mod tests {
                 .await
                 .is_empty()
         );
-        let calls = budget_model.calls.lock().unwrap();
-        let prompt = calls[0]
+        {
+            let calls = budget_model.calls.lock().unwrap();
+            let prompt = calls[0]
+                .request
+                .messages
+                .last()
+                .and_then(|msg| msg.content.as_deref())
+                .expect("flush user prompt");
+            let suffix = prompt
+                .strip_prefix(FLUSH_PROMPT)
+                .expect("prompt begins with FLUSH_PROMPT");
+            assert!(
+                suffix.chars().count() <= FLUSH_TOMBSTONE_PROMPT_MAX_CHARS,
+                "tombstone block must fit within {FLUSH_TOMBSTONE_PROMPT_MAX_CHARS} chars, got {}",
+                suffix.chars().count()
+            );
+            assert!(suffix.contains("deployment rule #0:"));
+            assert!(!suffix.contains("deployment rule #29:"));
+        }
+
+        // Short-only tombstones (no >=3-char words or CJK bigrams) still match
+        // via case-insensitive substring fallback.
+        let short_model = FakeModel::replying(Some("[]"));
+        let short_compactor = flush_compactor(&short_model, "http://provider.invalid/v1");
+        let short_conv = vec![
+            LoopMessage::system("system"),
+            LoopMessage::user("用 go 写个关于猫的小程序"),
+        ];
+        let short_tombstones = vec!["Go".to_owned(), "猫".to_owned(), "狗".to_owned()];
+        assert!(
+            short_compactor
+                .flush_with_tombstones(&short_conv, &[], &short_tombstones)
+                .await
+                .is_empty()
+        );
+        let short_calls = short_model.calls.lock().unwrap();
+        let short_prompt = short_calls[0]
             .request
             .messages
             .last()
             .and_then(|msg| msg.content.as_deref())
             .expect("flush user prompt");
-        let suffix = prompt
-            .strip_prefix(FLUSH_PROMPT)
-            .expect("prompt begins with FLUSH_PROMPT");
-        assert!(
-            suffix.chars().count() <= FLUSH_TOMBSTONE_PROMPT_MAX_CHARS,
-            "tombstone block must fit within {FLUSH_TOMBSTONE_PROMPT_MAX_CHARS} chars, got {}",
-            suffix.chars().count()
-        );
-        assert!(suffix.contains("deployment rule #0:"));
-        assert!(!suffix.contains("deployment rule #29:"));
+        assert!(short_prompt.contains("- Go"));
+        assert!(short_prompt.contains("- 猫"));
+        assert!(!short_prompt.contains("- 狗"));
     }
 }
