@@ -300,6 +300,19 @@ function sameDetailTarget(current: DetailTarget | null, next: DetailTarget): boo
   return current.kind === "usage";
 }
 
+function glanceCallsText(trace: RunTraceResult): string {
+  const calls = trace.run.action_count ?? 0;
+  if ((trace.step_count ?? 0) <= 0) {
+    return t(calls === 1 ? "runDetails.calls.one" : "runDetails.calls", { count: calls });
+  }
+  const steps = trace.step_count;
+  return `${t(steps === 1 ? "runDetails.glanceStepCount.one" : "runDetails.glanceStepCount", {
+    count: steps,
+  })} · ${t(calls === 1 ? "runDetails.glanceCallCount.one" : "runDetails.glanceCallCount", {
+    count: calls,
+  })}`;
+}
+
 export default function RunDetailsView(props: RunDetailsViewProps) {
   const titleId = createUniqueId();
   const narrow = createNarrowViewport();
@@ -1024,12 +1037,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                               {t("runDetails.glanceCalls")}
                             </span>
                             <span class="run-details__glance-value">
-                              {t(
-                                shown().run.action_count === 1
-                                  ? "runDetails.calls.one"
-                                  : "runDetails.calls",
-                                { count: shown().run.action_count },
-                              )}
+                              {glanceCallsText(shown())}
                             </span>
                           </div>
                         </Show>
