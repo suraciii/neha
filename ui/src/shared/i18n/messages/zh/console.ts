@@ -373,6 +373,11 @@ const console: Record<ConsoleKey, string> = {
   "console.invitations.received.unverified":
     "请先验证邮箱，验证后才能接受 Space 邀请。验证前不会显示邀请。",
   "console.invitations.received.unverified.action": "前往账号与安全验证邮箱",
+  "console.invitations.received.unverified.external":
+    "请先验证邮箱，验证后才能接受 Space 邀请。验证前不会显示邀请。可前往账号与安全，关联使用同一邮箱的外部登录来完成验证。",
+  "console.invitations.received.unverified.externalAction": "前往账号与安全",
+  "console.invitations.received.unverified.unavailable":
+    "当前部署未启用邮箱验证，无法查看直接发送的邀请。请使用下方的邀请链接加入 Space。",
   "console.invitations.title": "邀请",
   "console.billing.balance.detail": "已使用 {spent} / 已发放 {granted}",
   "console.billing.balance.exhausted": "你的账号积分已用完。",

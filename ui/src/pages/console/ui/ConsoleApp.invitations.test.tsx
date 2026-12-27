@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import ConsoleApp from "./ConsoleApp";
@@ -441,6 +441,7 @@ describe("ConsoleApp received invitations", () => {
     const fetchSpy = mockHostApi({
       account: { ...account, email_verified: false },
       auth: {
+        emailVerification: true,
         consoleCapabilities: consoleCapabilitiesOf({
           invitations: { received: true, can_join_by_link: false, pending_count: 0 },
         }),
@@ -475,6 +476,118 @@ describe("ConsoleApp received invitations", () => {
     await waitFor(() =>
       expect(view.getByRole("heading", { name: "Account & security" })).toBeTruthy(),
     );
+  });
+
+  it("guides an unverified Account in a no-mail OAuth deployment from Invitations to external verification and back to unlocked invitations", async () => {
+    window.history.replaceState(null, "", "/console/invitations");
+    let verified = false;
+    const github = { id: "github", kind: "github", display_name: "GitHub" };
+    const received = receivedInvitationOf({
+      id: "inv-team",
+      space_id: "space-team",
+      space_name: "Team",
+      space_address: "team",
+      inviter: "Ada",
+    });
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    mockHostApi({
+      account: { ...account, email_verified: false },
+      auth: {
+        emailVerification: false,
+        externalProviders: [github],
+        consoleCapabilities: consoleCapabilitiesOf({
+          invitations: { received: true, can_join_by_link: true, pending_count: 0 },
+        }),
+      },
+      invitations: {
+        quota: 0,
+        receivedStatus: 403,
+        receivedCode: "email_unverified",
+      },
+      routes: [
+        ({ path, method, state }) => {
+          if (path === "/api/host/config" && verified) {
+            state.account = { ...account, email_verified: true };
+            return json({
+              initialized: true,
+              ux_mode: "multi",
+              address_mode: "subdomain",
+              deployment_mode: "standalone",
+              require_email: true,
+              email_delivery: false,
+              email_otp_enabled: false,
+              direct_invitations: true,
+              registration_mode: "invite_only",
+              default_space_quota: 1,
+              initial_credit_enabled: false,
+              passkey_enabled: true,
+              default_space_id: null,
+              root_origin: "http://localhost:3000",
+              domain: "example.test",
+              password_login: true,
+              external_providers: [github],
+              console: consoleCapabilitiesOf({
+                invitations: { received: true, can_join_by_link: true, pending_count: 1 },
+              }),
+              account: state.account,
+            });
+          }
+          if (path === "/api/host/me") {
+            return json({
+              ...account,
+              email_verified: verified,
+              has_authenticator: false,
+              has_password: true,
+              has_passkey: false,
+            });
+          }
+          if (path === "/api/host/identities") {
+            return json({
+              identities: verified
+                ? [
+                    {
+                      id: "id-gh",
+                      provider_id: "github",
+                      kind: "github",
+                      display_name: "GitHub",
+                      email: account.email,
+                      created_at: 1,
+                    },
+                  ]
+                : [],
+            });
+          }
+          if (path === "/api/host/identities/link/complete" && method === "POST") {
+            verified = true;
+            return json({ provider_id: "github", verified_email: true });
+          }
+          if (path === "/api/host/space-invitations/received" && verified) {
+            return json({ invitations: [received] });
+          }
+          return undefined;
+        },
+      ],
+    });
+
+    const view = render(() => <ConsoleApp />);
+    const link = await waitFor(() => view.getByRole("link", { name: "Open Account & security" }));
+    flush(() => fireEvent.click(link));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/account"));
+    expect(await view.findByRole("button", { name: "Link GitHub to verify" })).toBeTruthy();
+
+    // Simulate returning from the OAuth callback with a pending link token.
+    cleanup();
+    window.history.replaceState(null, "", `/console/account?oauth_pending=${"a".repeat(43)}`);
+    const returned = render(() => <ConsoleApp />);
+    expect(await returned.findByText("Linked GitHub and verified your email.")).toBeTruthy();
+    const viewInvitations = await returned.findByRole("button", { name: "View invitations" });
+    flush(() => fireEvent.click(viewInvitations));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/invitations"));
+    expect(await returned.findByText("Team")).toBeTruthy();
   });
 
   it("keeps Invitations visible for a SingleOrigin Space that receives invitations", async () => {

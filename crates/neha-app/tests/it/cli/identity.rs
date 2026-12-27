@@ -116,9 +116,10 @@ fn seed_identity(
                 .await
                 .expect("the stopped deployment's Host store");
             store
-                .link_identity(account, provider, subject, email)
+                .link_identity(account, provider, subject, email, false)
                 .await
                 .expect("the linked identity")
+                .identity
                 .id
         })
 }
@@ -206,9 +207,10 @@ fn seed_identity_postgres(
                 .await
                 .expect("the stopped deployment's PostgreSQL Host store");
             store
-                .link_identity(account, provider, subject, email)
+                .link_identity(account, provider, subject, email, false)
                 .await
                 .expect("the linked identity")
+                .identity
                 .id
         })
 }

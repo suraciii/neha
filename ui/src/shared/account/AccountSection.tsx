@@ -31,7 +31,7 @@ import PasswordInput from "@/shared/ui/PasswordInput";
 import { LoadingState } from "@/shared/ui/Spinner";
 import AccountAuthenticator from "./AccountAuthenticator";
 import AccountPasskeys from "./AccountPasskeys";
-import ExternalIdentities from "./ExternalIdentities";
+import ExternalIdentities, { createExternalIdentitiesController } from "./ExternalIdentities";
 import { roleLabel } from "./labels";
 import PhoneConnectSection from "./PhoneConnectSection";
 import type { createAccountSectionState, SessionsStatus } from "./state";
@@ -126,6 +126,10 @@ export default function AccountSection(props: {
   onEmailChanged?: (account: HostAccount) => void;
   /** Runs after the Account's email address is verified. */
   onEmailVerified?: () => void | Promise<void>;
+  /** Pending direct Space invitations waiting in the Console inbox. */
+  pendingInvitationsCount?: number;
+  /** Moves to the Console Invitations section without a page load. */
+  onOpenInvitations?: () => void;
   state: ReturnType<typeof createAccountSectionState>;
   account: Account;
   identity?: string | null;
@@ -333,6 +337,7 @@ export default function AccountSection(props: {
   const [verifyRequested, setVerifyRequested] = createSignal(false);
   const [verifyCode, setVerifyCode] = createSignal("");
   const [verifyError, setVerifyError] = createSignal<string | null>(null);
+  const [emailVerifiedLocally, setEmailVerifiedLocally] = createSignal(false);
   const [verifyBusy, setVerifyBusy] = createSignal(false);
   const verifyCooldown = createResendCooldown(60);
   // The Account's address can move to a new one. The request is the same
@@ -439,6 +444,8 @@ export default function AccountSection(props: {
     setVerifyError(null);
     try {
       await api.verifyEmail(verifyCode().trim());
+      setEmailVerifiedLocally(true);
+      externalIdentities.clearVerifiedProvider();
       setVerifyRequested(false);
       setVerifyCode("");
       await refreshHostIdentity();
@@ -509,6 +516,8 @@ export default function AccountSection(props: {
   // confirm endpoint may answer only that ending the other Sessions is still in
   // flight; the re-read is what the caller reports either way.
   async function settleEmailChange(account: HostAccount | null): Promise<void> {
+    setEmailVerifiedLocally(false);
+    externalIdentities.clearVerifiedProvider();
     if (account) {
       const current = hostIdentity();
       applyHostIdentity(
@@ -831,11 +840,58 @@ export default function AccountSection(props: {
 
   // The security notices this Account can act on. Each group of the section
   // appears only when it has something to say or do.
+  const externalProviders = () => props.deployment?.external_providers ?? [];
+  const externalIdentities = createExternalIdentitiesController({
+    providers: externalProviders,
+    passwordLogin: () => props.deployment?.password_login !== false,
+    passkeyEnabled: () => props.deployment?.passkey_enabled === true,
+    onEmailVerified: async () => {
+      setEmailVerifiedLocally(true);
+      const current = hostIdentity();
+      if (current && !current.email_verified) {
+        applyHostIdentity({ ...current, email_verified: true });
+      }
+      await refreshHostIdentity();
+      try {
+        await props.onEmailVerified?.();
+      } catch {
+        // The verified identity above is still the section's answer.
+      }
+    },
+  });
+  const isEmailVerified = () => hostIdentity()?.email_verified === true || emailVerifiedLocally();
   const showingVerifyEmail = () =>
     props.deployment?.email_delivery === true &&
     (hostIdentity()?.email ?? "") !== "" &&
-    hostIdentity()?.email_verified !== true;
-  const hasSignInGroup = () => showInlineCredentials() || canChangeEmail() || showingVerifyEmail();
+    !isEmailVerified();
+  const showingExternalVerifyEmail = () =>
+    props.deployment?.email_delivery !== true &&
+    showInlineCredentials() &&
+    (hostIdentity()?.email ?? "") !== "" &&
+    !isEmailVerified() &&
+    externalProviders().length > 0;
+  const externalVerifyCandidates = () =>
+    externalIdentities.loadStatus() === "ready"
+      ? externalIdentities.unlinkedProviders()
+      : externalProviders();
+  const externalVerifyAllLinked = () =>
+    externalIdentities.loadStatus() === "ready" &&
+    externalIdentities.unlinkedProviders().length === 0;
+  const externalVerifyHasMatchingLinkedEmail = () => {
+    const target = hostIdentity()?.email?.trim().toLowerCase() ?? "";
+    if (target === "") return false;
+    const configuredIds = new Set(externalProviders().map((provider) => provider.id));
+    return (externalIdentities.identities() ?? []).some(
+      (linked) =>
+        configuredIds.has(linked.provider_id) &&
+        (linked.email ?? "").trim().toLowerCase() === target,
+    );
+  };
+  const hasSignInGroup = () =>
+    showInlineCredentials() ||
+    canChangeEmail() ||
+    showingVerifyEmail() ||
+    showingExternalVerifyEmail();
   const passkeysOpen = () => openPanel() === "passkeys";
   const passwordOpen = () => openPanel() === "password";
 
@@ -1238,9 +1294,11 @@ export default function AccountSection(props: {
                   that outlived them, so the User can clean them up. */}
       <Show when={showInlineCredentials() || soloLocal()}>
         <ExternalIdentities
-          providers={props.deployment?.external_providers ?? []}
+          providers={externalProviders()}
           passwordLogin={props.deployment?.password_login !== false}
           passkeyEnabled={props.deployment?.passkey_enabled === true}
+          controller={externalIdentities}
+          hideLinkErrors={showingExternalVerifyEmail()}
         />
       </Show>
     </>
@@ -1278,6 +1336,26 @@ export default function AccountSection(props: {
                 <h3 id="settings-account-signin" class="settings-account__group-title">
                   {t("settings.account.group.signin")}
                 </h3>
+
+                <Show when={externalIdentities.verifiedProvider()}>
+                  {(provider) => (
+                    <Banner
+                      tone="success"
+                      role="status"
+                      action={
+                        <Show
+                          when={(props.pendingInvitationsCount ?? 0) > 0 && props.onOpenInvitations}
+                        >
+                          <Button variant="quiet" onClick={() => props.onOpenInvitations?.()}>
+                            {t("console.verify.viewInvitations")}
+                          </Button>
+                        </Show>
+                      }
+                    >
+                      {t("console.verify.external.done", { provider: provider() })}
+                    </Banner>
+                  )}
+                </Show>
 
                 <Show when={showingVerifyEmail()}>
                   <div class="panel__form">
@@ -1338,6 +1416,54 @@ export default function AccountSection(props: {
                     </Show>
                     <Show when={verifyError()}>
                       <Banner tone="error">{verifyError()}</Banner>
+                    </Show>
+                  </div>
+                </Show>
+
+                <Show when={showingExternalVerifyEmail()}>
+                  <div class="panel__form">
+                    <h4 class="panel__subtitle">{t("console.verify.title")}</h4>
+                    <p class="panel__note">{hostIdentity()?.email}</p>
+                    <Show
+                      when={externalVerifyAllLinked()}
+                      fallback={
+                        <>
+                          <p class="panel__note">{t("console.verify.external.hint")}</p>
+                          <div class="row__actions">
+                            <For each={externalVerifyCandidates()}>
+                              {(provider) => (
+                                <Button
+                                  variant="quiet"
+                                  disabled={
+                                    externalIdentities.busy() !== null ||
+                                    externalIdentities.loadStatus() === "idle" ||
+                                    externalIdentities.loadStatus() === "loading"
+                                  }
+                                  onClick={() => void externalIdentities.link(provider.id)}
+                                >
+                                  {t("console.verify.external.action", {
+                                    provider: provider.display_name,
+                                  })}
+                                </Button>
+                              )}
+                            </For>
+                          </div>
+                        </>
+                      }
+                    >
+                      <p class="panel__note">
+                        {t(
+                          externalVerifyHasMatchingLinkedEmail()
+                            ? "console.verify.external.relink"
+                            : "console.verify.external.mismatch",
+                          {
+                            email: hostIdentity()?.email ?? "",
+                          },
+                        )}
+                      </p>
+                    </Show>
+                    <Show when={externalIdentities.linkErrorText()}>
+                      {(text) => <Banner tone="error">{text()}</Banner>}
                     </Show>
                   </div>
                 </Show>

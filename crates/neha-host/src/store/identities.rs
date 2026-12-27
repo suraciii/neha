@@ -11,6 +11,17 @@ use super::{
     normalize_username,
 };
 
+/// One newly linked external identity and whether the link also verified the
+/// Account's email address in the same transaction.
+#[derive(Clone, Debug)]
+pub struct LinkedIdentity {
+    /// The newly stored external identity row.
+    pub identity: HostIdentity,
+    /// The updated Account when this link transitioned `email_verified` from
+    /// `false` to `true`.
+    pub verified_account: Option<HostAccount>,
+}
+
 impl HostStore {
     /// Returns the Account one external identity signs in.
     pub async fn identity_account(
@@ -165,13 +176,18 @@ impl HostStore {
     /// An explicit link does not require the provider's address to match the
     /// Account's: the User is already signed in and is choosing to add a way
     /// in. Another Account owning the pair is [`HostError::IdentityTaken`].
+    ///
+    /// When `verify_matching_email` is `true` and the locked Account is still
+    /// unverified with the exact same normalized address, the Account's email
+    /// is marked verified in the same write transaction.
     pub async fn link_identity(
         &self,
         account: Id,
         provider_id: &str,
         subject: &str,
         email: Option<&str>,
-    ) -> Result<HostIdentity, HostError> {
+        verify_matching_email: bool,
+    ) -> Result<LinkedIdentity, HostError> {
         let email = email.map(normalize_email).transpose()?;
         let account_key = account.to_string();
         let identity_id = Id::new();
@@ -182,12 +198,14 @@ impl HostStore {
             lock_account(&mut exec, account).await?;
             let mut stored_q = exec.sql();
             stored_q
-                .push("SELECT 1 FROM host_accounts WHERE id = ")
+                .push(SELECT_ACCOUNTS)
+                .push("WHERE id = ")
                 .bind(&account_key)
                 .push(" AND status = 'active'");
-            if exec.fetch_optional(stored_q).await?.is_none() {
+            let Some(stored) = exec.fetch_optional(stored_q).await? else {
                 return Err(HostError::AccountDisabled);
-            }
+            };
+            let mut account_row = account_from_row(&stored)?;
             let mut link = exec.sql();
             link.insert_unscoped("host_account_identities")
                 .col("id", identity_id)
@@ -210,13 +228,33 @@ impl HostStore {
                     });
                 }
             }
-            HostIdentity {
-                id: identity_id,
-                account_id: account,
-                provider_id: provider_id.to_owned(),
-                subject: subject.to_owned(),
-                email,
-                created_at: now,
+            let mut verified_account = None;
+            if verify_matching_email
+                && !account_row.email_verified
+                && let (Some(account_email), Some(provider_email)) =
+                    (account_row.email.as_deref(), email.as_deref())
+                && normalize_email(account_email).ok().as_deref() == Some(provider_email)
+            {
+                let mut verify = exec.sql();
+                verify
+                    .push("UPDATE host_accounts SET email_verified = 1 WHERE id = ")
+                    .bind(&account_key)
+                    .push(" AND email_verified = 0");
+                if exec.execute(verify).await? == 1 {
+                    account_row.email_verified = true;
+                    verified_account = Some(account_row);
+                }
+            }
+            LinkedIdentity {
+                identity: HostIdentity {
+                    id: identity_id,
+                    account_id: account,
+                    provider_id: provider_id.to_owned(),
+                    subject: subject.to_owned(),
+                    email,
+                    created_at: now,
+                },
+                verified_account,
             }
         };
         tx.commit().await?;
@@ -483,7 +521,13 @@ mod tests {
             .await
             .expect("an Account");
         store
-            .link_identity(account.id, "corp", "subject-1", Some("linked@example.com"))
+            .link_identity(
+                account.id,
+                "corp",
+                "subject-1",
+                Some("linked@example.com"),
+                false,
+            )
             .await
             .expect("a link");
         (store, directory, account.id)
@@ -604,7 +648,7 @@ mod tests {
 
         let (store, _directory, account) = account_with_one_link("").await;
         store
-            .link_identity(account, "corp", "subject-2", None)
+            .link_identity(account, "corp", "subject-2", None, false)
             .await
             .expect("a second link");
         let link = store.identities(account).await.expect("the links")[0].id;
@@ -619,7 +663,7 @@ mod tests {
     async fn concurrent_removals_never_leave_the_account_without_a_way_in() {
         let (store, _directory, account) = account_with_one_link("").await;
         store
-            .link_identity(account, "corp", "subject-2", None)
+            .link_identity(account, "corp", "subject-2", None, false)
             .await
             .expect("a second link");
         let links: Vec<Id> = store

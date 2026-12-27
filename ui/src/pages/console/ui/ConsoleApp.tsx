@@ -1721,6 +1721,8 @@ export default function ConsoleApp() {
                       })();
                     }}
                     onEmailVerified={() => refreshVerifiedAccountData()}
+                    pendingInvitationsCount={capabilities()?.invitations.pending_count ?? 0}
+                    onOpenInvitations={() => openSection("invitations")}
                   />
                 </Show>
 
@@ -1746,6 +1748,8 @@ export default function ConsoleApp() {
                     <InvitationsView
                       capabilities={value()}
                       rootOrigin={known().root_origin}
+                      emailDelivery={known().email_delivery === true}
+                      hasExternalProviders={(known().external_providers?.length ?? 0) > 0}
                       accountId={account()?.id ?? null}
                       onJoin={joinInvitation}
                       onOpenAccount={() => openSection("account")}

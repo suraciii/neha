@@ -1580,9 +1580,25 @@ async fn security_passkey_authenticator_and_device_login_contract<F: ContractFix
         .create_account(&guarded_email, "Guard", "a-hash", false, 1)
         .await
         .unwrap();
-    host.link_identity(guarded.id, "corp", &guarded_subject, Some(&guarded_email))
+    let linked = host
+        .link_identity(
+            guarded.id,
+            "corp",
+            &guarded_subject,
+            Some(&guarded_email),
+            false,
+        )
         .await
         .unwrap();
+    assert!(linked.verified_account.is_none());
+    assert!(
+        !host
+            .account(guarded.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .email_verified
+    );
     let link = host.identities(guarded.id).await.unwrap()[0].id;
     assert!(matches!(
         host.unlink_identity(guarded.id, link, false, false, &["corp"])
@@ -1600,14 +1616,17 @@ async fn security_passkey_authenticator_and_device_login_contract<F: ContractFix
         Err(HostError::IdentityMissing)
     ));
     assert_eq!(host.identities(guarded.id).await.unwrap().len(), 1);
-    host.link_identity(
-        guarded.id,
-        "ghost",
-        &format!("guard-ghost-{}", unique_suffix()),
-        None,
-    )
-    .await
-    .unwrap();
+    let second_link = host
+        .link_identity(
+            guarded.id,
+            "ghost",
+            &format!("guard-ghost-{}", unique_suffix()),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(second_link.verified_account.is_none());
     assert!(matches!(
         host.unlink_identity(guarded.id, link, false, false, &["corp"])
             .await,
@@ -1621,6 +1640,42 @@ async fn security_passkey_authenticator_and_device_login_contract<F: ContractFix
         .await
         .unwrap();
     assert!(host.identities(guarded.id).await.unwrap().is_empty());
+
+    // Linking a verified matching email atomically flips email_verified once.
+    let verified_link = host
+        .link_identity(
+            guarded.id,
+            "corp",
+            &format!("guard-verify-{}", unique_suffix()),
+            Some(&guarded_email),
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(
+        verified_link
+            .verified_account
+            .as_ref()
+            .is_some_and(|account| account.email_verified)
+    );
+    assert!(
+        host.account(guarded.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .email_verified
+    );
+    let repeat_link = host
+        .link_identity(
+            guarded.id,
+            "other-idp",
+            &format!("guard-repeat-{}", unique_suffix()),
+            Some(&guarded_email),
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(repeat_link.verified_account.is_none());
     fixture.finish().await;
 }
 

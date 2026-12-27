@@ -57,13 +57,16 @@ describe("the API transport", () => {
   it("sends a link's one-time value in the finish request body", async () => {
     const token = "a".repeat(43);
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify({ provider_id: "google" }), {
+      new Response(JSON.stringify({ provider_id: "google", verified_email: false }), {
         status: 200,
         headers: { "content-type": "application/json" },
       }),
     );
 
-    await expect(api.completeIdentityLink(token)).resolves.toEqual({ provider_id: "google" });
+    await expect(api.completeIdentityLink(token)).resolves.toEqual({
+      provider_id: "google",
+      verified_email: false,
+    });
 
     const [url, init] = fetchSpy.mock.calls[0] ?? [];
     expect(url).toBe("/api/host/identities/link/complete");

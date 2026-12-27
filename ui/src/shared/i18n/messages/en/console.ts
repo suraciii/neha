@@ -390,6 +390,11 @@ const console = {
   "console.invitations.received.unverified":
     "Verify your email address before accepting Space invitations. Invitations stay hidden until then.",
   "console.invitations.received.unverified.action": "Verify email in Account & security",
+  "console.invitations.received.unverified.external":
+    "Verify your email address before accepting Space invitations. Invitations stay hidden until then. Link an external sign-in that uses the same email in Account & security to verify it.",
+  "console.invitations.received.unverified.externalAction": "Open Account & security",
+  "console.invitations.received.unverified.unavailable":
+    "This deployment cannot verify email addresses, so direct invitations are unavailable. Use an invitation link below to join a Space.",
   "console.invitations.title": "Invitations",
   "console.billing.balance.detail": "{spent} spent of {granted} granted",
   "console.billing.balance.exhausted": "Your Account Credits are used up.",
