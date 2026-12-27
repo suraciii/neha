@@ -209,6 +209,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   setLocale("en-US");
+  history.replaceState({}, "");
   const onKeyDown = (event: KeyboardEvent) => {
     const press = shortcutFor(event);
     if (press?.id !== "escape" || event.defaultPrevented) return;
@@ -1058,6 +1059,123 @@ describe("RunDetailSheet", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(h.onClose).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("steps system Back out of full text before closing the phone sheet", async () => {
+    const restore = stubNarrowViewport();
+    try {
+      history.replaceState({ chat: "h1" }, "");
+      const push = vi.spyOn(history, "pushState");
+      const longOutput = Array.from({ length: 240 }, (_, i) => `line ${i + 1}`).join("\n");
+      const h = setup({
+        kind: "action",
+        step: 1,
+        action: action({ output: text(longOutput) }),
+      });
+      const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+      await waitFor(() =>
+        expect(history.state).toMatchObject({
+          chat: "h1",
+          nehaDialog: true,
+          nehaRunDetailSheet: true,
+        }),
+      );
+      expect(push).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "View full text" }));
+      await waitFor(() => expect(dialog.textContent).toContain("line 120"));
+      history.back();
+      await waitFor(() => expect(dialog.textContent).not.toContain("line 120"));
+      expect(dialog.isConnected).toBe(true);
+      expect(h.onClose).not.toHaveBeenCalled();
+      expect(history.state).toMatchObject({
+        chat: "h1",
+        nehaDialog: true,
+        nehaRunDetailSheet: true,
+      });
+      await waitFor(() =>
+        expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Close" })),
+      );
+
+      history.back();
+      await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(history.state).toEqual({ chat: "h1" });
+    } finally {
+      restore();
+    }
+  });
+
+  it.each(["Close", "Escape", "drag"] as const)(
+    "closes the phone sheet with one history step from %s",
+    async (path) => {
+      const restore = stubNarrowViewport();
+      try {
+        history.replaceState({ chat: "h1" }, "");
+        const h = setup({ kind: "usage" });
+        const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+        await waitFor(() =>
+          expect(history.state).toMatchObject({ chat: "h1", nehaRunDetailSheet: true }),
+        );
+        const push = vi.spyOn(history, "pushState");
+        const back = vi.spyOn(history, "back");
+        if (path === "Close") {
+          fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+        } else if (path === "Escape") {
+          pressEscape();
+        } else {
+          const heading = within(dialog).getByRole("heading", { name: "Model and usage" });
+          const down = (y: number) =>
+            new MouseEvent("pointerdown", {
+              bubbles: true,
+              clientX: 100,
+              clientY: y,
+              button: 0,
+            });
+          const move = (y: number) =>
+            new MouseEvent("pointermove", { bubbles: true, clientX: 100, clientY: y });
+          const up = (y: number) =>
+            new MouseEvent("pointerup", { bubbles: true, clientX: 100, clientY: y });
+          heading.dispatchEvent(down(100));
+          window.dispatchEvent(move(220));
+          window.dispatchEvent(up(220));
+        }
+        await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
+        expect(back).toHaveBeenCalledTimes(1);
+        expect(push).not.toHaveBeenCalled();
+        expect(history.state).toEqual({ chat: "h1" });
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it("keeps the desktop sheet off history and steps Escape from full to summary first", async () => {
+    history.replaceState({ chat: "h1" }, "");
+    const longOutput = Array.from({ length: 240 }, (_, i) => `line ${i + 1}`).join("\n");
+    const h = setup({
+      kind: "action",
+      step: 1,
+      action: action({ output: text(longOutput) }),
+    });
+    const before = history.length;
+    const push = vi.spyOn(history, "pushState");
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    await Promise.resolve();
+    expect(history.length).toBe(before);
+    expect(push).not.toHaveBeenCalled();
+    expect(history.state).toEqual({ chat: "h1" });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "View full text" }));
+    await waitFor(() => expect(dialog.textContent).toContain("line 120"));
+    pressEscape();
+    await waitFor(() => expect(dialog.textContent).not.toContain("line 120"));
+    expect(dialog.isConnected).toBe(true);
+    expect(h.onClose).not.toHaveBeenCalled();
+    pressEscape();
+    await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
+    expect(history.length).toBe(before);
+    expect(history.state).toEqual({ chat: "h1" });
   });
 
   it("closes on a downward drag beyond 80px on narrow viewports and snaps back below it", async () => {

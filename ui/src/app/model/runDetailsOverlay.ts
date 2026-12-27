@@ -1,7 +1,8 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { PlanPeekSource } from "@/pages/chat";
 
 interface HistoryState {
+  nehaDialog?: unknown;
   nehaRunDetails?: unknown;
   nehaRunDetailsSession?: unknown;
   [key: string]: unknown;
@@ -45,14 +46,24 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   function markerState(run: string): HistoryState {
     return {
       ...((history.state ?? {}) as HistoryState),
+      nehaDialog: true,
       nehaRunDetails: run,
       nehaRunDetailsSession: session,
     };
+  }
+  function hasOtherDialogMarker(state: HistoryState): boolean {
+    return Object.entries(state).some(
+      ([key, value]) => key !== "nehaDialog" && key.startsWith("neha") && value === true,
+    );
   }
   function withoutRunDetails(): HistoryState {
     const state = { ...((history.state ?? {}) as HistoryState) };
     delete state.nehaRunDetails;
     delete state.nehaRunDetailsSession;
+    // The Android shell reads nehaDialog to keep an overlay over the root from
+    // counting as the root. Run details owns it only while no other dialog
+    // marker still needs it on the entry.
+    if (!hasOtherDialogMarker(state)) delete state.nehaDialog;
     return state;
   }
   const initial = recordedRun();
@@ -177,12 +188,20 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     const dismiss = closing;
     closing = false;
     const next = recordedRun();
+    if (dismiss) {
+      // Close stepped back onto another entry that still names this Run (a
+      // dialog over the card inherited its marker). Close the card and clear
+      // the marker from the entry Back landed on.
+      if (next !== null) history.replaceState(withoutRunDetails(), "");
+      closeNow();
+      return;
+    }
     if (next === run()) return;
     if (next === null) {
       // A phone has one step for the whole card. System Back from the trace
       // first reveals its live plan. Explicit Close still leaves in one step.
       const parent = layers.at(-2);
-      if (!dismiss && isMobile() && parent?.plan && parent.trigger?.isConnected) {
+      if (isMobile() && parent?.plan && parent.trigger?.isConnected) {
         back();
         history.pushState(markerState(parent.run), "");
         return;
@@ -231,6 +250,21 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     setFocusAction(null);
     if (history.state !== null) history.replaceState(withoutRunDetails(), "");
   }
+
+  // A card opened on a wide window gains its phone step when the window
+  // narrows, so a detail sheet's Back lands on the Run card beneath it.
+  createEffect(
+    () => isMobile(),
+    (mobile) => {
+      if (!mobile) return;
+      untrack(() => {
+        if (disposed || closing) return;
+        const current = run();
+        if (current === null || recordedRun() !== null) return;
+        history.pushState(markerState(current), "");
+      });
+    },
+  );
 
   window.addEventListener("popstate", onPopState);
   onCleanup(teardown);

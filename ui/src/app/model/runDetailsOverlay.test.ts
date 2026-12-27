@@ -1,4 +1,4 @@
-import { createRoot, flush } from "solid-js";
+import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, expect, it } from "vitest";
 import type { PlanPeekSource } from "@/pages/chat";
 import { createRunDetailsOverlay } from "./runDetailsOverlay";
@@ -28,10 +28,12 @@ it("a session reset drops the open Run and its history marker", () => {
   });
   flush(() => overlay.open("run-1", trigger));
   expect(overlay.run()).toBe("run-1");
+  expect((history.state as { nehaDialog?: boolean }).nehaDialog).toBe(true);
   expect((history.state as { nehaRunDetails?: string }).nehaRunDetails).toBe("run-1");
   flush(() => overlay.reset());
-  // The old entry keeps its marker, but its session stamp no longer matches.
   expect(overlay.run()).toBeNull();
+  expect((history.state as { nehaDialog?: boolean }).nehaDialog).toBeUndefined();
+  expect((history.state as { nehaRunDetails?: string }).nehaRunDetails).toBeUndefined();
   dispose();
   trigger.remove();
 });
@@ -164,7 +166,95 @@ it("closes the whole card from a child Run on a phone with one history step", as
   expect(overlay.hasParent()).toBe(false);
   expect(overlay.focusAction()).toBeNull();
   expect((history.state as { nehaRunDetails?: string }).nehaRunDetails).toBeUndefined();
+  expect((history.state as { nehaDialog?: boolean }).nehaDialog).toBeUndefined();
   dispose();
+  trigger.remove();
+});
+
+it("clears the dialog marker from the Chat entry on desktop Close and teardown", () => {
+  history.replaceState({ chat: "c1" }, "");
+  const trigger = document.createElement("button");
+  document.body.append(trigger);
+  let phone = true;
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => phone });
+  });
+  flush(() => overlay.open("run-1", trigger));
+  expect(history.state).toMatchObject({
+    chat: "c1",
+    nehaDialog: true,
+    nehaRunDetails: "run-1",
+  });
+  phone = false;
+  flush(() => overlay.close());
+  expect(overlay.run()).toBeNull();
+  expect(history.state).toEqual({ chat: "c1" });
+
+  phone = true;
+  flush(() => overlay.open("run-2", trigger));
+  expect(history.state).toMatchObject({
+    chat: "c1",
+    nehaDialog: true,
+    nehaRunDetails: "run-2",
+  });
+  dispose();
+  expect(history.state).toEqual({ chat: "c1" });
+  trigger.remove();
+});
+
+it("keeps another dialog's markers and its dialog flag when clearing Run details", () => {
+  history.replaceState({ chat: "c1" }, "");
+  const trigger = document.createElement("button");
+  document.body.append(trigger);
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => true });
+  });
+  flush(() => overlay.open("run-1", trigger));
+  history.replaceState(
+    {
+      ...(history.state as Record<string, unknown>),
+      nehaBoardInbox: true,
+      nehaBoardInboxSession: "other",
+    },
+    "",
+  );
+  dispose();
+  expect(history.state).toEqual({
+    chat: "c1",
+    nehaDialog: true,
+    nehaBoardInbox: true,
+    nehaBoardInboxSession: "other",
+  });
+  trigger.remove();
+});
+
+it("takes a phone history step when a card opened wide becomes narrow", () => {
+  history.replaceState({ chat: "c1" }, "");
+  const trigger = document.createElement("button");
+  document.body.append(trigger);
+  const [phone, setPhone] = createSignal(false);
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: phone });
+  });
+  flush(() => overlay.open("run-1", trigger));
+  expect(history.state).toEqual({ chat: "c1" });
+  flush(() => setPhone(true));
+  expect(history.state).toMatchObject({
+    chat: "c1",
+    nehaDialog: true,
+    nehaRunDetails: "run-1",
+  });
+  dispose();
+  expect(history.state).toEqual({ chat: "c1" });
   trigger.remove();
 });
 

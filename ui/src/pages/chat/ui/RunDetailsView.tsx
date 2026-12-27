@@ -1569,6 +1569,8 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
             sessionId={target.sessionId}
             focusProcessSessionId={target.sessionId}
             seed={target.item}
+            mobile={narrow()}
+            replaceHistory
             hasParent
             restoreFocus={() => openerRow}
             onBack={() => setConversation(null)}
