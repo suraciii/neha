@@ -59,6 +59,7 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
   const [priceCacheWrite, setPriceCacheWrite] = createSignal(
     priceText(props.model.pricing?.cache_write),
   );
+  const [pricingEdited, setPricingEdited] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
   const contextValid = () => positiveInteger(contextLimit());
@@ -74,6 +75,9 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
     dirty: boolean;
   } {
     const initial = props.model.pricing;
+    if (!pricingEdited()) {
+      return { ok: true, pricing: initial, dirty: false };
+    }
     const inputRaw = priceInput().trim();
     const outputRaw = priceOutput().trim();
     const cacheReadRaw = priceCacheRead().trim();
@@ -103,6 +107,18 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
       pricing.cache_write = cacheWrite;
     } else {
       delete pricing.cache_write;
+    }
+    if (
+      input === 0 &&
+      output === 0 &&
+      (pricing.cache_read ?? 0) === 0 &&
+      (pricing.cache_write ?? 0) === 0
+    ) {
+      delete pricing.context_over_200k;
+      delete pricing.reasoning;
+      delete pricing.audio_input_per_minute;
+      delete pricing.tts_per_million_chars;
+      delete pricing.web_search_per_1k;
     }
     return {
       ok: true,
@@ -247,7 +263,10 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
                 placeholder="0"
                 value={priceInput()}
                 disabled={props.busy}
-                onInput={(event) => setPriceInput(event.currentTarget.value)}
+                onInput={(event) => {
+                  setPricingEdited(true);
+                  setPriceInput(event.currentTarget.value);
+                }}
               />
             </Field>
             <Field label={t("settings.models.pricing.output")}>
@@ -259,7 +278,10 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
                 placeholder="0"
                 value={priceOutput()}
                 disabled={props.busy}
-                onInput={(event) => setPriceOutput(event.currentTarget.value)}
+                onInput={(event) => {
+                  setPricingEdited(true);
+                  setPriceOutput(event.currentTarget.value);
+                }}
               />
             </Field>
             <Field label={t("settings.models.pricing.cacheRead")}>
@@ -271,7 +293,10 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
                 placeholder="0"
                 value={priceCacheRead()}
                 disabled={props.busy}
-                onInput={(event) => setPriceCacheRead(event.currentTarget.value)}
+                onInput={(event) => {
+                  setPricingEdited(true);
+                  setPriceCacheRead(event.currentTarget.value);
+                }}
               />
             </Field>
             <Field label={t("settings.models.pricing.cacheWrite")}>
@@ -283,7 +308,10 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
                 placeholder="0"
                 value={priceCacheWrite()}
                 disabled={props.busy}
-                onInput={(event) => setPriceCacheWrite(event.currentTarget.value)}
+                onInput={(event) => {
+                  setPricingEdited(true);
+                  setPriceCacheWrite(event.currentTarget.value);
+                }}
               />
             </Field>
           </div>

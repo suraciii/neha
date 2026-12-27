@@ -355,6 +355,12 @@ pub enum HostError {
     /// Another Deployment OAuth client already names this URL.
     #[error("another Deployment OAuth client already names this URL")]
     OAuthClientUrlTaken,
+    /// The Deployment Provider does not exist.
+    #[error("no such Deployment Provider")]
+    DeploymentProviderNotFound,
+    /// The Deployment Provider already lists a Model with this name.
+    #[error("Model {0:?} already exists on this Deployment Provider")]
+    DeploymentModelTaken(String),
 }
 
 pub use neha_host_api::store::{

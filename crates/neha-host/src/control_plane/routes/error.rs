@@ -335,6 +335,14 @@ impl From<HostingError> for HostApiError {
                 code: "oauth_client_url_taken",
                 message: super::HostError::OAuthClientUrlTaken.to_string(),
             },
+            HostingError::Host(super::HostError::DeploymentProviderNotFound) => {
+                Self::not_found("no such Deployment Provider")
+            }
+            HostingError::Host(super::HostError::DeploymentModelTaken(name)) => Self {
+                status: StatusCode::CONFLICT,
+                code: "model_exists",
+                message: format!("Model {name:?} already exists on this Deployment Provider"),
+            },
             HostingError::Host(super::HostError::InvalidUsername(message)) => {
                 Self::invalid_username(message)
             }

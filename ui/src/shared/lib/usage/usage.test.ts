@@ -257,6 +257,44 @@ describe("configured rates", () => {
     expect(pricingIsFree({ input: 0, output: 0, web_search_per_1k: 0 })).toBe(true);
     expect(formatModelRate({ input: 0, output: 0, web_search_per_1k: 0 })).toBe("$0");
   });
+
+  it("checks context_over_200k rates in pricingIsFree for Rust parity", () => {
+    expect(
+      pricingIsFree({
+        input: 0,
+        output: 0,
+        context_over_200k: { input: 6_000_000, output: 0 },
+      }),
+    ).toBe(false);
+    expect(
+      pricingIsFree({
+        input: 0,
+        output: 0,
+        context_over_200k: { input: 0, output: 15_000_000 },
+      }),
+    ).toBe(false);
+    expect(
+      pricingIsFree({
+        input: 0,
+        output: 0,
+        context_over_200k: { input: 0, output: 0, cache_read: 500_000 },
+      }),
+    ).toBe(false);
+    expect(
+      pricingIsFree({
+        input: 0,
+        output: 0,
+        context_over_200k: { input: 0, output: 0, cache_write: 500_000 },
+      }),
+    ).toBe(false);
+    expect(
+      pricingIsFree({
+        input: 0,
+        output: 0,
+        context_over_200k: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+      }),
+    ).toBe(true);
+  });
 });
 
 describe("provider identity", () => {

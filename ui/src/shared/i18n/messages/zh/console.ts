@@ -129,6 +129,8 @@ const console: Record<ConsoleKey, string> = {
     "默认初始积分为 0 且没有免费的部署模型。设置默认初始积分后，受邀用户即可直接开始对话。",
   "console.admin.invitations.readinessNoModels":
     "尚未上线任何部署模型。先配置并上线部署提供商，受邀用户创建 Space 后即可零配置开始对话。",
+  "console.admin.invitations.readinessPaused":
+    "部署模型已全局暂停。在模型页恢复后，受邀用户即可直接开始对话。",
   "console.admin.invitations.title": "账号邀请",
   "console.admin.loading": "正在打开部署管理…",
   "console.admin.models.active": "部署模型运行中",

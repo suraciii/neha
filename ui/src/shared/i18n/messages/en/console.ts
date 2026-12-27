@@ -138,6 +138,8 @@ const console = {
     "Default initial credits are 0 and no free Deployment Model is published. Set initial credits so invited users can start chatting right away.",
   "console.admin.invitations.readinessNoModels":
     "No Deployment Models are published yet. Connect and publish a Deployment Provider so invited users can start chatting without setup.",
+  "console.admin.invitations.readinessPaused":
+    "Deployment Models are paused globally. Resume them on the Models tab so invited users can start chatting without setup.",
   "console.admin.invitations.title": "Account invitations",
   "console.admin.loading": "Opening administration…",
   "console.admin.models.active": "Deployment Models are active",
