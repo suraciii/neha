@@ -16,6 +16,7 @@ import {
 import { BotAvatar, type BotAvatarChatCue, MemberPictures } from "@/entities/bot";
 import { canReadRun } from "@/pages/chat/model/runAccess";
 import type {
+  AccountCreditSummary,
   Approval,
   ApprovalAudienceView,
   Bot,
@@ -248,7 +249,10 @@ type MessageTimelineProps = Pick<
   playback?: AudioPlaybackController;
   // The Operator contact link a Space Owner or Admin may use for more credit.
   billingSupportUrl?: string | null;
-  deploymentCreditBlocked?: boolean;
+  deploymentCredit?: AccountCreditSummary | null;
+  hasDeploymentModels?: boolean;
+  deploymentModelBlocked?: boolean;
+  quotaBannerShown?: boolean;
   privateOwnBot?: boolean;
   allowPersonalProviders?: boolean;
   personalModelDisabled?: boolean;
@@ -1826,7 +1830,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     hasMessages={false}
                     vendors={props.vendors ?? []}
                     vendorsLoading={props.vendorsLoading}
-                    deploymentCreditBlocked={props.deploymentCreditBlocked}
+                    deploymentCredit={props.deploymentCredit ?? null}
+                    hasDeploymentModels={props.hasDeploymentModels === true}
+                    deploymentModelBlocked={props.deploymentModelBlocked === true}
+                    quotaBannerShown={props.quotaBannerShown === true}
                     billingUrl={props.billingUrl ?? null}
                     billingSupportUrl={props.billingSupportUrl ?? null}
                     providerBusy={props.providerBusy === true}
@@ -3267,7 +3274,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 hasMessages={true}
                 vendors={props.vendors ?? []}
                 vendorsLoading={props.vendorsLoading}
-                deploymentCreditBlocked={props.deploymentCreditBlocked}
+                deploymentCredit={props.deploymentCredit ?? null}
+                hasDeploymentModels={props.hasDeploymentModels === true}
+                deploymentModelBlocked={props.deploymentModelBlocked === true}
+                quotaBannerShown={props.quotaBannerShown === true}
                 billingUrl={props.billingUrl ?? null}
                 billingSupportUrl={props.billingSupportUrl ?? null}
                 providerBusy={props.providerBusy === true}

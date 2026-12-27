@@ -549,6 +549,9 @@ const app = {
   "bot.model.paused.hint": "This Model's Provider is paused. Choose another Model to keep working.",
   "bot.model.pill": "Model {value}. Change the Model",
   "bot.model.saveFailed": "The Space did not save that Model choice.",
+  "bot.model.free": "Free",
+  "bot.model.needsCredits": "Needs credits",
+  "bot.model.paused": "Paused",
   "bot.model.scope.deployment": "Deployment Models",
   "bot.model.scope.personal": "Personal Models",
   "bot.model.scope.space": "Space Providers",
@@ -1348,12 +1351,23 @@ const app = {
   "chat.offline": "Offline",
   "chat.online": "Online",
   "chat.onboarding.admin": "Connect a model and we can start chatting.",
-  "chat.onboarding.creditNeededAdmin":
-    "No Credits are active on this Account yet. Open Credits in Console, or connect your own model below.",
-  "chat.onboarding.creditNeededMember":
-    "No Credits are active on this Account yet. Open Credits in Console, or connect a personal model below.",
+  "chat.onboarding.creditAlt":
+    "Or add Account Credits to use the Deployment's hosted Models without your own API key.",
+  "chat.onboarding.creditUnfundedMember":
+    "No Account Credits have been granted yet. Ask a Space Admin to connect a Model Provider, or check Credits in Console.",
+  "chat.onboarding.creditExhaustedAdmin":
+    "Your Account Credits are used up. Add Credits to use Deployment Models, or connect your own Provider below.",
+  "chat.onboarding.creditExhaustedMember":
+    "Your Account Credits are used up. Check Credits in Console or use a Space or Personal Model.",
+  "chat.onboarding.creditPausedAdmin":
+    "Deployment Models are paused by the Operator. Connect your own Provider below to keep working.",
+  "chat.onboarding.creditPausedMember":
+    "Deployment Models are paused by the Operator. Ask a Space Admin to connect a Model Provider, or connect a Personal Model if allowed.",
+  "chat.onboarding.creditSuspendedAdmin":
+    "Hosted access is suspended on this Account. Contact the Operator or connect your own Provider below.",
+  "chat.onboarding.creditSuspendedMember":
+    "Hosted access is suspended on this Account. Contact the Operator or use a Space or Personal Model.",
   "chat.onboarding.checking": "Checking…",
-  "chat.onboarding.connectOwnSpace": "Connect my own API key",
   "chat.onboarding.connectPersonal": "Connect my personal model",
   "chat.onboarding.member":
     "This Space doesn't have a model yet. Ask a Space Admin to connect one.",
@@ -1516,6 +1530,15 @@ const app = {
     "Your Account Credits are used up. Check Credits in Console or switch models.",
   "chat.quotaBanner.creditExhaustedMember":
     "Your Account Credits are used up. Check Credits in Console or switch models.",
+  "chat.quotaBanner.creditUnfundedAdmin":
+    "No Account Credits have been granted yet. Check Credits in Console or connect your own Provider.",
+  "chat.quotaBanner.creditUnfundedMember":
+    "No Account Credits have been granted yet. Check Credits in Console or switch to another available Model.",
+  "chat.quotaBanner.computeExhausted":
+    "Your Account Credits are used up, so the Hosted Computer stopped. Files in its working directory are kept; check Credits in Console, then send a message to resume.",
+  "chat.quotaBanner.switchModel": "Switch model",
+  "chat.quotaBanner.connectProvider": "Connect a Provider",
+  "chat.quotaBanner.connectPersonal": "Connect personal model",
   "chat.quotaBanner.creditSuspendedAdmin":
     "Your Account's Deployment hosted access is suspended by the deployment Operator.",
   "chat.quotaBanner.creditSuspendedMember":
@@ -3570,6 +3593,10 @@ const app = {
   "settings.models.deployment.paused":
     "Deployment Models are currently paused by the deployment Operator.",
   "settings.models.deployment.suspended": "Deployment Model access is suspended for your Account.",
+  "settings.models.deployment.exhausted": "Exhausted",
+  "settings.models.deployment.freeAvailable": "Free Deployment Models remain available.",
+  "settings.models.deployment.freeModelsAvailable": "Free Models available",
+  "settings.models.deployment.notGranted": "No Credits granted yet",
   "settings.models.deployment.title": "Deployment Models",
   "settings.models.disable.named": "Disable {name}",
   "settings.models.disable.state": "Disabled",

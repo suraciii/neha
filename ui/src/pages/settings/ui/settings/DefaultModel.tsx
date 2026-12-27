@@ -7,9 +7,18 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
-import type { CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
+import type {
+  AccountCreditSummary,
+  CatalogVendor,
+  Model,
+  Provider,
+  ThinkingLevel,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
+  deploymentCreditGateOf,
+  isDeploymentModelBlocked,
+  isFreeDeploymentModel,
   modelEnabled,
   modelLabel,
   modelProviderSource,
@@ -27,6 +36,7 @@ export default function DefaultModel(props: {
   models: Model[];
   providers: Provider[];
   vendors: CatalogVendor[];
+  deploymentCredit?: AccountCreditSummary | null;
   thinking?: ThinkingLevel | null;
   admin: boolean;
   busy: boolean;
@@ -44,7 +54,9 @@ export default function DefaultModel(props: {
   const currentProvider = () => byId().get(model()?.provider ?? "");
   const source = (entry: Model) =>
     modelProviderSource(entry, props.models, props.providers, props.vendors);
+  const creditGate = createMemo(() => deploymentCreditGateOf(props.deploymentCredit));
   const options = createMemo(() => {
+    const gate = creditGate();
     return props.providers
       .filter(providerEnabled)
       .flatMap((provider) =>
@@ -55,10 +67,18 @@ export default function DefaultModel(props: {
       .map((entry) => {
         const via = source(entry);
         const label = modelLabel(entry);
+        const parts = [via];
+        if (!entry.tools) {
+          parts.push(t("settings.models.setDefault.noTools"));
+        } else if (isDeploymentModelBlocked(entry, gate)) {
+          parts.push(gate.hardBlocked ? t("bot.model.paused") : t("bot.model.needsCredits"));
+        } else if (isFreeDeploymentModel(entry)) {
+          parts.push(t("bot.model.free"));
+        }
         return {
           value: entry.id,
           label,
-          description: entry.tools ? via : `${via} · ${t("settings.models.setDefault.noTools")}`,
+          description: parts.join(" · "),
           keywords: `${label} ${entry.name} ${via}`.toLowerCase(),
           disabled: !entry.tools,
         };

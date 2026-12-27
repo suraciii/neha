@@ -850,6 +850,8 @@ export default function ChatPage(props: ChatPageProps) {
                 users={users()}
                 models={workspace() === "ready" ? models() : undefined}
                 providers={providers()}
+                quotaStatus={props.shell.workspace.quotaStatus?.()}
+                onRefreshQuotaStatus={props.shell.workspace.refreshQuotaStatus}
                 answerableQuestions={attentionUnsupported() ? undefined : chat.attention.questions}
                 onRetryQuestions={refreshQuestions}
                 vendors={vendors()}

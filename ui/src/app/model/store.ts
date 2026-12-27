@@ -1,7 +1,7 @@
 // The shell's state: the signed-in account and the Space's configuration the
 // Chat and settings surfaces read.
 
-import type { Account, LabFlagView, Model, Provider } from "@/shared/api";
+import type { Account, LabFlagView, Model, Provider, QuotaStatusResult } from "@/shared/api";
 
 /** The last workspace read: the six startup lists commit together. */
 export type WorkspaceRead = "opening" | "ready" | "failed";
@@ -13,6 +13,7 @@ export interface ShellState {
   account: Account | null;
   providers: Provider[];
   models: Model[];
+  quotaStatus: QuotaStatusResult | null;
   featureFlags: Record<string, boolean>;
   labs: LabFlagView[];
   flagsStatus: FlagsStatus;
@@ -31,6 +32,7 @@ export function emptyShellState(): ShellState {
     account: null,
     providers: [],
     models: [],
+    quotaStatus: null,
     featureFlags: {},
     labs: [],
     flagsStatus: "idle",

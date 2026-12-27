@@ -1,7 +1,8 @@
-import type { Bot, CatalogVendor, Model, Provider } from "@/shared/api";
+import type { AccountCreditSummary, Bot, CatalogVendor, Model, Provider } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { distinctName } from "@/shared/lib/computers";
 import { vendorDisplayName } from "@/shared/lib/domain";
+import { pricingIsFree } from "@/shared/lib/usage";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -177,7 +178,10 @@ export type BotModelReadiness = "ready" | "needs_setup" | "model_unavailable";
 
 // The Model a Bot resolves to: its own choice, or the Space's shared default
 // (never a Personal Model that happens to carry the flag).
-function resolvedBotModel(bot: Pick<Bot, "model">, models: readonly Model[]): Model | undefined {
+export function resolvedBotModel(
+  bot: Pick<Bot, "model">,
+  models: readonly Model[],
+): Model | undefined {
   return bot.model === null
     ? models.find((known) => known.is_default && (known.scope ?? "space") !== "personal")
     : models.find((known) => known.id === bot.model);
@@ -196,20 +200,80 @@ export function botPersonalModelDisabled(
   return resolved !== undefined && (resolved.scope ?? "space") === "personal";
 }
 
+export interface DeploymentCreditGate {
+  /** Global pause or Account suspension: blocks ALL Deployment Models, including Free. */
+  hardBlocked: boolean;
+  /** Zero remaining balance (not hardBlocked): blocks ONLY paid Deployment Models. */
+  paidBlocked: boolean;
+}
+
+export function deploymentCreditGateOf(
+  credit: AccountCreditSummary | null | undefined,
+): DeploymentCreditGate {
+  if (!credit) return { hardBlocked: false, paidBlocked: false };
+  const hardBlocked = credit.suspended || credit.global_paused;
+  return {
+    hardBlocked,
+    paidBlocked: !hardBlocked && credit.exhausted,
+  };
+}
+
+export function isFreeDeploymentModel(model: Pick<Model, "scope" | "pricing">): boolean {
+  return (
+    (model.scope ?? "space") === "deployment" &&
+    model.pricing != null &&
+    pricingIsFree(model.pricing)
+  );
+}
+
+export function isDeploymentModelBlocked(
+  model: Pick<Model, "scope" | "pricing">,
+  gate: DeploymentCreditGate,
+): boolean {
+  if ((model.scope ?? "space") !== "deployment") return false;
+  if (gate.hardBlocked) return true;
+  if (gate.paidBlocked) return !isFreeDeploymentModel(model);
+  return false;
+}
+
+function normalizeCreditGate(
+  deploymentCredit: boolean | DeploymentCreditGate,
+): DeploymentCreditGate {
+  if (typeof deploymentCredit === "boolean") {
+    return { hardBlocked: deploymentCredit, paidBlocked: deploymentCredit };
+  }
+  return deploymentCredit;
+}
+
 export function botModelReadiness(
   bot: Pick<Bot, "model">,
   models: readonly Model[],
   providers: readonly Provider[],
   allowPersonalProviders = true,
-  deploymentCreditBlocked = false,
+  deploymentCredit: boolean | DeploymentCreditGate = false,
 ): BotModelReadiness {
+  const gate = normalizeCreditGate(deploymentCredit);
+  const hasAnyUsableAlternative = () =>
+    models.some((model) => {
+      const scope = model.scope ?? "space";
+      if (scope === "personal" && !allowPersonalProviders) return false;
+      if (scope === "deployment" && isDeploymentModelBlocked(model, gate)) return false;
+      return model.tools && modelUsable(model, providers);
+    });
+  const hasLocalProviderOrModel = () =>
+    providers.some((provider) => (provider.scope ?? "space") !== "deployment") ||
+    models.some((model) => (model.scope ?? "space") !== "deployment");
+
   const resolved = resolvedBotModel(bot, models);
   if (resolved !== undefined) {
     const scope = resolved.scope ?? "space";
     if (scope === "personal" && !allowPersonalProviders) {
       return "model_unavailable";
     }
-    if (scope === "deployment" && deploymentCreditBlocked) {
+    if (scope === "deployment" && isDeploymentModelBlocked(resolved, gate)) {
+      if (bot.model === null && !hasLocalProviderOrModel() && !hasAnyUsableAlternative()) {
+        return "needs_setup";
+      }
       return "model_unavailable";
     }
     if (modelUsable(resolved, providers)) return "ready";
@@ -217,16 +281,7 @@ export function botModelReadiness(
   if (bot.model === null && providers.length === 0 && models.length === 0) {
     return "needs_setup";
   }
-  if (
-    bot.model === null &&
-    deploymentCreditBlocked &&
-    !models.some(
-      (model) =>
-        (model.scope ?? "space") !== "deployment" &&
-        ((model.scope ?? "space") !== "personal" || allowPersonalProviders) &&
-        modelUsable(model, providers),
-    )
-  ) {
+  if (bot.model === null && !hasLocalProviderOrModel() && !hasAnyUsableAlternative()) {
     return "needs_setup";
   }
   return "model_unavailable";

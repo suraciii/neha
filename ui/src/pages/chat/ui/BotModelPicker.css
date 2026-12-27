@@ -193,6 +193,21 @@
     border: 0;
   }
 
+  .bot-model__group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3) var(--sp-1);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .bot-model__group-link {
+    flex: none;
+  }
+
   .bot-model__row {
     display: flex;
     align-items: center;
@@ -216,6 +231,15 @@
 
   .bot-model__row:hover {
     background: var(--ink-hover-soft);
+  }
+
+  .bot-model__row--blocked {
+    color: var(--ink-4);
+    cursor: not-allowed;
+  }
+
+  .bot-model__row--blocked:hover {
+    background: transparent;
   }
 
   @media (forced-colors: none) {

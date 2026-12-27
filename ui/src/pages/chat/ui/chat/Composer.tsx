@@ -12,7 +12,7 @@ import {
   untrack,
 } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { ThinkingLevel } from "@/shared/api";
+import type { AccountCreditSummary, ThinkingLevel } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import {
   createDictation,
@@ -71,6 +71,7 @@ type ComposerProps = Pick<
   | "models"
   | "providers"
   | "vendors"
+  | "billingUrl"
   | "groups"
   | "submitting"
   | "draft"
@@ -98,6 +99,8 @@ type ComposerProps = Pick<
   // When set, the Bot has no usable Model yet: the composer stays visible in
   // place but locked with this calm placeholder until a Model is ready.
   modelBlockedPlaceholder?: string;
+  // Account Deployment credit status for the Model chooser beside the draft.
+  deploymentCredit?: AccountCreditSummary | null;
   // The Space's resolved default thinking level, when the Chat's Bot follows
   // the default Model.
   defaultThinking?: ThinkingLevel | null;
@@ -1589,6 +1592,8 @@ export default function Composer(props: ComposerProps) {
                       models={value().models}
                       providers={props.providers ?? []}
                       vendors={props.vendors ?? []}
+                      deploymentCredit={props.deploymentCredit}
+                      billingUrl={props.billingUrl}
                       privateBot={privateBot()}
                       allowPersonalProviders={props.allowPersonalProviders !== false}
                       defaultThinking={props.defaultThinking}

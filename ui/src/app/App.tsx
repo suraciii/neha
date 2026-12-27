@@ -1668,6 +1668,8 @@ export default function App() {
         recheck: () => chatRuntime.recheckWorkspace(),
         models: () => shellState.models,
         providers: () => shellState.providers,
+        quotaStatus: () => shellState.quotaStatus,
+        refreshQuotaStatus: () => recordFeed.refreshQuotaStatus(),
         spaceSettings,
       },
       frame: { chatView, showChat, chatSurface },
@@ -1857,6 +1859,7 @@ export default function App() {
                           computers={chatState.computers}
                           models={shellState.workspace === "ready" ? shellState.models : undefined}
                           providers={shellState.providers}
+                          deploymentCredit={shellState.quotaStatus?.deployment_credit ?? null}
                           canCreateBot={canCreateBot()}
                           defaultPersonalModelLabel={defaultPersonalModelLabel()}
                           mobile={isMobile()}
@@ -2190,6 +2193,10 @@ export default function App() {
                                   computers={chatState.computers}
                                   models={shellState.models}
                                   providers={shellState.providers}
+                                  deploymentCredit={
+                                    shellState.quotaStatus?.deployment_credit ?? null
+                                  }
+                                  billingUrl={consoleLinks()?.billing ?? null}
                                   allowPersonalProviders={
                                     chatState.spacePolicy.allowPersonalProviders ??
                                     settingsState.allowPersonalProviders

@@ -14,10 +14,20 @@ import {
   Show,
 } from "solid-js";
 import ModelCaps from "@/entities/provider-model";
-import type { CatalogVendor, Model, Provider, ProviderScope, ThinkingLevel } from "@/shared/api";
+import type {
+  AccountCreditSummary,
+  CatalogVendor,
+  Model,
+  Provider,
+  ProviderScope,
+  ThinkingLevel,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import {
+  deploymentCreditGateOf,
+  isDeploymentModelBlocked,
+  isFreeDeploymentModel,
   modelEnabled,
   modelLabel,
   modelNeedsSource,
@@ -83,6 +93,11 @@ interface BotModelPickerProps {
   providers: Provider[];
   // The catalog vendors, so a Provider groups under the name Readers know.
   vendors?: CatalogVendor[];
+  // The Account's Deployment credit status and Console Billing link, so Free
+  // Deployment Models stay selectable at zero credits while paid ones stay
+  // visible, disabled, and clearly labeled.
+  deploymentCredit?: AccountCreditSummary | null;
+  billingUrl?: string | null;
   // Whether this Bot is strictly private (owner_only and not in any Group).
   // Personal Models are disabled when false.
   privateBot?: boolean;
@@ -231,24 +246,37 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   const personalBlocked = (model: Model) =>
     (model.scope ?? "space") === "personal" && props.privateBot === false;
 
-  // A Model that cannot call tools, or a Personal Model this Bot may not use,
-  // is not offered at all. Every path that picks a Model asks this one
-  // question, including Enter on the search field.
-  const selectable = (model: Model) =>
+  const creditGate = createMemo(() => deploymentCreditGateOf(props.deploymentCredit));
+  const creditBlocked = (model: Model) => isDeploymentModelBlocked(model, creditGate());
+  const isFreeModel = (model: Model) => isFreeDeploymentModel(model);
+
+  // Displayed Models: tool-capable, enabled, and permitted for this Bot. Paid
+  // Deployment Models blocked by zero credits stay visible (disabled, labeled)
+  // so users see what is available and why it requires Credits.
+  const displayable = (model: Model) =>
     model.tools && modelEnabled(model) && !personalBlocked(model) && !personalPolicyBlocked(model);
 
+  // Selectable Models: displayable and not blocked by Deployment credit, pause,
+  // or suspension. Every path that commits a choice checks this gate.
+  const selectable = (model: Model) => displayable(model) && !creditBlocked(model);
+
+  const displayedModels = createMemo(() =>
+    props.models.filter((model) => displayable(model) && modelUsable(model, props.providers)),
+  );
+
   // Models this Bot can actually choose: enabled, on an enabled Provider, with
-  // tools, and not a Personal Model blocked for a non-private Bot.
-  const usableModels = createMemo(() =>
-    props.models.filter((model) => selectable(model) && modelUsable(model, props.providers)),
+  // tools, not a blocked Personal Model, and not blocked by Deployment credits.
+  const selectableModels = createMemo(() =>
+    displayedModels().filter((model) => !creditBlocked(model)),
   );
 
   const defaultModel = () =>
     props.models.find((model) => model.is_default && (model.scope ?? "space") !== "personal");
 
   // The default is usable only when its Provider is enabled, the Model is on,
-  // and it can call tools. A default that exists but cannot run still leaves
-  // the Bot following it; it just offers no switch to turn following on.
+  // it can call tools, and Deployment credits allow it. A default that exists
+  // but cannot run still leaves the Bot following it; it just offers no switch
+  // to turn following on.
   const effectiveDefault = () => {
     const model = defaultModel();
     return model !== undefined && selectable(model) && modelUsable(model, props.providers)
@@ -281,9 +309,15 @@ export default function BotModelPicker(props: BotModelPickerProps) {
 
   const multiScope = createMemo(() => {
     const scopes = new Set<ProviderScope>();
-    for (const model of usableModels()) scopes.add(model.scope ?? "space");
+    for (const model of displayedModels()) scopes.add(model.scope ?? "space");
     return scopes.size > 1;
   });
+
+  const hasBlockedDeploymentModels = createMemo(() =>
+    displayedModels().some(
+      (model) => (model.scope ?? "space") === "deployment" && creditBlocked(model),
+    ),
+  );
 
   const words = () => query().trim().toLowerCase().split(/\s+/).filter(Boolean);
 
@@ -298,7 +332,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
 
   const groups = createMemo(() => {
     const grouped: { provider: string; scope: ProviderScope; models: Model[] }[] = [];
-    for (const model of usableModels()) {
+    for (const model of displayedModels()) {
       if (!matches(model)) continue;
       const scope: ProviderScope = model.scope ?? "space";
       let group = grouped.find(
@@ -318,19 +352,20 @@ export default function BotModelPicker(props: BotModelPickerProps) {
 
   const noMatch = () => query().trim() !== "" && groups().length === 0;
 
-  // The Space default plus every usable Model, or nothing to offer: with no
-  // usable default and no usable Model the popover shows a plain state and the
-  // one way out instead of a search field and disabled controls.
-  const hasChoices = () => effectiveDefault() !== undefined || usableModels().length > 0;
+  // Whether the chooser has at least one selectable Model to pick right now.
+  const hasChoices = () => effectiveDefault() !== undefined || selectableModels().length > 0;
+  // Whether the chooser should render its list (including visible disabled
+  // Deployment Models with a settings exit beneath when none are selectable).
+  const hasDisplayed = () => hasChoices() || displayedModels().length > 0;
 
-  const hasSearch = () => usableModels().length > 5 || forceSearch();
+  const hasSearch = () => displayedModels().length > 5 || forceSearch();
 
   const chosen = () =>
     props.model === "" ? defaultModel() : props.models.find((known) => known.id === props.model);
 
   const gone = () => props.model !== "" && !props.models.some((known) => known.id === props.model);
 
-  type ModelMark = "paused" | "disabled" | "personalDisabled";
+  type ModelMark = "paused" | "disabled" | "personalDisabled" | "needsCredits" | "deploymentPaused";
 
   // What is wrong with the pair the Bot holds now.
   const currentMarks = createMemo(() => {
@@ -341,11 +376,18 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (provider !== undefined && !providerEnabled(provider)) marks.push("paused");
     if (!modelEnabled(model)) marks.push("disabled");
     if (personalPolicyBlocked(model)) marks.push("personalDisabled");
+    if (creditBlocked(model)) {
+      marks.push(creditGate().hardBlocked ? "deploymentPaused" : "needsCredits");
+    }
     return marks;
   });
 
-  const markLabel = (mark: ModelMark) =>
-    mark === "paused" ? t("settings.providers.paused") : t("model.disabled");
+  const markLabel = (mark: ModelMark) => {
+    if (mark === "paused") return t("settings.providers.paused");
+    if (mark === "deploymentPaused") return t("bot.model.paused");
+    if (mark === "needsCredits") return t("bot.model.needsCredits");
+    return t("model.disabled");
+  };
 
   // A mark names the next step when there is a choice to make, and the plain
   // state when the chooser has nothing to offer.
@@ -353,6 +395,32 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (mark === "paused") return empty ? t("bot.model.paused.empty") : t("bot.model.paused.hint");
     if (mark === "disabled") {
       return empty ? t("bot.model.disabled.empty") : t("bot.model.disabled.hint");
+    }
+    if (mark === "deploymentPaused") {
+      const suspendedOnly =
+        props.deploymentCredit?.suspended === true &&
+        props.deploymentCredit?.global_paused !== true;
+      return t(
+        suspendedOnly
+          ? props.isAdmin === true
+            ? "chat.quotaBanner.creditSuspendedAdmin"
+            : "chat.quotaBanner.creditSuspendedMember"
+          : props.isAdmin === true
+            ? "chat.quotaBanner.creditPausedAdmin"
+            : "chat.quotaBanner.creditPausedMember",
+      );
+    }
+    if (mark === "needsCredits") {
+      const unfunded = props.deploymentCredit?.granted_micro_usd === 0;
+      return t(
+        unfunded
+          ? props.isAdmin === true
+            ? "chat.quotaBanner.creditUnfundedAdmin"
+            : "chat.quotaBanner.creditUnfundedMember"
+          : props.isAdmin === true
+            ? "chat.quotaBanner.creditExhaustedAdmin"
+            : "chat.quotaBanner.creditExhaustedMember",
+      );
     }
     return empty ? t("bot.model.personalDisabled.empty") : t("bot.model.personalDisabled.hint");
   };
@@ -410,10 +478,10 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   const chooseState = () => props.variant === "pill" && unavailableWithChoices();
 
   // The row that carries the check: the Model the Bot really uses, and only
-  // while that Model is one the chooser offers.
+  // while that Model is one the chooser can actually select.
   const currentRowId = () => {
     if (props.model === "") return effectiveDefault()?.id;
-    return usableModels().some((model) => model.id === props.model) ? props.model : undefined;
+    return selectableModels().some((model) => model.id === props.model) ? props.model : undefined;
   };
 
   // The level a following Bot runs at, or the level a fixed thinking Model
@@ -635,7 +703,9 @@ export default function BotModelPicker(props: BotModelPickerProps) {
       return;
     }
     if (event.key !== "Enter") return;
-    const matches = groups().flatMap((group) => group.models);
+    const matches = groups()
+      .flatMap((group) => group.models)
+      .filter((model) => !creditBlocked(model));
     const only = matches[0];
     if (matches.length !== 1 || only === undefined) return;
     event.preventDefault();
@@ -666,7 +736,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (event.key !== "/" || view() !== "models" || coarsePointer()) return;
     // A single Model has nothing to narrow; every other short list can summon
     // the search field, while six or more keep it on screen.
-    if (usableModels().length < 2) return;
+    if (displayedModels().length < 2) return;
     const target = event.target;
     if (
       target instanceof HTMLInputElement &&
@@ -702,7 +772,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     !gone() &&
     !unavailableWithChoices() &&
     ((props.model === "" && effectiveDefault() !== undefined) ||
-      (usableModels().length === 1 && chosen() === usableModels()[0]));
+      (selectableModels().length === 1 && chosen() === selectableModels()[0]));
 
   const triggerText = () =>
     props.variant === "pill" ? (chooseState() ? t("bot.model.choose") : pillValue(true)) : value();
@@ -781,7 +851,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
       >
         <div ref={bindSurface} class="bot-model__body" tabindex="-1">
           <Show
-            when={hasChoices()}
+            when={hasDisplayed()}
             fallback={
               <div class="bot-model__empty" tabindex="-1">
                 <Show when={currentMarks().length > 0 || gone()}>
@@ -852,77 +922,149 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                     onKeyDown={onModelListKeyDown}
                   >
                     <For each={groups()}>
-                      {(group) => (
-                        <fieldset
-                          class="bot-model__group"
-                          aria-label={
-                            multiScope()
-                              ? `${scopeLabel(group.scope)} · ${providerName(group.provider)}`
-                              : providerName(group.provider)
-                          }
-                        >
-                          <For each={group.models}>
-                            {(model) => (
-                              <Radio
-                                class="bot-model__row"
-                                inputClass="bot-model__radio sr-only"
-                                title={`${modelLabel(model)} · ${providerName(model.provider)}`}
-                                name={radioName}
-                                value={model.id}
-                                checked={currentRowId() === model.id}
-                                disabled={props.busy}
-                                onChange={() => chooseModel(model.id)}
-                              >
-                                <ProviderMark
-                                  name={providerName(model.provider)}
-                                  vendor={providerVendor(model.provider)}
-                                  size="sm"
-                                  bare
-                                />
-                                <span class="bot-model__text">
-                                  <span class="bot-model__name">{modelLabel(model)}</span>
-                                  <Show when={modelSource(model)}>
-                                    {(source) => <span class="bot-model__source">{source()}</span>}
-                                  </Show>
-                                  <span class="sr-only">
-                                    <ModelCaps model={model} compact />
-                                    <Show when={deprecated(model)}>
-                                      <Badge tone="warning">{t("model.deprecated")}</Badge>
-                                    </Show>
-                                    <Show when={metadataUnavailable(model)}>
-                                      <span
-                                        class="model-note"
-                                        role="img"
-                                        aria-label={t("model.metadataUnavailable")}
-                                      >
-                                        <Icon name="info" size="sm" />
-                                      </span>
-                                    </Show>
-                                  </span>
-                                </span>
+                      {(group, groupIndex) => {
+                        const showScopeHead = () => {
+                          const isFirstOfScope =
+                            groupIndex() === 0 || groups()[groupIndex() - 1]?.scope !== group.scope;
+                          if (!isFirstOfScope) return false;
+                          return (
+                            multiScope() ||
+                            (group.scope === "deployment" && hasBlockedDeploymentModels())
+                          );
+                        };
+                        return (
+                          <fieldset
+                            class="bot-model__group"
+                            aria-label={
+                              multiScope()
+                                ? `${scopeLabel(group.scope)} · ${providerName(group.provider)}`
+                                : providerName(group.provider)
+                            }
+                          >
+                            <Show when={showScopeHead()}>
+                              <div class="bot-model__group-head">
+                                <span>{scopeLabel(group.scope)}</span>
                                 <Show
                                   when={
-                                    usableModels().length > 1 &&
-                                    props.model !== "" &&
-                                    model.id === defaultModel()?.id
+                                    group.scope === "deployment" &&
+                                    hasBlockedDeploymentModels() &&
+                                    props.billingUrl
                                   }
                                 >
-                                  <span class="bot-model__default">{t("bot.model.default")}</span>
+                                  {(url) => (
+                                    <Button
+                                      variant="link"
+                                      size="sm"
+                                      class="bot-model__group-link"
+                                      href={url()}
+                                    >
+                                      {t("chat.quotaBanner.openBilling")}
+                                    </Button>
+                                  )}
                                 </Show>
-                                <Show when={currentRowId() === model.id}>
-                                  <span class="bot-model__check">
-                                    <Icon name="check" size="sm" />
-                                  </span>
-                                </Show>
-                              </Radio>
-                            )}
-                          </For>
-                        </fieldset>
-                      )}
+                              </div>
+                            </Show>
+                            <For each={group.models}>
+                              {(model) => {
+                                const blocked = () => creditBlocked(model);
+                                return (
+                                  <Radio
+                                    class={`bot-model__row${blocked() ? " bot-model__row--blocked" : ""}`}
+                                    inputClass="bot-model__radio sr-only"
+                                    title={`${modelLabel(model)} · ${providerName(model.provider)}`}
+                                    name={radioName}
+                                    value={model.id}
+                                    checked={currentRowId() === model.id}
+                                    disabled={props.busy || blocked()}
+                                    onChange={() => chooseModel(model.id)}
+                                  >
+                                    <ProviderMark
+                                      name={providerName(model.provider)}
+                                      vendor={providerVendor(model.provider)}
+                                      size="sm"
+                                      bare
+                                    />
+                                    <span class="bot-model__text">
+                                      <span class="bot-model__name">{modelLabel(model)}</span>
+                                      <Show when={modelSource(model)}>
+                                        {(source) => (
+                                          <span class="bot-model__source">{source()}</span>
+                                        )}
+                                      </Show>
+                                      <span class="sr-only">
+                                        <ModelCaps model={model} compact />
+                                        <Show when={deprecated(model)}>
+                                          <Badge tone="warning">{t("model.deprecated")}</Badge>
+                                        </Show>
+                                        <Show when={metadataUnavailable(model)}>
+                                          <span
+                                            class="model-note"
+                                            role="img"
+                                            aria-label={t("model.metadataUnavailable")}
+                                          >
+                                            <Icon name="info" size="sm" />
+                                          </span>
+                                        </Show>
+                                      </span>
+                                    </span>
+                                    <Show
+                                      when={blocked()}
+                                      fallback={
+                                        <Show when={isFreeModel(model)}>
+                                          <Badge>{t("bot.model.free")}</Badge>
+                                        </Show>
+                                      }
+                                    >
+                                      <Badge>
+                                        {creditGate().hardBlocked
+                                          ? t("bot.model.paused")
+                                          : t("bot.model.needsCredits")}
+                                      </Badge>
+                                    </Show>
+                                    <Show
+                                      when={
+                                        !blocked() &&
+                                        selectableModels().length > 1 &&
+                                        props.model !== "" &&
+                                        model.id === defaultModel()?.id
+                                      }
+                                    >
+                                      <span class="bot-model__default">
+                                        {t("bot.model.default")}
+                                      </span>
+                                    </Show>
+                                    <Show when={currentRowId() === model.id}>
+                                      <span class="bot-model__check">
+                                        <Icon name="check" size="sm" />
+                                      </span>
+                                    </Show>
+                                  </Radio>
+                                );
+                              }}
+                            </For>
+                          </fieldset>
+                        );
+                      }}
                     </For>
                   </div>
                 </Show>
               </div>
+
+              <Show when={!hasChoices()}>
+                <hr class="bot-model__sep" />
+                <div class="bot-model__empty" tabindex="-1">
+                  <p class="bot-model__empty-text">{emptyText()}</p>
+                  <Show when={emptyAction()}>
+                    {(action) => (
+                      <div class="bot-model__empty-actions">
+                        <Button variant="quiet" size="sm" onClick={() => leaveTo(action().run)}>
+                          {action().label}
+                        </Button>
+                      </div>
+                    )}
+                  </Show>
+                </div>
+              </Show>
 
               <Show when={effectiveDefault() || offersThinking()}>
                 <hr class="bot-model__sep" />

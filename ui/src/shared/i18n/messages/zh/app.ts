@@ -532,6 +532,9 @@ const app: Record<AppKey, string> = {
   "bot.model.paused.hint": "这个模型所属的模型提供商已暂停，请选择其他模型继续工作。",
   "bot.model.pill": "模型 {value}。更改模型",
   "bot.model.saveFailed": "Space 没有保存这个模型选择。",
+  "bot.model.free": "免费",
+  "bot.model.needsCredits": "需积分",
+  "bot.model.paused": "已暂停",
   "bot.model.scope.deployment": "部署模型",
   "bot.model.scope.personal": "个人模型",
   "bot.model.scope.space": "Space 模型",
@@ -1285,12 +1288,22 @@ const app: Record<AppKey, string> = {
   "chat.offline": "离线",
   "chat.online": "在线",
   "chat.onboarding.admin": "先连接一个模型，我们就能开始聊天。",
-  "chat.onboarding.creditNeededAdmin":
-    "当前账号暂无可用积分。你可以前往控制台「积分」查看，或在下方连接自己的模型。",
-  "chat.onboarding.creditNeededMember":
-    "当前账号暂无可用积分。你可以前往控制台「积分」查看，或在下方连接个人模型。",
+  "chat.onboarding.creditAlt": "也可以获取账号积分，无需自配 API 密钥直接使用部署托管模型。",
+  "chat.onboarding.creditUnfundedMember":
+    "当前账号暂未发放积分。请联系 Space 管理员连接模型提供商，或在控制台查看积分。",
+  "chat.onboarding.creditExhaustedAdmin":
+    "你的账号积分已用完。补充积分即可继续使用部署模型，也可以直接在下方连接自己的模型提供商。",
+  "chat.onboarding.creditExhaustedMember":
+    "你的账号积分已用完。可在控制台查看积分，或改用 Space 或个人模型。",
+  "chat.onboarding.creditPausedAdmin":
+    "部署模型已由部署管理员全局暂停。你可以直接在下方连接自己的模型提供商继续使用。",
+  "chat.onboarding.creditPausedMember":
+    "部署模型已由部署管理员全局暂停。请联系 Space 管理员连接模型提供商，或在允许时连接个人模型。",
+  "chat.onboarding.creditSuspendedAdmin":
+    "当前账号的托管访问已暂停。请联系部署管理员，或直接在下方连接自己的模型提供商。",
+  "chat.onboarding.creditSuspendedMember":
+    "当前账号的托管访问已暂停。请联系部署管理员，或改用 Space 或个人模型。",
   "chat.onboarding.checking": "正在检查…",
-  "chat.onboarding.connectOwnSpace": "改用自有 API 密钥",
   "chat.onboarding.connectPersonal": "连接我的个人模型",
   "chat.onboarding.member": "当前 Space 还没有可用的模型。请联系 Space 管理员接入模型。",
   "chat.onboarding.openModels": "打开模型设置",
@@ -1442,6 +1455,15 @@ const app: Record<AppKey, string> = {
     "你的账号积分已用完。请前往控制台「积分」查看，或切换模型。",
   "chat.quotaBanner.creditExhaustedMember":
     "你的账号积分已用完。请前往控制台「积分」查看，或切换模型。",
+  "chat.quotaBanner.creditUnfundedAdmin":
+    "当前账号暂未发放积分。可在控制台查看积分，或连接自己的模型提供商。",
+  "chat.quotaBanner.creditUnfundedMember":
+    "当前账号暂未发放积分。可在控制台查看积分，或切换其他可用模型。",
+  "chat.quotaBanner.computeExhausted":
+    "你的账号积分已用完，托管电脑已停止。工作目录中的文件已保留；请在控制台查看积分，然后发送消息即可恢复。",
+  "chat.quotaBanner.switchModel": "切换模型",
+  "chat.quotaBanner.connectProvider": "连接模型提供商",
+  "chat.quotaBanner.connectPersonal": "连接个人模型",
   "chat.quotaBanner.creditSuspendedAdmin": "部署管理员已暂停你账号的云端托管访问。",
   "chat.quotaBanner.creditSuspendedMember": "部署管理员已暂停你账号的云端托管访问。",
   "chat.quotaBanner.creditLow":
@@ -3382,6 +3404,10 @@ const app: Record<AppKey, string> = {
   "settings.models.deployment.hint": "由部署管理员配置，使用你的账号积分。",
   "settings.models.deployment.paused": "部署管理员已停用所有部署模型。",
   "settings.models.deployment.suspended": "你的账号已无法使用部署模型。",
+  "settings.models.deployment.exhausted": "已用完",
+  "settings.models.deployment.freeAvailable": "免费部署模型仍可继续使用。",
+  "settings.models.deployment.freeModelsAvailable": "免费模型可用",
+  "settings.models.deployment.notGranted": "暂未发放积分",
   "settings.models.deployment.title": "部署模型",
   "settings.models.disable.named": "停用 {name}",
   "settings.models.disable.state": "已停用",
