@@ -224,6 +224,14 @@ test("hasPush requires a saved Space plus either a distributor or built-in deliv
     }),
     false,
   );
+  assert.equal(
+    hasPush({
+      distributors: [],
+      builtIn: { available: false },
+      spaces: [{ origin: "http://127.0.0.1:7612", enabled: true }],
+    }),
+    true,
+  );
   assert.equal(hasPush({ distributors: [{ pkg: "io.heckel.ntfy" }], spaces: [] }), false);
   assert.equal(hasPush({}), false);
   assert.equal(hasPush(null), false);

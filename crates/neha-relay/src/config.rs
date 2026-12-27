@@ -5,6 +5,7 @@
 //! `tokens.toml` file adds labels and per-token tunnel limits and is reloaded
 //! lazily when its modification time changes.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -773,6 +774,7 @@ pub struct TokenStore {
 
 struct CachedTokens {
     modified: Option<SystemTime>,
+    revision: u64,
     entries: Vec<TokenEntry>,
 }
 
@@ -806,8 +808,11 @@ impl TokenStore {
             *store
                 .cached
                 .lock()
-                .expect("the token cache lock is not poisoned") =
-                Some(CachedTokens { modified, entries });
+                .expect("the token cache lock is not poisoned") = Some(CachedTokens {
+                modified,
+                revision: 1,
+                entries,
+            });
         }
         Ok(store)
     }
@@ -856,6 +861,34 @@ impl TokenStore {
         matched.map(Some).ok_or(TokenAuthError::Invalid)
     }
 
+    /// Reloads `tokens.toml` if its modification time changed and returns the
+    /// current active owner keys whenever the token revision advanced past
+    /// `seen_revision`.
+    ///
+    /// Returns `Ok(None)` when no `tokens.toml` is configured or the revision
+    /// has not changed, so callers can prune revoked Push Relay channels
+    /// without extra work on the steady-state path.
+    pub fn reload_active_keys_since(
+        &self,
+        seen_revision: u64,
+    ) -> Result<Option<(u64, HashSet<String>)>, TokenAuthError> {
+        let Some(cached) = self.reload_if_changed()? else {
+            return Ok(None);
+        };
+        if cached.revision == seen_revision {
+            return Ok(None);
+        }
+        let mut keys =
+            HashSet::with_capacity(cached.entries.len() + usize::from(self.single.is_some()));
+        if let Some(single) = &self.single {
+            keys.insert(encode_hash(&single.hash));
+        }
+        for entry in &cached.entries {
+            keys.insert(encode_hash(&entry.hash));
+        }
+        Ok(Some((cached.revision, keys)))
+    }
+
     fn reload_if_changed(&self) -> Result<Option<CachedTokens>, TokenAuthError> {
         let Some(path) = &self.tokens_file else {
             return Ok(None);
@@ -871,12 +904,20 @@ impl TokenStore {
             .as_ref()
             .is_none_or(|current| current.modified != Some(modified));
         if stale {
+            let next_revision = cached
+                .as_ref()
+                .map_or(1, |current| current.revision.saturating_add(1));
             let (modified, entries) = read_tokens_file(path)
                 .map_err(|error| TokenAuthError::Unavailable(error.to_string()))?;
-            *cached = Some(CachedTokens { modified, entries });
+            *cached = Some(CachedTokens {
+                modified,
+                revision: next_revision,
+                entries,
+            });
         }
         Ok(cached.as_ref().map(|current| CachedTokens {
             modified: current.modified,
+            revision: current.revision,
             entries: current.entries.clone(),
         }))
     }

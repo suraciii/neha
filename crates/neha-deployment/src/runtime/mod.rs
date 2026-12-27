@@ -109,7 +109,7 @@ pub struct DeploymentRuntime {
     /// `None` and never use it.
     pub(crate) default_local_space_name: Option<String>,
     /// The custom Push Relay base URL a Local Space advertises in
-    /// `GET /api/push`, when `--relay` or `NEHA_PUSH_RELAY_URL` configured one.
+    /// `GET /api/push`, when `NEHA_PUSH_RELAY_URL` configured one.
     pub(crate) local_push_relay_url: Option<String>,
     /// Where Spaces execute and which request planes this process serves.
     pub(crate) placement: SpacePlacement,

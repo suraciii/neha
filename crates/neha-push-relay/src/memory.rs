@@ -4,10 +4,11 @@
 //! unacknowledged backlog (documented in `docs/relay.md`). Quota, inactivity,
 //! expiry, and bounded-backlog rules mirror the Host SQL store.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
 use neha::id::Id;
+use subtle::ConstantTimeEq as _;
 
 use crate::protocol::{
     CHANNEL_INACTIVE_NANOS, CreatePushRelayChannel, MAX_CHANNELS_PER_ACCOUNT,
@@ -107,7 +108,7 @@ impl MemoryPushRelay {
         let token_hash = hash_token(stream_token);
         let state = self.lock();
         let channel = state.channels.get(channel_id)?;
-        if !channel.active(now) || channel.token_hash != token_hash {
+        if !channel.active(now) || !bool::from(channel.token_hash.ct_eq(&token_hash)) {
             return None;
         }
         Some(PushRelayAuth {
@@ -248,7 +249,7 @@ impl MemoryPushRelay {
         let matches = state
             .channels
             .get(channel_id)
-            .is_some_and(|channel| channel.token_hash == token_hash);
+            .is_some_and(|channel| bool::from(channel.token_hash.ct_eq(&token_hash)));
         if !matches {
             return PushRelayDelete::NotFound;
         }
@@ -268,6 +269,41 @@ impl MemoryPushRelay {
         }
         state.channels.remove(channel_id);
         PushRelayDelete::Deleted
+    }
+
+    /// Drops channels whose owner is not in `active_owners` and returns the
+    /// removed channel identifiers so live streams can be woken and closed.
+    pub fn retain_owners(&self, active_owners: &HashSet<String>) -> Vec<String> {
+        let mut state = self.lock();
+        let mut removed = Vec::new();
+        state.channels.retain(|id, channel| {
+            if active_owners.contains(&channel.owner) {
+                true
+            } else {
+                removed.push(id.clone());
+                false
+            }
+        });
+        removed
+    }
+
+    /// Drops inactive channels and expired ciphertexts on remaining channels.
+    /// Returns `(removed_channels, removed_messages)`.
+    pub fn prune_expired(&self, now: i64) -> (usize, usize) {
+        let cutoff = now.saturating_sub(CHANNEL_INACTIVE_NANOS);
+        let mut state = self.lock();
+        let before_channels = state.channels.len();
+        state
+            .channels
+            .retain(|_, channel| channel.last_seen > cutoff);
+        let removed_channels = before_channels.saturating_sub(state.channels.len());
+        let mut removed_messages = 0_usize;
+        for channel in state.channels.values_mut() {
+            let before_messages = channel.messages.len();
+            channel.messages.retain(|message| message.expires_at > now);
+            removed_messages += before_messages.saturating_sub(channel.messages.len());
+        }
+        (removed_channels, removed_messages)
     }
 
     /// Current number of channels held in memory (including inactive ones not
@@ -426,5 +462,111 @@ mod tests {
             store.authenticate_channel(&channel_id, &stream_token, now),
             None
         );
+    }
+
+    #[test]
+    fn retain_owners_removes_revoked_owners_and_returns_their_channel_ids() {
+        let store = MemoryPushRelay::new();
+        let now = 1_000_000_000_000_i64;
+        let CreatePushRelayChannel::Created {
+            channel_id: alice_a,
+            ..
+        } = store.create_channel("alice", now)
+        else {
+            panic!("alice channel A");
+        };
+        let CreatePushRelayChannel::Created {
+            channel_id: alice_b,
+            ..
+        } = store.create_channel("alice", now)
+        else {
+            panic!("alice channel B");
+        };
+        let CreatePushRelayChannel::Created {
+            channel_id: bob_a,
+            stream_token: bob_token,
+        } = store.create_channel("bob", now)
+        else {
+            panic!("bob channel");
+        };
+
+        let active: HashSet<String> = ["bob".to_owned()].into_iter().collect();
+        let removed: HashSet<String> = store.retain_owners(&active).into_iter().collect();
+        assert_eq!(
+            removed,
+            [alice_a.clone(), alice_b.clone()].into_iter().collect()
+        );
+        assert_eq!(store.channel_count(), 1);
+        assert!(matches!(
+            store.channel_status(&alice_a, now),
+            PushRelayChannelStatus::Missing
+        ));
+        assert!(matches!(
+            store.channel_status(&alice_b, now),
+            PushRelayChannelStatus::Missing
+        ));
+        assert!(
+            store
+                .authenticate_channel(&bob_a, &bob_token, now)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn prune_expired_drops_idle_channels_and_expired_ciphertexts() {
+        let store = MemoryPushRelay::new();
+        let now = 1_000_000_000_000_i64;
+        let CreatePushRelayChannel::Created {
+            channel_id: idle_id,
+            ..
+        } = store.create_channel("alice", now)
+        else {
+            panic!("idle channel");
+        };
+        let CreatePushRelayChannel::Created {
+            channel_id: active_id,
+            ..
+        } = store.create_channel("bob", now)
+        else {
+            panic!("active channel");
+        };
+        assert!(matches!(
+            store.enqueue_message(&active_id, b"short", "aes128gcm", 10, now),
+            PushAccepted::Stored { .. }
+        ));
+        assert!(matches!(
+            store.enqueue_message(&active_id, b"long", "aes128gcm", 120, now),
+            PushAccepted::Stored { .. }
+        ));
+
+        // 20s later: both channels still active, only the 10s message expired.
+        let after_short = now + 20_000_000;
+        assert_eq!(store.prune_expired(after_short), (0, 1));
+        assert_eq!(store.channel_count(), 2);
+        let remaining = store.messages_for_channels(
+            std::slice::from_ref(&active_id),
+            after_short,
+            MAX_MESSAGES_PER_CHANNEL,
+        );
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].payload, b"long");
+
+        // Refresh only active_id before crossing the inactivity window.
+        let half = now + CHANNEL_INACTIVE_NANOS / 2;
+        assert_eq!(
+            store.touch_channels(std::slice::from_ref(&active_id), half),
+            1
+        );
+        let past_inactive = now + CHANNEL_INACTIVE_NANOS + 1;
+        assert_eq!(store.prune_expired(past_inactive), (1, 1));
+        assert_eq!(store.channel_count(), 1);
+        assert!(matches!(
+            store.channel_status(&idle_id, past_inactive),
+            PushRelayChannelStatus::Missing
+        ));
+        assert!(matches!(
+            store.channel_status(&active_id, past_inactive),
+            PushRelayChannelStatus::Active(_)
+        ));
     }
 }

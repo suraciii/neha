@@ -1018,11 +1018,11 @@
         return;
       }
       pushGuide.hidden = true;
-      pushDistributorRow.hidden = false;
       const distributors = Array.isArray(pushInfo.distributors) ? pushInfo.distributors : [];
       const builtIn = pushInfo.builtIn || {};
       const builtInOffered = builtIn.available === true;
       const list = Array.isArray(pushInfo.spaces) ? pushInfo.spaces : [];
+      pushDistributorRow.hidden = !builtInOffered && distributors.length === 0;
       pushDistributorSelect.replaceChildren();
       if (builtInOffered) {
         const option = doc.createElement("option");
@@ -1042,14 +1042,11 @@
       const builtinActive =
         selected === "builtin" ||
         list.some((space) => space.enabled === true && space.transport === "builtin");
-      pushRealtimeRow.hidden = !builtInOffered || !builtinActive;
+      pushRealtimeRow.hidden = !builtinActive;
       setSwitchState(pushRealtime, builtIn.realtime !== false);
       pushRealtime.disabled = pushBusy;
       const showBattery =
-        builtInOffered &&
-        builtinActive &&
-        builtIn.realtime !== false &&
-        builtIn.batteryOptimizationIgnored === false;
+        builtinActive && builtIn.realtime !== false && builtIn.batteryOptimizationIgnored === false;
       pushBatteryRow.hidden = !showBattery;
       if (showBattery) pushBatteryText.textContent = copy.pushBatteryHint;
       for (const space of list) {

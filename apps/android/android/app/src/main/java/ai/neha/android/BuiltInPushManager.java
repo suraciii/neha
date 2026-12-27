@@ -53,6 +53,8 @@ final class BuiltInPushManager {
     private static final Object LOCK = new Object();
     private static final ConcurrentHashMap<String, Object> ORIGIN_LOCKS =
         new ConcurrentHashMap<>();
+    private static final PushRelayProtocol.RecentMessageIds RECENT_MESSAGES =
+        new PushRelayProtocol.RecentMessageIds(256);
 
     private static volatile Runnable changeListener;
 
@@ -87,6 +89,7 @@ final class BuiltInPushManager {
         String privateKey;
         String auth;
         String sessionFingerprint;
+        boolean customRelay;
 
         Record(String origin) {
             this.origin = origin;
@@ -171,10 +174,9 @@ final class BuiltInPushManager {
     static String customRelayToken(Context context) {
         if (context == null) return null;
         synchronized (LOCK) {
-            String token = prefs(context).getString(KEY_CUSTOM_RELAY_TOKEN, null);
-            if (token == null) return null;
-            token = token.trim();
-            return token.isEmpty() ? null : token;
+            return PushRelayProtocol.normalizeCustomRelayToken(
+                prefs(context).getString(KEY_CUSTOM_RELAY_TOKEN, null)
+            );
         }
     }
 
@@ -196,14 +198,44 @@ final class BuiltInPushManager {
 
     static void clearCustomRelay(Context context) {
         Context app = context.getApplicationContext();
+        List<Record> removed = new ArrayList<>();
         synchronized (LOCK) {
-            prefs(app)
-                .edit()
+            SharedPreferences sp = prefs(app);
+            String clearedUrl = PushRelayProtocol.normalizeCustomRelayUrl(
+                sp.getString(KEY_CUSTOM_RELAY_URL, null)
+            );
+            sp.edit()
                 .remove(KEY_CUSTOM_RELAY_URL)
                 .remove(KEY_CUSTOM_RELAY_TOKEN)
                 .apply();
+            Map<String, Record> records = loadRecords(app);
+            boolean changed = false;
+            Iterator<Map.Entry<String, Record>> it = records.entrySet().iterator();
+            while (it.hasNext()) {
+                Record record = it.next().getValue();
+                boolean usesCustom =
+                    record.customRelay
+                        || (clearedUrl != null && clearedUrl.equals(record.relayUrl));
+                if (usesCustom) {
+                    removed.add(copyOf(record));
+                    it.remove();
+                    changed = true;
+                }
+            }
+            if (changed) saveRecords(app, records);
         }
+        syncBackground(app);
         notifyChanged();
+        if (!removed.isEmpty()) {
+            new Thread(
+                () -> {
+                    for (Record record : removed) {
+                        cleanupRemote(app, record, null);
+                    }
+                },
+                "neha-custom-relay-cleanup"
+            ).start();
+        }
     }
 
     static boolean isRealTime(Context context) {
@@ -588,6 +620,7 @@ final class BuiltInPushManager {
             next.privateKey = keys.privateKey();
             next.auth = keys.auth();
             next.sessionFingerprint = WebPushCrypto.sha256Hex(cookies);
+            next.customRelay = useCustom;
             boolean abandoned = false;
             synchronized (LOCK) {
                 Map<String, Record> records = loadRecords(app);
@@ -929,17 +962,28 @@ final class BuiltInPushManager {
         }
     }
 
-    static void markGroupStatus(
+    static boolean markGroupStatus(
         Context context,
         PushRelayProtocol.StreamGroup group,
         String status
     ) {
-        if (context == null || group == null || status == null) return;
+        if (group == null) return false;
+        return markChannelsStatus(context, group.channels, status);
+    }
+
+    static boolean markChannelsStatus(
+        Context context,
+        List<PushRelayProtocol.ChannelBinding> channels,
+        String status
+    ) {
+        if (context == null || channels == null || channels.isEmpty() || status == null) {
+            return false;
+        }
         Context app = context.getApplicationContext();
         boolean changed = false;
         synchronized (LOCK) {
             Map<String, Record> records = loadRecords(app);
-            for (PushRelayProtocol.ChannelBinding binding : group.channels) {
+            for (PushRelayProtocol.ChannelBinding binding : channels) {
                 Record record = records.get(binding.origin);
                 if (record == null || !record.enabled) continue;
                 if (!binding.channelId.equals(record.channelId)) continue;
@@ -953,6 +997,62 @@ final class BuiltInPushManager {
             syncBackground(app);
             notifyChanged();
         }
+        return changed;
+    }
+
+    /**
+     * Handles a 401/403/410 response for a stream/poll/ack group.
+     *
+     * <p>For a multiplexed group, probes each binding individually so one
+     * expired or revoked channel does not take down healthy Spaces on the same
+     * relay. Returns {@code true} when any channel status was updated (or the
+     * single-channel group was marked for reconnect), and {@code false} when
+     * no individual channel failed so the caller should back off instead of
+     * tight-looping.
+     */
+    static boolean handleGroupAuthError(
+        Context context,
+        PushRelayProtocol.StreamGroup group
+    ) {
+        if (context == null || group == null || group.channels.isEmpty()) return false;
+        Context app = context.getApplicationContext();
+        if (group.channels.size() <= 1) {
+            markGroupStatus(app, group, STATUS_RECONNECT);
+            return true;
+        }
+        String relayOrigin = PushRelayProtocol.relayOrigin(group.relayUrl);
+        if (relayOrigin == null) {
+            markGroupStatus(app, group, STATUS_FAILED);
+            return true;
+        }
+        PushRelayProtocol.GroupAuthIsolation isolation =
+            probeAndApplyAuthIsolation(app, group, relayOrigin);
+        return isolation.relayUnavailable || !isolation.failed.isEmpty();
+    }
+
+    private static PushRelayProtocol.GroupAuthIsolation probeAndApplyAuthIsolation(
+        Context app,
+        PushRelayProtocol.StreamGroup group,
+        String relayOrigin
+    ) {
+        PushRelayProtocol.GroupAuthIsolation isolation =
+            PushRelayProtocol.isolateGroupAuthError(
+                group,
+                binding ->
+                    httpJson(
+                        "POST",
+                        group.relayUrl + "/poll",
+                        relayOrigin,
+                        null,
+                        PushRelayProtocol.buildPollBody(Collections.singletonList(binding))
+                    ).status
+            );
+        if (isolation.relayUnavailable) {
+            markGroupStatus(app, group, STATUS_FAILED);
+        } else if (!isolation.failed.isEmpty()) {
+            markChannelsStatus(app, isolation.failed, STATUS_RECONNECT);
+        }
+        return isolation;
     }
 
     /** Decrypts and shows one relayed message; returns true when it was addressed to us. */
@@ -971,6 +1071,9 @@ final class BuiltInPushManager {
             }
         }
         if (matched == null) return false;
+        if (!RECENT_MESSAGES.markIfNew(message.channelId, message.id)) {
+            return true;
+        }
         PushNotifications.deliver(
             context,
             matched.origin,
@@ -987,59 +1090,83 @@ final class BuiltInPushManager {
         Context app = context.getApplicationContext();
         List<PushRelayProtocol.StreamGroup> groups = streamGroups(app);
         for (PushRelayProtocol.StreamGroup group : groups) {
-            String relayOrigin = PushRelayProtocol.relayOrigin(group.relayUrl);
-            if (relayOrigin == null) continue;
-            HttpResult polled = httpJson(
+            pollGroup(app, group, true);
+        }
+    }
+
+    private static void pollGroup(
+        Context app,
+        PushRelayProtocol.StreamGroup group,
+        boolean allowRetryAfterIsolation
+    ) {
+        String relayOrigin = PushRelayProtocol.relayOrigin(group.relayUrl);
+        if (relayOrigin == null) return;
+        HttpResult polled = httpJson(
+            "POST",
+            group.relayUrl + "/poll",
+            relayOrigin,
+            null,
+            PushRelayProtocol.buildPollBody(group.channels)
+        );
+        if (polled.status == 401 || polled.status == 403 || polled.status == 410) {
+            if (allowRetryAfterIsolation && group.channels.size() > 1) {
+                PushRelayProtocol.GroupAuthIsolation isolation =
+                    probeAndApplyAuthIsolation(app, group, relayOrigin);
+                if (
+                    !isolation.relayUnavailable
+                        && !isolation.failed.isEmpty()
+                        && !isolation.remaining.isEmpty()
+                ) {
+                    pollGroup(
+                        app,
+                        new PushRelayProtocol.StreamGroup(group.relayUrl, isolation.remaining),
+                        false
+                    );
+                }
+            } else {
+                handleGroupAuthError(app, group);
+            }
+            return;
+        }
+        if (polled.status == 404) {
+            markGroupStatus(app, group, STATUS_FAILED);
+            return;
+        }
+        if (polled.status < 200 || polled.status >= 300 || polled.body == null) {
+            return;
+        }
+        List<PushRelayProtocol.RelayMessage> messages =
+            PushRelayProtocol.parsePollResponse(polled.body);
+        if (messages == null || messages.isEmpty()) return;
+        List<PushRelayProtocol.Ack> acks = new ArrayList<>();
+        for (PushRelayProtocol.RelayMessage message : messages) {
+            PushRelayProtocol.ChannelBinding binding = group.channel(message.channelId);
+            if (binding == null) continue;
+            if (!deliverMessage(app, message)) continue;
+            acks.add(
+                new PushRelayProtocol.Ack(
+                    binding.channelId,
+                    binding.streamToken,
+                    message.id
+                )
+            );
+        }
+        if (acks.isEmpty()) return;
+        for (String body : PushRelayProtocol.buildAckBodies(acks)) {
+            HttpResult acked = httpJson(
                 "POST",
-                group.relayUrl + "/poll",
+                group.relayUrl + "/ack",
                 relayOrigin,
                 null,
-                PushRelayProtocol.buildPollBody(group.channels)
+                body
             );
-            if (polled.status == 401 || polled.status == 403 || polled.status == 410) {
-                markGroupStatus(app, group, STATUS_RECONNECT);
-                continue;
-            }
-            if (polled.status == 404) {
-                markGroupStatus(app, group, STATUS_FAILED);
-                continue;
-            }
-            if (polled.status < 200 || polled.status >= 300 || polled.body == null) {
-                continue;
-            }
-            List<PushRelayProtocol.RelayMessage> messages =
-                PushRelayProtocol.parsePollResponse(polled.body);
-            if (messages == null || messages.isEmpty()) continue;
-            List<PushRelayProtocol.Ack> acks = new ArrayList<>();
-            for (PushRelayProtocol.RelayMessage message : messages) {
-                PushRelayProtocol.ChannelBinding binding = group.channel(message.channelId);
-                if (binding == null) continue;
-                if (!deliverMessage(app, message)) continue;
-                acks.add(
-                    new PushRelayProtocol.Ack(
-                        binding.channelId,
-                        binding.streamToken,
-                        message.id
-                    )
-                );
-            }
-            if (acks.isEmpty()) continue;
-            for (String body : PushRelayProtocol.buildAckBodies(acks)) {
-                HttpResult acked = httpJson(
-                    "POST",
-                    group.relayUrl + "/ack",
-                    relayOrigin,
-                    null,
-                    body
-                );
-                if (
-                    acked.status == 401
-                        || acked.status == 403
-                        || acked.status == 410
-                ) {
-                    markGroupStatus(app, group, STATUS_RECONNECT);
-                    break;
-                }
+            if (
+                acked.status == 401
+                    || acked.status == 403
+                    || acked.status == 410
+            ) {
+                handleGroupAuthError(app, group);
+                break;
             }
         }
     }
@@ -1201,6 +1328,7 @@ final class BuiltInPushManager {
         copy.privateKey = source.privateKey;
         copy.auth = source.auth;
         copy.sessionFingerprint = source.sessionFingerprint;
+        copy.customRelay = source.customRelay;
         return copy;
     }
 
@@ -1230,6 +1358,7 @@ final class BuiltInPushManager {
                 record.privateKey = optNonEmpty(item, "privateKey");
                 record.auth = optNonEmpty(item, "auth");
                 record.sessionFingerprint = optNonEmpty(item, "sessionFingerprint");
+                record.customRelay = item.optBoolean("customRelay", false);
                 result.put(origin, record);
             }
         } catch (JSONException ignored) {
@@ -1255,6 +1384,9 @@ final class BuiltInPushManager {
                 if (r.auth != null) item.put("auth", r.auth);
                 if (r.sessionFingerprint != null) {
                     item.put("sessionFingerprint", r.sessionFingerprint);
+                }
+                if (r.customRelay) {
+                    item.put("customRelay", true);
                 }
                 root.put(entry.getKey(), item);
             }

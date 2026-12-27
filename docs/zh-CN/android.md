@@ -46,7 +46,7 @@ Neha Android 版是将浏览器客户端封装在原生应用外壳中的客户�
 
 通知与这条连接相互独立。开启内置通知并打开**实时接收**时，应用会运行一个前台服务并显示一条低干扰的常驻通知，让托管 Space 在 Neha 处于后台时也能送达消息。关闭实时接收后会去掉常驻通知，改为通过 WorkManager 大约每 15 分钟检查并确认一次消息。配置自定义 Push Relay 后，直连 Space 也能通过中继在后台收到通知，无需保持 P2P 连接；点击通知会打开该 Space 并在前台重新连接。如果系统的电池优化仍在限制 Neha，Android 还可能延迟后台任务；通知面板会显示该状态并提供跳转到系统电池设置的入口。
 
-通知传输统一在同一面板中管理。对于托管 Space，Android 应用会在部署自带的内置 Push Relay 上为每个 Space 创建能力通道（托管部署在 `GET /api/push` 中以 `relay_url` 宣告该中继），并把共享同一中继的所有 Space 复用到一条加密 SSE 长连接上，无需安装任何第三方应用。如果设备已安装 ntfy、NextPush 等 UnifiedPush 分发器，它会与**内置通知（推荐）**并列出现在**通知方式**中；将某个 Space 关闭后再开启即可切换方式。本机回环与直连 Space 需要使用**自定义 Push Relay**（在**应用设置 → 通知 → 自定义 Push Relay** 中填写中继地址与邀请令牌；使用 `neha serve --relay https://relay.example.com` 或 `NEHA_PUSH_RELAY_URL` 启动的本机 Space 也会宣告 `https://relay.example.com/api/push-relay`）或 UnifiedPush／浏览器 Web Push。为直连 Space 启用任一传输时，应用可能会建立一次短暂的前台连接，用于读取 Space 的推送设置并完成注册，操作完成后即停止连接；此后后台通知通过中继或分发器送达，不再占用 P2P 连接。如果分发器在连接停止后才返回结果，Neha 会保留该端点，并在你下次打开该直连 Space 时完成订阅。点击任一传输的通知都会启动或唤醒 Neha 并打开对应 Space，直连 Space 会在前台重新连接。
+通知传输统一在同一面板中管理。对于托管 Space，Android 应用会在部署自带的内置 Push Relay 上为每个 Space 创建能力通道（托管部署在 `GET /api/push` 中以 `relay_url` 宣告该中继），并把共享同一中继的所有 Space 复用到一条加密 SSE 长连接上，无需安装任何第三方应用。如果设备已安装 ntfy、NextPush 等 UnifiedPush 分发器，它会与**内置通知（推荐）**并列出现在**通知方式**中；将某个 Space 关闭后再开启即可切换方式。本机回环与直连 Space 需要使用**自定义 Push Relay**（在**应用设置 → 通知 → 自定义 Push Relay** 中填写中继地址与邀请令牌；使用 `NEHA_PUSH_RELAY_URL` 启动的本机 Space 也会宣告该中继地址）或 UnifiedPush／浏览器 Web Push。为直连 Space 启用任一传输时，应用可能会建立一次短暂的前台连接，用于读取 Space 的推送设置并完成注册，操作完成后即停止连接；此后后台通知通过中继或分发器送达，不再占用 P2P 连接。如果分发器在连接停止后才返回结果，Neha 会保留该端点，并在你下次打开该直连 Space 时完成订阅。点击任一传输的通知都会启动或唤醒 Neha 并打开对应 Space，直连 Space 会在前台重新连接。
 
 ## 应用行为说明
 

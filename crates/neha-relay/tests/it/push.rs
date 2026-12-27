@@ -5,10 +5,11 @@
 //! exercised together.
 
 use std::net::SocketAddr;
+use std::time::SystemTime;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use neha_relay::config::{AuthMode, Config};
+use neha_relay::config::{AuthMode, Config, generate_token};
 use neha_relay::server::{RunningRelay, start};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -28,8 +29,9 @@ fn push_config(enabled: bool) -> Config {
     config
 }
 
-async fn send_request(
+async fn send_request_with_host(
     addr: SocketAddr,
+    host: Option<&str>,
     method: &str,
     path: &str,
     headers: &[(&str, &str)],
@@ -37,9 +39,12 @@ async fn send_request(
 ) -> (u16, String, String) {
     let mut stream = TcpStream::connect(addr).await.expect("connect relay");
     let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        "{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len()
     );
+    if let Some(host) = host {
+        request.push_str(&format!("Host: {host}\r\n"));
+    }
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -65,10 +70,25 @@ async fn send_request(
     (status, head.to_owned(), body.to_owned())
 }
 
+async fn send_request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, String, String) {
+    send_request_with_host(addr, Some(HOST), method, path, headers, body).await
+}
+
+fn has_header(head: &str, expected_lower: &str) -> bool {
+    head.lines()
+        .any(|line| line.trim().eq_ignore_ascii_case(expected_lower))
+}
+
 async fn open_sse_stream(addr: SocketAddr, body: &str) -> (u16, String, TcpStream, String) {
     let mut stream = TcpStream::connect(addr).await.expect("connect relay");
     let request = format!(
-        "POST /api/push-relay/stream HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /api/push-relay/stream HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     stream
@@ -127,7 +147,7 @@ async fn push_relay_requires_an_invite_token_and_is_disabled_by_default() {
 
     let enabled = start_relay(true).await;
     let addr = enabled.public_addr();
-    let (status, _, _) = send_request(
+    let (status, head, _) = send_request(
         addr,
         "POST",
         "/api/push-relay/channels",
@@ -136,7 +156,11 @@ async fn push_relay_requires_an_invite_token_and_is_disabled_by_default() {
     )
     .await;
     assert_eq!(status, 401, "missing invite token");
-    let (status, _, _) = send_request(
+    assert!(
+        has_header(&head, "cache-control: no-store"),
+        "401 must carry Cache-Control: no-store: {head}"
+    );
+    let (status, head, _) = send_request(
         addr,
         "POST",
         "/api/push-relay/channels",
@@ -145,6 +169,10 @@ async fn push_relay_requires_an_invite_token_and_is_disabled_by_default() {
     )
     .await;
     assert_eq!(status, 403, "wrong invite token");
+    assert!(
+        has_header(&head, "cache-control: no-store"),
+        "403 must carry Cache-Control: no-store: {head}"
+    );
     let (status, _, _) = send_request(
         addr,
         "POST",
@@ -157,7 +185,7 @@ async fn push_relay_requires_an_invite_token_and_is_disabled_by_default() {
     )
     .await;
     assert_eq!(status, 403, "foreign Origin");
-    let (status, _, body) = send_request(
+    let (status, head, body) = send_request(
         addr,
         "POST",
         "/api/push-relay/channels",
@@ -169,6 +197,10 @@ async fn push_relay_requires_an_invite_token_and_is_disabled_by_default() {
     )
     .await;
     assert_eq!(status, 201, "valid invite token creates a channel");
+    assert!(
+        has_header(&head, "cache-control: no-store"),
+        "POST /channels must carry Cache-Control: no-store: {head}"
+    );
     let created: Value = serde_json::from_str(&body).expect("channel JSON");
     let channel_id = created["channel_id"].as_str().expect("channel id");
     assert_eq!(
@@ -206,17 +238,17 @@ async fn push_relay_round_trips_ciphertext_through_poll_stream_and_ack() {
     })
     .to_string();
 
-    // Poll path: store, fetch, acknowledge.
+    // Poll path: store (with mixed-case Content-Encoding), fetch, acknowledge.
     let (status, _, _) = send_request(
         addr,
         "POST",
         &format!("/api/push-relay/push/{channel_id}"),
-        &[("Content-Encoding", "aes128gcm"), ("TTL", "300")],
+        &[("Content-Encoding", "AES128GCM"), ("TTL", "300")],
         "ciphertext-1",
     )
     .await;
     assert_eq!(status, 201);
-    let (status, _, body) = send_request(
+    let (status, head, body) = send_request(
         addr,
         "POST",
         "/api/push-relay/poll",
@@ -225,12 +257,21 @@ async fn push_relay_round_trips_ciphertext_through_poll_stream_and_ack() {
     )
     .await;
     assert_eq!(status, 200);
+    assert!(
+        has_header(&head, "cache-control: no-store"),
+        "POST /poll must carry Cache-Control: no-store: {head}"
+    );
     let polled: Value = serde_json::from_str(&body).expect("poll JSON");
     let messages = polled["messages"].as_array().expect("messages array");
     assert_eq!(messages.len(), 1);
     assert_eq!(
         messages[0]["channel_id"].as_str(),
         Some(channel_id.as_str())
+    );
+    assert_eq!(
+        messages[0]["encoding"].as_str(),
+        Some("aes128gcm"),
+        "stored encoding is canonical lowercase"
     );
     assert_eq!(
         messages[0]["payload"].as_str(),
@@ -245,7 +286,7 @@ async fn push_relay_round_trips_ciphertext_through_poll_stream_and_ack() {
         }]
     })
     .to_string();
-    let (status, _, body) = send_request(
+    let (status, head, body) = send_request(
         addr,
         "POST",
         "/api/push-relay/ack",
@@ -254,6 +295,10 @@ async fn push_relay_round_trips_ciphertext_through_poll_stream_and_ack() {
     )
     .await;
     assert_eq!(status, 200);
+    assert!(
+        has_header(&head, "cache-control: no-store"),
+        "POST /ack must carry Cache-Control: no-store: {head}"
+    );
     let acked: Value = serde_json::from_str(&body).expect("ack JSON");
     assert_eq!(acked["acknowledged"], 1);
     let (status, _, body) = send_request(
@@ -315,7 +360,7 @@ async fn push_relay_round_trips_ciphertext_through_poll_stream_and_ack() {
 
     // Capability-token delete; the channel is gone afterwards.
     let delete = serde_json::json!({"stream_token": stream_token}).to_string();
-    let (status, _, _) = send_request(
+    let (status, head, _) = send_request(
         addr,
         "DELETE",
         &format!("/api/push-relay/channels/{channel_id}"),
@@ -324,6 +369,10 @@ async fn push_relay_round_trips_ciphertext_through_poll_stream_and_ack() {
     )
     .await;
     assert_eq!(status, 204);
+    assert!(
+        has_header(&head, "cache-control: no-store"),
+        "DELETE /channels/{{id}} must carry Cache-Control: no-store: {head}"
+    );
     let (status, _, _) = send_request(
         addr,
         "POST",
@@ -440,4 +489,252 @@ async fn push_relay_announces_shutdown_to_open_streams() {
         .await
         .expect("relay shutdown timeout")
         .expect("relay shutdown task");
+}
+
+#[tokio::test]
+async fn push_relay_allows_owner_invite_token_delete_and_refuses_other_bearers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tokens_path = dir.path().join("tokens.toml");
+    let token_a = generate_token("alice", 2).expect("token a");
+    let token_b = generate_token("bob", 2).expect("token b");
+    std::fs::write(
+        &tokens_path,
+        format!("{}\n{}", token_a.entry, token_b.entry),
+    )
+    .expect("write tokens");
+    let mut config = push_config(true);
+    config.token = None;
+    config.tokens_file = Some(tokens_path);
+    let relay = start(config).await.expect("start relay");
+    let addr = relay.public_addr();
+
+    let (status, _, body) = send_request(
+        addr,
+        "POST",
+        "/api/push-relay/channels",
+        &[
+            ("Origin", ORIGIN),
+            ("Authorization", &format!("Bearer {}", token_a.token)),
+        ],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, 201);
+    let created: Value = serde_json::from_str(&body).expect("channel JSON");
+    let channel_id = created["channel_id"].as_str().expect("channel id");
+    let stream_token = created["stream_token"].as_str().expect("stream token");
+    let credentials = serde_json::json!({
+        "channels": [{"channel_id": channel_id, "stream_token": stream_token}]
+    })
+    .to_string();
+    let (status, _, mut stream, _) = open_sse_stream(addr, &credentials).await;
+    assert_eq!(status, 200);
+
+    // Another user's invite token and an unknown bearer both answer 404 and leave the channel alive.
+    let (status, _, _) = send_request(
+        addr,
+        "DELETE",
+        &format!("/api/push-relay/channels/{channel_id}"),
+        &[
+            ("Origin", ORIGIN),
+            ("Authorization", &format!("Bearer {}", token_b.token)),
+        ],
+        "",
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "another invite token cannot delete the channel"
+    );
+    let (status, _, _) = send_request(
+        addr,
+        "DELETE",
+        &format!("/api/push-relay/channels/{channel_id}"),
+        &[("Origin", ORIGIN), ("Authorization", "Bearer wrong-token")],
+        "",
+    )
+    .await;
+    assert_eq!(status, 404, "wrong bearer token answers 404");
+
+    // The owner's invite token deletes the channel and wakes/closes its SSE stream.
+    let (status, head, _) = send_request(
+        addr,
+        "DELETE",
+        &format!("/api/push-relay/channels/{channel_id}"),
+        &[
+            ("Origin", ORIGIN),
+            ("Authorization", &format!("Bearer {}", token_a.token)),
+        ],
+        "",
+    )
+    .await;
+    assert_eq!(status, 204);
+    assert!(has_header(&head, "cache-control: no-store"));
+    let mut tail = Vec::new();
+    timeout(Duration::from_secs(5), stream.read_to_end(&mut tail))
+        .await
+        .expect("SSE stream closes promptly when deleted by owner invite token")
+        .expect("read SSE tail");
+
+    relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn push_relay_revokes_channels_when_their_invite_token_is_removed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tokens_path = dir.path().join("tokens.toml");
+    let token_a = generate_token("alice", 2).expect("token a");
+    let token_b = generate_token("bob", 2).expect("token b");
+    std::fs::write(
+        &tokens_path,
+        format!("{}\n{}", token_a.entry, token_b.entry),
+    )
+    .expect("write tokens");
+    let mut config = push_config(true);
+    config.token = None;
+    config.tokens_file = Some(tokens_path.clone());
+    let relay = start(config).await.expect("start relay");
+    let addr = relay.public_addr();
+
+    let (status, _, body_a) = send_request(
+        addr,
+        "POST",
+        "/api/push-relay/channels",
+        &[
+            ("Origin", ORIGIN),
+            ("Authorization", &format!("Bearer {}", token_a.token)),
+        ],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, 201);
+    let created_a: Value = serde_json::from_str(&body_a).expect("channel A");
+    let chan_a = created_a["channel_id"].as_str().expect("id A").to_owned();
+    let tok_a = created_a["stream_token"]
+        .as_str()
+        .expect("tok A")
+        .to_owned();
+
+    let (status, _, body_b) = send_request(
+        addr,
+        "POST",
+        "/api/push-relay/channels",
+        &[
+            ("Origin", ORIGIN),
+            ("Authorization", &format!("Bearer {}", token_b.token)),
+        ],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, 201);
+    let created_b: Value = serde_json::from_str(&body_b).expect("channel B");
+    let chan_b = created_b["channel_id"].as_str().expect("id B").to_owned();
+    let tok_b = created_b["stream_token"]
+        .as_str()
+        .expect("tok B")
+        .to_owned();
+
+    let creds_a = serde_json::json!({
+        "channels": [{"channel_id": chan_a, "stream_token": tok_a}]
+    })
+    .to_string();
+    let creds_b = serde_json::json!({
+        "channels": [{"channel_id": chan_b, "stream_token": tok_b}]
+    })
+    .to_string();
+    let (status, _, mut stream_a, _) = open_sse_stream(addr, &creds_a).await;
+    assert_eq!(status, 200);
+
+    // Revoke token A while keeping token B active.
+    std::fs::write(&tokens_path, &token_b.entry).expect("rewrite tokens");
+    let file = std::fs::File::options()
+        .write(true)
+        .open(&tokens_path)
+        .expect("open tokens");
+    file.set_modified(SystemTime::now() + Duration::from_secs(2))
+        .expect("bump mtime");
+
+    // Token B continues working and triggers revocation of token A's channel.
+    let (status, _, _) = send_request(
+        addr,
+        "POST",
+        &format!("/api/push-relay/push/{chan_b}"),
+        &[("Content-Encoding", "aes128gcm"), ("TTL", "300")],
+        "for-bob",
+    )
+    .await;
+    assert_eq!(status, 201);
+
+    let mut tail = Vec::new();
+    timeout(Duration::from_secs(5), stream_a.read_to_end(&mut tail))
+        .await
+        .expect("revoked owner SSE stream closes promptly")
+        .expect("read revoked SSE tail");
+
+    let (status, _, _) = send_request(
+        addr,
+        "POST",
+        &format!("/api/push-relay/push/{chan_a}"),
+        &[("Content-Encoding", "aes128gcm"), ("TTL", "300")],
+        "for-alice",
+    )
+    .await;
+    assert_eq!(status, 404, "revoked channel refuses pushes");
+    let (status, _, _) = send_request(
+        addr,
+        "POST",
+        "/api/push-relay/poll",
+        &[("Origin", ORIGIN)],
+        &creds_a,
+    )
+    .await;
+    assert_eq!(status, 401, "revoked channel refuses poll");
+
+    let (status, _, body) = send_request(
+        addr,
+        "POST",
+        "/api/push-relay/poll",
+        &[("Origin", ORIGIN)],
+        &creds_b,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let polled: Value = serde_json::from_str(&body).expect("bob poll");
+    assert_eq!(polled["messages"].as_array().map(Vec::len), Some(1));
+
+    relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn push_relay_enforces_relay_authority_host_header() {
+    let relay = start_relay(true).await;
+    let addr = relay.public_addr();
+    let auth = format!("Bearer {TOKEN}");
+
+    for host in [Some("evil.example"), Some("203.0.113.1"), None] {
+        let (status, _, _) = send_request_with_host(
+            addr,
+            host,
+            "POST",
+            "/api/push-relay/channels",
+            &[("Authorization", &auth)],
+            "{}",
+        )
+        .await;
+        assert_eq!(status, 404, "host {host:?} must be refused");
+    }
+
+    let loopback = format!("127.0.0.1:{}", addr.port());
+    let (status, _, _) = send_request_with_host(
+        addr,
+        Some(&loopback),
+        "POST",
+        "/api/push-relay/channels",
+        &[("Authorization", &auth)],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, 201, "loopback Host authority is accepted");
+
+    relay.shutdown().await;
 }
