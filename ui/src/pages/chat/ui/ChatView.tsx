@@ -307,6 +307,7 @@ export default function ChatView(props: ChatViewProps) {
   // without rolling back a replacement view's newer reply, mention, or File.
   const [threadComposerEpoch, setThreadComposerEpoch] = createSignal(0);
   const threadComposerSlots = new Map<string, ComposerContextSlot>();
+  let threadUploadAbort = new AbortController();
   // Attachments held by an in-flight submit are outside the visible slot until
   // its outcome restores or releases them. The Group view still owns their
   // object URLs, including when it unmounts before that outcome arrives.
@@ -382,6 +383,7 @@ export default function ChatView(props: ChatViewProps) {
   onCleanup(registerClientUpdateGuard("work", () => threadComposerStash.size > 0));
   onCleanup(() => {
     threadComposerDisposed = true;
+    threadUploadAbort.abort();
     for (const slot of threadComposerSlots.values()) {
       releasePendingAttachments(slot.context.attachments);
     }
@@ -824,6 +826,10 @@ export default function ChatView(props: ChatViewProps) {
       groupIdentity = group;
       const different = known !== group;
       if (different) {
+        if (known !== undefined) {
+          threadUploadAbort.abort();
+          threadUploadAbort = new AbortController();
+        }
         // A search result or another surface may have asked for a view by
         // group and view directly. It wins over the stored preference and does
         // not depend on that preference having reached localStorage.
@@ -1926,6 +1932,8 @@ export default function ChatView(props: ChatViewProps) {
     () => (props.retiring ? props.conversationId : null),
     (conversationId) => {
       if (conversationId === null) return;
+      threadUploadAbort.abort();
+      threadUploadAbort = new AbortController();
       for (const close of overlayClosers.splice(0)) close();
       overlayStack.splice(0);
       overlayClosing = false;
@@ -3408,6 +3416,7 @@ export default function ChatView(props: ChatViewProps) {
                     publishThreadComposer(thread, field, value, base, options)
                   }
                   onThreadComposerRelease={releaseThreadComposerAttachments}
+                  threadUploadSignal={() => threadUploadAbort.signal}
                   compact={compactThread()}
                   mobile={props.mobile}
                   wide={threadWide() && !compactThread()}

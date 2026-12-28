@@ -435,6 +435,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
       }
       if (disposed || props.board.board !== targetBoard || op !== uploadGeneration) return;
       if (firstError !== null) setActionError(firstError);
+      clearUploadProgress();
       if (uploadedAny) await load();
     } finally {
       if (op === uploadGeneration) {

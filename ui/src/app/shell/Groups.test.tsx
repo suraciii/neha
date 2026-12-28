@@ -74,6 +74,41 @@ describe("GroupRow", () => {
     );
   });
 
+  it("formats anchored failure previews in English for both recorded and unread relevant previews", () => {
+    setLocale("en-US");
+    const budgetRaw =
+      "I stopped this run at its next safe point because it reached its Action limit: actions used: 200 (limit: 200).";
+    const recorded = renderRow(undefined, { text: budgetRaw, file: false });
+    expect(
+      recorded.getByText(t("chat.failure.budget_exceeded.actions", { limit: 200 })),
+    ).toBeTruthy();
+    recorded.unmount();
+
+    const unread = render(() => (
+      <GroupRow
+        group={group}
+        account={account}
+        bots={[{ id: "b1", name: "Scout" } as unknown as Bot]}
+        users={[]}
+        active={false}
+        status="idle"
+        unread
+        relevantPreview={{
+          author: { kind: "bot", id: "b1" },
+          text: "I could not answer: the Provider cut the reply at its output limit",
+          file: false,
+          card: false,
+          at: "2026-01-01T00:00:00.000Z",
+          seq: "1",
+        }}
+        waitingOn={undefined}
+        onOpen={() => undefined}
+      />
+    ));
+    expect(unread.getByText(`Scout: ${t("chat.failure.truncated")}`)).toBeTruthy();
+    unread.unmount();
+  });
+
   it("shows a phone draft under the name and lets a waiting Group keep its state", () => {
     const drafted = render(() => (
       <GroupRow

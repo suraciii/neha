@@ -85,6 +85,16 @@ export function isAttachmentSizeError(
   });
 }
 
+function matchesAttachmentSizeError(
+  error: string | null | undefined,
+  files: readonly PendingAttachment[],
+): boolean {
+  return isAttachmentSizeError(
+    error,
+    files.map((attachment) => attachment.file),
+  );
+}
+
 // One File the composer has picked but not sent yet. Its id keeps removal and
 // slot reconciliation stable, and an image's object URL feeds the thumbnail
 // until the File is removed or the visit ends.
@@ -205,6 +215,8 @@ export interface ComposerContextKeep {
   ) => ComposerContextAccepted | null;
   /** Releases URLs the slot is still holding for an in-flight submit. */
   release?: (attachments: readonly PendingAttachment[]) => void;
+  /** Group-visit signal that aborts in-flight Thread uploads on Group leave. */
+  signal?: () => AbortSignal;
 }
 
 // Whether this window's desktop shell resolves dropped folders into local
@@ -506,6 +518,10 @@ export function createComposer(
     const next = contextState.attachments.filter((attachment) => attachment.id !== id);
     setAttachments(next);
     if (next.length < MAX_ATTACHMENTS) setAttachmentNotice(null);
+    if (sendFailure() === "file_too_large" && !matchesAttachmentSizeError(props.error, next)) {
+      if (props.error) setDismissedError(props.error);
+      setSendFailure(null);
+    }
   };
   const setMentions = (next: Parameters<typeof setMentionsSignal>[0]) => {
     const value =
@@ -637,14 +653,26 @@ export function createComposer(
   // A failure the Space replaced with another answer (or cleared on the next
   // send) no longer belongs beside the composer.
   createEffect(
-    () => [props.error, sendFailure(), dismissedError(), t("error.upload")] as const,
-    ([error, failure, dismissed, uploadError]) => {
+    () => {
+      const error = props.error;
+      const failure = sendFailure();
+      return [
+        error,
+        failure,
+        dismissedError(),
+        t("error.upload"),
+        failure === "file_too_large" && matchesAttachmentSizeError(error, attachments()),
+      ] as const;
+    },
+    ([error, failure, dismissed, uploadError, matchesSizeError]) => {
       if (dismissed !== null && error !== dismissed) {
         setDismissedError(null);
       }
       if (failure === "upload" && error !== uploadError) {
         setSendFailure(null);
-      } else if ((failure === "send" || failure === "file_too_large") && error === null) {
+      } else if (failure === "send" && error === null) {
+        setSendFailure(null);
+      } else if (failure === "file_too_large" && !matchesSizeError) {
         setSendFailure(null);
       }
     },
@@ -981,15 +1009,6 @@ export function createComposer(
   // composer itself is locked for a Bot with no usable Model.
   const canEditAttachments = () => (editsAllowed ? editsAllowed() : !blocked()) || choosingModel();
 
-  const matchesAttachmentSizeError = (
-    error: string | null | undefined,
-    files: readonly PendingAttachment[],
-  ): boolean =>
-    isAttachmentSizeError(
-      error,
-      files.map((attachment) => attachment.file),
-    );
-
   async function send(event?: SubmitEvent) {
     event?.preventDefault();
     if (choosingModel()) {
@@ -1039,6 +1058,15 @@ export function createComposer(
     // The recorded Sending preference decides how a Message behaves while the
     // Run works; the composer names no per-Message mode.
     const uploadAbort = hasFiles ? new AbortController() : null;
+    const parentSignal = uploadAbort ? keep?.signal?.() : undefined;
+    const onGroupAbort = () => uploadAbort?.abort();
+    if (uploadAbort && parentSignal) {
+      if (parentSignal.aborted) {
+        uploadAbort.abort();
+      } else {
+        parentSignal.addEventListener("abort", onGroupAbort, { once: true });
+      }
+    }
     let latestProgress: UploadProgress | null = hasFiles
       ? {
           index: 1,
@@ -1085,6 +1113,7 @@ export function createComposer(
           })
         : await sendMessage(sentText, files, route);
     } finally {
+      parentSignal?.removeEventListener("abort", onGroupAbort);
       sendingInFlightCount -= 1;
     }
     // Nothing left the composer, so it takes its text back: the text it was
@@ -1106,7 +1135,7 @@ export function createComposer(
       }
       if (!restoredAttachments) releaseAttachments(sentAttachments);
       if (!aborted && props.edits === edits) {
-        if (matchesAttachmentSizeError(props.error, sentAttachments)) {
+        if (restoredAttachments && matchesAttachmentSizeError(props.error, sentAttachments)) {
           setDismissedError(null);
           setSendFailure("file_too_large");
         } else if (!props.group) {

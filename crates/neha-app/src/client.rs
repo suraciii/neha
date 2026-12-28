@@ -1391,8 +1391,8 @@ impl BotSession {
         })
     }
 
-    /// Downloads one File of the token's Chat.
-    pub async fn download(&self, file: Id) -> Result<(Option<String>, Vec<u8>)> {
+    /// Opens one File of the token's Chat for streaming download.
+    pub async fn download(&self, file: Id) -> Result<(Option<String>, reqwest::Response)> {
         let response = accepted(
             self.request(
                 reqwest::Method::GET,
@@ -1409,12 +1409,8 @@ impl BotSession {
             .get(reqwest::header::CONTENT_DISPOSITION)
             .and_then(|value| value.to_str().ok())
             .and_then(disposition_name);
-        let bytes = response
-            .bytes()
-            .await
-            .context("the Space's answer was cut short")?;
 
-        Ok((name, bytes.to_vec()))
+        Ok((name, response))
     }
 
     /// Lists readable Pages and Files in the token's Conversation or Board Library.
@@ -1699,11 +1695,15 @@ pub async fn export_chat(credential: &Credential, chat: Id) -> Result<Vec<u8>> {
     Ok(bytes.to_vec())
 }
 
-/// Downloads one File and returns the name the Space gave it and its bytes.
+/// Opens one File for streaming download and returns the name the Space gave
+/// it alongside the response stream.
 ///
 /// The name is only a suggestion for a destination: the caller decides
 /// whether it needs one, and an explicit path ignores it.
-pub async fn download_file(credential: &Credential, file: Id) -> Result<(Option<String>, Vec<u8>)> {
+pub async fn download_file(
+    credential: &Credential,
+    file: Id,
+) -> Result<(Option<String>, reqwest::Response)> {
     let response = accepted_session(
         space_http_client(&credential.url)?
             .get(format!("{}/api/files/{file}", credential.url))
@@ -1718,12 +1718,8 @@ pub async fn download_file(credential: &Credential, file: Id) -> Result<(Option<
         .get(reqwest::header::CONTENT_DISPOSITION)
         .and_then(|value| value.to_str().ok())
         .and_then(disposition_name);
-    let bytes = response
-        .bytes()
-        .await
-        .context("the Space's answer was cut short")?;
 
-    Ok((name, bytes.to_vec()))
+    Ok((name, response))
 }
 
 /// Downloads one Page as a signed-in User and returns its suggested filename

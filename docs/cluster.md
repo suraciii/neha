@@ -110,7 +110,7 @@ addresses, so an IPv6 Pod CIDR needs `[$(POD_IP)]:8787` and
 - For multi-Space, a wildcard TLS certificate and an Ingress or load balancer
   that preserves the `Host` header. The single-Space overlay needs only its one
   domain. WebSocket idle timeouts must be at least 300 seconds.
-- The bundled Ingress caps ordinary request bodies at 36 MiB, while its exact
+- The bundled Ingress caps ordinary request bodies at 110 MiB, while its exact
   `/api/host/admin/spaces/import` rule accepts an Operator Space archive without
   that cap. Keep that split if you replace the bundled Ingress, and patch both
   public Ingresses (`neha-gateway` and `neha-gateway-import`): patching only

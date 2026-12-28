@@ -820,3 +820,80 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
 
     space.abort();
 }
+
+#[tokio::test]
+async fn download_file_streams_response_to_disk_and_cleans_up_truncated_streams() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    async fn serve_once(payload: Vec<u8>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut req = Vec::new();
+            let mut buf = [0_u8; 512];
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let Ok(read) = socket.read(&mut buf).await else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..read]);
+            }
+            let _ = socket.write_all(&payload).await;
+            let _ = socket.shutdown().await;
+        });
+        (addr, task)
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let file_id = Id::new();
+
+    // Full download streams to the destination file using Content-Disposition filename.
+    let body = b"hello streamed download";
+    let ok_payload = format!(
+        "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename*=UTF-8''sample.txt\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        std::str::from_utf8(body).unwrap()
+    )
+    .into_bytes();
+    let (addr, server) = serve_once(ok_payload).await;
+    let credential = credential_at(addr);
+    let (name, response) = neha_app::client::download_file(&credential, file_id)
+        .await
+        .expect("download_file opens stream");
+    assert_eq!(name.as_deref(), Some("sample.txt"));
+    neha_computer::daemon::bot::write_response_stream(
+        response,
+        name.as_deref(),
+        None,
+        Some(dir.path().to_path_buf()),
+    )
+    .await
+    .expect("write_response_stream writes streamed file");
+    server.await.unwrap();
+    assert_eq!(std::fs::read(dir.path().join("sample.txt")).unwrap(), body);
+
+    // Truncated download cleans up the partial file on error.
+    let truncated_payload = b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename*=UTF-8''cut.bin\r\nContent-Length: 2048\r\nConnection: close\r\n\r\nshort".to_vec();
+    let (addr, server) = serve_once(truncated_payload).await;
+    let credential = credential_at(addr);
+    let (name, response) = neha_app::client::download_file(&credential, file_id)
+        .await
+        .expect("download_file opens stream");
+    let partial = dir.path().join("cut.bin");
+    let err = neha_computer::daemon::bot::write_response_stream(
+        response,
+        name.as_deref(),
+        Some(&partial),
+        None,
+    )
+    .await
+    .expect_err("truncated stream must fail");
+    server.await.unwrap();
+    assert!(err.to_string().contains("cut short"), "{err}");
+    assert!(!partial.exists(), "partial file must be removed on error");
+}

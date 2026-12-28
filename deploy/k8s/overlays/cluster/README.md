@@ -158,10 +158,10 @@ existing `default-deny` policy admits the Job labels. Applying the full overlay
 first would start new Pods before the schema expand phase completes.
 
 The public edge is two Ingresses: `neha-gateway` caps ordinary request bodies
-at 36 MiB, and `neha-gateway-import` streams the exact Operator-only
+at 110 MiB, and `neha-gateway-import` streams the exact Operator-only
 `/api/host/admin/spaces/import` route without a body cap. When you replace or
 patch the bundled Ingress, patch or delete both together; patching only
-`neha-gateway` leaves root imports on 36 MiB, so they fail with 413. The
+`neha-gateway` leaves root imports on 110 MiB, so they fail with 413. The
 `cluster-single` overlay deletes `neha-gateway-import` because SingleOrigin
 rejects every Space import.
 

@@ -94,6 +94,7 @@ interface Mount {
   container: HTMLElement;
   state: { draft: string; quote: ChatQuote | null; quoteRevision: number; edits: number };
   setRetiring: (leaving: boolean) => void;
+  setError: (error: string | null) => void;
 }
 
 function mountComposer(
@@ -103,6 +104,7 @@ function mountComposer(
     bots?: Bot[];
     localComputerId?: string | null;
     draft?: string;
+    error?: string | null;
     quote?: ChatQuote | null;
     quoteRevision?: number;
     onQuote?: (quote: ChatQuote | null) => void;
@@ -126,12 +128,16 @@ function mountComposer(
     edits: 0,
   };
   const [retiring, setRetiring] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(options.error ?? null);
   const viewProps: Parameters<typeof createComposer>[0] = {
     bot: options.bot ?? null,
     group: options.group ?? null,
     localComputerId: options.localComputerId,
     submitting: false,
     draft: state.draft,
+    get error() {
+      return error();
+    },
     get edits() {
       return state.edits;
     },
@@ -188,7 +194,14 @@ function mountComposer(
     return <textarea ref={controller.setComposer} />;
   });
   if (!controller) throw new Error("the composer did not mount");
-  return { controller, container: view.container, state, setRetiring, unmount: view.unmount };
+  return {
+    controller,
+    container: view.container,
+    state,
+    setRetiring,
+    setError,
+    unmount: view.unmount,
+  };
 }
 
 function pickFiles(controller: ComposerController, files: File[]) {
@@ -1300,6 +1313,222 @@ describe("the composer's pending attachments", () => {
     expect(controller.attachments().map((item) => item.file.name)).toEqual(["listening.mp3"]);
     expect(controller.sendFailure()).toBeNull();
     expect(controller.attachmentError()).toBeNull();
+  });
+
+  it("clears file_too_large when removing the offending file or when props.error becomes unrelated", async () => {
+    const { formatBytes } = await import("@/shared/api");
+    const { t } = await import("@/shared/i18n");
+    const big = new File(["payload"], "report.bin", { type: "application/octet-stream" });
+    const proxyError = t("error.fileRejectedByProxy", {
+      name: big.name,
+      size: formatBytes(big.size),
+    });
+
+    // 1. Removing the offending file clears sendFailure and dismisses the matching error
+    //    so the parent Banner does not bounce back.
+    const first = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      onSend: async () => {
+        first.setError(proxyError);
+        return "failed";
+      },
+    });
+    pickFiles(first.controller, [big]);
+    await first.controller.send();
+    flush();
+    expect(first.controller.sendFailure()).toBe("file_too_large");
+
+    const id = first.controller.attachments()[0]?.id ?? "";
+    flush(() => first.controller.removeAttachment(id));
+    expect(first.controller.sendFailure()).toBeNull();
+    expect(first.controller.dismissedError()).toBe(proxyError);
+    first.unmount();
+
+    // 2. When props.error changes to an unrelated error, sendFailure clears without
+    //    dismissing the new error so the parent Banner can show it.
+    const second = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      onSend: async () => {
+        second.setError(proxyError);
+        return "failed";
+      },
+    });
+    pickFiles(second.controller, [big]);
+    await second.controller.send();
+    flush();
+    expect(second.controller.sendFailure()).toBe("file_too_large");
+
+    flush(() => second.setError("Connection lost."));
+    expect(second.controller.sendFailure()).toBeNull();
+    expect(second.controller.dismissedError()).toBeNull();
+    second.unmount();
+
+    // 3. If failed attachments are not restored into the composer (e.g. a newer
+    //    Thread slot replaced them), sendFailure does not latch file_too_large.
+    const [slot, setSlot] = createSignal<ComposerContextSlot | undefined>(undefined);
+    let generation = 0;
+    let fieldRevision = 0;
+    const keep: ComposerContextKeep = {
+      current: () => slot(),
+      publish: (field, value, base) => {
+        const current = slot();
+        if ((current?.revisions[field] ?? 0) !== base) return null;
+        generation += 1;
+        fieldRevision += 1;
+        setSlot({
+          context: {
+            ...(current?.context ?? {
+              attachments: [],
+              mentions: [],
+              allBots: false,
+              reply: null,
+            }),
+            [field]: value,
+          } as ComposerContext,
+          generation,
+          revisions: {
+            ...(current?.revisions ?? { attachments: 0, mentions: 0, allBots: 0, reply: 0 }),
+            [field]: fieldRevision,
+          },
+        });
+        return { generation, revision: fieldRevision };
+      },
+    };
+    let resolveSend!: (outcome: SendOutcome) => void;
+    const third = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      keep,
+      onSend: () =>
+        new Promise<SendOutcome>((resolve) => {
+          resolveSend = resolve;
+        }),
+    });
+    pickFiles(third.controller, [big]);
+    const sending = third.controller.send();
+    const replacement: PendingAttachment = {
+      id: "replacement",
+      file: new File(["ok"], "other.txt", { type: "text/plain" }),
+      previewUrl: null,
+    };
+    setSlot({
+      context: { attachments: [replacement], mentions: [], allBots: false, reply: null },
+      generation: 99,
+      revisions: { attachments: 99, mentions: 0, allBots: 0, reply: 0 },
+    });
+    flush();
+    third.setError(proxyError);
+    resolveSend("failed");
+    await sending;
+    flush();
+    expect(third.controller.sendFailure()).not.toBe("file_too_large");
+    third.unmount();
+  });
+
+  it("renders Composer upload progress as an accessible progressbar linked to its label", async () => {
+    const ComposerComponent = (await import("./Composer")).default;
+    const { createChatStatus } = await import("./status");
+    vi.useFakeTimers();
+    try {
+      let resolveSend!: (outcome: SendOutcome) => void;
+      const file = new File(["audio"], "clip.mp3", { type: "audio/mpeg" });
+      let controller!: ComposerController;
+      const view = render(() => {
+        const bot = namedBot("b1", "p1", "Sage");
+        const viewProps = {
+          account,
+          bot,
+          bots: [bot],
+          chat: null,
+          group: null,
+          users: [] as User[],
+          models: [],
+          providers: [],
+          vendors: [],
+          groups: [],
+          submitting: false,
+          draft: "",
+          edits: 0,
+          mobile: false,
+          busy: false,
+          canStop: false,
+          inFlightMode: "steer" as const,
+          error: null,
+          onDraft: () => {},
+          onEdit: () => {},
+          onSend: (
+            _text: string,
+            _files: File[],
+            _route?: MessageRoute,
+            _mode?: import("@/shared/api").InFlightMode,
+            _onSent?: (message: string) => void,
+            options?: import("@/shared/api").SendOptions,
+          ) => {
+            options?.onUploadProgress?.({ index: 1, total: 1, name: "clip.mp3", percent: 45 });
+            return new Promise<SendOutcome>((resolve) => {
+              resolveSend = resolve;
+            });
+          },
+          commands: { command: vi.fn() } as never,
+        };
+        const identity = createChatIdentity(viewProps);
+        const status = createChatStatus(
+          {
+            ...viewProps,
+            messages: [],
+            approvals: [],
+            groupApprovals: [],
+            credentials: [],
+            questions: {},
+            status: "idle",
+            activity: null,
+            activities: [],
+            queue: null,
+            waiting: null,
+            waitingRun: null,
+            stopped: null,
+            computer: null,
+            computers: [],
+            retiring: false,
+          } as never,
+          identity,
+        );
+        controller = createComposer(
+          viewProps,
+          identity,
+          () => {},
+          viewProps.onSend,
+          () => false,
+        );
+        return (
+          <ComposerComponent
+            {...viewProps}
+            identity={identity}
+            status={status}
+            composer={controller}
+          />
+        );
+      });
+
+      pickFiles(controller, [file]);
+      const sending = controller.send();
+      await vi.advanceTimersByTimeAsync(350);
+      flush();
+
+      const progressbar = view.getByRole("progressbar");
+      expect(progressbar.getAttribute("aria-valuemin")).toBe("0");
+      expect(progressbar.getAttribute("aria-valuemax")).toBe("100");
+      expect(progressbar.getAttribute("aria-valuenow")).toBe("45");
+      const labelId = progressbar.getAttribute("aria-labelledby");
+      expect(labelId).toBeTruthy();
+      const label = labelId ? view.container.querySelector(`#${CSS.escape(labelId)}`) : null;
+      expect(label?.textContent).toContain("clip.mp3");
+      expect(label?.getAttribute("role")).toBeNull();
+
+      resolveSend("sent");
+      await sending;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

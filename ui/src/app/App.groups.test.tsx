@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -3820,5 +3820,53 @@ describe("App Groups", () => {
     await openGroup([], mentionsOnlyGroup);
     const input = await waitFor(() => screen.getByRole("combobox", { name: "Message…" }));
     expect(input.getAttribute("placeholder")).toBe("Message…");
+  });
+
+  it("keeps an in-flight Thread upload alive across Thread close/reopen but aborts it when leaving the Group", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let rejectUpload: ((reason?: unknown) => void) | undefined;
+    vi.spyOn(api, "uploadFile").mockImplementation(
+      (_chat, _file, _name, _type, options) =>
+        new Promise<FileSummary>((_resolve, reject) => {
+          capturedSignal = options?.signal;
+          rejectUpload = reject;
+          options?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }),
+    );
+
+    const view = await openGroup([groupMessage("gm-root", "Start thread", "user", "u3")]);
+    openThreadFromStream(view, "gm-root");
+    const threadPane = await waitFor(() => screen.getByRole("region", { name: "Start thread" }));
+
+    const picked = new File(["thread-payload"], "clip.txt", { type: "text/plain" });
+    const fileInput = threadPane.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!fileInput) throw new Error("no Thread file input");
+    flush(() =>
+      fireEvent.change(fileInput, {
+        target: { files: [picked] },
+      }),
+    );
+    await waitFor(() => expect(within(threadPane).getByText("clip.txt")).toBeTruthy());
+    const form = threadPane.querySelector<HTMLFormElement>("form");
+    if (!form) throw new Error("no Thread composer form");
+    fireEvent.submit(form);
+    await waitFor(() => expect(capturedSignal).toBeDefined());
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Closing and reopening the Thread inside the same Group keeps the upload alive.
+    flush(() => fireEvent.click(within(threadPane).getByRole("button", { name: "Close Thread" })));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Start thread" })).toBeNull());
+    expect(capturedSignal?.aborted).toBe(false);
+
+    openThreadFromStream(view, "gm-root");
+    await waitFor(() => expect(screen.getByRole("region", { name: "Start thread" })).toBeTruthy());
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Switching away from the Group aborts the in-flight Thread upload.
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(capturedSignal?.aborted).toBe(true));
+    rejectUpload?.();
   });
 });

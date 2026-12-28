@@ -1,8 +1,7 @@
 //! The `neha chat`, `neha group`, and `neha file` command families.
 
 use std::collections::HashMap;
-use std::io::{IsTerminal as _, Write as _};
-use std::path::Path;
+use std::io::IsTerminal as _;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{ArgGroup, Subcommand};
@@ -2188,19 +2187,19 @@ pub(super) async fn file(command: FileCommand) -> Result<()> {
     if let Some(bot) = client::BotSession::from_env()? {
         match command {
             FileCommand::Get { file, out } => {
-                let (name, bytes) = bot.download(file).await?;
-                if out.as_deref() == Some(Path::new("-")) {
-                    let mut stdout = std::io::stdout();
-                    stdout.write_all(&bytes)?;
-                    stdout.flush()?;
-                    return Ok(());
-                }
+                let (name, response) = bot.download(file).await?;
                 let workspace = if out.is_none() {
                     Some(bot_workspace_dir()?)
                 } else {
                     None
                 };
-                write_downloaded(name, bytes, out, workspace)?;
+                neha_computer::daemon::bot::write_response_stream(
+                    response,
+                    name.as_deref(),
+                    out.as_deref(),
+                    workspace,
+                )
+                .await?;
             }
             // The upload alone reaches the Space: no Message follows it, so a
             // Card can show the File without a second bare copy in the Chat.
@@ -2218,14 +2217,14 @@ pub(super) async fn file(command: FileCommand) -> Result<()> {
         );
     };
     let credential = Credential::load()?;
-    let (name, bytes) = client::download_file(&credential, file).await?;
-    if out.as_deref() == Some(Path::new("-")) {
-        let mut stdout = std::io::stdout();
-        stdout.write_all(&bytes)?;
-        stdout.flush()?;
-        return Ok(());
-    }
-    write_downloaded(name, bytes, out, None)?;
+    let (name, response) = client::download_file(&credential, file).await?;
+    neha_computer::daemon::bot::write_response_stream(
+        response,
+        name.as_deref(),
+        out.as_deref(),
+        None,
+    )
+    .await?;
 
     Ok(())
 }
