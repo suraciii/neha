@@ -448,6 +448,73 @@ describe("the composer's voice dictation", () => {
     expect(onOpenModelsSettings).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the no-model notice through a held shortcut release and still opens Model settings", async () => {
+    vi.mocked(api.voiceConfig).mockResolvedValue({
+      available: false,
+      auto: null,
+      models: [],
+    });
+    const onOpenModelsSettings = vi.fn();
+    const transcribe = vi.spyOn(api, "transcribeAudio");
+    const screen = mount({ onOpenModelsSettings });
+    const input = need<HTMLTextAreaElement>(screen.container, ".composer__input");
+    input.focus();
+    flush(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "d",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    expect(await screen.view.findByText(t("chatActions.dictation.noModel"))).toBeTruthy();
+    expect(recorderMocks.create).not.toHaveBeenCalled();
+
+    // Releasing the held key must not cancel the failure notice away.
+    flush(() => fireEvent.keyUp(window, { key: "d", metaKey: true }));
+    await Promise.resolve();
+    expect(screen.view.getByText(t("chatActions.dictation.noModel"))).toBeTruthy();
+    const shortcut = screen.view.getByRole<HTMLButtonElement>("button", {
+      name: t("chatActions.dictation.openModels"),
+    });
+    expect(shortcut.textContent).toBe(t("chatActions.dictation.openModels"));
+    flush(() => fireEvent.click(shortcut));
+    expect(onOpenModelsSettings).toHaveBeenCalledTimes(1);
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it("keeps the permission notice through a held shortcut release", async () => {
+    installRecorder({
+      start: vi.fn(async () => {
+        throw Object.assign(new Error("denied"), {
+          name: "NotAllowedError",
+          kind: "permission",
+        });
+      }),
+    });
+    const screen = mount();
+    const input = need<HTMLTextAreaElement>(screen.container, ".composer__input");
+    input.focus();
+    flush(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "d",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    expect(await screen.view.findByText(t("chatActions.dictation.permission"))).toBeTruthy();
+    expect(query(screen.container, ".composer__dictation")).toBeNull();
+
+    flush(() => fireEvent.keyUp(window, { key: "d", ctrlKey: true }));
+    await Promise.resolve();
+    expect(screen.view.getByText(t("chatActions.dictation.permission"))).toBeTruthy();
+  });
+
   it("falls back to the Personal Models shortcut when only that callback is supplied", async () => {
     vi.mocked(api.voiceConfig).mockResolvedValue({
       available: false,
@@ -467,11 +534,50 @@ describe("the composer's voice dictation", () => {
     expect(onOpenPersonalModelsSettings).toHaveBeenCalledTimes(1);
   });
 
-  it("starts from an empty draft with Ctrl/Cmd+D and ignores it with text present", async () => {
+  it("holds Ctrl/Cmd+D on an empty draft to record and releases to transcribe", async () => {
+    const transcribe = vi
+      .spyOn(api, "transcribeAudio")
+      .mockResolvedValue({ raw_text: "held", text: "held" });
     installRecorder();
     const screen = mount();
     const input = need<HTMLTextAreaElement>(screen.container, ".composer__input");
     input.focus();
+    const shortcut = new KeyboardEvent("keydown", {
+      key: "d",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    const repeated = new KeyboardEvent("keydown", {
+      key: "d",
+      metaKey: true,
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    flush(() => {
+      input.dispatchEvent(shortcut);
+      // A held key repeats before the textarea unmounts; it must not restart.
+      input.dispatchEvent(repeated);
+    });
+    expect(shortcut.defaultPrevented).toBe(true);
+    expect(repeated.defaultPrevented).toBe(true);
+    await waitFor(() => expect(query(screen.container, ".composer__dictation")).not.toBeNull());
+    await waitFor(() =>
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
+    );
+    expect(recorderMocks.create).toHaveBeenCalledTimes(1);
+
+    flush(() => fireEvent.keyUp(window, { key: "d", metaKey: true }));
+    await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(need<HTMLTextAreaElement>(screen.container, ".composer__input").value).toBe("held"),
+    );
+    expect(recorderMocks.instances[0]?.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores the shortcut with a non-empty draft or extra modifiers, and cancels a quick release while starting", async () => {
+    installRecorder();
     const nonEmpty = mount({ draft: "Already here" });
     const prefilled = need<HTMLTextAreaElement>(nonEmpty.container, ".composer__input");
     prefilled.focus();
@@ -487,17 +593,84 @@ describe("the composer's voice dictation", () => {
     );
     await Promise.resolve();
     expect(recorderMocks.create).not.toHaveBeenCalled();
+    expect(query(nonEmpty.container, ".composer__dictation")).toBeNull();
+    nonEmpty.view.unmount();
 
-    const shortcut = new KeyboardEvent("keydown", {
-      key: "d",
-      metaKey: true,
-      bubbles: true,
-      cancelable: true,
+    const screen = mount();
+    const input = need<HTMLTextAreaElement>(screen.container, ".composer__input");
+    input.focus();
+    flush(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "d",
+          metaKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "b",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
     });
-    flush(() => input.dispatchEvent(shortcut));
-    expect(shortcut.defaultPrevented).toBe(true);
-    await waitFor(() => expect(query(screen.container, ".composer__dictation")).not.toBeNull());
-    await waitFor(() => expect(query(nonEmpty.container, ".composer__dictation")).toBeNull());
+    await Promise.resolve();
+    expect(recorderMocks.create).not.toHaveBeenCalled();
+
+    // Releasing before the recording starts cancels instead of leaving a take.
+    flush(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "d",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    flush(() =>
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: "d", ctrlKey: true, bubbles: true })),
+    );
+    await waitFor(() => expect(query(screen.container, ".composer__dictation")).toBeNull());
+    await Promise.resolve();
+    expect(recorderMocks.create).not.toHaveBeenCalled();
+  });
+
+  it("ends a held shortcut on window blur and leaves no recording behind", async () => {
+    const transcribe = vi.spyOn(api, "transcribeAudio");
+    installRecorder();
+    const screen = mount();
+    const input = need<HTMLTextAreaElement>(screen.container, ".composer__input");
+    input.focus();
+    flush(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "d",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
+    );
+    expect(recorderMocks.create).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(new Event("blur"));
+    await waitFor(() => expect(recorderMocks.instances[0]?.cancel).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(query(screen.container, ".composer__dictation")).toBeNull());
+    expect(recorderMocks.instances[0]?.stop).not.toHaveBeenCalled();
+
+    // The later key release is quiet: nothing transcribes or restarts.
+    flush(() => fireEvent.keyUp(window, { key: "d", metaKey: true }));
+    await Promise.resolve();
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(recorderMocks.create).toHaveBeenCalledTimes(1);
   });
 
   it("cancels on the desktop hidden event, visibility change, chat switch, and unmount", async () => {

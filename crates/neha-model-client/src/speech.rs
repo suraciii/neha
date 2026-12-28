@@ -47,6 +47,8 @@ pub struct TranscribeRequest<'a> {
     pub timestamps: bool,
     /// Optional ISO-639-1 language hint passed to the Provider.
     pub language: Option<&'a str>,
+    /// Optional context prompt for ambiguous words and names.
+    pub prompt: Option<&'a str>,
 }
 
 /// One timed segment reported by a transcription Provider (`verbose_json`).
@@ -113,6 +115,9 @@ impl ModelClient {
         }
         if let Some(language) = request.language.map(str::trim).filter(|s| !s.is_empty()) {
             form = form.text("language", language.to_owned());
+        }
+        if let Some(prompt) = request.prompt {
+            form = form.text("prompt", prompt.to_owned());
         }
         let url = format!(
             "{}/audio/transcriptions",
@@ -671,6 +676,7 @@ mod tests {
             audio,
             timestamps: false,
             language: None,
+            prompt: None,
         }
     }
 
@@ -794,6 +800,44 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("name=\"language\"\r\n\r\nen\r\n"), "{body}");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn transcription_includes_prompt_only_when_provided() {
+        let seen: Arc<Mutex<Vec<Captured>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let (base, task) = fake_provider(move |captured| {
+            let recorded = Arc::clone(&recorded);
+            async move {
+                recorded.lock().unwrap().push(captured);
+                json_response(r#"{"text":"ok"}"#)
+            }
+        })
+        .await;
+        let audio = [1_u8, 2, 3];
+        let client = client();
+
+        client
+            .transcribe(&request(&base, "sk-test", "audio/webm", &audio))
+            .await
+            .unwrap();
+        let mut with_prompt = request(&base, "sk-test", "audio/webm", &audio);
+        with_prompt.prompt = Some("Project Aurora, 语音");
+        client.transcribe(&with_prompt).await.unwrap();
+
+        let captured = seen.lock().unwrap();
+        assert_eq!(captured.len(), 2);
+        assert!(
+            !captured[0].body_text().contains("name=\"prompt\""),
+            "no prompt field is sent by default: {}",
+            captured[0].body_text()
+        );
+        let body = captured[1].body_text();
+        assert!(
+            body.contains("name=\"prompt\"\r\n\r\nProject Aurora, 语音\r\n"),
+            "{body}"
+        );
         task.abort();
     }
 

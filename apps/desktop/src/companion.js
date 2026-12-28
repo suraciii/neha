@@ -41,6 +41,7 @@ const ALLOWED_AUDIO_MEDIA_TYPES = new Set([
   "audio/ogg",
   "audio/mpeg",
   "audio/wav",
+  "audio/aac",
 ]);
 const VALID_DICTATION_STATUSES = new Set(["transcribing", "done", "error"]);
 

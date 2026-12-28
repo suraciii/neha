@@ -15,8 +15,10 @@ still appear as ordinary Messages.
 1. Open the composer and select the microphone. When real-time voice is enabled
    in an idle, empty one-to-one Chat, it is labelled **Dictate** beside the
    dark **Talk** button. Otherwise, use the microphone icon. Its accessible
-   name is **Dictate · Voice input**. You can also press `Cmd+D` on
-   macOS or `Ctrl+D` on Windows and Linux while the composer is empty.
+   name is **Dictate · Voice input**. While the composer is empty, hold
+   `Cmd+D` on macOS or `Ctrl+D` on Windows and Linux to speak, and release it
+   to stop and transcribe. A click on the microphone still toggles recording
+   without holding.
 2. Speak. The pill becomes an in-place recording strip with **Dictating**, a
    monochrome level meter, a timer, **Cancel dictation**, and **Finish
    dictation**. A calm line above says **Dictation writes to your draft only.
@@ -99,6 +101,14 @@ chosen for read-aloud speaks.
 
 The Space validates every override. A dictation request names the Provider and
 Model it wants; the Space refuses a Model the acting User cannot use.
+
+The Space also sends the speech-to-text Model a short prompt of up to 30 terms
+drawn from the last three turns of the Chat being written to, and gives the same
+terms to the tidy-up pass. Names, quoted terms, file and project identifiers
+you have just been discussing therefore have a better chance of being spelled
+correctly. Only recent plain Message text is used; older turns, Cards,
+attachments, and Vault contents are left out, and a Chat with no usable recent
+text sends no prompt.
 
 ### Tidy spoken dictation
 
