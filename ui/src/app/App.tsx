@@ -2341,6 +2341,9 @@ export default function App() {
                                         commands={commands}
                                         computers={chatState.computers}
                                         bots={chatState.bots}
+                                        viewerIsAdmin={
+                                          account().role === "owner" || account().role === "admin"
+                                        }
                                         onClose={runDetails.close}
                                         onBack={runDetails.back}
                                         hasParent={runDetails.hasParent()}

@@ -1017,7 +1017,11 @@ const app = {
   "chat.failure.auth_failed":
     "The Provider rejected this Model's credential. Check or replace the API key in Settings → Models.",
   "chat.failure.budget_exceeded":
-    "This Run reached its usage limit. Raise the limit or split the task and try again.",
+    'This Run reached its single-run safety limit and stopped automatically. Reply "continue" to pick up where it left off, or split the task and try again.',
+  "chat.failure.budget_exceeded.actions":
+    'This Run reached its single-run action limit ({limit}) and stopped automatically. Reply "continue" to pick up where it left off, or split the task and try again.',
+  "chat.failure.budget_exceeded.wall_clock":
+    'This Run reached its single-run time limit ({limit}) and stopped automatically. Reply "continue" to pick up where it left off, or split the task and try again.',
   "chat.failure.context_too_long":
     "This conversation is larger than the Model's context. Start a new chat or attach less and try again.",
   "chat.failure.empty_reply":
@@ -2535,6 +2539,7 @@ const app = {
   "runDetails.copyOutput": "Copy output",
   "runDetails.copyStats": "Copy stats",
   "runDetails.empty": "No steps to show.",
+  "runDetails.emptyInternal": "{count} internal steps ran with no external tool calls.",
   "runDetails.exit": "exit {code}",
   "runDetails.failed": "Run failed",
   "runDetails.glance": "Run overview",

@@ -28,7 +28,15 @@ import type {
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { computerNameOf } from "@/shared/lib/computers";
-import { failureLooksLikeModel, failureLooksLikeQueueExhausted } from "@/shared/lib/errors";
+import {
+  budgetFailureCopy,
+  failureCodeOf,
+  failureKey,
+  failureLooksLikeModel,
+  failureLooksLikeQueueExhausted,
+  quotaFailureKey,
+  quotaFailureOf,
+} from "@/shared/lib/errors";
 import {
   byteSize,
   cacheHitPercent,
@@ -90,6 +98,9 @@ interface RunDetailsViewProps {
   // the reader it had.
   computers?: Computer[];
   computerNames?: Record<string, string>;
+  // Whether the signed-in reader administers this Space, so quota failure copy
+  // points admins to settings instead of asking another admin.
+  viewerIsAdmin?: boolean;
 }
 
 const PAGE_SIZE = 20;
@@ -701,8 +712,32 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     const status = run()?.status;
     return status === "running" || status === "waiting" || status === "queued";
   };
-  const canLoadEarlier = () => trace()?.has_earlier === true || earlierActionCursor() !== undefined;
-  const canLoadLater = () => trace()?.has_later === true || laterActionCursor() !== undefined;
+  const canLoadEarlier = () =>
+    steps().length > 0 && (trace()?.has_earlier === true || earlierActionCursor() !== undefined);
+  const canLoadLater = () =>
+    steps().length > 0 && (trace()?.has_later === true || laterActionCursor() !== undefined);
+  const localizedRunError = (raw: string): string => {
+    if (failureLooksLikeQueueExhausted(raw)) {
+      return t("chat.activity.queueExhausted");
+    }
+    const quota = quotaFailureOf(undefined, raw);
+    if (quota !== null) {
+      return t(quotaFailureKey(quota, props.viewerIsAdmin === true));
+    }
+    const code = failureCodeOf(undefined, raw);
+    if (code === "budget_exceeded") {
+      const copy = budgetFailureCopy(raw, locale());
+      return t(copy.key, copy.params);
+    }
+    return code === null ? raw : t(failureKey(code));
+  };
+  const emptyStepsMessage = (): string => {
+    const count = trace()?.step_count ?? 0;
+    if (count > 1) {
+      return t("runDetails.emptyInternal", { count });
+    }
+    return t("runDetails.empty");
+  };
 
   const totalTokens = (): number => {
     const current = usage();
@@ -1106,9 +1141,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                             <span class="run-details__run-error-label">
                               {t("runDetails.failed")}
                             </span>
-                            {failureLooksLikeQueueExhausted(error())
-                              ? t("chat.activity.queueExhausted")
-                              : error()}
+                            {localizedRunError(error())}
                           </p>
                           <Show
                             when={
@@ -1234,7 +1267,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                       when={steps().length > 0}
                       fallback={
                         <div class="run-details__page-shell">
-                          <p class="run-details__state">{t("runDetails.empty")}</p>
+                          <p class="run-details__state">{emptyStepsMessage()}</p>
                         </div>
                       }
                     >

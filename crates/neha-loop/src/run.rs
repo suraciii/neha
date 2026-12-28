@@ -365,6 +365,27 @@ pub enum Decision {
     Wait,
 }
 
+/// Which Run budget dimension is approaching or reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BudgetKind {
+    /// The Run's Action count budget.
+    Actions,
+    /// The Run's wall-clock time budget.
+    WallClock,
+}
+
+/// How close a Run is to its budget ceiling before the hard limit stops it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BudgetPressure {
+    /// Comfortably within budget.
+    Normal,
+    /// Inside the soft wrap-up window: remind the Model once to start converging.
+    Approaching(BudgetKind),
+    /// Inside the final safety margin: run one tool-free wrap-up turn so
+    /// accumulated work can be delivered instead of cut off empty-handed.
+    FinalWrapUp(BudgetKind),
+}
+
 /// The Run budget that stopped a run at its next safe point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BudgetExceeded {
@@ -915,6 +936,13 @@ pub trait Recorder {
     /// rather than starting another request or Action.
     fn budget_exceeded(&mut self) -> impl Future<Output = Option<BudgetExceeded>> + Send {
         std::future::ready(None)
+    }
+
+    /// Returns whether this Run is approaching its Action or wall-clock budget
+    /// ceiling, so the loop can ask the Model to wrap up and deliver its
+    /// accumulated work before the hard budget stops the Run.
+    fn budget_pressure(&mut self) -> impl Future<Output = BudgetPressure> + Send {
+        std::future::ready(BudgetPressure::Normal)
     }
 
     /// Returns the web tools the next Model step offers, or `None` to keep
@@ -1717,6 +1745,11 @@ where
     // already holds the answer and asks for it again. This streak owns that
     // rule, and shares only the thresholds and the reactions with the failures.
     let mut repeat_streak = RepeatStreak::default();
+    // Each budget wrap-up stage fires at most once per Run so the prompt stays
+    // calm and bounded: one reminder while approaching the ceiling, then one
+    // final tool-free synthesis turn before the hard limit cuts off the Run.
+    let mut budget_approach_nudged = false;
+    let mut budget_wrap_up_used = false;
     // A run that resumes after a User held its screen observes the screen
     // before its first input action: the coordinates the old reply assumed
     // changed with the User's own work.
@@ -1745,6 +1778,26 @@ where
         }
         let breaker_wrap_up =
             resume.is_none() && (failure_streak.is_tripped() || repeat_streak.is_tripped());
+        // Only runs that have already completed at least one step enter
+        // budget wrap-up: step 1 has not done any work to summarize yet.
+        let (budget_wrap_up_kind, budget_hint) = if resume.is_none() && !breaker_wrap_up && step > 1
+        {
+            match recorder.budget_pressure().await {
+                BudgetPressure::FinalWrapUp(kind) if !budget_wrap_up_used => {
+                    budget_wrap_up_used = true;
+                    budget_approach_nudged = true;
+                    (Some(kind), Some(budget_final_wrap_up_hint(kind)))
+                }
+                BudgetPressure::Approaching(kind) if !budget_approach_nudged => {
+                    budget_approach_nudged = true;
+                    (None, Some(budget_approaching_hint(kind)))
+                }
+                _ => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+        let wrap_up_disable_tools = breaker_wrap_up || budget_wrap_up_kind.is_some();
         let PreparedStep {
             calls,
             reply_usage,
@@ -1760,7 +1813,7 @@ where
             // recorded again; its finished calls already have their results.
             Some(resume) => prepare_resume(resume, &tools, &mut messages)?,
             None => {
-                let step_web_search = if breaker_wrap_up {
+                let step_web_search = if wrap_up_disable_tools {
                     None
                 } else {
                     native_web_search
@@ -1775,9 +1828,10 @@ where
                     allow_empty,
                     allow_silent,
                     reads_images,
-                    disable_tools: breaker_wrap_up,
+                    disable_tools: wrap_up_disable_tools,
                     native_web_search: step_web_search,
                     long_run_checkpoint,
+                    budget_hint,
                 };
                 let state = RequestState {
                     messages: &mut messages,
@@ -1804,7 +1858,7 @@ where
         // same conversation without an action that never ran. A resume keeps
         // the skips an earlier wait of the same step already recorded.
         let mut skipped: Vec<neha::record::SkippedCall> = resumed_skips;
-        if breaker_wrap_up {
+        if wrap_up_disable_tools {
             // Tools were disabled for this final wrap-up turn, yet the Model
             // emitted tool calls instead of text. Skip every call without
             // running it, commit the step, and stop the run cleanly.
@@ -1828,6 +1882,26 @@ where
             recorder
                 .step(step, reply_usage, tool_calls, skipped, web_activities)
                 .await?;
+            if let Some(kind) = budget_wrap_up_kind {
+                if let Some(outcome) = budget_outcome(recorder, usage).await {
+                    return Ok(outcome);
+                }
+                let text = match kind {
+                    BudgetKind::Actions => {
+                        "I stopped this run at its next safe point because it reached its Action limit."
+                    }
+                    BudgetKind::WallClock => {
+                        "I stopped this run at its next safe point because it reached its wall-clock limit."
+                    }
+                };
+                return Ok(RunOutcome::Reply {
+                    text: text.to_owned(),
+                    usage,
+                    succeeded: false,
+                    error_code: Some(neha::model::RunFailureCode::BudgetExceeded),
+                    error: None,
+                });
+            }
             // Which streak tripped decides the wording: a Run that stopped on
             // repeated failures and one that stopped on repeated identical
             // successes are different stories for the User.
@@ -1874,6 +1948,23 @@ where
                 // keeps its server, so only a call with no server is the
                 // loop's own.
                 if call.recorded.server.is_none() && tools::is_memory(&call.recorded.tool) {
+                    if call.recorded.refused.is_none()
+                        && let Some(text) = breaker_refusal(
+                            &failure_streak,
+                            &repeat_streak,
+                            &call.recorded.tool,
+                            false,
+                            &call.recorded.arguments,
+                        )
+                    {
+                        skipped.push(neha::record::SkippedCall {
+                            call: call.recorded.call.clone(),
+                            text: text.clone(),
+                            index: Some(index as u32),
+                        });
+                        messages.push(Message::tool_result(call.recorded.call, text));
+                        continue;
+                    }
                     // An answer the User already gave resumes the same call
                     // without its internal write asking again.
                     let approved_here = index == from && approved.is_some();
@@ -1885,6 +1976,14 @@ where
                         {
                             Authorization::Allow(_) => {}
                             Authorization::Refuse(reason) => {
+                                failure_streak.observe(
+                                    &call.recorded.tool,
+                                    &call.recorded.arguments,
+                                    ActionStatus::Failed,
+                                );
+                                if !repeat_streak.is_tripped() {
+                                    repeat_streak.clear();
+                                }
                                 let output = recorder
                                     .memory_refused(step, &call.recorded, reason)
                                     .await?;
@@ -1908,6 +2007,13 @@ where
                         }
                     }
                     let output = memory_result(recorder, step, &call).await?;
+                    if call.parsed.is_ok() {
+                        failure_streak.observe(
+                            &call.recorded.tool,
+                            &call.recorded.arguments,
+                            ActionStatus::Succeeded,
+                        );
+                    }
                     observe_record_success(&mut repeat_streak, &call, step, &output.text);
                     messages.push(Message::tool_result(call.recorded.call, output.text));
                     continue;
@@ -1960,13 +2066,43 @@ where
                 // Message and Card commit with the request, and the run waits
                 // until the acting User answers, skips, or it expires.
                 if call.recorded.server.is_none() && tools::is_question(&call.recorded.tool) {
+                    if call.recorded.refused.is_none()
+                        && let Some(text) = breaker_refusal(
+                            &failure_streak,
+                            &repeat_streak,
+                            &call.recorded.tool,
+                            false,
+                            &call.recorded.arguments,
+                        )
+                    {
+                        skipped.push(neha::record::SkippedCall {
+                            call: call.recorded.call.clone(),
+                            text: text.clone(),
+                            index: Some(index as u32),
+                        });
+                        messages.push(Message::tool_result(call.recorded.call, text));
+                        continue;
+                    }
                     match recorder.question(step, &call.recorded).await? {
                         QuestionAnswer::Answered(text) => {
+                            failure_streak.observe(
+                                &call.recorded.tool,
+                                &call.recorded.arguments,
+                                ActionStatus::Succeeded,
+                            );
                             observe_record_success(&mut repeat_streak, &call, step, &text);
                             messages.push(Message::tool_result(call.recorded.call, text));
                             continue;
                         }
                         QuestionAnswer::Refused(text) => {
+                            failure_streak.observe(
+                                &call.recorded.tool,
+                                &call.recorded.arguments,
+                                ActionStatus::Failed,
+                            );
+                            if !repeat_streak.is_tripped() {
+                                repeat_streak.clear();
+                            }
                             skipped.push(neha::record::SkippedCall {
                                 call: call.recorded.call.clone(),
                                 text: text.clone(),
@@ -2399,6 +2535,33 @@ where
             .checked_add(1)
             .expect("a run cannot take u32::MAX steps");
     }
+}
+
+fn budget_approaching_hint(kind: BudgetKind) -> String {
+    let limit = match kind {
+        BudgetKind::Actions => "action",
+        BudgetKind::WallClock => "time",
+    };
+    format!(
+        "This Run is approaching its single-run {limit} limit. Stop expanding searches or \
+         starting new investigations, and start converging on a clear final answer with what \
+         you have already gathered. This is a temporary runtime reminder for this turn only; \
+         do not save it to Memory or Skills."
+    )
+}
+
+fn budget_final_wrap_up_hint(kind: BudgetKind) -> String {
+    let limit = match kind {
+        BudgetKind::Actions => "action",
+        BudgetKind::WallClock => "time",
+    };
+    format!(
+        "This Run is about to reach its single-run {limit} limit, so tools are disabled for \
+         this final reply. Deliver a clear, useful summary of everything you have gathered and \
+         completed so far, and briefly note anything left unfinished so the User can continue \
+         if needed. This is a temporary runtime reminder for this turn only; do not save it \
+         to Memory or Skills."
+    )
 }
 
 /// Feeds one answered record tool call to the repeat streak.

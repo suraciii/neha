@@ -678,6 +678,9 @@ fn budget_exceeded(text: &str) -> bool {
     let Some(rest) = text.strip_prefix(STOPPED) else {
         return false;
     };
+    if rest == "Action limit." || rest == "wall-clock limit." {
+        return true;
+    }
     if let Some(rest) = rest.strip_prefix("Action limit: actions used: ") {
         let Some((used, rest)) = take_digits(rest) else {
             return false;

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use neha::config::LimitsConfig;
 use neha::id::Id;
-use neha_loop::{BudgetExceeded, LoopError, RecordedCall as LoopCall};
+use neha_loop::{BudgetExceeded, BudgetKind, BudgetPressure, LoopError, RecordedCall as LoopCall};
 
 use super::RunLog;
 use super::approval::{ApprovalPlan, plan_approval_bound_async};
@@ -51,16 +51,9 @@ pub async fn bound_ssh_decision_holds(
     ))
 }
 
-/// Returns the budget that stops this Run at its next safe step boundary.
-pub fn exceeded_budget(
-    origin: neha::record::RunOrigin,
-    actions: usize,
-    deadline: Option<neha::time::Timestamp>,
-    started_at: Option<neha::time::Timestamp>,
-    limits: LimitsConfig,
-    now: neha::time::Timestamp,
-) -> Option<BudgetExceeded> {
-    let (action_limit, wall_clock) = match origin {
+/// Returns the configured Action and wall-clock limits for one Run origin.
+fn budget_limits(origin: neha::record::RunOrigin, limits: LimitsConfig) -> (u32, Duration) {
+    match origin {
         neha::record::RunOrigin::Automation => (
             limits.run_max_actions.min(limits.automation_max_actions),
             limits.run_wall_clock.min(limits.automation_wall_clock),
@@ -73,13 +66,15 @@ pub fn exceeded_budget(
         | neha::record::RunOrigin::BoardTask
         | neha::record::RunOrigin::SubagentDelivery
         | neha::record::RunOrigin::ProcessEvent => (limits.run_max_actions, limits.run_wall_clock),
-    };
-    if actions >= action_limit as usize {
-        return Some(BudgetExceeded::Actions {
-            used: actions,
-            limit: action_limit,
-        });
     }
+}
+
+/// Resolves the effective wall-clock deadline and total wall-clock budget.
+fn wall_clock_bounds(
+    deadline: Option<neha::time::Timestamp>,
+    started_at: Option<neha::time::Timestamp>,
+    wall_clock: Duration,
+) -> Option<(neha::time::Timestamp, Duration)> {
     let limit_micros = i64::try_from(wall_clock.as_micros()).ok()?;
     // Records written before ordinary Runs carried a deadline still have the
     // RunStarted event time. Derive the same deadline at the check so restored
@@ -90,6 +85,35 @@ pub fn exceeded_budget(
             started.as_microseconds().checked_add(limit_micros)?,
         )
     })?;
+    let effective_limit = started_at
+        .and_then(|started| {
+            deadline
+                .as_microseconds()
+                .checked_sub(started.as_microseconds())
+        })
+        .and_then(|micros| u64::try_from(micros).ok())
+        .map_or(wall_clock, Duration::from_micros);
+    Some((deadline, effective_limit))
+}
+
+/// Returns the budget that stops this Run at its next safe step boundary.
+pub fn exceeded_budget(
+    origin: neha::record::RunOrigin,
+    actions: usize,
+    deadline: Option<neha::time::Timestamp>,
+    started_at: Option<neha::time::Timestamp>,
+    limits: LimitsConfig,
+    now: neha::time::Timestamp,
+) -> Option<BudgetExceeded> {
+    let (action_limit, wall_clock) = budget_limits(origin, limits);
+    if actions >= action_limit as usize {
+        return Some(BudgetExceeded::Actions {
+            used: actions,
+            limit: action_limit,
+        });
+    }
+    let limit_micros = i64::try_from(wall_clock.as_micros()).ok()?;
+    let (deadline, effective_limit) = wall_clock_bounds(deadline, started_at, wall_clock)?;
     if now < deadline {
         return None;
     }
@@ -100,17 +124,78 @@ pub fn exceeded_budget(
     let elapsed = now.as_microseconds().saturating_sub(started);
     let elapsed = u64::try_from(elapsed).map_or(Duration::MAX, Duration::from_micros);
 
-    let effective_limit = started_at
-        .and_then(|started| {
-            deadline
-                .as_microseconds()
-                .checked_sub(started.as_microseconds())
-        })
-        .and_then(|micros| u64::try_from(micros).ok())
-        .map_or(wall_clock, Duration::from_micros);
-
     Some(BudgetExceeded::WallClock {
         elapsed,
         limit: effective_limit,
     })
+}
+
+/// Returns whether this Run is approaching its Action or wall-clock budget
+/// ceiling so the loop can wrap up and deliver accumulated work cleanly before
+/// [`exceeded_budget`] cuts it off.
+pub fn budget_pressure(
+    origin: neha::record::RunOrigin,
+    actions: usize,
+    deadline: Option<neha::time::Timestamp>,
+    started_at: Option<neha::time::Timestamp>,
+    limits: LimitsConfig,
+    now: neha::time::Timestamp,
+) -> BudgetPressure {
+    let (action_limit, wall_clock) = budget_limits(origin, limits);
+    if actions >= action_limit as usize {
+        return BudgetPressure::Normal;
+    }
+
+    let wall_clock_pressure = wall_clock_bounds(deadline, started_at, wall_clock)
+        .and_then(|(deadline, total)| {
+            if now >= deadline || total.is_zero() {
+                return None;
+            }
+            let remaining_micros = deadline
+                .as_microseconds()
+                .checked_sub(now.as_microseconds())?;
+            let remaining = Duration::from_micros(u64::try_from(remaining_micros).ok()?);
+            // Final wrap-up window: last 5% of total budget (clamped to 15s..=2m,
+            // bounded below total/4 so tiny budgets still leave room to work).
+            let final_floor = Duration::from_secs(15).min(total / 4);
+            let final_margin = (total / 20).clamp(final_floor, Duration::from_secs(120));
+            // Approaching window: last 10% of total budget (clamped to 30s..=5m,
+            // strictly wider than final_margin).
+            let approach_floor = Duration::from_secs(30).min(total / 2).max(final_margin);
+            let approach_margin = (total / 10).clamp(approach_floor, Duration::from_secs(300));
+            if remaining <= final_margin {
+                Some(BudgetPressure::FinalWrapUp(BudgetKind::WallClock))
+            } else if remaining <= approach_margin {
+                Some(BudgetPressure::Approaching(BudgetKind::WallClock))
+            } else {
+                None
+            }
+        })
+        .unwrap_or(BudgetPressure::Normal);
+
+    // Only apply action wrap-up when the action cap is large enough to hold a
+    // normal multi-step task (>= 4), preserving strict low-limit test budgets.
+    let action_pressure = if action_limit >= 4 {
+        let remaining = (action_limit as usize).saturating_sub(actions);
+        let approach_margin = (action_limit as usize / 10).clamp(2, 5);
+        if remaining <= 1 {
+            BudgetPressure::FinalWrapUp(BudgetKind::Actions)
+        } else if remaining <= approach_margin {
+            BudgetPressure::Approaching(BudgetKind::Actions)
+        } else {
+            BudgetPressure::Normal
+        }
+    } else {
+        BudgetPressure::Normal
+    };
+
+    match (wall_clock_pressure, action_pressure) {
+        (BudgetPressure::FinalWrapUp(kind), _) | (_, BudgetPressure::FinalWrapUp(kind)) => {
+            BudgetPressure::FinalWrapUp(kind)
+        }
+        (BudgetPressure::Approaching(kind), _) | (_, BudgetPressure::Approaching(kind)) => {
+            BudgetPressure::Approaching(kind)
+        }
+        (BudgetPressure::Normal, BudgetPressure::Normal) => BudgetPressure::Normal,
+    }
 }

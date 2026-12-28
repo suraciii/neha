@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -1825,6 +1825,20 @@ describe("ActivityCard failure codes", () => {
     const reason = view.container.querySelector(".activity__reason")?.textContent;
     expect(reason).toBe(t("chat.activity.reason", { reason: t("chat.failure.auth_failed") }));
     expect(reason).not.toContain("HTTP 401");
+  });
+
+  it("distinguishes wall-clock timeouts from action limits without confusing them with usage quotas", () => {
+    useLocale("zh-CN");
+    const wallClock =
+      "I stopped this run at its next safe point because it reached its wall-clock limit: 3731.533s elapsed (limit: 3600s).";
+    const { view } = renderCard(activity({ error: wallClock, errorCode: "budget_exceeded" }), {
+      failed: true,
+      expanded: true,
+    });
+    const reason = within(view.container).getByRole("alert").textContent ?? "";
+    expect(reason).toContain("1 小时");
+    expect(reason).not.toContain("使用上限");
+    expect(reason).not.toContain("wall-clock");
   });
 
   it("keeps a truncated reply's generated text and shows the continue hint", () => {

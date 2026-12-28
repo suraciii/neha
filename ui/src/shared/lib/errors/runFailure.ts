@@ -41,6 +41,15 @@ export type QuotaFailureKind =
   | "compute_suspended"
   | "compute_unavailable";
 
+export type BudgetFailureDetail =
+  | { kind: "wall_clock"; elapsedSeconds: number; limitSeconds: number }
+  | { kind: "actions"; used: number; limit: number };
+
+export interface LocalizedFailureCopy {
+  key: MessageKey;
+  params?: Record<string, string | number>;
+}
+
 const KNOWN_FAILURE_CODES: readonly RunFailureCode[] = [
   "truncated",
   "filtered",
@@ -142,22 +151,6 @@ function statusDetail(rest: string): boolean {
   return status.length > 0 && /^[0-9]+$/.test(status) && detail.length > 0;
 }
 
-// Splits one duration the Run budget writes (`30s`, `1.500s`) from the rest
-// of a sentence.
-function takeDuration(text: string): string | null {
-  const seconds = takeDigits(text);
-  if (!seconds) return null;
-  const [digits, afterSeconds] = seconds;
-  if (hasLeadingZero(digits)) return null;
-  let rest = afterSeconds;
-  if (rest.startsWith(".")) {
-    const millis = takeDigits(rest.slice(1));
-    if (!millis || millis[0].length !== 3) return null;
-    rest = millis[1];
-  }
-  return rest.startsWith("s") ? rest.slice(1) : null;
-}
-
 // Splits one amount of Model spending the quota gate writes (`$1.2345`)
 // from the rest of a sentence.
 function takeCredits(text: string): string | null {
@@ -209,23 +202,104 @@ function providerUnavailable(text: string): boolean {
   return text.startsWith(reported) && text.length > reported.length;
 }
 
-function budgetExceeded(text: string): boolean {
+function parseDurationSeconds(text: string): [seconds: number, rest: string] | null {
+  const seconds = takeDigits(text);
+  if (!seconds) return null;
+  const [digits, afterSeconds] = seconds;
+  if (hasLeadingZero(digits)) return null;
+  let rest = afterSeconds;
+  let value = Number(digits);
+  if (rest.startsWith(".")) {
+    const millis = takeDigits(rest.slice(1));
+    if (!millis || millis[0].length !== 3) return null;
+    value += Number(millis[0]) / 1000;
+    rest = millis[1];
+  }
+  return rest.startsWith("s") ? [value, rest.slice(1)] : null;
+}
+
+function formatBudgetDuration(seconds: number, loc: string): string {
+  const whole = Math.max(1, Math.round(seconds));
+  const isZh = loc.toLowerCase().startsWith("zh");
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor((whole % 3600) / 60);
+  const secs = whole % 60;
+  if (hours > 0) {
+    if (minutes === 0) return isZh ? `${hours} 小时` : `${hours}h`;
+    return isZh ? `${hours} 小时 ${minutes} 分钟` : `${hours}h ${minutes}m`;
+  }
+  if (minutes > 0) {
+    if (secs === 0) return isZh ? `${minutes} 分钟` : `${minutes}m`;
+    return isZh ? `${minutes} 分 ${secs} 秒` : `${minutes}m ${secs}s`;
+  }
+  return isZh ? `${whole} 秒` : `${whole}s`;
+}
+
+function parseBudgetFailure(text: string): BudgetFailureDetail | null {
   const stopped = "I stopped this run at its next safe point because it reached its ";
-  if (!text.startsWith(stopped)) return false;
+  if (!text.startsWith(stopped)) return null;
   const rest = text.slice(stopped.length);
   const actionLead = "Action limit: actions used: ";
   if (rest.startsWith(actionLead)) {
     const used = takeDigits(rest.slice(actionLead.length));
-    if (!used || hasLeadingZero(used[0]) || !used[1].startsWith(" (limit: ")) return false;
+    if (!used || hasLeadingZero(used[0]) || !used[1].startsWith(" (limit: ")) return null;
     const limit = takeDigits(used[1].slice(" (limit: ".length));
-    return limit !== null && limit[1] === ")." && !hasLeadingZero(limit[0]);
+    if (limit === null || limit[1] !== ")." || hasLeadingZero(limit[0])) return null;
+    return { kind: "actions", used: Number(used[0]), limit: Number(limit[0]) };
   }
   const clockLead = "wall-clock limit: ";
-  if (!rest.startsWith(clockLead)) return false;
-  const elapsed = takeDuration(rest.slice(clockLead.length));
-  if (elapsed === null || !elapsed.startsWith(" elapsed (limit: ")) return false;
-  const limit = takeDuration(elapsed.slice(" elapsed (limit: ".length));
-  return limit === ").";
+  if (!rest.startsWith(clockLead)) return null;
+  const elapsed = parseDurationSeconds(rest.slice(clockLead.length));
+  if (elapsed === null || !elapsed[1].startsWith(" elapsed (limit: ")) return null;
+  const limit = parseDurationSeconds(elapsed[1].slice(" elapsed (limit: ".length));
+  if (limit === null || limit[1] !== ").") return null;
+  return { kind: "wall_clock", elapsedSeconds: elapsed[0], limitSeconds: limit[0] };
+}
+
+/**
+ * Extracts structured wall-clock or Action limit numbers from the canonical
+ * Run budget failure sentence, when present.
+ */
+export function budgetFailureOf(failure: string | null | undefined): BudgetFailureDetail | null {
+  if (!failure) return null;
+  const text = failure.startsWith("I could not answer: ")
+    ? failure.slice("I could not answer: ".length)
+    : failure;
+  return parseBudgetFailure(text);
+}
+
+/**
+ * Returns the localized copy key and interpolation parameters for a
+ * `budget_exceeded` failure, distinguishing wall-clock timeouts from Action
+ * count caps so readers never confuse execution safety limits with billing
+ * or credit quotas.
+ */
+export function budgetFailureCopy(
+  failure: string | null | undefined,
+  loc: string,
+): LocalizedFailureCopy {
+  const detail = budgetFailureOf(failure);
+  if (detail?.kind === "wall_clock") {
+    return {
+      key: "chat.failure.budget_exceeded.wall_clock",
+      params: { limit: formatBudgetDuration(detail.limitSeconds, loc) },
+    };
+  }
+  if (detail?.kind === "actions") {
+    return {
+      key: "chat.failure.budget_exceeded.actions",
+      params: { limit: detail.limit },
+    };
+  }
+  return { key: "chat.failure.budget_exceeded" };
+}
+
+function budgetExceeded(text: string): boolean {
+  if (parseBudgetFailure(text) !== null) return true;
+  return (
+    text === "I stopped this run at its next safe point because it reached its Action limit." ||
+    text === "I stopped this run at its next safe point because it reached its wall-clock limit."
+  );
 }
 
 function quotaFailureKindInText(text: string): QuotaFailureKind | null {

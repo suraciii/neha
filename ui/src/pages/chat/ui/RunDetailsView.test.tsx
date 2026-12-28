@@ -3170,4 +3170,30 @@ describe("RunDetailsView conversation entry", () => {
     await waitFor(() => expect(document.querySelector("[data-run-details]")).toBeNull());
     expect(history.state).toEqual({ chat: "h1" });
   });
+
+  it("localizes budget timeout errors, explains internal-only steps, and hides dead earlier-page buttons", async () => {
+    setLocale("zh-CN");
+    const rawTimeout =
+      "I stopped this run at its next safe point because it reached its wall-clock limit: 3731.533s elapsed (limit: 3600s).";
+    setup(
+      trace({
+        run: runItem({
+          status: "failed",
+          error: rawTimeout,
+          action_count: 0,
+          total_tokens: 755_000,
+        }),
+        step_count: 24,
+        steps: [],
+        has_earlier: true,
+      }),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("1 小时");
+    expect(alert.textContent).not.toContain("wall-clock limit");
+    expect(screen.getByText(/共进行了 24 步内部处理/)).toBeTruthy();
+    // Even if an older server reports has_earlier with an empty page, never
+    // render a dead no-op Load earlier button.
+    expect(screen.queryByRole("button", { name: "加载更早步骤" })).toBeNull();
+  });
 });

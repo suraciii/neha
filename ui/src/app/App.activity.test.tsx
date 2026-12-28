@@ -486,13 +486,18 @@ describe("App run activity", () => {
     failRun("r1", { id: "m2", text: raw }, raw);
     await waitFor(() => expect(title(view)).toBe("Failed"));
     flush(() => setLocale("zh-CN"));
-    await waitFor(() => expect(view.container.querySelectorAll(".chat__text")).toHaveLength(2));
+    await waitFor(() =>
+      expect(element(view, ".activity__reason").textContent).toContain(
+        t("chat.failure.auth_failed"),
+      ),
+    );
+    expect(element(view, ".activity__reason").textContent).not.toContain("HTTP 401");
+    // The failure-only Bot reply is carried by the expanded failed ActivityCard
+    // directly below instead of repeating the same error sentence in a bubble.
     const texts = Array.from(view.container.querySelectorAll(".chat__text")).map(
       (node) => node.textContent ?? "",
     );
-    expect(texts).toEqual(["please work", t("chat.failure.auth_failed")]);
-    expect(element(view, ".activity__reason").textContent).toContain(t("chat.failure.auth_failed"));
-    expect(element(view, ".activity__reason").textContent).not.toContain("HTTP 401");
+    expect(texts).toEqual(["please work"]);
   });
 
   it("keeps a truncated reply's prose even when it quotes the failure sentence", async () => {

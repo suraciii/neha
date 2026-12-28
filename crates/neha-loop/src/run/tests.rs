@@ -11,10 +11,11 @@ use neha::usage::Usage;
 use serde_json::{Value, json};
 
 use super::{
-    Authorization, BudgetExceeded, Compaction, CompactionMode, Delivery, Dispatched,
-    FailureSignature, LoopError, QuestionAnswer, RecordedCall, Recorder, Resume, RunOutcome,
-    RunRequest, Runtime, Steer, VaultAnswer, Waiting, WaitingApproval, WaitingCredential,
-    WebSearchStepPlan, Yield, call_id, context_threshold, failure_target, retain_tokens, run,
+    Authorization, BudgetExceeded, BudgetKind, BudgetPressure, Compaction, CompactionMode,
+    Delivery, Dispatched, FailureSignature, LoopError, QuestionAnswer, RecordedCall, Recorder,
+    Resume, RunOutcome, RunRequest, Runtime, Steer, VaultAnswer, Waiting, WaitingApproval,
+    WaitingCredential, WebSearchStepPlan, Yield, call_id, context_threshold, failure_target,
+    retain_tokens, run,
 };
 use crate::model::{
     Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, NativeWebSearchSpec,
@@ -718,6 +719,8 @@ struct TestRecorder {
     vaults: Vec<(u32, String, String)>,
     /// The answers `vault` returns in order; an answer once it runs out.
     vault_answers: VecDeque<VaultAnswer>,
+    /// The answers `question` returns in order; an answer once it runs out.
+    question_answers: VecDeque<QuestionAnswer>,
     refusals: Vec<(u32, String, String)>,
     /// The compactions `compact` returns, in order; `None` once it runs out.
     compactions: VecDeque<Option<Compaction>>,
@@ -746,6 +749,9 @@ struct TestRecorder {
     web_search_plan_calls: usize,
     /// Whether the Run budget is already exhausted.
     over_budget: bool,
+    /// Per-step budget pressure signals returned by `budget_pressure`, in
+    /// order; defaults to `Normal` once exhausted.
+    budget_pressures: VecDeque<BudgetPressure>,
     /// The Action limit the fake recorder enforces after each dispatch.
     action_limit: Option<u32>,
     /// Whether the wall-clock budget passes as soon as a reply is recorded.
@@ -849,6 +855,12 @@ impl Recorder for TestRecorder {
             });
         }
         None
+    }
+
+    async fn budget_pressure(&mut self) -> BudgetPressure {
+        self.budget_pressures
+            .pop_front()
+            .unwrap_or(BudgetPressure::Normal)
     }
 
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
@@ -1043,7 +1055,10 @@ impl Recorder for TestRecorder {
         _step: u32,
         _call: &RecordedCall,
     ) -> Result<QuestionAnswer, LoopError> {
-        Ok(QuestionAnswer::Answered("the Question answered".to_owned()))
+        Ok(self
+            .question_answers
+            .pop_front()
+            .unwrap_or_else(|| QuestionAnswer::Answered("the Question answered".to_owned())))
     }
 
     async fn compact(
@@ -8110,5 +8125,217 @@ async fn pre_text_steer_preempts_in_flight_attempt_once_per_step_and_never_self_
     assert_eq!(
         recorder.consumed_steers,
         vec![vec![initial_steer_id, new_steer_id]]
+    );
+}
+
+#[tokio::test]
+async fn budget_pressure_nudges_once_then_runs_tool_free_final_wrap_up_reply() {
+    let model = FakeModel::with(vec![
+        shell_call("echo step1"),
+        shell_call("echo step2"),
+        Ok(ModelReply {
+            content: Some("Morning briefing summary from what I gathered.".to_owned()),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+            continuation: None,
+            web_activities: Vec::new(),
+        }),
+    ]);
+    let mut recorder = TestRecorder {
+        budget_pressures: VecDeque::from([
+            BudgetPressure::Approaching(BudgetKind::WallClock),
+            BudgetPressure::FinalWrapUp(BudgetKind::WallClock),
+        ]),
+        ..TestRecorder::default()
+    };
+
+    let (text, _usage, succeeded) = reply_outcome(
+        run(
+            &FakeRuntime::default(),
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("morning digest")], 100),
+        )
+        .await,
+    );
+
+    assert!(
+        succeeded,
+        "wrap-up turn should deliver partial result cleanly"
+    );
+    assert_eq!(text, "Morning briefing summary from what I gathered.");
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    // Step 1 never gets a wrap-up hint.
+    assert!(!requests[0].disable_tools);
+    // Step 2 receives the approaching reminder with tools still enabled.
+    assert!(!requests[1].disable_tools);
+    assert!(
+        requests[1]
+            .messages
+            .last()
+            .and_then(|msg| msg.content.as_deref())
+            .is_some_and(|text| text.contains("approaching its single-run time limit"))
+    );
+    // Step 3 disables tools for one final synthesis turn.
+    assert!(requests[2].disable_tools);
+    assert!(
+        requests[2]
+            .messages
+            .last()
+            .and_then(|msg| msg.content.as_deref())
+            .is_some_and(|text| text.contains("tools are disabled for this final reply"))
+    );
+}
+
+#[tokio::test]
+async fn budget_final_wrap_up_stops_cleanly_if_model_still_emits_tool_calls() {
+    let model = FakeModel::with(vec![shell_call("echo step1"), shell_call("echo ignored")]);
+    let mut recorder = TestRecorder {
+        budget_pressures: VecDeque::from([BudgetPressure::FinalWrapUp(BudgetKind::WallClock)]),
+        ..TestRecorder::default()
+    };
+
+    let outcome = run(
+        &FakeRuntime::default(),
+        &model,
+        &mut recorder,
+        RunRequest::new("system", vec![Message::user("morning digest")], 100),
+    )
+    .await
+    .unwrap();
+
+    match outcome {
+        RunOutcome::Reply {
+            succeeded,
+            error_code,
+            text,
+            ..
+        } => {
+            assert!(!succeeded);
+            assert_eq!(
+                error_code,
+                Some(neha::model::RunFailureCode::BudgetExceeded)
+            );
+            assert!(text.contains("wall-clock limit"), "{text}");
+        }
+        other => panic!("expected BudgetExceeded reply, got {other:?}"),
+    }
+    assert_eq!(recorder.started.len(), 1, "second call must not execute");
+}
+
+#[tokio::test]
+async fn refused_question_calls_trip_the_failure_breaker() {
+    let mut replies = Vec::new();
+    for i in 1..=6 {
+        replies.push(Ok(ModelReply {
+            content: None,
+            reasoning: None,
+            tool_calls: vec![call(
+                &format!("q{i}"),
+                "ask_user",
+                json!({"question": format!("Need confirmation {i}?")}),
+            )],
+            usage: Usage::default(),
+            continuation: None,
+            web_activities: Vec::new(),
+        }));
+    }
+    replies.push(Ok(ModelReply {
+        content: Some("Stopped asking and summarized what I have.".to_owned()),
+        reasoning: None,
+        tool_calls: Vec::new(),
+        usage: Usage::default(),
+        continuation: None,
+        web_activities: Vec::new(),
+    }));
+    let model = FakeModel::with(replies);
+    let mut recorder = TestRecorder {
+        question_answers: VecDeque::from(vec![
+            QuestionAnswer::Refused(
+                "unattended wait expired".to_owned()
+            );
+            6
+        ]),
+        ..TestRecorder::default()
+    };
+
+    let (text, _usage, succeeded) = reply_outcome(
+        run(
+            &FakeRuntime::default(),
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("run digest")], 100),
+        )
+        .await,
+    );
+
+    assert!(succeeded);
+    assert_eq!(text, "Stopped asking and summarized what I have.");
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 7);
+    assert!(
+        requests[6].disable_tools,
+        "sixth consecutive refused ask_user must trip the failure breaker"
+    );
+}
+
+#[tokio::test]
+async fn answered_question_resets_refused_question_failure_streak() {
+    let mut replies = Vec::new();
+    for i in 1..=7 {
+        replies.push(Ok(ModelReply {
+            content: None,
+            reasoning: None,
+            tool_calls: vec![call(
+                &format!("q{i}"),
+                "ask_user",
+                json!({"question": format!("Confirm {i}?")}),
+            )],
+            usage: Usage::default(),
+            continuation: None,
+            web_activities: Vec::new(),
+        }));
+    }
+    replies.push(Ok(ModelReply {
+        content: Some("done".to_owned()),
+        reasoning: None,
+        tool_calls: Vec::new(),
+        usage: Usage::default(),
+        continuation: None,
+        web_activities: Vec::new(),
+    }));
+    let model = FakeModel::with(replies);
+    let mut recorder = TestRecorder {
+        question_answers: VecDeque::from([
+            QuestionAnswer::Refused("expired".to_owned()),
+            QuestionAnswer::Refused("expired".to_owned()),
+            QuestionAnswer::Refused("expired".to_owned()),
+            QuestionAnswer::Answered("yes".to_owned()),
+            QuestionAnswer::Refused("expired".to_owned()),
+            QuestionAnswer::Refused("expired".to_owned()),
+            QuestionAnswer::Refused("expired".to_owned()),
+        ]),
+        ..TestRecorder::default()
+    };
+
+    let (text, _usage, succeeded) = reply_outcome(
+        run(
+            &FakeRuntime::default(),
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("run")], 100),
+        )
+        .await,
+    );
+
+    assert!(succeeded);
+    assert_eq!(text, "done");
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 8);
+    assert!(
+        requests.iter().all(|req| !req.disable_tools),
+        "interleaved answered question must clear the failure streak before 6"
     );
 }

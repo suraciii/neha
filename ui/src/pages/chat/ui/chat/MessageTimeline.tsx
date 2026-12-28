@@ -43,6 +43,7 @@ import {
 } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import {
+  budgetFailureCopy,
   failureCodeOf,
   failureKey,
   failureLooksLikeQueueExhausted,
@@ -1917,7 +1918,33 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // record text stays empty; it draws no bubble above the Card.
             const skillSaveCard = () => message.card?.kind === SKILL_SAVE_CARD_KIND;
             const skillSave = () => skillSaveCards().get(message.id);
-            const hasBubble = () => !!message.text && !questionCard() && !skillSaveCard();
+            const runActivity = createMemo(() =>
+              message.run === null ? undefined : activityIndex().get(message.run),
+            );
+            // When the auto-expanded failed ActivityCard for this 1:1 Run sits
+            // directly below a failure-only Bot Message (final row, expanded,
+            // no kept prose, files, cards, or created Bots), avoid repeating
+            // the exact same failure sentence in a gray bubble directly above
+            // it. Group chats keep the bubble because non-acting observers do
+            // not see the card's error details and newer messages can interleave.
+            const failedActivityCarriesError = createMemo(() => {
+              if (props.group || !isBot() || message.run === null) return false;
+              if (position() !== props.timeline.rows().length - 1) return false;
+              if (!props.status.failed()) return false;
+              if (expandedActivityRun() !== message.run) return false;
+              const activity = runActivity();
+              if (!activity?.failed || activity.error === null) return false;
+              if (message.text !== activity.error) return false;
+              if (messageFiles(message).length > 0 || message.card || createdBots()?.length) {
+                return false;
+              }
+              return true;
+            });
+            const hasBubble = () =>
+              !!message.text &&
+              !questionCard() &&
+              !skillSaveCard() &&
+              !failedActivityCarriesError();
             // A Bot Message that records a failure keeps its raw text in the
             // record and for copying; the bubble explains it in the reader's
             // language. A truncated reply keeps its generated prose as the
@@ -1925,9 +1952,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // The Run's activity is its own memo: a tool event that changes
             // another Run leaves this one the same value, so `shownText` does
             // not recompute (and neither do its failure checks).
-            const runActivity = createMemo(() =>
-              message.run === null ? undefined : activityIndex().get(message.run),
-            );
             const shownText = createMemo(() => {
               if (!isBot() || message.run === null) return message.text;
               const activity = runActivity();
@@ -1961,6 +1985,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   ),
                 );
               }
+              if (code === "budget_exceeded") {
+                const copy = budgetFailureCopy(failure, locale());
+                return t(copy.key, copy.params);
+              }
               return code === null ? message.text : t(failureKey(code));
             });
             // When the latest Bot turn ended from a transient Provider fault
@@ -1970,6 +1998,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // the completed steps.
             const transientRetry = createMemo(() => {
               if (!isBot() || message.run === null) return null;
+              if (failedActivityCarriesError()) return null;
               if (position() !== props.timeline.rows().length - 1) return null;
               if (
                 unavailable() ||
@@ -2461,9 +2490,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       </Show>
                       <Show
                         when={
-                          hasBubble() ||
-                          summary() ||
-                          (isBot() && Boolean(viewCardPlainText(message.card)))
+                          !failedActivityCarriesError() &&
+                          (hasBubble() ||
+                            summary() ||
+                            (isBot() && Boolean(viewCardPlainText(message.card))))
                         }
                       >
                         <div

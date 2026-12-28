@@ -98,9 +98,9 @@ async fn load_run_actions(
         push_screen_kinds(&mut q);
         q.push(" AS screen_kinds, ");
         push_browser_kinds(&mut q);
-        q.push(" AS browser_kinds, CASE WHEN server_id IS NULL AND tool = 'browser_navigate' THEN SUBSTR(");
+        q.push(" AS browser_kinds, CASE WHEN server_id IS NULL AND tool IN ('browser_navigate', 'web_fetch') THEN SUBSTR(");
         push_safe_json_string(&mut q, "arguments_json", "url");
-        q.push(", 1, 512) ELSE NULL END AS browser_url, CASE WHEN server_id IS NULL AND tool = 'browser_snapshot' THEN SUBSTR(");
+        q.push(", 1, 512) ELSE NULL END AS browser_url, CASE WHEN server_id IS NULL AND tool IN ('browser_snapshot', 'web_search') THEN SUBSTR(");
         push_safe_json_string(&mut q, "arguments_json", "query");
         q.push(", 1, 200) ELSE NULL END AS browser_query, ");
         q.push("CASE WHEN server_id IS NULL AND tool = 'process_start' AND status = 'succeeded' AND truncated = 0 AND omitted_bytes = 0 THEN output ELSE NULL END AS process_start_output, SUBSTR(CASE WHEN server_id IS NULL AND tool IN ('process_read', 'process_write', 'process_stop') THEN ");

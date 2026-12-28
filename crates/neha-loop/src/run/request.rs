@@ -51,6 +51,8 @@ pub(super) struct RequestConfig<'a> {
     pub(super) native_web_search: Option<NativeWebSearchSpec>,
     /// How long-run step checkpoints frame their reminder for this Run.
     pub(super) long_run_checkpoint: LongRunCheckpoint,
+    /// Optional one-shot budget wrap-up reminder when approaching a Run limit.
+    pub(super) budget_hint: Option<String>,
 }
 
 /// The run state one fresh Model request advances.
@@ -110,6 +112,7 @@ where
         disable_tools,
         native_web_search,
         long_run_checkpoint,
+        budget_hint,
     } = config;
     let RequestState {
         messages,
@@ -247,6 +250,11 @@ where
     if let Some(hint) = failure_hint.as_deref() {
         projection.messages = with_user_hint(projection.messages, hint);
     }
+    // A budget wrap-up reminder stays attached even if a Steer preempts this
+    // request: a Steer changes direction, never the Run's budget ceiling.
+    if let Some(hint) = budget_hint.as_deref() {
+        projection.messages = with_user_hint(projection.messages, hint);
+    }
     // The step's setup waited on the record: a stop that landed while it did
     // must not reach the Provider.
     if recorder.cancelled().await {
@@ -284,6 +292,9 @@ where
             rebuilt.messages.push(Message::user(note));
         }
         if let Some(hint) = step_failure_hint {
+            rebuilt.messages = with_user_hint(rebuilt.messages, hint);
+        }
+        if let Some(hint) = budget_hint.as_deref() {
             rebuilt.messages = with_user_hint(rebuilt.messages, hint);
         }
         if let Some(nudge) = silent_nudge {

@@ -14,7 +14,7 @@ import type {
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { botHomeIsLocal } from "@/shared/lib/computers";
-import { failureCodeOf, failureKey } from "@/shared/lib/errors";
+import { budgetFailureCopy, failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import Badge from "@/shared/ui/Badge";
@@ -114,6 +114,10 @@ export function GroupRow(props: GroupRowProps) {
       if (relevant.text) {
         if (locale() === "zh-CN") {
           const code = failureCodeOf(undefined, relevant.text);
+          if (code === "budget_exceeded") {
+            const copy = budgetFailureCopy(relevant.text, locale());
+            return `${prefix}${plainPreview(t(copy.key, copy.params))}`;
+          }
           if (code !== null) return `${prefix}${plainPreview(t(failureKey(code)))}`;
         }
         return `${prefix}${plainPreview(relevant.text)}`;
@@ -126,6 +130,10 @@ export function GroupRow(props: GroupRowProps) {
       if (recorded.text) {
         if (locale() === "zh-CN") {
           const code = failureCodeOf(undefined, recorded.text);
+          if (code === "budget_exceeded") {
+            const copy = budgetFailureCopy(recorded.text, locale());
+            return plainPreview(t(copy.key, copy.params));
+          }
           if (code !== null) return plainPreview(t(failureKey(code)));
         }
         return plainPreview(recorded.text);

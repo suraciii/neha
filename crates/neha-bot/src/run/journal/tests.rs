@@ -318,6 +318,106 @@ fn an_existing_deadline_reports_the_limit_it_was_started_with() {
 }
 
 #[test]
+fn budget_pressure_transitions_from_normal_to_approaching_to_final_wrap_up() {
+    use neha_loop::{BudgetKind, BudgetPressure};
+
+    use super::guards::budget_pressure;
+
+    let started = Timestamp::from_microseconds(1_764_112_704_123_456).unwrap();
+    let limits = LimitsConfig::default();
+    let hour = 60 * 60 * 1_000_000_i64;
+    let deadline = Timestamp::from_microseconds(started.as_microseconds() + hour).unwrap();
+
+    // 50 minutes in (10 minutes remaining): still Normal.
+    let at_50m =
+        Timestamp::from_microseconds(started.as_microseconds() + 50 * 60 * 1_000_000).unwrap();
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::Automation,
+            1,
+            Some(deadline),
+            Some(started),
+            limits,
+            at_50m,
+        ),
+        BudgetPressure::Normal
+    );
+
+    // 56 minutes in (4 minutes remaining <= 5m approaching margin): Approaching.
+    let at_56m =
+        Timestamp::from_microseconds(started.as_microseconds() + 56 * 60 * 1_000_000).unwrap();
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::Automation,
+            1,
+            Some(deadline),
+            Some(started),
+            limits,
+            at_56m,
+        ),
+        BudgetPressure::Approaching(BudgetKind::WallClock)
+    );
+
+    // 58m30s in (90s remaining <= 120s final margin): FinalWrapUp.
+    let at_58m30s =
+        Timestamp::from_microseconds(started.as_microseconds() + (58 * 60 + 30) * 1_000_000)
+            .unwrap();
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::Automation,
+            1,
+            Some(deadline),
+            Some(started),
+            limits,
+            at_58m30s,
+        ),
+        BudgetPressure::FinalWrapUp(BudgetKind::WallClock)
+    );
+
+    // Action budget pressure: 196/200 approaching, 199/200 final wrap-up.
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::Automation,
+            196,
+            Some(deadline),
+            Some(started),
+            limits,
+            at_50m,
+        ),
+        BudgetPressure::Approaching(BudgetKind::Actions)
+    );
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::Automation,
+            199,
+            Some(deadline),
+            Some(started),
+            limits,
+            at_50m,
+        ),
+        BudgetPressure::FinalWrapUp(BudgetKind::Actions)
+    );
+
+    // Very small custom action limits (< 4) stay Normal so strict low-cap runs
+    // hit their exact configured action bound.
+    let tiny = LimitsConfig {
+        run_max_actions: 2,
+        ..LimitsConfig::default()
+    };
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::User,
+            1,
+            Some(deadline),
+            Some(started),
+            tiny,
+            at_50m,
+        ),
+        BudgetPressure::Normal
+    );
+}
+
+#[test]
 fn a_handoff_target_resolves_by_id_or_exact_name() {
     use neha::id::Id;
 
