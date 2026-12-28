@@ -242,6 +242,21 @@ fn truncated_tool_call(error: &ModelError) -> bool {
     }
 }
 
+/// Returns the plain-text reasoning a truncated reply had produced, if the
+/// Provider reported any, with the caller's API key stripped the same way a
+/// failure detail is cleaned. A text that still names the key is dropped.
+fn truncated_reasoning(error: &ModelError, secrets: &neha::redact::SecretSet) -> Option<Box<str>> {
+    let reasoning = match error {
+        ModelError::Truncated {
+            partial_reasoning, ..
+        } => partial_reasoning.clone(),
+        ModelError::Retried { source, .. } => return truncated_reasoning(source, secrets),
+        _ => None,
+    }?;
+    let scrubbed = secrets.scrub_text(&reasoning);
+    (!secrets.contains_unredacted_in_text(&scrubbed)).then(|| scrubbed.into_boxed_str())
+}
+
 impl neha::model::Model for SpaceModel<'_> {
     // The trait promises a `Send` future; `async fn` would not state that.
     #[allow(clippy::manual_async_fn)]
@@ -400,6 +415,7 @@ impl neha::model::Model for SpaceModel<'_> {
                         context_too_large: error.context_too_large(),
                         budget_exceeded: error.is_budget_exceeded(),
                         truncated_tool_call: truncated_tool_call(&error),
+                        partial_reasoning: truncated_reasoning(&error, &key_secrets),
                     });
                 }
             };
@@ -884,6 +900,7 @@ mod tests {
                     usage,
                     reported_cost_micro_usd: None,
                     partial_text: Some("partial".to_owned()),
+                    partial_reasoning: None,
                     truncated_tool_call: false,
                 },
                 Some(RunFailureCode::Truncated),
@@ -1032,6 +1049,89 @@ mod tests {
             failure.detail
         );
         task.abort();
+    }
+
+    #[test]
+    fn truncated_reasoning_unwraps_retries_and_strips_the_key() {
+        use super::truncated_reasoning;
+        use crate::ModelError;
+        use neha::redact::SecretSet;
+        use neha::usage::Usage;
+
+        let truncated = |partial_reasoning: Option<&str>| ModelError::Truncated {
+            usage: Usage::default(),
+            reported_cost_micro_usd: None,
+            partial_text: None,
+            partial_reasoning: partial_reasoning.map(str::to_owned),
+            truncated_tool_call: false,
+        };
+        let retried = |source: ModelError| ModelError::Retried {
+            usage: Usage::default(),
+            source: Box::new(source),
+        };
+        let secrets = SecretSet::single("sk-secret-123");
+        let cases = [
+            (truncated(Some("thinking")), Some("thinking")),
+            (
+                retried(retried(truncated(Some("deep thinking")))),
+                Some("deep thinking"),
+            ),
+            (truncated(None), None),
+            (
+                truncated(Some("the key is sk-secret-123 here")),
+                Some("the key is [redacted] here"),
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(
+                truncated_reasoning(&error, &secrets).as_deref(),
+                expected,
+                "{error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_truncation_after_a_retry_carries_its_reasoning_but_never_in_the_detail() {
+        use crate::test_support::{ScriptedModelServer, ScriptedReply, sse_data_done};
+
+        // The first attempt reports usage before its stream ends, so the
+        // client wraps the second attempt's cut reply in `Retried`.
+        let server = ScriptedModelServer::start(vec![
+            ScriptedReply::stream_ended_usage("cut short", 10, 2),
+            ScriptedReply::sse(sse_data_done(&[
+                serde_json::json!({"choices": [{"delta": {"reasoning_content": "Still "}}]}),
+                serde_json::json!({"choices": [{"delta": {"reasoning": "thinking"}}]}),
+                serde_json::json!({"choices": [{"delta": {}, "finish_reason": "length"}]}),
+            ])),
+        ])
+        .await;
+        let client = ModelClient::fast_retry().unwrap();
+        let model = SpaceModel::new(
+            &client,
+            server.base_url(),
+            "sk-test",
+            "test-model",
+            "test-provider",
+            ProviderProtocol::ChatCompletions,
+            None,
+        );
+
+        let failure = neha::model::Model::complete(&model, request())
+            .await
+            .expect_err("a cut reply after a retry fails the call");
+
+        assert_eq!(failure.partial_reasoning.as_deref(), Some("Still thinking"));
+        assert_eq!(failure.partial_text, None);
+        assert_eq!(
+            failure.error_code,
+            Some(neha::model::RunFailureCode::Truncated)
+        );
+        assert!(
+            !failure.detail.contains("Still thinking"),
+            "the reasoning never reaches the detail: {}",
+            failure.detail
+        );
     }
 }
 

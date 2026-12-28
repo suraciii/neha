@@ -10735,6 +10735,7 @@ fn every_model_failure_sentence_names_the_class_its_error_code_carries() {
             usage: Usage::default(),
             reported_cost_micro_usd: None,
             partial_text: None,
+            partial_reasoning: None,
             truncated_tool_call: false,
         },
         ModelError::Filtered {
@@ -11461,7 +11462,12 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
         neha_loop::model::Message::user(
             "attached metrics\n\n[Background processes & coding sessions in this conversation]\n- running | session: sess-live",
         ),
-        neha_loop::model::Message::assistant("saved dashboard"),
+        // A span larger than the bounded summary it is replaced with: the
+        // post-admission gate rejects a summary that is not strictly smaller.
+        neha_loop::model::Message::assistant(format!(
+            "saved dashboard\n{}",
+            "the dashboard refresh kept every chart and filter".repeat(20)
+        )),
         neha_loop::model::Message::user("after cut"),
         neha_loop::model::Message::assistant_with_calls(
             None,
@@ -11583,7 +11589,12 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
     ];
     let retained_messages = vec![
         neha_loop::model::Message::system("sys"),
-        neha_loop::model::Message::user("prior summary"),
+        // Larger than the header + summary + references that replace it, so
+        // the post-admission gate accepts the compaction.
+        neha_loop::model::Message::user(format!(
+            "prior summary\n{}",
+            "the earlier handoff carried every open task".repeat(20)
+        )),
         neha_loop::model::Message::user("after cut"),
         neha_loop::model::Message::user(
             "final turn\n\n[Background processes & coding sessions in this conversation]\n- running | session: sess-live | label: integration build",
@@ -11624,6 +11635,75 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
             .count(),
         1,
         "retained background-sessions block must never be duplicated: {combined_retained}"
+    );
+
+    // Post-admission: a summary no smaller than the span it replaces is
+    // rejected before anything is committed, and the Run's cursors stay as
+    // they were. A tiny span with the fixed summary header and references is
+    // the simplest such case.
+    let prior = space
+        .plane
+        .store
+        .reader()
+        .compaction(chat, None, bot)
+        .await
+        .unwrap()
+        .expect("the earlier compaction committed");
+    let mut rejecting_recorder =
+        vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    rejecting_recorder.tainted = true;
+    rejecting_recorder.log.history_cursors = vec![
+        neha_bot::run::HistoryCursor {
+            seq: file_msg.seq,
+            at: file_msg.at,
+        },
+        neha_bot::run::HistoryCursor {
+            seq: page_msg.seq,
+            at: page_msg.at,
+        },
+    ];
+    let tiny_messages = vec![
+        neha_loop::model::Message::system("sys"),
+        neha_loop::model::Message::user("prior summary"),
+        neha_loop::model::Message::user("short"),
+        neha_loop::model::Message::assistant("tiny"),
+    ];
+    let rejected = rejecting_recorder
+        .compact(
+            1,
+            &tiny_messages,
+            &[],
+            // Overflow skips the Bot-reply gate so the tiny span reaches the
+            // summary and the post-admission check.
+            neha_loop::CompactionMode::Overflow,
+            1,
+        )
+        .await
+        .expect("compact succeeds");
+    assert!(
+        rejecting_recorder.compactor.overflow_attempted,
+        "the cut and its summary were produced before the gate rejected them"
+    );
+    assert!(
+        rejected.is_none(),
+        "a summary not strictly smaller than its span is not committed"
+    );
+    assert_eq!(
+        space
+            .plane
+            .store
+            .reader()
+            .compaction(chat, None, bot)
+            .await
+            .unwrap()
+            .map(|view| view.up_to_seq),
+        Some(prior.up_to_seq),
+        "the rejected compaction advances no boundary"
+    );
+    assert_eq!(
+        rejecting_recorder.log.history_cursors.len(),
+        2,
+        "the rejected compaction keeps the Run's cursors"
     );
 
     // Recovery consistency: a fresh Run with 0 recorded steps attaches live

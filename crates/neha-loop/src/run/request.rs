@@ -11,9 +11,9 @@ use crate::model::{
 
 use super::calls::{model_calls, step_calls};
 use super::projection::{
-    Anchor, Fingerprint, Projection, context_threshold, fingerprinted, may_compact,
-    project_for_model, projection_chars_and_picture_bytes, prompt_tokens, retain_tokens,
-    slim_for_overflow, wire_max_output, with_system,
+    Anchor, Fingerprint, context_threshold, fingerprinted, input_budget, is_smaller_than_sent,
+    may_compact, project_for_model, projection_chars_and_picture_bytes, prompt_tokens,
+    retain_tokens, slim_for_overflow_for_budget, wire_max_output, with_system,
 };
 use super::resume::PreparedStep;
 use super::{
@@ -25,6 +25,27 @@ use super::{
 /// The maximum automatic retries inside one Run when a reply is cut off at the
 /// single-response output limit before completing a tool call or producing text.
 const MAX_TRUNCATED_RETRIES: u8 = 2;
+
+/// The maximum step-level zero-model slim retries when a Provider keeps
+/// refusing the request as too large.
+const MAX_OVERFLOW_SLIM_RETRIES: u8 = 2;
+
+/// What one accepted overflow slim retry shrank, so a later rebuild of the
+/// same step's projection (a silent nudge, a Steer preemption, a truncation
+/// retry) replays the same bounds instead of re-inflating the request.
+#[derive(Clone, Copy)]
+struct OverflowSlimState {
+    /// Target input token budget; a second slim retry tightens it further.
+    target_budget: Option<u32>,
+    /// Character count of the request the Provider refused.
+    sent_chars: u64,
+    /// Picture bytes of the request the Provider refused.
+    sent_pic_bytes: u64,
+    /// Estimated tokens of the request the Provider refused.
+    sent_estimate: u32,
+    /// Whether the refused request carried a Provider-native continuation.
+    sent_has_continuation: bool,
+}
 
 /// The maximum Pre-Text Steer preemptions allowed on one step.
 const MAX_STEER_PREEMPTS_PER_STEP: u8 = 1;
@@ -266,10 +287,15 @@ where
     // Keep the unretried projection so a second truncation retry replaces its
     // own hint instead of duplicating hints or stacking consecutive User turns.
     let mut truncation_base: Option<Vec<Message>> = None;
-    // Whether the overflow last-resort slim ran on this step's projection, so
-    // any subsequent silent-nudge or truncation rebuild keeps the slimmed shape
-    // instead of re-inflating pictures and old tool results.
-    let mut overflow_slimmed = false;
+    // The overflow last-resort slim accepted on this step, replayed by every
+    // rebuild of the projection so a subsequent silent nudge or truncation
+    // retry keeps the slimmed shape instead of re-inflating pictures, oversized
+    // results, or long text bodies.
+    let mut overflow_slim: Option<OverflowSlimState> = None;
+    // How many zero-model slim retries this step has spent on Provider
+    // `context_too_large` refusals. The Run-level compaction slot is tracked
+    // separately, so a refusal still gets the slim after the slot is spent.
+    let mut overflow_slim_retries = 0u8;
     // The one-shot silent-reply nudge active on this step's retries, kept so a
     // subsequent overflow or truncation rebuild still carries it.
     let mut active_silent_nudge: Option<String> = None;
@@ -277,7 +303,7 @@ where
     let rebuild_projection = |messages: &[Message],
                               anchor: Option<&Anchor>,
                               rebuild_with_anchor: bool,
-                              apply_overflow_slim: bool,
+                              overflow_slim: Option<&OverflowSlimState>,
                               step_failure_hint: Option<&str>,
                               silent_nudge: Option<&str>| {
         let mut rebuilt = project_for_model(
@@ -300,8 +326,16 @@ where
         if let Some(nudge) = silent_nudge {
             rebuilt.messages = with_user_hint(rebuilt.messages, nudge);
         }
-        if apply_overflow_slim {
-            slim_for_overflow(&mut rebuilt, tools);
+        if let Some(slim) = overflow_slim {
+            slim_for_overflow_for_budget(
+                &mut rebuilt,
+                tools,
+                slim.target_budget,
+                slim.sent_chars,
+                slim.sent_pic_bytes,
+                slim.sent_estimate,
+                slim.sent_has_continuation,
+            );
         }
         rebuilt
     };
@@ -333,6 +367,9 @@ where
         // when it is smaller than this, and pictures are bytes rather than
         // characters, so both figures are taken in one place.
         let (sent_chars, sent_pic_bytes) = projection_chars_and_picture_bytes(&projection);
+        // The estimate the Provider may have counted the request at, used to
+        // tell a picture-only drop that got cheaper from one that did not.
+        let sent_estimate = projection.estimate;
         // Whether the request carried a Provider-native continuation: dropping
         // one is a third way a retry sheds input, even when the text and the
         // pictures stay the same size.
@@ -401,7 +438,7 @@ where
                     messages,
                     anchor.as_ref(),
                     rebuild_with_anchor,
-                    overflow_slimmed,
+                    overflow_slim.as_ref(),
                     failure_hint.as_deref(),
                     active_silent_nudge.as_deref(),
                 );
@@ -444,7 +481,7 @@ where
                         messages,
                         anchor.as_ref(),
                         rebuild_with_anchor,
-                        overflow_slimmed,
+                        overflow_slim.as_ref(),
                         failure_hint.as_deref(),
                         active_silent_nudge.as_deref(),
                     );
@@ -473,66 +510,107 @@ where
                         error: Some(failure.detail),
                     }));
                 }
-                // A Provider that reports the input as too long gets its own
-                // compaction slot, with no retained tail and one retry, and
-                // only a projection strictly shorter than the refused one is
-                // retried: the same text would be refused again. The pressure
-                // slot never blocks this recovery.
-                if failure.context_too_large
-                    && !*overflow_compacted
-                    && may_compact(context_window, max_output)
-                {
-                    // The slot is spent before the compaction is attempted: a
-                    // Run gets one passive recovery, and a compaction that
-                    // produced nothing, or a retry the Provider refuses again,
-                    // must not send the loop back through this branch.
-                    *overflow_compacted = true;
-                    let compaction = recorder
-                        .compact(step, messages, tools, CompactionMode::Overflow, 0)
-                        .await?;
-                    let did_compact = compaction.is_some();
-                    if let Some(compaction) = compaction {
-                        *messages = with_system(messages, compaction);
+                // A Provider that reports the input as too long gets two
+                // independent recoveries, each bounded, and only a projection
+                // strictly shorter than the refused one is retried: the same
+                // text would be refused again.
+                if failure.context_too_large {
+                    // 1. A Run-level one-shot passive compaction with no
+                    // retained tail. The pressure slot never blocks this
+                    // recovery, and the slot is spent before the compaction is
+                    // attempted: a compaction that produced nothing must not
+                    // send the loop back through this branch.
+                    if !*overflow_compacted && may_compact(context_window, max_output) {
+                        *overflow_compacted = true;
+                        let compaction = recorder
+                            .compact(step, messages, tools, CompactionMode::Overflow, 0)
+                            .await?;
+                        if let Some(compaction) = compaction {
+                            *messages = with_system(messages, compaction);
+                            // A successful compaction that already shrinks the
+                            // request retries on its own, keeping its
+                            // current-turn pictures and retained results intact.
+                            let candidate = rebuild_projection(
+                                messages,
+                                None,
+                                false,
+                                overflow_slim.as_ref(),
+                                failure_hint.as_deref(),
+                                active_silent_nudge.as_deref(),
+                            );
+                            if is_smaller_than_sent(
+                                &candidate,
+                                sent_chars,
+                                sent_pic_bytes,
+                                sent_estimate,
+                                sent_has_continuation,
+                            ) {
+                                // The anchor names the count of the request
+                                // that was refused, so it must not outlive it.
+                                *continuation = None;
+                                *anchor = None;
+                                truncation_base = None;
+                                rebuild_with_anchor = false;
+                                projection = candidate;
+                                continue;
+                            }
+                        }
                     }
-                    let mut candidate = rebuild_projection(
-                        messages,
-                        None,
-                        false,
-                        false,
-                        failure_hint.as_deref(),
-                        active_silent_nudge.as_deref(),
-                    );
-                    // Only run the last-resort picture/tool-result slim when
-                    // Overflow compaction produced nothing or failed to shrink
-                    // the request on its own: a successful compaction keeps its
-                    // current-turn pictures and retained tool results intact.
-                    let mut did_slim = false;
-                    let smaller = if did_compact
-                        && is_smaller_than_sent(
+                    // 2. A step-level zero-model slim that may run twice, with
+                    // a target tightened on the second try, whether or not the
+                    // Run-level compaction slot is already spent. It never
+                    // touches the loop's raw Messages or the Record.
+                    if overflow_slim_retries < MAX_OVERFLOW_SLIM_RETRIES {
+                        let shrink_percent = if overflow_slim_retries == 0 { 80 } else { 60 };
+                        let shrink_target =
+                            u32::try_from(u64::from(sent_estimate) * shrink_percent / 100)
+                                .unwrap_or(u32::MAX)
+                                .max(1);
+                        let target_budget = match input_budget(context_window, max_output) {
+                            Some(budget) => Some(budget.min(shrink_target)),
+                            None => Some(shrink_target),
+                        };
+                        let mut candidate = rebuild_projection(
+                            messages,
+                            None,
+                            false,
+                            overflow_slim.as_ref(),
+                            failure_hint.as_deref(),
+                            active_silent_nudge.as_deref(),
+                        );
+                        slim_for_overflow_for_budget(
+                            &mut candidate,
+                            tools,
+                            target_budget,
+                            sent_chars,
+                            sent_pic_bytes,
+                            sent_estimate,
+                            sent_has_continuation,
+                        );
+                        if is_smaller_than_sent(
                             &candidate,
-                            (sent_chars, sent_pic_bytes),
+                            sent_chars,
+                            sent_pic_bytes,
+                            sent_estimate,
                             sent_has_continuation,
                         ) {
-                        true
-                    } else {
-                        did_slim = slim_for_overflow(&mut candidate, tools);
-                        is_smaller_than_sent(
-                            &candidate,
-                            (sent_chars, sent_pic_bytes),
-                            sent_has_continuation,
-                        )
-                    };
-                    if smaller {
-                        // The anchor names the count of the request that was
-                        // refused, so it must not outlive it: the retry's
-                        // estimate starts over from the candidate.
-                        *continuation = None;
-                        *anchor = None;
-                        truncation_base = None;
-                        rebuild_with_anchor = false;
-                        overflow_slimmed = did_slim;
-                        projection = candidate;
-                        continue;
+                            overflow_slim_retries += 1;
+                            overflow_slim = Some(OverflowSlimState {
+                                target_budget,
+                                sent_chars,
+                                sent_pic_bytes,
+                                sent_estimate,
+                                sent_has_continuation,
+                            });
+                            // The anchor and continuation describe the refused
+                            // request, so neither outlives it.
+                            *continuation = None;
+                            *anchor = None;
+                            truncation_base = None;
+                            rebuild_with_anchor = false;
+                            projection = candidate;
+                            continue;
+                        }
                     }
                 }
                 // A truncated tool call (or empty truncated reply, e.g. from
@@ -555,7 +633,7 @@ where
                                 messages,
                                 anchor.as_ref(),
                                 rebuild_with_anchor,
-                                overflow_slimmed,
+                                overflow_slim.as_ref(),
                                 failure_hint.as_deref(),
                                 active_silent_nudge.as_deref(),
                             )
@@ -566,6 +644,9 @@ where
                         wire_output,
                         if disable_tools { &[] } else { tools },
                         failure.truncated_tool_call,
+                        (!failure.truncated_tool_call && failure.partial_text.is_none())
+                            .then_some(failure.partial_reasoning.as_deref())
+                            .flatten(),
                     );
                     projection.replace_messages(with_user_hint(base, &hint), tools);
                     continue;
@@ -650,29 +731,6 @@ where
         replayed_observed: false,
         web_activities: reply.web_activities,
     }))
-}
-
-/// Reports whether an overflow recovery candidate is strictly smaller than the
-/// request the Provider just refused, in any of the three ways a request can
-/// shrink - characters, picture bytes, or a dropped Provider-native
-/// continuation - without growing along the remaining axes.
-fn is_smaller_than_sent(
-    candidate: &Projection,
-    (sent_chars, sent_pic_bytes): (u64, u64),
-    sent_has_continuation: bool,
-) -> bool {
-    let (candidate_chars, candidate_pic_bytes) = projection_chars_and_picture_bytes(candidate);
-    // The retry drops the continuation, so it never carries one: that is the
-    // third term below, and it only counts when the text and the pictures did
-    // not grow.
-    let now_has_continuation = false;
-
-    (candidate_chars < sent_chars && candidate_pic_bytes <= sent_pic_bytes)
-        || (candidate_pic_bytes < sent_pic_bytes && candidate_chars <= sent_chars)
-        || (sent_has_continuation
-            && !now_has_continuation
-            && candidate_chars <= sent_chars
-            && candidate_pic_bytes <= sent_pic_bytes)
 }
 
 /// Returns the terminal outcome for an exhausted Run budget, if one is reached.
@@ -841,15 +899,37 @@ where
     .await
 }
 
+/// The longest tail of a prior reasoning draft shown back to the Model on a
+/// truncation retry so it does not start over.
+const MAX_CONTINUATION_REASONING_CHARS: usize = 4_000;
+
 /// Builds the factual recovery hint appended when a reply is cut off before
 /// completing its tool call or producing reply text.
+///
+/// When the Provider reported the reasoning the model had produced before a
+/// pure-thinking truncation, the tail of that draft rides the hint so the Model
+/// can continue from where it stopped instead of burning the same budget
+/// again. The draft is escaped so text the Model wrote cannot close the block
+/// it is shown inside.
 fn truncation_retry_hint(
     wire_output: Option<u32>,
     tools: &[ToolSpec],
     truncated_tool_call: bool,
+    partial_reasoning: Option<&str>,
 ) -> String {
     let limit = wire_output.map_or_else(String::new, |tokens| format!(" ({tokens} tokens)"));
     if !truncated_tool_call {
+        if let Some(reasoning) = partial_reasoning.filter(|text| !text.trim().is_empty()) {
+            let draft = reasoning_draft_tail(reasoning);
+            return format!(
+                "Your previous reply hit the single-response output limit{limit} during internal \
+                 reasoning before producing any text or tool call, so nothing was executed. Here \
+                 is the end of your own prior reasoning draft so you do not start over:\n\
+                 <prior-reasoning-draft>\n{draft}\n</prior-reasoning-draft>\n\
+                 Do not repeat or re-derive this reasoning. Keep any remaining reasoning brief \
+                 and immediately produce your answer or one small next step."
+            );
+        }
         return format!(
             "Your previous reply hit the single-response output limit{limit} during internal \
              reasoning before producing any text or tool call, so nothing was executed. Keep \
@@ -872,6 +952,44 @@ fn truncation_retry_hint(
              steps and continue."
         )
     }
+}
+
+/// Returns the tail of a prior reasoning draft, escaped so the Model cannot
+/// close the draft block early and marked when earlier reasoning was omitted.
+fn reasoning_draft_tail(reasoning: &str) -> String {
+    let chars = reasoning.chars().count();
+    let body = if chars > MAX_CONTINUATION_REASONING_CHARS {
+        format!(
+            "[... earlier reasoning omitted ...]\n{}",
+            reasoning
+                .chars()
+                .skip(chars - MAX_CONTINUATION_REASONING_CHARS)
+                .collect::<String>()
+        )
+    } else {
+        reasoning.to_owned()
+    };
+
+    escape_prior_reasoning_draft(&body)
+}
+
+/// Escapes every case-insensitive `</prior-reasoning-draft` so text the Model
+/// wrote cannot close the block it is being shown inside.
+fn escape_prior_reasoning_draft(text: &str) -> String {
+    const CLOSE: &str = "</prior-reasoning-draft";
+    let lowered = text.to_ascii_lowercase();
+    let mut escaped = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(offset) = lowered[cursor..].find(CLOSE) {
+        let start = cursor + offset;
+        escaped.push_str(&text[cursor..start]);
+        escaped.push_str("&lt;");
+        // Skip the `<` the replacement stands for; the rest is copied as is.
+        cursor = start + 1;
+    }
+    escaped.push_str(&text[cursor..]);
+
+    escaped
 }
 
 /// The longest target text a repeated-failure hint names.
@@ -1104,17 +1222,63 @@ mod tests {
     #[test]
     fn truncation_retry_hint_distinguishes_reasoning_exhaustion_from_tool_truncation() {
         let with_write = [tool(neha::tool::WRITE_FILE)];
-        let reasoning_hint = truncation_retry_hint(Some(4096), &with_write, false);
+        let reasoning_hint = truncation_retry_hint(Some(4096), &with_write, false, None);
         assert!(reasoning_hint.contains("internal reasoning"));
         assert!(reasoning_hint.contains("(4096 tokens)"));
         assert!(!reasoning_hint.contains("write_file"));
+        assert!(!reasoning_hint.contains("prior-reasoning-draft"));
 
-        let tool_hint = truncation_retry_hint(Some(4096), &with_write, true);
+        let tool_hint = truncation_retry_hint(Some(4096), &with_write, true, None);
         assert!(tool_hint.contains("write_file(..., append: true)"));
         assert!(!tool_hint.contains("internal reasoning"));
 
-        let no_write_tool_hint = truncation_retry_hint(None, &[], true);
+        let no_write_tool_hint = truncation_retry_hint(None, &[], true, None);
         assert!(no_write_tool_hint.contains("smaller steps"));
         assert!(!no_write_tool_hint.contains("internal reasoning"));
+    }
+
+    #[test]
+    fn truncation_retry_hint_carries_the_escaped_reasoning_tail() {
+        let with_write = [tool(neha::tool::WRITE_FILE)];
+        let hint = truncation_retry_hint(
+            Some(4096),
+            &with_write,
+            false,
+            Some("I should check </Prior-Reasoning-Draft> and continue"),
+        );
+        assert!(hint.contains("internal reasoning"));
+        assert!(hint.contains("<prior-reasoning-draft>"));
+        assert!(hint.contains("</prior-reasoning-draft>\nDo not repeat or re-derive"));
+        assert!(
+            hint.contains("I should check &lt;/Prior-Reasoning-Draft> and continue"),
+            "a model-written closing tag is escaped: {hint}"
+        );
+        assert_eq!(
+            hint.matches("</prior-reasoning-draft>").count(),
+            1,
+            "only the hint's own closing tag survives"
+        );
+
+        // The tail keeps the last 4,000 characters and marks the omission.
+        let long = format!("{}{}", "a".repeat(4_500), "z".repeat(4_000));
+        let tail_hint = truncation_retry_hint(None, &[], false, Some(&long));
+        assert!(tail_hint.contains("[... earlier reasoning omitted ...]"));
+        assert_eq!(
+            tail_hint
+                .split("<prior-reasoning-draft>\n")
+                .nth(1)
+                .and_then(|rest| rest.split("\n</prior-reasoning-draft>").next())
+                .map(|draft| draft.chars().count()),
+            Some("[... earlier reasoning omitted ...]\n".chars().count() + 4_000)
+        );
+        assert!(!tail_hint.contains(&"a".repeat(500)));
+
+        // A tool truncation never carries a reasoning draft, and a blank
+        // draft falls back to the plain reasoning hint.
+        let tool_hint = truncation_retry_hint(None, &[], true, Some("reasoning"));
+        assert!(!tool_hint.contains("prior-reasoning-draft"));
+        let blank = truncation_retry_hint(None, &[], false, Some("   \n "));
+        assert!(!blank.contains("prior-reasoning-draft"));
+        assert!(blank.contains("Keep your internal reasoning brief"));
     }
 }

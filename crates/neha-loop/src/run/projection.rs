@@ -641,12 +641,18 @@ impl Projection {
 
     /// Replaces the Messages and estimates them from zero, without an anchor.
     pub(super) fn replace_messages(&mut self, messages: Vec<Message>, tools: &[ToolSpec]) {
+        self.messages = messages;
+        self.recount_messages(tools);
+    }
+
+    /// Recounts the projection from zero after its Messages were edited in
+    /// place, without an anchor.
+    pub(super) fn recount_messages(&mut self, tools: &[ToolSpec]) {
         let tool_units = tool_token_units(tools);
-        let units: Vec<u64> = messages.iter().map(message_token_units).collect();
+        let units: Vec<u64> = self.messages.iter().map(message_token_units).collect();
         self.total_units = units.iter().copied().fold(tool_units, u64::saturating_add);
         self.units = Some(units);
         self.tool_units = Some(tool_units);
-        self.messages = messages;
         self.anchored = None;
         self.refresh_estimate();
     }
@@ -675,6 +681,60 @@ pub(super) fn projection_chars_and_picture_bytes(projection: &Projection) -> (u6
         });
 
     (chars, picture_bytes)
+}
+
+/// Reports whether an overflow recovery candidate is strictly smaller than the
+/// request the Provider just refused, in any of the three ways a request can
+/// shrink - characters, picture bytes, or a dropped Provider-native
+/// continuation - without growing along the remaining axes.
+///
+/// The last-resort slim and `request` share this one authoritative judgement:
+/// a retry is accepted only when it is smaller than what was refused, so the
+/// same text is never sent again. Dropping a picture may add a short omission
+/// marker while it still lowers the estimated cost, so a picture-only drop is
+/// accepted when the estimate says the request got cheaper.
+pub(super) fn is_smaller_than_sent(
+    candidate: &Projection,
+    sent_chars: u64,
+    sent_pic_bytes: u64,
+    sent_estimate: u32,
+    sent_has_continuation: bool,
+) -> bool {
+    let (candidate_chars, candidate_pic_bytes) = projection_chars_and_picture_bytes(candidate);
+
+    shrunk_figures(
+        candidate_chars,
+        candidate_pic_bytes,
+        candidate.estimate,
+        sent_chars,
+        sent_pic_bytes,
+        sent_estimate,
+        sent_has_continuation,
+    )
+}
+
+/// The one shrink rule [`is_smaller_than_sent`] applies, over figures a caller
+/// already holds so a staged slim does not recount the whole projection.
+#[allow(clippy::too_many_arguments)]
+fn shrunk_figures(
+    candidate_chars: u64,
+    candidate_pic_bytes: u64,
+    candidate_estimate: u32,
+    sent_chars: u64,
+    sent_pic_bytes: u64,
+    sent_estimate: u32,
+    sent_has_continuation: bool,
+) -> bool {
+    // The retry never carries a continuation, so dropping one counts as a
+    // shrink only when the text and the pictures did not grow.
+    let text_shrank = candidate_chars < sent_chars && candidate_pic_bytes <= sent_pic_bytes;
+    let pictures_shrank = candidate_pic_bytes < sent_pic_bytes
+        && (candidate_chars <= sent_chars || candidate_estimate < sent_estimate);
+    let continuation_dropped = sent_has_continuation
+        && candidate_chars <= sent_chars
+        && candidate_pic_bytes <= sent_pic_bytes;
+
+    text_shrank || pictures_shrank || continuation_dropped
 }
 
 /// The largest number of tool results a projection keeps raw.
@@ -709,28 +769,11 @@ const PRUNE_HYSTERESIS_PERCENT: u64 = 85;
 /// loses sight of its own active checklist during a long Run.
 ///
 /// `kept` is a parameter rather than [`KEPT_TOOL_RESULTS`] alone because the
-/// last-resort overflow slim (see [`slim_for_overflow`]) keeps fewer results
-/// than a normal pressure prune; both share this one definition of "old".
+/// last-resort overflow slim (see [`slim_for_overflow_for_budget`]) keeps fewer
+/// results than a normal pressure prune; both share this one definition of
+/// "old".
 fn old_tool_result_indices(messages: &[Message], kept: usize) -> Vec<usize> {
-    let plan_call_ids: std::collections::HashSet<&str> = messages
-        .iter()
-        .filter(|message| message.role == Role::Assistant)
-        .flat_map(|message| message.tool_calls.iter())
-        .filter(|call| call.name == neha::tool::PLAN)
-        .map(|call| call.id.as_str())
-        .collect();
-    let latest_plan_result = messages
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(index, message)| {
-            (message.role == Role::Tool
-                && message
-                    .tool_call_id
-                    .as_deref()
-                    .is_some_and(|id| plan_call_ids.contains(id)))
-            .then_some(index)
-        });
+    let latest_plan_result = latest_plan_result_index(messages);
     let results: Vec<usize> = messages
         .iter()
         .enumerate()
@@ -744,6 +787,30 @@ fn old_tool_result_indices(messages: &[Message], kept: usize) -> Vec<usize> {
         .copied()
         .filter(|index| Some(*index) != latest_plan_result)
         .collect()
+}
+
+/// Returns the index of the newest `plan` tool result, the one the prune and
+/// the last-resort slim both protect so the Model keeps its active checklist.
+fn latest_plan_result_index(messages: &[Message]) -> Option<usize> {
+    let plan_call_ids: std::collections::HashSet<&str> = messages
+        .iter()
+        .filter(|message| message.role == Role::Assistant)
+        .flat_map(|message| message.tool_calls.iter())
+        .filter(|call| call.name == neha::tool::PLAN)
+        .map(|call| call.id.as_str())
+        .collect();
+    messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, message)| {
+            (message.role == Role::Tool
+                && message
+                    .tool_call_id
+                    .as_deref()
+                    .is_some_and(|id| plan_call_ids.contains(id)))
+            .then_some(index)
+        })
 }
 
 /// The content a placeholder carries for one tool call identifier.
@@ -945,44 +1012,370 @@ fn prune_tool_results_until(
 /// protected separately, so the active checklist survives either way.
 pub(super) const OVERFLOW_KEPT_TOOL_RESULTS: usize = 1;
 
-/// Shrinks a request whose Provider refused it as too large, without a Model
-/// call: drops every picture, keeps only the newest tool result raw, and
-/// replaces the older ones with their placeholders when that is strictly
-/// shorter.
+/// The note a Message carries when the last-resort slim dropped its pictures.
+const OVERFLOW_IMAGE_OMITTED: &str = "[image omitted due to context limit]";
+
+/// The marker a clipped tool result carries where its middle was.
 ///
-/// This is the last resort behind [`CompactionMode::Overflow`]: it exists so a
-/// Run refused once still gets a request that is cheaper in the three ways a
-/// request can be - characters, picture bytes, and the Provider-native
-/// continuation - instead of ending on the refusal. Two rules keep it from
-/// making things worse: a result whose placeholder is not strictly shorter in
-/// characters keeps its text (a tiny result would otherwise grow into a longer
-/// placeholder, and characters are the unit [`chars_of`] and the retry
-/// judgement count), and the newest `plan` result is protected like every other
-/// prune protects it. The projection is recounted from zero because its estimate
-/// described the pictures and results this just removed.
-pub(super) fn slim_for_overflow(projection: &mut Projection, tools: &[ToolSpec]) -> bool {
-    let mut messages = std::mem::take(&mut projection.messages);
+/// It names the Record cursor that still holds the full output, so the Model
+/// can read back the ranges it needs instead of losing the result.
+fn overflow_tool_truncated_marker(call: &str) -> String {
+    format!(
+        "\n\n[... tool result truncated due to context limit; full output stays in the record — \
+         use read_history(call_id=\"{call}\") to inspect specific ranges ...]\n\n"
+    )
+}
+
+/// The marker a clipped User or Assistant text carries where its middle was.
+const OVERFLOW_TEXT_TRUNCATED: &str = "\n\n[... text truncated due to context limit; full message \
+     stays in the record — use read_history or search_history if needed ...]\n\n";
+
+/// The characters above which the last-resort slim clips the newest tool result
+/// and the newest `plan` result.
+const EMERGENCY_TOOL_CLIP_CHARS: usize = 4_608;
+/// The characters the clipped newest tool result keeps from its start.
+const EMERGENCY_TOOL_HEAD_CHARS: usize = 3_072;
+/// The characters the clipped newest tool result keeps from its end.
+const EMERGENCY_TOOL_TAIL_CHARS: usize = 1_024;
+/// The characters above which the last-resort slim clips a User text body.
+const EMERGENCY_USER_CLIP_CHARS: usize = 8_192;
+/// The characters a clipped User text body keeps from its start.
+const EMERGENCY_USER_HEAD_CHARS: usize = 4_096;
+/// The characters a clipped User text body keeps from its end.
+const EMERGENCY_USER_TAIL_CHARS: usize = 2_048;
+/// The characters a clipped Assistant text body keeps from its end.
+const EMERGENCY_ASSISTANT_TAIL_CHARS: usize = 1_024;
+/// The smallest text body the progressive halving stage leaves on one Message.
+const EMERGENCY_MIN_FLOOR_CHARS: usize = 1_024;
+
+/// Replaces the middle of `content` with `marker`, keeping whole Unicode
+/// characters at both ends.
+fn clip_middle(content: &str, head_chars: usize, tail_chars: usize, marker: &str) -> String {
+    let chars = content.chars().count();
+    let head: String = content.chars().take(head_chars).collect();
+    let tail: String = content
+        .chars()
+        .skip(chars.saturating_sub(tail_chars))
+        .collect();
+
+    format!("{head}{marker}{tail}")
+}
+
+/// Drops one Message's pictures and states the omission once, so the Model
+/// learns a picture existed rather than never seeing one.
+fn omit_pictures(message: &mut Message) -> bool {
+    if message.pictures.is_empty() {
+        return false;
+    }
+    message.pictures.clear();
+    let content = message.content.get_or_insert_default();
+    if !content.contains(OVERFLOW_IMAGE_OMITTED)
+        && !content.contains(neha::model::NON_VISION_PICTURE_NOTE)
+    {
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str(OVERFLOW_IMAGE_OMITTED);
+    }
+
+    true
+}
+
+/// The figures one candidate Message contributes to a shrink comparison.
+fn message_figures(message: &Message) -> (u64, u64) {
+    let chars = message_chars(message);
+    let picture_bytes = message.pictures.iter().fold(0u64, |bytes, picture| {
+        bytes.saturating_add(u64::try_from(picture.bytes.len()).unwrap_or(u64::MAX))
+    });
+
+    (chars, picture_bytes)
+}
+
+/// Applies one edit to a Message, keeps the candidate's figures and estimate up
+/// to date, and returns whether the Message changed.
+fn edit_message(
+    projection: &mut Projection,
+    index: usize,
+    tools: &[ToolSpec],
+    figures: &mut (u64, u64),
+    edit: impl FnOnce(&mut Message) -> bool,
+) -> bool {
+    let before = message_figures(&projection.messages[index]);
+    if !edit(&mut projection.messages[index]) {
+        return false;
+    }
+    let after = message_figures(&projection.messages[index]);
+    figures.0 = figures.0.saturating_sub(before.0).saturating_add(after.0);
+    figures.1 = figures.1.saturating_sub(before.1).saturating_add(after.1);
+    projection.recount(index, tools);
+
+    true
+}
+
+/// Clips an oversized newest tool result, naming the Record cursor that still
+/// holds the full output. Returns whether it changed.
+fn clip_overflow_tool_result(message: &mut Message) -> bool {
+    let Some(content) = message.content.as_deref() else {
+        return false;
+    };
+    if content.chars().count() <= EMERGENCY_TOOL_CLIP_CHARS {
+        return false;
+    }
+    let marker =
+        overflow_tool_truncated_marker(message.tool_call_id.as_deref().unwrap_or_default());
+    let clipped = clip_middle(
+        content,
+        EMERGENCY_TOOL_HEAD_CHARS,
+        EMERGENCY_TOOL_TAIL_CHARS,
+        &marker,
+    );
+    message.content = Some(clipped);
+
+    true
+}
+
+/// Replaces the newest tool result with its placeholder when that is strictly
+/// shorter in characters. Returns whether it changed.
+fn replace_overflow_tool_result(message: &mut Message) -> bool {
+    let placeholder = placeholder_content(message.tool_call_id.as_deref().unwrap_or_default());
+    let current_chars = message
+        .content
+        .as_deref()
+        .map_or(0, |content| content.chars().count());
+    if placeholder.chars().count() >= current_chars {
+        return false;
+    }
+    message.content = Some(placeholder);
+    message.pictures.clear();
+
+    true
+}
+
+/// Clips an oversized User or Assistant text body. Returns whether it changed.
+fn clip_overflow_text(message: &mut Message, head_chars: usize, tail_chars: usize) -> bool {
+    let Some(content) = message.content.as_deref() else {
+        return false;
+    };
+    if content.chars().count() <= EMERGENCY_USER_CLIP_CHARS {
+        return false;
+    }
+    let clipped = clip_middle(content, head_chars, tail_chars, OVERFLOW_TEXT_TRUNCATED);
+    message.content = Some(clipped);
+
+    true
+}
+
+/// Halves an oversized plain-text body down to the floor, keeping 60% of the
+/// target as its head and 40% as its tail. Returns whether it changed.
+///
+/// Near the floor the truncation marker can make the "halved" form as long as
+/// the body it replaces, so an edit that does not shorten the Message is
+/// refused: without that check a target the fixed prompt overhead makes
+/// unreachable would loop forever.
+fn halve_overflow_text(message: &mut Message) -> bool {
+    let Some(content) = message.content.as_deref() else {
+        return false;
+    };
+    let chars = content.chars().count();
+    if chars <= EMERGENCY_MIN_FLOOR_CHARS {
+        return false;
+    }
+    let target = (chars / 2).max(EMERGENCY_MIN_FLOOR_CHARS);
+    let head = target * 60 / 100;
+    let clipped = clip_middle(content, head, target - head, OVERFLOW_TEXT_TRUNCATED);
+    if clipped.chars().count() >= chars {
+        return false;
+    }
+    message.content = Some(clipped);
+
+    true
+}
+
+/// Shrinks a request whose Provider refused it as too large, without a Model
+/// call, in five progressively deeper stages that stop as soon as the candidate
+/// is smaller than the refused request and under `target_budget` when one is
+/// given.
+///
+/// This is the last resort behind [`CompactionMode::Overflow`]. One oversized
+/// result, `plan`, User body, a long Assistant body, or many medium Messages
+/// can each keep the request over the window after a Model-driven compaction
+/// has nothing left to cut, so the stages widen what may shrink without ever
+/// touching tool-call pairing:
+///
+/// 1. Drop every picture (stating the omission) and replace old tool results
+///    with their placeholders when that is strictly shorter.
+/// 2. Clip the newest tool result and the newest `plan` result to a head and a
+///    tail that name the Record cursor, then fall back to replacing the newest
+///    result with its placeholder (never the `plan` result, which already keeps
+///    its head and tail).
+/// 3. Clip oversized User texts from oldest to newest.
+/// 4. Clip oversized Assistant texts, never touching `tool_calls` or any tool
+///    Message.
+/// 5. Halve every remaining non-System User/Assistant text body, oldest first,
+///    down to a floor, until the target is met or every body reached it.
+///
+/// Returns whether anything changed. The candidate's figures and estimate are
+/// kept up to date with each edit, so a pass over a large history never
+/// recounts the whole projection.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn slim_for_overflow_for_budget(
+    projection: &mut Projection,
+    tools: &[ToolSpec],
+    target_budget: Option<u32>,
+    sent_chars: u64,
+    sent_pic_bytes: u64,
+    sent_estimate: u32,
+    sent_has_continuation: bool,
+) -> bool {
+    let satisfied = |projection: &Projection, figures: (u64, u64)| {
+        shrunk_figures(
+            figures.0,
+            figures.1,
+            projection.estimate,
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            sent_has_continuation,
+        ) && target_budget.is_none_or(|budget| projection.estimate < budget)
+    };
+    let mut figures = projection_chars_and_picture_bytes(projection);
+    if satisfied(projection, figures) {
+        return false;
+    }
     let mut changed = false;
-    for message in &mut messages {
-        if !message.pictures.is_empty() {
-            message.pictures.clear();
-            changed = true;
+
+    // Stage 1: pictures and old tool results.
+    for index in 0..projection.messages.len() {
+        changed |= edit_message(projection, index, tools, &mut figures, omit_pictures);
+    }
+    for index in old_tool_result_indices(&projection.messages, OVERFLOW_KEPT_TOOL_RESULTS) {
+        changed |= edit_message(
+            projection,
+            index,
+            tools,
+            &mut figures,
+            replace_overflow_tool_result,
+        );
+    }
+    if satisfied(projection, figures) {
+        return changed;
+    }
+
+    // Stage 2: the newest tool result, the newest `plan` result, then the
+    // newest tool result's placeholder.
+    let newest_tool = projection
+        .messages
+        .iter()
+        .rposition(|message| message.role == Role::Tool);
+    let latest_plan = latest_plan_result_index(&projection.messages);
+    if let Some(index) = newest_tool
+        && edit_message(
+            projection,
+            index,
+            tools,
+            &mut figures,
+            clip_overflow_tool_result,
+        )
+    {
+        changed = true;
+        if satisfied(projection, figures) {
+            return changed;
         }
     }
-    for index in old_tool_result_indices(&messages, OVERFLOW_KEPT_TOOL_RESULTS) {
-        let message = &mut messages[index];
-        let placeholder = placeholder_content(message.tool_call_id.as_deref().unwrap_or_default());
-        let current_chars = message
-            .content
-            .as_deref()
-            .map_or(0, |content| content.chars().count());
-        if placeholder.chars().count() < current_chars {
-            message.content = Some(placeholder);
-            message.pictures.clear();
-            changed = true;
+    if let Some(index) = latest_plan
+        && edit_message(
+            projection,
+            index,
+            tools,
+            &mut figures,
+            clip_overflow_tool_result,
+        )
+    {
+        changed = true;
+        if satisfied(projection, figures) {
+            return changed;
         }
     }
-    projection.replace_messages(messages, tools);
+    if let Some(index) = newest_tool
+        && Some(index) != latest_plan
+        && edit_message(
+            projection,
+            index,
+            tools,
+            &mut figures,
+            replace_overflow_tool_result,
+        )
+    {
+        changed = true;
+        if satisfied(projection, figures) {
+            return changed;
+        }
+    }
+
+    // Stage 3: oversized User texts, oldest first.
+    for index in 0..projection.messages.len() {
+        if projection.messages[index].role != Role::User {
+            continue;
+        }
+        if edit_message(projection, index, tools, &mut figures, |message| {
+            clip_overflow_text(
+                message,
+                EMERGENCY_USER_HEAD_CHARS,
+                EMERGENCY_USER_TAIL_CHARS,
+            )
+        }) {
+            changed = true;
+            if satisfied(projection, figures) {
+                return changed;
+            }
+        }
+    }
+
+    // Stage 4: oversized Assistant texts, oldest first, leaving every
+    // `tool_calls` list and tool Message exactly as it was.
+    for index in 0..projection.messages.len() {
+        if projection.messages[index].role != Role::Assistant {
+            continue;
+        }
+        if edit_message(projection, index, tools, &mut figures, |message| {
+            clip_overflow_text(
+                message,
+                EMERGENCY_USER_HEAD_CHARS,
+                EMERGENCY_ASSISTANT_TAIL_CHARS,
+            )
+        }) {
+            changed = true;
+            if satisfied(projection, figures) {
+                return changed;
+            }
+        }
+    }
+
+    // Stage 5: progressive halving of every remaining User/Assistant text body,
+    // down to a floor, across passes until the target is met or nothing can
+    // shrink further.
+    loop {
+        let mut halved = false;
+        for index in 0..projection.messages.len() {
+            if !matches!(
+                projection.messages[index].role,
+                Role::User | Role::Assistant
+            ) || !projection.messages[index].tool_calls.is_empty()
+            {
+                continue;
+            }
+            if edit_message(projection, index, tools, &mut figures, halve_overflow_text) {
+                halved = true;
+                changed = true;
+                if satisfied(projection, figures) {
+                    return changed;
+                }
+            }
+        }
+        if !halved {
+            break;
+        }
+    }
 
     changed
 }
@@ -1525,6 +1918,13 @@ mod tests {
         );
     }
 
+    /// The figures a slim compares against: characters, picture bytes, and the
+    /// estimate of the refused request.
+    fn slim_figures(projection: &super::Projection) -> (u64, u64, u32) {
+        let (chars, picture_bytes) = super::projection_chars_and_picture_bytes(projection);
+        (chars, picture_bytes, projection.estimate)
+    }
+
     #[test]
     fn the_overflow_slim_drops_pictures_and_short_results_keep_their_text() {
         use neha::computer::Picture;
@@ -1548,8 +1948,17 @@ mod tests {
             Message::tool_result_with_pictures("call-c", "C".repeat(9_000), vec![picture(16)]),
         ];
         let mut projection = super::Projection::new(messages, &[], None, HashMap::new());
+        let (sent_chars, sent_pic_bytes, sent_estimate) = slim_figures(&projection);
 
-        assert!(super::slim_for_overflow(&mut projection, &[]));
+        assert!(super::slim_for_overflow_for_budget(
+            &mut projection,
+            &[],
+            None,
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        ));
 
         assert!(
             projection
@@ -1558,6 +1967,11 @@ mod tests {
                 .all(|message| message.pictures.is_empty()),
             "every picture leaves the candidate: {:?}",
             projection.messages
+        );
+        assert_eq!(
+            projection.messages[1].content.as_deref(),
+            Some("render the page\n[image omitted due to context limit]"),
+            "a stripped picture states its omission once"
         );
         assert_eq!(
             projection.messages[2].content.as_deref(),
@@ -1573,14 +1987,29 @@ mod tests {
         );
         assert_eq!(
             projection.messages[4].content.as_deref(),
-            Some("C".repeat(9_000).as_str()),
-            "the newest result stays raw"
+            Some(
+                format!(
+                    "{}\n[image omitted due to context limit]",
+                    "C".repeat(9_000)
+                )
+                .as_str()
+            ),
+            "the newest result keeps its text and states the omitted picture"
         );
 
-        // Nothing left to shed: a second pass changes nothing and says so, so
-        // the caller does not retry a request that will be refused again.
+        // The candidate already satisfies the refused request's bounds: a
+        // second pass changes nothing and says so, so the caller does not
+        // retry a request that will be refused again.
         assert!(
-            !super::slim_for_overflow(&mut projection, &[]),
+            !super::slim_for_overflow_for_budget(
+                &mut projection,
+                &[],
+                None,
+                sent_chars,
+                sent_pic_bytes,
+                sent_estimate,
+                false,
+            ),
             "a slim projection stays as it is"
         );
     }
@@ -1613,8 +2042,17 @@ mod tests {
             Message::tool_result("call-2", "B".repeat(40)),
         ];
         let mut projection = super::Projection::new(messages, &[], None, HashMap::new());
+        let (sent_chars, sent_pic_bytes, sent_estimate) = slim_figures(&projection);
 
-        super::slim_for_overflow(&mut projection, &[]);
+        super::slim_for_overflow_for_budget(
+            &mut projection,
+            &[],
+            None,
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        );
 
         assert_eq!(
             projection.messages[3].content.as_deref(),
@@ -1634,6 +2072,350 @@ mod tests {
             projection.messages[5].content.as_deref(),
             Some("B".repeat(40).as_str()),
             "the newest result stays raw"
+        );
+    }
+
+    #[test]
+    fn the_overflow_slim_clips_the_newest_result_and_the_plan_with_record_pointers() {
+        use neha::computer::Picture;
+
+        fn picture(bytes: usize) -> Picture {
+            Picture {
+                media_type: "image/jpeg",
+                bytes: vec![7; bytes],
+                width: 1_920,
+                height: 1_080,
+                display_width: 1_920,
+                display_height: 1_080,
+            }
+        }
+
+        // A single oversized newest result: Stage 1 has nothing to shed, so
+        // Stage 2 clips its middle and keeps a Record pointer.
+        let head = "H".repeat(3_072);
+        let tail = "T".repeat(1_024);
+        let content = format!("{head}{}{tail}", "M".repeat(20_000));
+        let messages = vec![
+            Message::system("system"),
+            Message::user("read it"),
+            Message::assistant_with_calls(
+                None,
+                vec![call("call-new", "read_file", json!({"path": "big.log"}))],
+            ),
+            Message::tool_result("call-new", content.clone()),
+        ];
+        let mut projection = super::Projection::new(messages, &[], None, HashMap::new());
+        let (sent_chars, sent_pic_bytes, sent_estimate) = slim_figures(&projection);
+
+        assert!(super::slim_for_overflow_for_budget(
+            &mut projection,
+            &[],
+            None,
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        ));
+
+        let clipped = projection.messages[3]
+            .content
+            .as_deref()
+            .expect("the newest result keeps a body");
+        assert!(clipped.starts_with(&head));
+        assert!(clipped.ends_with(&tail));
+        assert!(
+            clipped.contains("use read_history(call_id=\"call-new\")"),
+            "the clip names the Record cursor: {clipped}"
+        );
+        assert!(
+            projection.messages[2].tool_calls.len() == 1,
+            "the tool call stays paired with its result"
+        );
+
+        // An oversized `plan` result is older than the newest result and
+        // protected from the placeholder, so Stage 2 clips it instead.
+        let plan_text = format!(
+            "plan recorded: 1/3 done — {}",
+            "verify every requirement before moving on; ".repeat(250)
+        );
+        assert!(plan_text.chars().count() > super::EMERGENCY_TOOL_CLIP_CHARS);
+        let messages = vec![
+            Message::system("system"),
+            Message::user("finish three items"),
+            Message::assistant_with_calls(
+                None,
+                vec![call("call-plan", neha::tool::PLAN, json!({}))],
+            ),
+            Message::tool_result("call-plan", plan_text.clone()),
+            Message::tool_result("call-new", "done"),
+        ];
+        let mut projection = super::Projection::new(messages, &[], None, HashMap::new());
+        let (sent_chars, sent_pic_bytes, sent_estimate) = slim_figures(&projection);
+
+        assert!(super::slim_for_overflow_for_budget(
+            &mut projection,
+            &[],
+            None,
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        ));
+
+        let clipped = projection.messages[3]
+            .content
+            .as_deref()
+            .expect("the plan keeps a body");
+        assert!(clipped.contains("use read_history(call_id=\"call-plan\")"));
+        assert!(clipped.chars().count() < plan_text.chars().count());
+
+        // Stage 1 pictures: a picture-only drop is accepted because the
+        // estimate fell even though the omission note added characters.
+        let messages = vec![
+            Message::system("system"),
+            Message::user("look").with_pictures(vec![picture(64)]),
+        ];
+        let mut projection = super::Projection::new(messages, &[], None, HashMap::new());
+        let (sent_chars, sent_pic_bytes, sent_estimate) = slim_figures(&projection);
+
+        assert!(super::slim_for_overflow_for_budget(
+            &mut projection,
+            &[],
+            None,
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        ));
+        assert!(super::is_smaller_than_sent(
+            &projection,
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        ));
+        assert!(
+            projection.messages[1]
+                .content
+                .as_deref()
+                .is_some_and(|text| text.ends_with("[image omitted due to context limit]"))
+        );
+    }
+
+    #[test]
+    fn the_overflow_slim_clips_a_long_user_text_oldest_first() {
+        let long_user = format!("U{}", "u".repeat(20_000));
+        let messages = vec![
+            Message::system("system"),
+            Message::user(long_user),
+            Message::assistant_with_calls(
+                None,
+                vec![call("call-1", "read_file", json!({"path": "a.txt"}))],
+            ),
+            Message::tool_result("call-1", "ok"),
+        ];
+        let mut projection = super::Projection::new(messages, &[], None, HashMap::new());
+        let (sent_chars, sent_pic_bytes, sent_estimate) = slim_figures(&projection);
+
+        assert!(super::slim_for_overflow_for_budget(
+            &mut projection,
+            &[],
+            None,
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        ));
+
+        let user = projection.messages[1]
+            .content
+            .as_deref()
+            .expect("the user text keeps a body");
+        assert!(user.starts_with(&format!("U{}", "u".repeat(4_095))));
+        assert!(user.contains("use read_history or search_history if needed"));
+        assert!(
+            user.ends_with(&"u".repeat(2_048)),
+            "the long User text keeps its head and tail"
+        );
+        assert_eq!(
+            projection.messages[2].tool_calls.len(),
+            1,
+            "tool pairing is never touched"
+        );
+        assert_eq!(
+            projection.messages[3].content.as_deref(),
+            Some("ok"),
+            "tool results are never edited by the text stages"
+        );
+    }
+
+    #[test]
+    fn the_overflow_slim_clips_a_long_assistant_text_without_touching_tool_calls() {
+        let long_assistant = format!("A{}", "a".repeat(20_000));
+        let messages = vec![
+            Message::system("system"),
+            Message::user("go"),
+            Message::assistant_with_calls(
+                Some(long_assistant),
+                vec![call("call-1", "read_file", json!({"path": "a.txt"}))],
+            ),
+            Message::tool_result("call-1", "ok"),
+        ];
+        let mut projection = super::Projection::new(messages, &[], None, HashMap::new());
+        let (sent_chars, sent_pic_bytes, sent_estimate) = slim_figures(&projection);
+
+        assert!(super::slim_for_overflow_for_budget(
+            &mut projection,
+            &[],
+            None,
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        ));
+
+        let assistant = projection.messages[2]
+            .content
+            .as_deref()
+            .expect("the assistant text keeps a body");
+        assert!(assistant.starts_with(&format!("A{}", "a".repeat(4_095))));
+        assert!(assistant.ends_with(&"a".repeat(1_024)));
+        assert!(assistant.contains("use read_history or search_history if needed"));
+        assert_eq!(
+            projection.messages[2].tool_calls.len(),
+            1,
+            "tool pairing is never touched"
+        );
+        assert_eq!(
+            projection.messages[2].tool_calls[0].id, "call-1",
+            "the call keeps its identifier"
+        );
+        assert_eq!(
+            projection.messages[3].content.as_deref(),
+            Some("ok"),
+            "tool results are never edited by the text stages"
+        );
+    }
+
+    #[test]
+    fn the_overflow_slim_halves_many_medium_messages_until_the_budget_is_met() {
+        let mut messages = vec![Message::system("system")];
+        for index in 0..30 {
+            messages.push(Message::user(format!("m{index}-{}", "x".repeat(5_990))));
+        }
+        let mut projection = super::Projection::new(messages, &[], None, HashMap::new());
+        let (sent_chars, sent_pic_bytes, sent_estimate) = slim_figures(&projection);
+        let target = sent_estimate * 60 / 100;
+
+        assert!(super::slim_for_overflow_for_budget(
+            &mut projection,
+            &[],
+            Some(target),
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        ));
+
+        assert!(
+            projection.estimate < target,
+            "many medium messages converge under the tightened target: {} < {target}",
+            projection.estimate
+        );
+        assert!(
+            projection.messages.iter().skip(1).all(|message| message
+                .content
+                .as_deref()
+                .is_some_and(|text| !text.is_empty())),
+            "every message keeps a body"
+        );
+    }
+
+    #[test]
+    fn the_overflow_slim_terminates_when_the_target_is_unreachable() {
+        // The marker makes a body stop shrinking near the floor, so a target
+        // the fixed prompt overhead makes unreachable must still end the
+        // halving stage instead of looping on an unchanged body.
+        let mut messages = vec![Message::system("system")];
+        for index in 0..3 {
+            messages.push(Message::user(format!("m{index}-{}", "x".repeat(2_000))));
+        }
+        let mut projection = super::Projection::new(messages, &[], None, HashMap::new());
+        let (sent_chars, sent_pic_bytes, sent_estimate) = slim_figures(&projection);
+
+        assert!(super::slim_for_overflow_for_budget(
+            &mut projection,
+            &[],
+            Some(1),
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        ));
+
+        for message in projection.messages.iter().skip(1) {
+            let chars = message
+                .content
+                .as_deref()
+                .expect("the User body keeps text")
+                .chars()
+                .count();
+            assert!(
+                (1_024..1_200).contains(&chars),
+                "the body stops at its marker floor: {chars}"
+            );
+        }
+
+        // A second pass with nothing left to shed returns without looping.
+        assert!(!super::slim_for_overflow_for_budget(
+            &mut projection,
+            &[],
+            Some(1),
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        ));
+    }
+
+    #[test]
+    fn the_overflow_slim_never_degrades_the_newest_plan_to_a_placeholder() {
+        let plan_text = format!("plan recorded — {}", "p".repeat(20_000));
+        let messages = vec![
+            Message::system("system"),
+            Message::user("go"),
+            Message::assistant_with_calls(
+                None,
+                vec![call("call-plan", neha::tool::PLAN, json!({}))],
+            ),
+            Message::tool_result("call-plan", plan_text),
+        ];
+        let mut projection = super::Projection::new(messages, &[], None, HashMap::new());
+        let (sent_chars, sent_pic_bytes, sent_estimate) = slim_figures(&projection);
+
+        // An unreachable target drives the slim through every stage.
+        assert!(super::slim_for_overflow_for_budget(
+            &mut projection,
+            &[],
+            Some(1),
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        ));
+
+        let content = projection.messages[3]
+            .content
+            .as_deref()
+            .expect("the plan keeps a body");
+        assert!(content.starts_with("plan recorded"));
+        assert!(
+            content.contains("use read_history(call_id=\"call-plan\")"),
+            "the clipped plan names its Record cursor: {content}"
+        );
+        assert!(
+            !content.starts_with("[tool result removed"),
+            "the active checklist is never replaced by a placeholder"
         );
     }
 

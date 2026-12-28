@@ -184,10 +184,41 @@ async fn a_length_finish_releases_no_tool_call() {
         Err(ModelError::Truncated {
             usage,
             partial_text,
+            partial_reasoning,
             ..
         }) => {
             assert_eq!(usage.budgeted(), 52);
             assert_eq!(partial_text, None, "the cut tool call is no reply text");
+            assert_eq!(partial_reasoning, None, "no reasoning streamed, none kept");
+        }
+        other => panic!("expected a truncated stream, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_length_finish_keeps_the_streamed_reasoning() {
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(sse_data_done(&[
+        serde_json::json!({"choices": [{"delta": {"reasoning_content": "First "}}]}),
+        serde_json::json!({"choices": [{"delta": {"reasoning": "second"}}]}),
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "length"}]}),
+    ]))])
+    .await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(request(server.base_url(), "sk-test")).await;
+
+    match error {
+        Err(ModelError::Truncated {
+            partial_text,
+            partial_reasoning,
+            ..
+        }) => {
+            assert_eq!(partial_text, None, "no reply text streamed");
+            assert_eq!(
+                partial_reasoning.as_deref(),
+                Some("First second"),
+                "both reasoning fields accumulate in stream order"
+            );
         }
         other => panic!("expected a truncated stream, got {other:?}"),
     }

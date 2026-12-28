@@ -1285,11 +1285,19 @@ async fn read_anthropic_stream(
                     .filter(|block| block.kind == "text")
                     .map(|block| block.text.as_str())
                     .collect();
+                // Only the thinking text is kept for the in-run retry; the
+                // blocks themselves (signed or redacted) are never replayed.
+                let reasoning: String = blocks
+                    .values()
+                    .filter(|block| block.kind == "thinking")
+                    .map(|block| block.thinking.as_str())
+                    .collect();
                 let truncated_tool_call = blocks.values().any(|block| block.kind == "tool_use");
                 return Err(ModelError::Truncated {
                     usage,
                     reported_cost_micro_usd,
                     partial_text: super::partial_text(text),
+                    partial_reasoning: super::partial_text(reasoning),
                     truncated_tool_call,
                 });
             }

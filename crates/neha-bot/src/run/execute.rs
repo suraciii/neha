@@ -39,7 +39,7 @@ use neha_record::store::{AppendRequest, ProjectedStore};
 use super::RunQueue;
 use super::journal::{
     CallIndex, Compactor, InstructionState, McpCatalog, ReasoningRedactor, RunLog, RunRecorder,
-    ToolCatalog, TrustedMcp, append_compacted_references,
+    ToolCatalog, TrustedMcp, append_compacted_references, summary_message, summary_up_to_at,
 };
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
@@ -301,6 +301,7 @@ pub async fn compact_history(
     let Some(summary) = summary else {
         return (history, history_cursors, initial_memory_window);
     };
+    let summary = compactor.bound_summary(summary);
     if cancel.is_cancelled() {
         return (history, history_cursors, initial_memory_window);
     }
@@ -315,6 +316,27 @@ pub async fn compact_history(
     ))
     .await;
     if cancel.is_cancelled() {
+        return (history, history_cursors, initial_memory_window);
+    }
+    // Post-admission: both Pressure and Overflow refuse a summary that is not
+    // strictly smaller than the span it replaces. The total prompt estimate
+    // mirrors the pre-run trigger's measurement (system + history + tools),
+    // with the replaced span's tokens swapped for the summary's.
+    let up_to_at = summary_up_to_at(
+        snapshot.messages.iter(),
+        snapshot.chat,
+        plan.thread,
+        plan.up_to_seq,
+    );
+    let before_span_tokens = neha_loop::estimate_tokens(&plan.span, &[]);
+    let after_summary_tokens =
+        neha_loop::estimate_tokens(&[summary_message(&summary, plan.up_to_seq, up_to_at)], &[]);
+    let before_total_tokens =
+        neha_loop::estimate_tokens_with_system(Some(&system), &history, &tools);
+    let after_total_tokens = before_total_tokens
+        .saturating_sub(before_span_tokens)
+        .saturating_add(after_summary_tokens);
+    if !compactor.admit_compaction(before_span_tokens, after_summary_tokens, after_total_tokens) {
         return (history, history_cursors, initial_memory_window);
     }
     if let Err(error) = log
