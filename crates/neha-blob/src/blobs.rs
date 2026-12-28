@@ -238,7 +238,7 @@ impl Blobs {
     /// more than `max_bytes` stops at once, cleans up every temporary object,
     /// and answers [`BlobsError::FileTooLarge`]. A local store publishes the
     /// finished scratch file with a hard link; a remote store streams into a
-    /// staging object and conditionally copies it to the content key, so an
+    /// staging object and promotes it to the content key when absent, so an
     /// object that already exists is reused and never replaced.
     pub async fn put_stream<S>(&self, stream: S, max_bytes: u64) -> Result<StoredBlob, BlobsError>
     where
@@ -305,32 +305,17 @@ impl Blobs {
                     return Err(BlobsError::ObjectConflict);
                 }
             }
-            Backend::Remote => {
-                let payload = Bytes::copy_from_slice(bytes);
-                let written = s3::write_remote(&self.operator, &key, payload.clone()).await;
-                match written {
-                    Ok(_) => {}
-                    // Another writer stored this package first. Identical
-                    // archives are idempotent; different bytes are not.
-                    Err(error) if error.kind() == ErrorKind::ConditionNotMatch => {
-                        self.verify_existing_plugin_archive(&key, bytes).await?;
-                    }
-                    Err(error) if s3::is_conditional_write_unsupported(&error) => {
-                        match self.operator.stat(&key).await {
-                            Ok(_) => {
-                                self.verify_existing_plugin_archive(&key, bytes).await?;
-                            }
-                            Err(stat_error) if stat_error.kind() == ErrorKind::NotFound => {
-                                s3::write_remote_unconditional(&self.operator, &key, payload)
-                                    .await
-                                    .map_err(BlobsError::Backend)?;
-                            }
-                            Err(stat_error) => return Err(BlobsError::Backend(stat_error)),
-                        }
-                    }
-                    Err(error) => return Err(BlobsError::Backend(error)),
+            Backend::Remote => match self.operator.stat(&key).await {
+                Ok(_) => {
+                    self.verify_existing_plugin_archive(&key, bytes).await?;
                 }
-            }
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    s3::write_remote(&self.operator, &key, Bytes::copy_from_slice(bytes))
+                        .await
+                        .map_err(BlobsError::Backend)?;
+                }
+                Err(error) => return Err(BlobsError::Backend(error)),
+            },
         }
 
         Ok(())
@@ -807,20 +792,12 @@ impl Blobs {
     async fn put_immutable(&self, key: &str, bytes: Bytes) -> Result<(), BlobsError> {
         match &self.backend {
             Backend::Local { root, scratch } => local::local_put(root, scratch, key, &bytes).await,
-            Backend::Remote => match s3::write_remote(&self.operator, key, bytes.clone()).await {
-                Ok(()) => Ok(()),
-                // Another writer stored these bytes first; nothing to do.
-                Err(error) if error.kind() == ErrorKind::ConditionNotMatch => Ok(()),
-                Err(error) if s3::is_conditional_write_unsupported(&error) => {
-                    match self.operator.stat(key).await {
-                        Ok(_) => Ok(()),
-                        Err(stat_error) if stat_error.kind() == ErrorKind::NotFound => {
-                            s3::write_remote_unconditional(&self.operator, key, bytes)
-                                .await
-                                .map_err(BlobsError::Backend)
-                        }
-                        Err(stat_error) => Err(BlobsError::Backend(stat_error)),
-                    }
+            Backend::Remote => match self.operator.stat(key).await {
+                Ok(_) => Ok(()),
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    s3::write_remote(&self.operator, key, bytes)
+                        .await
+                        .map_err(BlobsError::Backend)
                 }
                 Err(error) => Err(BlobsError::Backend(error)),
             },
