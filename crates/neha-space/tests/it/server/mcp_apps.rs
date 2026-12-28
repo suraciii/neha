@@ -1608,7 +1608,10 @@ async fn an_mcp_app_whose_redaction_outgrows_a_file_records_no_card() {
     // scrubber does not absorb, so the redacted bytes grow rather than collapse
     // into one marker. The Space must bound the redacted bytes, not the
     // server's: a File the record would refuse must never be staged.
-    let html = "q ".repeat(3_500_000);
+    // Each `"q "` (2 bytes) expands to `"[redacted] "` (11 bytes) on redaction,
+    // staying well under MCP's 32 MiB raw frame cap while growing past
+    // `MAX_FILE_BYTES` after scrubbing.
+    let html = "q ".repeat((MAX_FILE_BYTES as usize / 11) + 100_000);
     let (_chat, run, events, _log, _recorded, server_task, provider_task) = mcp_app_run_with(
         &running,
         &mut socket,
