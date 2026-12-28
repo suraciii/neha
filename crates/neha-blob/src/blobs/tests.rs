@@ -525,8 +525,8 @@ fn s3_never_replaces_an_existing_object() {
         let Some(storage) = test_s3::storage() else {
             return;
         };
-        // A different content already sits under this digest; the conditional
-        // write must report the object exists instead of replacing it.
+        // A different content already sits under this digest; the write must
+        // see the existing object instead of replacing it.
         test_s3::write_object(&storage, ABC, b"seeded").await;
         let dir = tempfile::tempdir().unwrap();
         let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage.clone())).unwrap();
@@ -710,6 +710,7 @@ fn a_suspended_s3_request_times_out_instead_of_hanging() {
     test_s3::block_on(async {
         let s3 = FakeS3::start().await;
         let store = s3.store().clone();
+        store.set_reject_if_none_match(true);
         s3.register_credentials("test", "test");
         super::set_test_s3_timeout_for_endpoint(s3.endpoint(), Duration::from_millis(500));
         let storage = s3.s3_storage("neha", "timeout");
@@ -771,6 +772,7 @@ fn a_large_s3_object_uploads_as_multipart_chunks_and_keeps_its_bytes() {
     test_s3::block_on(async {
         let s3 = FakeS3::start().await;
         let store = s3.store().clone();
+        store.set_reject_if_none_match(true);
         s3.register_credentials("test", "test");
         let storage = s3.s3_storage("neha", "chunks");
         let dir = tempfile::tempdir().unwrap();
@@ -800,20 +802,18 @@ fn a_large_s3_object_uploads_as_multipart_chunks_and_keeps_its_bytes() {
         assert_eq!(store.pending_uploads(), 0);
         assert_eq!(store.aborted_uploads(), 0);
 
-        // Re-uploading the same large object hits conditional `412` on
-        // `CompleteMultipartUpload` and must abort its incomplete upload.
+        // Re-uploading the same large object stops at `stat` without starting
+        // another multipart upload.
+        let parts_before = store.part_uploads();
         let duplicate = blobs.put_slice(&payload).await.unwrap();
         assert_eq!(duplicate, digest);
         assert_eq!(
-            store.aborted_uploads(),
-            1,
-            "a 412 duplicate multipart upload must be aborted"
+            store.part_uploads(),
+            parts_before,
+            "a duplicate large upload must not re-upload parts"
         );
-        assert_eq!(
-            store.pending_uploads(),
-            0,
-            "no incomplete multipart upload remains after 412"
-        );
+        assert_eq!(store.aborted_uploads(), 0);
+        assert_eq!(store.pending_uploads(), 0);
     });
 }
 
@@ -827,6 +827,7 @@ fn a_stalled_s3_part_times_out_instead_of_waiting_for_the_whole_object() {
     test_s3::block_on(async {
         let s3 = FakeS3::start().await;
         let store = s3.store().clone();
+        store.set_reject_if_none_match(true);
         s3.register_credentials("test", "test");
         super::set_test_s3_timeout_for_endpoint(s3.endpoint(), Duration::from_millis(300));
         let storage = s3.s3_storage("neha", "stall-parts");
@@ -1336,6 +1337,7 @@ fn s3_streamed_uploads_promote_through_staging_and_never_replace_content() {
     test_s3::block_on(async {
         let s3 = FakeS3::start().await;
         let store = s3.store().clone();
+        store.set_reject_if_none_match(true);
         s3.register_credentials("test", "test");
         let storage = s3.s3_storage("neha", "stream");
         let dir = tempfile::tempdir().unwrap();
@@ -1415,6 +1417,7 @@ fn s3_streamed_upload_removes_staging_when_the_copy_fails() {
     test_s3::block_on(async {
         let s3 = FakeS3::start().await;
         let store = s3.store().clone();
+        store.set_reject_if_none_match(true);
         s3.register_credentials("test", "test");
         let storage = s3.s3_storage("neha", "copyfail");
         let dir = tempfile::tempdir().unwrap();
@@ -1487,7 +1490,7 @@ fn cancelling_a_stalled_remote_stream_aborts_and_deletes_staging() {
 
 #[cfg(feature = "test-support")]
 #[test]
-fn cancelling_a_stalled_conditional_copy_fallback_aborts_its_upload() {
+fn cancelling_a_stalled_copy_fallback_aborts_its_upload() {
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -1514,7 +1517,7 @@ fn cancelling_a_stalled_conditional_copy_fallback_aborts_its_upload() {
             }
         })
         .await
-        .expect("the conditional-copy fallback reached its stalled part upload");
+        .expect("the copy fallback reached its stalled part upload");
 
         promote.abort();
         assert!(promote.await.unwrap_err().is_cancelled());
@@ -1605,6 +1608,7 @@ fn s3_ranges_and_derived_objects_round_trip() {
     test_s3::block_on(async {
         let s3 = FakeS3::start().await;
         let store = s3.store().clone();
+        store.set_reject_if_none_match(true);
         s3.register_credentials("test", "test");
         let storage = s3.s3_storage("neha", "range");
         let dir = tempfile::tempdir().unwrap();
@@ -2647,56 +2651,8 @@ fn store_keys(store: &crate::test_fake_s3::FakeStore) -> Vec<String> {
 }
 
 #[test]
-fn conditional_write_unsupported_matches_only_unsupported_and_permanent_not_implemented() {
+fn blobs_error_backend_kind_exposes_closed_opendal_kind() {
     use opendal::ErrorKind;
-
-    assert!(super::s3::is_conditional_write_unsupported(
-        &opendal::Error::new(ErrorKind::Unsupported, "unsupported")
-    ));
-    for message in [
-        "status: 400 Bad Request, body: <Code>NotImplemented</Code>",
-        "status: 501 Not Implemented",
-        "InvalidArgument: header If-None-Match is not allowed",
-    ] {
-        let error = opendal::Error::new(ErrorKind::Unexpected, message);
-        assert!(
-            super::s3::is_conditional_write_unsupported(&error),
-            "expected match for permanent Unexpected: {message}"
-        );
-    }
-
-    // Temporary 5xx, retry-exhausted Persistent failures, and non-unsupported
-    // error kinds must never trigger fallback.
-    let temporary =
-        opendal::Error::new(ErrorKind::Unexpected, "501 NotImplemented").set_temporary();
-    assert!(!super::s3::is_conditional_write_unsupported(&temporary));
-
-    let persistent =
-        opendal::Error::new(ErrorKind::Unexpected, "501 NotImplemented").set_persistent();
-    assert!(!super::s3::is_conditional_write_unsupported(&persistent));
-
-    for kind in [
-        ErrorKind::ConfigInvalid,
-        ErrorKind::PermissionDenied,
-        ErrorKind::NotFound,
-        ErrorKind::RateLimited,
-        ErrorKind::ConditionNotMatch,
-    ] {
-        let error = opendal::Error::new(kind, "NotImplemented If-None-Match");
-        assert!(
-            !super::s3::is_conditional_write_unsupported(&error),
-            "must never match {kind:?}"
-        );
-    }
-
-    // Keywords appearing only in URI/bucket/path context (not the error message)
-    // must never trigger fallback.
-    let context_only = opendal::Error::new(ErrorKind::Unexpected, "InvalidDigest")
-        .with_context("uri", "https://if-none-match.example/notimplemented/key");
-    assert!(!super::s3::is_conditional_write_unsupported(&context_only));
-
-    let unrelated = opendal::Error::new(ErrorKind::Unexpected, "malformed xml");
-    assert!(!super::s3::is_conditional_write_unsupported(&unrelated));
 
     let backend_err =
         BlobsError::Backend(opendal::Error::new(ErrorKind::PermissionDenied, "denied"));
@@ -2708,178 +2664,126 @@ fn conditional_write_unsupported_matches_only_unsupported_and_permanent_not_impl
 
 #[cfg(feature = "test-support")]
 #[test]
-fn s3_put_falls_back_when_conditional_write_is_not_implemented() {
-    use axum::http::StatusCode;
-
+fn s3_immutable_writes_never_require_if_none_match() {
     test_s3::block_on(async {
-        for status in [StatusCode::BAD_REQUEST, StatusCode::NOT_IMPLEMENTED] {
-            let prefix = format!("oss-put-{}", status.as_u16());
-            let (_dir, blobs, _s3, store) = fake_s3_blobs(&prefix).await;
-            store.set_reject_if_none_match(Some(status));
+        let prefix = "no-if-none-match";
+        let (_dir, blobs, _s3, store) = fake_s3_blobs(prefix).await;
+        store.set_reject_if_none_match(true);
 
-            let first = blobs.put_slice(b"abc").await.unwrap();
-            assert_eq!(first, ABC);
-            assert_eq!(blobs.get(ABC).await.unwrap(), b"abc");
-            assert_eq!(store.unconditional_puts(), 1);
-
-            // Second write is idempotent and stops at stat without rewriting.
-            let second = blobs.put_slice(b"abc").await.unwrap();
-            assert_eq!(second, ABC);
-            assert_eq!(store.unconditional_puts(), 1);
-
-            // An existing object under a digest is preserved, not overwritten.
-            let payload = b"different content";
-            let digest = neha::blob::digest(payload);
-            let existing_key = format!("{prefix}/{}/{digest}", &digest[..2]);
-            store
-                .objects
-                .lock()
-                .unwrap()
-                .insert(existing_key, b"seeded".to_vec());
-            let stored = blobs.put_slice(payload).await.unwrap();
-            assert_eq!(stored, digest);
-            assert_eq!(blobs.get(&digest).await.unwrap(), b"seeded");
-            assert_eq!(store.unconditional_puts(), 1);
-        }
-    });
-}
-
-#[cfg(feature = "test-support")]
-#[test]
-fn s3_plugin_archive_falls_back_and_preserves_conflict_detection() {
-    use axum::http::StatusCode;
-
-    test_s3::block_on(async {
-        for status in [StatusCode::BAD_REQUEST, StatusCode::NOT_IMPLEMENTED] {
-            let prefix = format!("oss-plugin-{}", status.as_u16());
-            let (_dir, blobs, _s3, store) = fake_s3_blobs(&prefix).await;
-            store.set_reject_if_none_match(Some(status));
-
-            blobs.put_plugin_archive(ABC, b"archive one").await.unwrap();
-            assert_eq!(blobs.get_plugin_archive(ABC).await.unwrap(), b"archive one");
-            assert_eq!(store.unconditional_puts(), 1);
-
-            // Reusing the identical archive succeeds without rewriting.
-            blobs.put_plugin_archive(ABC, b"archive one").await.unwrap();
-            assert_eq!(store.unconditional_puts(), 1);
-
-            // Mismatched bytes under the same package digest still fail with ObjectConflict.
-            assert!(matches!(
-                blobs.put_plugin_archive(ABC, b"archive two").await,
-                Err(BlobsError::ObjectConflict)
-            ));
-            assert_eq!(blobs.get_plugin_archive(ABC).await.unwrap(), b"archive one");
-            assert_eq!(store.unconditional_puts(), 1);
-        }
-    });
-}
-
-#[cfg(feature = "test-support")]
-#[test]
-fn s3_put_falls_back_on_bare_501_without_xml_body() {
-    use axum::http::StatusCode;
-
-    test_s3::block_on(async {
-        let (_dir, blobs, _s3, store) = fake_s3_blobs("oss-bare-501").await;
-        store.set_reject_if_none_match(Some(StatusCode::NOT_IMPLEMENTED));
-        store.set_reject_if_none_match_empty_body(true);
-
-        let digest = blobs.put_slice(b"abc").await.unwrap();
-        assert_eq!(digest, ABC);
+        // Content-addressed put succeeds without sending If-None-Match, and
+        // repeats skip re-uploading via stat.
+        let first = blobs.put_slice(b"abc").await.unwrap();
+        assert_eq!(first, ABC);
         assert_eq!(blobs.get(ABC).await.unwrap(), b"abc");
-        assert_eq!(store.unconditional_puts(), 1);
+        assert_eq!(store.put_attempts(), 1);
 
+        let second = blobs.put_slice(b"abc").await.unwrap();
+        assert_eq!(second, ABC);
+        assert_eq!(store.put_attempts(), 1);
+
+        // An existing object under a digest is preserved, not overwritten.
+        let payload = b"different content";
+        let digest = neha::blob::digest(payload);
+        let existing_key = format!("{prefix}/{}/{digest}", &digest[..2]);
+        store
+            .objects
+            .lock()
+            .unwrap()
+            .insert(existing_key, b"seeded".to_vec());
+        let stored = blobs.put_slice(payload).await.unwrap();
+        assert_eq!(stored, digest);
+        assert_eq!(blobs.get(&digest).await.unwrap(), b"seeded");
+        assert_eq!(store.put_attempts(), 1);
+
+        // Plugin archive write succeeds without If-None-Match, reuses an
+        // identical archive, and still rejects mismatched bytes with ObjectConflict.
         blobs.put_plugin_archive(ABC, b"archive one").await.unwrap();
         assert_eq!(blobs.get_plugin_archive(ABC).await.unwrap(), b"archive one");
+        assert_eq!(store.put_attempts(), 2);
+
+        blobs.put_plugin_archive(ABC, b"archive one").await.unwrap();
+        assert_eq!(store.put_attempts(), 2);
+
         assert!(matches!(
             blobs.put_plugin_archive(ABC, b"archive two").await,
             Err(BlobsError::ObjectConflict)
         ));
+        assert_eq!(blobs.get_plugin_archive(ABC).await.unwrap(), b"archive one");
+        assert_eq!(store.put_attempts(), 2);
+
+        // Streamed upload uses plain CopyObject without If-None-Match and
+        // falls back to plain streaming when CopyObject is unsupported.
+        let stream_payload: Vec<u8> = (0..3000).map(|index| (index % 251) as u8).collect();
+        let puts_before = store.put_attempts();
+        let streamed = blobs
+            .put_stream(stream_of(ok_chunks(&stream_payload, 128)), 64 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(streamed.sha256, neha::blob::digest(&stream_payload));
+        assert_eq!(blobs.get(&streamed.sha256).await.unwrap(), stream_payload);
+        // Only the staging upload used PUT; promotion used server-side CopyObject.
+        assert_eq!(store.put_attempts() - puts_before, 1);
+
+        // Duplicate stream cleans up staging and skips CopyObject via stat.
+        let puts_before = store.put_attempts();
+        let again = blobs
+            .put_stream(stream_of(ok_chunks(&stream_payload, 512)), 64 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(again, streamed);
+        assert_eq!(store.put_attempts() - puts_before, 1);
+        assert!(
+            store_keys(&store)
+                .iter()
+                .all(|key| !key.contains("/staging/")),
+            "staging objects must be cleaned up"
+        );
+
+        // Unsupported CopyObject falls back to plain streamed PUT without If-None-Match.
+        store.set_unsupported_copy(true);
+        let fallback_payload = b"streamed fallback when copy is unsupported";
+        let puts_before = store.put_attempts();
+        let fallback = blobs
+            .put_stream(stream_of(ok_chunks(fallback_payload, 16)), 1024)
+            .await
+            .unwrap();
+        assert_eq!(fallback.sha256, neha::blob::digest(fallback_payload));
+        assert_eq!(blobs.get(&fallback.sha256).await.unwrap(), fallback_payload);
+        assert_eq!(store.put_attempts() - puts_before, 2);
     });
 }
 
 #[cfg(feature = "test-support")]
 #[test]
-fn s3_put_stream_falls_back_when_conditional_copy_and_put_are_not_implemented() {
-    use axum::http::StatusCode;
-
+fn s3_stat_permission_denied_fails_without_writing_or_leaking_staging() {
     test_s3::block_on(async {
-        for status in [StatusCode::BAD_REQUEST, StatusCode::NOT_IMPLEMENTED] {
-            let prefix = format!("oss-stream-{}", status.as_u16());
-            let (_dir, blobs, _s3, store) = fake_s3_blobs(&prefix).await;
-            store.set_reject_if_none_match(Some(status));
-            let payload: Vec<u8> = (0..3000).map(|index| (index % 251) as u8).collect();
+        let (_dir, blobs, _s3, store) = fake_s3_blobs("deny-head").await;
+        store.set_deny_head(true);
 
-            let stored = blobs
-                .put_stream(stream_of(ok_chunks(&payload, 128)), 64 * 1024 * 1024)
-                .await
-                .unwrap();
-            assert_eq!(stored.sha256, neha::blob::digest(&payload));
-            assert_eq!(stored.size, payload.len() as u64);
-            assert_eq!(blobs.get(&stored.sha256).await.unwrap(), payload);
-            // Only staging used an unconditional PUT; promotion used
-            // unconditional server-side CopyObject instead of double-streaming.
-            assert_eq!(store.unconditional_puts(), 1);
-            assert_eq!(
-                store_keys(&store),
-                [format!(
-                    "{prefix}/{}/{}",
-                    &stored.sha256[..2],
-                    stored.sha256
-                )],
-                "only the content object remains after copy fallback"
-            );
+        let put_err = blobs.put_slice(b"abc").await.unwrap_err();
+        assert_eq!(put_err.backend_kind(), Some("PermissionDenied"));
+        assert!(!put_err.is_unavailable(), "{put_err}");
+        assert_eq!(store.put_attempts(), 0);
 
-            // Duplicate stream succeeds idempotently and cleans up staging.
-            let puts_before = store.unconditional_puts();
-            let again = blobs
-                .put_stream(stream_of(ok_chunks(&payload, 512)), 64 * 1024 * 1024)
-                .await
-                .unwrap();
-            assert_eq!(again, stored);
-            assert_eq!(store.unconditional_puts() - puts_before, 1);
-            assert_eq!(
-                store_keys(&store),
-                [format!(
-                    "{prefix}/{}/{}",
-                    &stored.sha256[..2],
-                    stored.sha256
-                )]
-            );
+        let plugin_err = blobs.put_plugin_archive(ABC, b"archive").await.unwrap_err();
+        assert_eq!(plugin_err.backend_kind(), Some("PermissionDenied"));
+        assert!(!plugin_err.is_unavailable(), "{plugin_err}");
+        assert_eq!(store.put_attempts(), 0);
 
-            // When plain CopyObject is also unsupported, promotion falls back
-            // to an unconditional streamed write and still succeeds.
-            store.set_unsupported_copy(true);
-            let other_payload = b"streamed fallback when copy is wholly unsupported";
-            let puts_before = store.unconditional_puts();
-            let other = blobs
-                .put_stream(stream_of(ok_chunks(other_payload, 16)), 1024)
-                .await
-                .unwrap();
-            assert_eq!(other.sha256, neha::blob::digest(other_payload));
-            assert_eq!(blobs.get(&other.sha256).await.unwrap(), other_payload);
-            // Staging PUT + unconditional streamed promotion PUT = 2.
-            assert_eq!(store.unconditional_puts() - puts_before, 2);
-        }
-    });
-}
-
-#[cfg(feature = "test-support")]
-#[test]
-fn s3_access_denied_does_not_fall_back_to_unconditional_write() {
-    test_s3::block_on(async {
-        let (_dir, blobs, _s3, store) = fake_s3_blobs("oss-deny").await;
-        store.set_deny_put(true);
-
-        let put_error = blobs.put_slice(b"abc").await.unwrap_err();
-        assert_eq!(put_error.backend_kind(), Some("PermissionDenied"));
-        assert!(!put_error.is_unavailable());
-        assert_eq!(store.head_attempts(), 0);
-        assert_eq!(store.unconditional_puts(), 0);
-
-        let plugin_error = blobs.put_plugin_archive(ABC, b"archive").await.unwrap_err();
-        assert_eq!(plugin_error.backend_kind(), Some("PermissionDenied"));
-        assert_eq!(store.head_attempts(), 0);
-        assert_eq!(store.unconditional_puts(), 0);
+        let stream_err = blobs
+            .put_stream(stream_of(ok_chunks(b"abc", 2)), 1024)
+            .await
+            .unwrap_err();
+        assert_eq!(stream_err.backend_kind(), Some("PermissionDenied"));
+        assert!(!stream_err.is_unavailable(), "{stream_err}");
+        // Only the staging upload used PUT; promotion failed at HEAD without
+        // issuing CopyObject or destination PUT, and cleaned up staging.
+        assert_eq!(store.put_attempts(), 1);
+        assert_eq!(store.copy_attempts(), 0);
+        assert!(
+            store_keys(&store).is_empty(),
+            "failed stat must not leave staging or destination objects: {:?}",
+            store_keys(&store)
+        );
     });
 }

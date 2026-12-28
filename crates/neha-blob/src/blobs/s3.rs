@@ -1,5 +1,5 @@
 //! S3 operator construction, HTTP transport timeouts, multipart write cleanup,
-//! and conditional-copy streaming fallback.
+//! and staging-copy streaming fallback.
 
 use std::time::Duration;
 
@@ -50,9 +50,9 @@ const S3_TIMEOUT: Duration = Duration::from_secs(30);
 struct RemoteWriteGuard {
     writer: Option<Writer>,
     operator: Operator,
-    // A staged object is deleted when its write is abandoned. A conditional
-    // write straight to a content key only aborts its incomplete upload:
-    // deleting that key could remove the object another writer committed.
+    // A staged object is deleted when its write is abandoned. A direct write
+    // to a content key only aborts its incomplete upload: deleting that key
+    // could remove an object another writer committed.
     delete_key: Option<String>,
     armed: bool,
 }
@@ -123,71 +123,22 @@ impl Drop for RemoteWriteGuard {
     }
 }
 
-/// Returns whether an S3-compatible store rejected a conditional
-/// `If-None-Match: *` write because conditional writes are not supported.
+/// Writes one remote object in [`S3_WRITE_CHUNK`] pieces.
 ///
-/// OpenDAL 0.60 maps unrecognized 400/501 XML error codes (such as Aliyun OSS's
-/// `NotImplemented` or `InvalidArgument` mentioning `If-None-Match`) to a
-/// permanent `ErrorKind::Unexpected` rather than `ErrorKind::Unsupported`.
-/// Only `ErrorStatus::Permanent` errors are matched (never temporary or
-/// retry-exhausted `Persistent` failures), and body matching inspects
-/// `error.message()` rather than formatted URI/bucket/key context; bare HTTP
-/// 501 responses are matched via OpenDAL's formatted response parts.
-pub(super) fn is_conditional_write_unsupported(error: &opendal::Error) -> bool {
-    match error.kind() {
-        ErrorKind::Unsupported => true,
-        ErrorKind::Unexpected if error.is_permanent() => {
-            let message = error.message().to_ascii_lowercase();
-            if message.contains("notimplemented")
-                || message.contains("not implemented")
-                || message.contains("if-none-match")
-            {
-                return true;
-            }
-            error
-                .to_string()
-                .to_ascii_lowercase()
-                .contains("parts { status: 501,")
-        }
-        _ => false,
-    }
-}
-
-/// Writes one remote object under its content key without replacing it.
+/// Buffering into fixed chunks lets large objects upload as multipart parts
+/// with an independent I/O deadline per part instead of one deadline covering
+/// the whole body. Small objects still complete as one `PutObject`.
 ///
-/// The operator's writer buffers into [`S3_WRITE_CHUNK`] pieces, so a large
-/// object uploads as multipart parts and each part has its own I/O deadline
-/// instead of one deadline covering the whole body. A small object still
-/// completes as one conditional `PutObject`.
+/// Avoids conditional `If-None-Match: *` headers so every S3-compatible store
+/// (including Aliyun OSS and other providers that do not implement S3
+/// conditional writes) works uniformly; callers check existence with `stat`
+/// before writing.
 pub(super) async fn write_remote(
     operator: &Operator,
     key: &str,
     bytes: Bytes,
 ) -> Result<(), opendal::Error> {
-    write_remote_with_condition(operator, key, bytes, true).await
-}
-
-/// Writes one remote object without a conditional `If-None-Match` header,
-/// used as a fallback after a store rejects conditional writes as unsupported.
-pub(super) async fn write_remote_unconditional(
-    operator: &Operator,
-    key: &str,
-    bytes: Bytes,
-) -> Result<(), opendal::Error> {
-    write_remote_with_condition(operator, key, bytes, false).await
-}
-
-async fn write_remote_with_condition(
-    operator: &Operator,
-    key: &str,
-    bytes: Bytes,
-    if_not_exists: bool,
-) -> Result<(), opendal::Error> {
-    let mut future = operator.writer_with(key).chunk(S3_WRITE_CHUNK);
-    if if_not_exists {
-        future = future.if_not_exists(true);
-    }
-    let writer = future.await?;
+    let writer = operator.writer_with(key).chunk(S3_WRITE_CHUNK).await?;
     let mut writer = RemoteWriteGuard::abort_only(writer, operator.clone());
     let mut offset = 0;
     while offset < bytes.len() {
@@ -203,8 +154,8 @@ async fn write_remote_with_condition(
         offset = end;
     }
     if let Err(error) = writer.writer().close().await {
-        // A failed or conditional `412` complete leaves S3 multipart parts
-        // billing until explicitly aborted; single-PUT writers no-op here.
+        // A failed multipart complete leaves parts billing until explicitly
+        // aborted; single-PUT writers no-op here.
         writer.cleanup().await;
         return Err(error);
     }
@@ -279,43 +230,40 @@ where
     })
 }
 
-/// Promotes one complete staging object to its content key without
-/// replacing an object that already exists.
+/// Promotes one complete staging object to its content key if not already present.
+///
+/// Uses plain `stat` + `CopyObject` (no `If-None-Match` header) so every
+/// S3-compatible store works without conditional-write extensions; content keys
+/// are SHA-256 addressed, so concurrent identical promotions are idempotent.
 pub(super) async fn promote_staging(
     operator: &Operator,
     staging: &str,
     key: &str,
 ) -> Result<(), BlobsError> {
-    match operator.copy_with(staging, key).if_not_exists(true).await {
+    match operator.stat(key).await {
         Ok(_) => Ok(()),
-        // Another writer stored these bytes first; the existing object is
-        // the same content by definition.
-        Err(error) if error.kind() == ErrorKind::ConditionNotMatch => Ok(()),
-        // A compatible store may reject a conditional CopyObject. Falling
-        // back to a streamed write keeps the no-replace invariant and the
-        // bounded memory of the upload.
-        Err(error)
-            if error.kind() == ErrorKind::ConfigInvalid
-                || is_conditional_write_unsupported(&error) =>
-        {
-            copy_staging_streamed(operator, staging, key).await
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            match operator.copy(staging, key).await {
+                Ok(_) => Ok(()),
+                // A compatible store may not implement server-side CopyObject.
+                // Falling back to a streamed write keeps memory bounded.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::Unsupported | ErrorKind::ConfigInvalid
+                    ) =>
+                {
+                    copy_staging_streamed(operator, staging, key).await
+                }
+                Err(error) => Err(BlobsError::Backend(error)),
+            }
         }
         Err(error) => Err(BlobsError::Backend(error)),
     }
 }
 
-enum StreamWriteError {
-    ConditionalUnsupported,
-    Blobs(BlobsError),
-}
-
-/// Copies a staging object to its content key through a conditional
-/// streamed write, for stores that cannot perform a conditional copy.
-///
-/// If the store also rejects conditional `PutObject`, checks `stat(key)` and
-/// when absent tries an unconditional server-side `CopyObject` first so large
-/// uploads avoid double-streaming, falling back to an unconditional streamed
-/// write only if plain `CopyObject` is also unsupported.
+/// Copies a staging object to its content key through a streamed write, for
+/// stores that do not support server-side `CopyObject`.
 async fn copy_staging_streamed(
     operator: &Operator,
     staging: &str,
@@ -323,55 +271,11 @@ async fn copy_staging_streamed(
 ) -> Result<(), BlobsError> {
     let metadata = operator.stat(staging).await.map_err(BlobsError::Backend)?;
     let length = metadata.content_length();
-    match stream_staging_to_key(operator, staging, key, length, true).await {
-        Ok(()) => Ok(()),
-        Err(StreamWriteError::ConditionalUnsupported) => match operator.stat(key).await {
-            Ok(_) => Ok(()),
-            Err(stat_error) if stat_error.kind() == ErrorKind::NotFound => {
-                match operator.copy(staging, key).await {
-                    Ok(_) => Ok(()),
-                    Err(copy_error)
-                        if copy_error.kind() == ErrorKind::ConfigInvalid
-                            || is_conditional_write_unsupported(&copy_error) =>
-                    {
-                        stream_staging_to_key(operator, staging, key, length, false)
-                            .await
-                            .map_err(|error| match error {
-                                StreamWriteError::Blobs(error) => error,
-                                StreamWriteError::ConditionalUnsupported => {
-                                    unreachable!(
-                                        "unconditional write never reports conditional unsupported"
-                                    )
-                                }
-                            })
-                    }
-                    Err(copy_error) => Err(BlobsError::Backend(copy_error)),
-                }
-            }
-            Err(stat_error) => Err(BlobsError::Backend(stat_error)),
-        },
-        Err(StreamWriteError::Blobs(error)) => Err(error),
-    }
-}
-
-async fn stream_staging_to_key(
-    operator: &Operator,
-    staging: &str,
-    key: &str,
-    length: u64,
-    if_not_exists: bool,
-) -> Result<(), StreamWriteError> {
-    let mut future = operator.writer_with(key).chunk(S3_WRITE_CHUNK);
-    if if_not_exists {
-        future = future.if_not_exists(true);
-    }
-    let writer = future.await.map_err(|error| {
-        if if_not_exists && is_conditional_write_unsupported(&error) {
-            StreamWriteError::ConditionalUnsupported
-        } else {
-            StreamWriteError::Blobs(BlobsError::Backend(error))
-        }
-    })?;
+    let writer = operator
+        .writer_with(key)
+        .chunk(S3_WRITE_CHUNK)
+        .await
+        .map_err(BlobsError::Backend)?;
     let mut writer = RemoteWriteGuard::abort_only(writer, operator.clone());
     if length > 0 {
         let mut stream = match operator
@@ -383,12 +287,12 @@ async fn stream_staging_to_key(
                 Ok(stream) => stream,
                 Err(error) => {
                     writer.cleanup().await;
-                    return Err(StreamWriteError::Blobs(BlobsError::Backend(error)));
+                    return Err(BlobsError::Backend(error));
                 }
             },
             Err(error) => {
                 writer.cleanup().await;
-                return Err(StreamWriteError::Blobs(BlobsError::Backend(error)));
+                return Err(BlobsError::Backend(error));
             }
         };
         while let Some(chunk) = stream.next().await {
@@ -396,39 +300,21 @@ async fn stream_staging_to_key(
                 Ok(chunk) => chunk,
                 Err(error) => {
                     writer.cleanup().await;
-                    return Err(StreamWriteError::Blobs(BlobsError::RemoteRead(error)));
+                    return Err(BlobsError::RemoteRead(error));
                 }
             };
             if let Err(error) = writer.writer().write(opendal::Buffer::from(chunk)).await {
                 writer.cleanup().await;
-                return Err(
-                    if if_not_exists && is_conditional_write_unsupported(&error) {
-                        StreamWriteError::ConditionalUnsupported
-                    } else {
-                        StreamWriteError::Blobs(BlobsError::Backend(error))
-                    },
-                );
+                return Err(BlobsError::Backend(error));
             }
         }
     }
-    match writer.writer().close().await {
-        Ok(_) => {
-            writer.disarm();
-            Ok(())
-        }
-        Err(error) if if_not_exists && error.kind() == ErrorKind::ConditionNotMatch => {
-            writer.cleanup().await;
-            Ok(())
-        }
-        Err(error) if if_not_exists && is_conditional_write_unsupported(&error) => {
-            writer.cleanup().await;
-            Err(StreamWriteError::ConditionalUnsupported)
-        }
-        Err(error) => {
-            writer.cleanup().await;
-            Err(StreamWriteError::Blobs(BlobsError::Backend(error)))
-        }
+    if let Err(error) = writer.writer().close().await {
+        writer.cleanup().await;
+        return Err(BlobsError::Backend(error));
     }
+    writer.disarm();
+    Ok(())
 }
 
 /// Lists one object to prove that an S3 store accepts its credentials.
