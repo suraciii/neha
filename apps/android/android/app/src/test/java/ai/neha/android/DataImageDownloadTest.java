@@ -95,6 +95,7 @@ public class DataImageDownloadTest {
             "image/gif",
             "image/jpg",
             "text/html",
+            "application/octet-stream",
             "application/vnd.android.package-archive"
         }) {
             assertThrows(
@@ -121,6 +122,21 @@ public class DataImageDownloadTest {
             IllegalArgumentException.class,
             () -> DataImageDownload.decode("data:image/png;base64,")
         );
+    }
+
+    @Test
+    public void recognizesNameMetadataWithoutChangingTheVerifiedImageExtension() {
+        String named = "data:image/png;name=" + "qr%20code.apk" + ";base64," + base64(PNG);
+        DataImageDownload.Image png = DataImageDownload.decode(named);
+        assertEquals("png", png.extension);
+        String candidate = ExportDownload.dataUrlName(named);
+        assertEquals("qr code.apk", candidate);
+        assertEquals("qr code.png", png.fileNameFor(candidate, 99L));
+
+        String charset = "data:image/jpeg;charset=utf-8;base64," + base64(JPEG);
+        DataImageDownload.Image jpeg = DataImageDownload.decode(charset);
+        assertEquals("image/jpeg", jpeg.mimeType);
+        assertTrue(Arrays.equals(JPEG, jpeg.bytes));
     }
 
     @Test

@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import type { Card, SpaceInvitation } from "@/shared/api";
-import { ApiError, api } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
+
 import { locale, t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createCopyFeedback } from "@/shared/lib/interaction";

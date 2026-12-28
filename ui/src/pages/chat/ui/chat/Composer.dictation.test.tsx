@@ -1,18 +1,17 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  type Account,
-  type Account as AccountType,
-  ApiError,
-  api,
-  type Bot,
-  type Commands,
-  type Group,
-  type Model,
-  type Provider,
-  type User,
+import type {
+  Account,
+  Account as AccountType,
+  Bot,
+  Commands,
+  Group,
+  Model,
+  Provider,
+  User,
 } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import Composer from "./Composer";
 import { createChatIdentity } from "./identity";
@@ -30,8 +29,8 @@ const recorderMocks = vi.hoisted(() => ({
   }>,
 }));
 
-vi.mock("@/shared/audio/recorder", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/audio/recorder")>();
+vi.mock("@/shared/dictation/recorder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/dictation/recorder")>();
   return {
     ...actual,
     createDictationRecorder: (options: unknown) => recorderMocks.create(options),

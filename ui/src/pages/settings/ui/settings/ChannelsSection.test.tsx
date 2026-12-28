@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelAuthPoll, ChannelSummary, ChannelsResponse } from "@/shared/api";
-import { api } from "@/shared/api";
+import { api } from "@/shared/http";
+
 import { setLocale } from "@/shared/i18n";
 import ChannelsSection from "./ChannelsSection";
 

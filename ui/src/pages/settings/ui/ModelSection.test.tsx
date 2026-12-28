@@ -1,14 +1,14 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  type AccountCreditSummary,
-  api,
-  type CatalogVendor,
-  type Model,
-  type ModelOverrides,
-  type Provider,
+import type {
+  AccountCreditSummary,
+  CatalogVendor,
+  Model,
+  ModelOverrides,
+  Provider,
 } from "@/shared/api";
+import { api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
 import { clearModelConfigRequest, requestModelConfig } from "../model/route";

@@ -5,8 +5,9 @@
 // carries its own words; the codes below cover the Space's refusals and the
 // network's.
 
-import { ApiError, ProtocolError } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import { type MessageKey, t } from "@/shared/i18n";
+import { ProtocolError } from "./protocolError";
 
 /**
  * Names a credential or sign-up field failure the Control Plane reports with

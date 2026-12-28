@@ -1,7 +1,8 @@
+import { ApiError as ApiFailure, api } from "@/shared/http";
 import "./account.css";
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { ApiError, PasskeyView } from "@/shared/api";
-import { ApiError as ApiFailure, api } from "@/shared/api";
+
 import { t } from "@/shared/i18n";
 import { createPasskey, passkeySupported } from "@/shared/lib/browser";
 import { dateTimeLabel } from "@/shared/lib/format";

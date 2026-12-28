@@ -1,7 +1,8 @@
 import { dynamic } from "@solidjs/web";
 import { createEffect, createSignal, Show } from "solid-js";
-import { ApiError, api, type DevicePreview } from "@/shared/api";
+import type { DevicePreview } from "@/shared/api";
 import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
+import { ApiError, api } from "@/shared/http";
 import { type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";

@@ -16,9 +16,9 @@ import type {
   User,
   VaultRequest,
 } from "@/shared/api";
-import { speakText, stopSpeak, stopVoiceSession } from "@/shared/audio";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
+import { speakText, stopSpeak, stopVoiceSession } from "@/shared/voice";
 import { stubClipboard, stubMatchMedia } from "@/test/browserEnv";
 import { accountOf, botOf, chatOf, commandsOf, fileOf, messageOf, pageOf } from "@/test/builders";
 import { createChatIdentity } from "./identity";
@@ -26,8 +26,8 @@ import MessageTimeline from "./MessageTimeline";
 import { createChatStatus } from "./status";
 import { createMessageTimeline } from "./useMessageTimeline";
 
-vi.mock("@/shared/audio", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/audio")>();
+vi.mock("@/shared/voice", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/voice")>();
   return {
     ...actual,
     speakText: vi.fn(),

@@ -1,6 +1,7 @@
 // Standalone Boards in the browser client: the roster lists them, each opens
 // as its own container with Tasks, Canvas, and Library, and its Grants,
 // archive state, and search result never borrow a Chat or Group surface.
+
 import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
@@ -13,7 +14,8 @@ import type {
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
-import { ApiError, api, MAX_FILE_BYTES, ProtocolError } from "@/shared/api";
+import { MAX_FILE_BYTES, ProtocolError } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { FakeCommands, fileOf, pageOf, space } from "@/test/fakeSpace";
 import {

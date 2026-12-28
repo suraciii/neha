@@ -11,8 +11,7 @@ import { emptyChatState } from "@/pages/chat";
 import type { SettingsState } from "@/pages/settings";
 import { emptySettingsState } from "@/pages/settings";
 import type { Account, Commands } from "@/shared/api";
-import { ApiError, api } from "@/shared/api";
-import { currentVoiceSession, hasActiveDictation } from "@/shared/audio";
+import { ApiError, api } from "@/shared/http";
 import {
   clearPwaShellCache,
   createClientUpdateController,
@@ -22,7 +21,8 @@ import {
   syncPwaSpaceName,
 } from "@/shared/lib/browser";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
-import { hasQuestionDraft } from "@/widgets/answer-cards";
+import { currentVoiceSession, hasActiveDictation } from "@/shared/voice";
+import { clearWidgetAssetCache, hasQuestionDraft } from "@/widgets/answer-cards";
 
 // How the signed-in frame reads before it knows which face to show.
 export type AuthStep = "login" | "setup" | "reset" | "space-invite" | "register";
@@ -101,6 +101,11 @@ export function createSession(deps: SessionDeps) {
     onShowExpired: (release) => setOutdated({ release }),
   });
   onCleanup(clientUpdates.install());
+  // The cache belongs to this signed-in Space, including requests in flight.
+  createEffect(
+    () => shellState.account?.id,
+    () => clearWidgetAssetCache,
+  );
 
   async function boot() {
     setOffline(false);

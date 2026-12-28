@@ -2,7 +2,9 @@
 // refusals carry the distinction the caller needs — archived, a lost Canvas
 // revision, a sharing rule — while `messageFor` deliberately flattens an invalid
 // argument into one generic sentence.
-import { ApiError, ProtocolError } from "@/shared/api";
+
+import { ProtocolError } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 

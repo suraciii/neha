@@ -237,13 +237,24 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.notificationOpen,
       CHANNELS.spaceOpenPhoneConnect,
       CHANNELS.spaceOpenAddComputer,
+      CHANNELS.companionCommand,
       CHANNELS.localComputerState,
       CHANNELS.spaceAttention,
       CHANNELS.preferencesChanged,
-      CHANNELS.companionCommand,
       CHANNELS.companionSettingsChanged,
     ],
   );
+});
+
+test("a companion command before the Space listens is buffered for cold start", () => {
+  const page = load("space");
+  const onCommand = page.listeners.get(CHANNELS.companionCommand);
+  onCommand({}, { type: "clearHistory" });
+  const received = [];
+  const stop = page.exposed.nehaDesktop.onCompanionCommand((command) => received.push(command));
+  onCommand({}, { type: "send", text: "next" });
+  stop();
+  assert.deepEqual(received, [{ type: "clearHistory" }, { type: "send", text: "next" }]);
 });
 
 test("the companion bridge maps each method to its own channel", async () => {

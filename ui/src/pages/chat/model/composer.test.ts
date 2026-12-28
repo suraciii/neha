@@ -1,7 +1,8 @@
 import { createStore, flush, type StoreSetter } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Chat, Commands, FileSummary, Group } from "@/shared/api";
-import { ApiError, api, MAX_FILE_BYTES, ProtocolError } from "@/shared/api";
+import { MAX_FILE_BYTES, ProtocolError } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { type ComposerDeps, createComposer } from "./composer";
 import { type ChatState, emptyChatState } from "./store";

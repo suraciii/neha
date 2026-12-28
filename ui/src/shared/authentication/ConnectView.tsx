@@ -1,5 +1,6 @@
 import { createSignal, onCleanup, Show, untrack } from "solid-js";
-import { ApiError, api, type BrowserConnectStarted, type DeploymentConfig } from "@/shared/api";
+import type { BrowserConnectStarted, DeploymentConfig } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import {
   clearPwaShellCache,

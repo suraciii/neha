@@ -2,17 +2,16 @@ import { createRoot, createStore, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ChatState, emptyChatState } from "@/pages/chat";
 import { emptySettingsState } from "@/pages/settings";
-import {
-  type Account,
-  ApiError,
-  api,
-  type Commands,
-  type ComputerCapability,
-  type DeploymentConfig,
-  type SpaceInvitation,
-  type SpaceMember,
-  type SpaceSettings,
+import type {
+  Account,
+  Commands,
+  ComputerCapability,
+  DeploymentConfig,
+  SpaceInvitation,
+  SpaceMember,
+  SpaceSettings,
 } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { createAppReads } from "./reads";
 import { emptyShellState } from "./store";
 

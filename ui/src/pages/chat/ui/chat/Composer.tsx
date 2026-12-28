@@ -15,28 +15,16 @@ import {
 import { BotAvatar } from "@/entities/bot";
 import type { AccountCreditSummary, ThinkingLevel } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
+import { COMPANION_START_DICTATION_EVENT, COMPANION_START_VOICE_EVENT } from "@/shared/desktop";
 import {
-  createDictation,
   DICTATION_WAVE_BAR_FACTORS,
-  type DictationFailure,
   dictationBarHeight,
-  dictationFailureMessageKey,
-  dictationNoticeMessageKey,
   dictationPolishEnabled,
   formatDictationTime,
   insertDictationText,
-  openVoiceSession,
-  stopSpeak,
-  type VoiceSession,
-  type VoiceSessionFailure,
-  type VoiceSessionLevel,
   type VoiceSessionMode,
-  type VoiceSessionPhase,
-  type VoiceSessionWait,
-  type VoiceSessionWaitKind,
   voiceSessionMode,
-} from "@/shared/audio";
-import { COMPANION_START_DICTATION_EVENT, COMPANION_START_VOICE_EVENT } from "@/shared/desktop";
+} from "@/shared/dictation";
 import { type MessageKey, t } from "@/shared/i18n";
 import { modelFieldSource } from "@/shared/lib/domain";
 import { isFeatureEnabled } from "@/shared/lib/flags";
@@ -46,6 +34,20 @@ import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import {
+  createDictation,
+  type DictationFailure,
+  dictationFailureMessageKey,
+  dictationNoticeMessageKey,
+  openVoiceSession,
+  stopSpeak,
+  type VoiceSession,
+  type VoiceSessionFailure,
+  type VoiceSessionLevel,
+  type VoiceSessionPhase,
+  type VoiceSessionWait,
+  type VoiceSessionWaitKind,
+} from "@/shared/voice";
 import type { ChatQuote } from "../../model/chatQuote";
 import { canPostGroup } from "../../model/groupAuthority";
 import type { ModelPickerHandle } from "../BotModelPicker";

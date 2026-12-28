@@ -3,6 +3,7 @@
 // account, and the record events that ask it to read again. The shell owns the
 // dialog's route, its phone history and the session's sign-out; the page owns
 // everything the dialog does.
+
 import type { Accessor, StoreSetter } from "solid-js";
 import { createEffect, onCleanup, untrack } from "solid-js";
 import type {
@@ -38,14 +39,8 @@ import type {
   UsagePeriod,
   User,
 } from "@/shared/api";
-import {
-  ApiError,
-  api,
-  type Commands,
-  isLocalDeployment,
-  ProtocolError,
-  resolveDeployment,
-} from "@/shared/api";
+import { type Commands, isLocalDeployment, ProtocolError } from "@/shared/api";
+import { ApiError, api, resolveDeployment } from "@/shared/http";
 import {
   invalidArgumentReason,
   isInvalidArgument,

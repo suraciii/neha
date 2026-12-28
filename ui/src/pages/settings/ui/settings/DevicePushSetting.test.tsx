@@ -1,8 +1,8 @@
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import type { DeploymentConfig } from "@/generated/host";
-import { api } from "@/shared/api";
+import { api } from "@/shared/http";
+
 import { createPushSyncCoordinator } from "@/shared/lib/browser";
 import DevicePushSetting, { createDevicePushSetting } from "./DevicePushSetting";
 

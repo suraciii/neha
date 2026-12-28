@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, type Card, type Commands } from "@/shared/api";
+import type { Card, Commands } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import {
   BOT_TEMPLATE_CARD_KIND,
   type BotTemplate,

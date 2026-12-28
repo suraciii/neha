@@ -6,6 +6,8 @@ import solid from "@solidjs/vite-plugin";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 
+import { bundleBoundaryPlugin } from "./scripts/bundle-boundaries.mjs";
+
 // `neha serve` prints the browser hostname; set NEHA_SPACE to that URL for
 // dev. The proxy preserves the dev origin's Host so the Space sees the same
 // per-Space hostname and accepts the cookie.
@@ -158,7 +160,13 @@ export default defineConfig({
     // the client authors are lowered here, and one compressor handles both.
     transformer: "lightningcss",
   },
-  plugins: [solid(), deferEntryStyles(), hashStaticAssets(), bundleWidgetLibs()],
+  plugins: [
+    solid(),
+    deferEntryStyles(),
+    hashStaticAssets(),
+    bundleWidgetLibs(),
+    bundleBoundaryPlugin(),
+  ],
   resolve: {
     // The client is organized by Feature-Sliced Design; `@/` names `src/` so a
     // slice can be imported without counting directory levels.

@@ -7,8 +7,8 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { api } from "@/shared/api";
 import { appDownloadStateFrom } from "@/shared/client-apps";
+import { api } from "@/shared/http";
 import { type MessageKey, t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";

@@ -2,8 +2,6 @@ import { createRoot, createSignal, createStore, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Account,
-  ApiError,
-  api,
   type Commands,
   type Computer,
   type ComputerMcpServerConfig,
@@ -20,6 +18,7 @@ import {
   type SshUpgradeJob,
   type UsageSummaryResult,
 } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { effectiveSettingsSection, type SettingsSection } from "./route";
 import { createSettings, type SettingsDeps } from "./settings";
 import { emptySettingsState } from "./store";

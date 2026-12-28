@@ -16,6 +16,9 @@ const CAPTURE_TIMEOUT_MS = 5_000;
 const WHEEL_DRIFT_RESET_PX = 24;
 const SMALL_RECT_EDGE_PX = 32;
 const DRAG_TEXT_MAX_AREA_RATIO = 1.5;
+const PICKER_IDLE_REAP_MS = 30_000;
+const PICKER_STOP_TIMEOUT_MS = 400;
+const PICKER_EXIT_TIMEOUT_MS = 2_000;
 
 /**
  * Normalizes single-line chip metadata by collapsing line breaks into spaces
@@ -312,8 +315,36 @@ function createPickerClient({
   /** @type {import("node:child_process").ChildProcess | null} */
   let child = null;
   let nextId = 1;
+  /** @type {Set<import("node:child_process").ChildProcess>} */
+  const liveChildren = new Set();
+  /** @type {Set<(value?: unknown) => void>} */
+  const exitWaiters = new Set();
   /** @type {Map<number, { resolve: (value: unknown) => void, reject: (error: Error) => void, timer: ReturnType<typeof setTimeout> }>} */
   const pending = new Map();
+
+  /** @param {import("node:child_process").ChildProcess} proc */
+  function stillRunning(proc) {
+    return proc.exitCode === null && proc.signalCode === null;
+  }
+
+  function flushExitWaiters() {
+    if (liveChildren.size > 0) return;
+    for (const resolve of exitWaiters) resolve();
+    exitWaiters.clear();
+  }
+
+  /** @param {import("node:child_process").ChildProcess} proc */
+  function markExited(proc) {
+    liveChildren.delete(proc);
+    flushExitWaiters();
+  }
+
+  function pruneExited() {
+    for (const proc of [...liveChildren]) {
+      if (!stillRunning(proc)) liveChildren.delete(proc);
+    }
+    flushExitWaiters();
+  }
 
   /** @param {unknown} reason */
   function rejectAll(reason) {
@@ -359,6 +390,7 @@ function createPickerClient({
       env: { ...env, ...invocation.env },
     });
     child = proc;
+    liveChildren.add(proc);
     let procBuffer = "";
     // Guard against asynchronous EPIPE/ERR_STREAM_DESTROYED crashes if the
     // helper exits mid-write.
@@ -382,14 +414,20 @@ function createPickerClient({
       if (msg) log("desktop picker stderr:", msg);
     });
     proc.on("error", (error) => {
+      // A kill failure reports "error" while the process is still alive.
+      if (!stillRunning(proc)) markExited(proc);
       if (child !== proc) return;
       child = null;
       rejectAll(error);
     });
     proc.on("exit", () => {
+      markExited(proc);
       if (child !== proc) return;
       child = null;
       rejectAll(new Error("desktop picker exited"));
+    });
+    proc.on("close", () => {
+      markExited(proc);
     });
     return proc;
   }
@@ -430,8 +468,36 @@ function createPickerClient({
   }
 
   return {
+    isAlive() {
+      pruneExited();
+      return liveChildren.size > 0;
+    },
     pid() {
       return child?.pid ?? null;
+    },
+    waitForExit() {
+      pruneExited();
+      if (liveChildren.size === 0) return Promise.resolve();
+      return new Promise(
+        (
+          /** @type {(value?: unknown) => void} */ resolve,
+          /** @type {(reason?: unknown) => void} */ reject,
+        ) => {
+          /** @type {ReturnType<typeof setTimeout> | undefined} */
+          let timer;
+          const finish = () => {
+            if (timer !== undefined) cancel(timer);
+            exitWaiters.delete(finish);
+            resolve();
+          };
+          timer = schedule(() => {
+            exitWaiters.delete(finish);
+            reject(new Error("the desktop picker helper did not exit"));
+          }, PICKER_EXIT_TIMEOUT_MS);
+          timer?.unref?.();
+          exitWaiters.add(finish);
+        },
+      );
     },
     permissions() {
       return request({ cmd: "permissions" }, PERMISSIONS_TIMEOUT_MS);
@@ -452,31 +518,39 @@ function createPickerClient({
       const proc = child;
       child = null;
       rejectAll(new Error("desktop picker stopped"));
-      if (!proc) return;
-      try {
-        if (proc.stdin && !proc.stdin.destroyed) {
-          proc.stdin.write(`${JSON.stringify({ id: nextId++, cmd: "shutdown" })}\n`);
-          proc.stdin.end();
+      if (proc) {
+        try {
+          if (proc.stdin && !proc.stdin.destroyed) {
+            proc.stdin.write(`${JSON.stringify({ id: nextId++, cmd: "shutdown" })}\n`);
+            proc.stdin.end();
+          }
+        } catch {
+          // Ignore write errors during shutdown.
         }
-      } catch {
-        // Ignore write errors during shutdown.
       }
       if (force) {
-        try {
-          if (proc.exitCode === null && proc.signalCode === null) proc.kill();
-        } catch {
-          // Ignore kill errors.
+        // Kill every live helper, including an earlier child still exiting.
+        for (const live of liveChildren) {
+          if (!stillRunning(live)) continue;
+          try {
+            live.kill();
+          } catch {
+            // Ignore kill errors.
+          }
         }
         return;
       }
+      if (!proc) return;
       const killTimer = schedule(() => {
+        if (!stillRunning(proc)) return;
         try {
-          if (proc.exitCode === null && proc.signalCode === null) proc.kill();
+          proc.kill();
         } catch {
           // Ignore kill errors.
         }
-      }, 400);
+      }, PICKER_STOP_TIMEOUT_MS);
       proc.once?.("exit", () => cancel(killTimer));
+      proc.once?.("close", () => cancel(killTimer));
     },
   };
 }
@@ -511,7 +585,14 @@ function createPointAndChatController({
   pickerClient: injectedClient,
 }) {
   const { app, BrowserWindow, screen, shell } = electron;
-  const { path, process, spawn, cliInvocation } = lib;
+  const {
+    path,
+    process,
+    spawn,
+    cliInvocation,
+    setTimeout: schedule = globalThis.setTimeout,
+    clearTimeout: cancel = globalThis.clearTimeout,
+  } = lib;
 
   const client =
     injectedClient ??
@@ -554,6 +635,23 @@ function createPointAndChatController({
   /** @type {{ x: number, y: number } | null} */
   let queuedHover = null;
   let sessionGen = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let idleReapTimer = null;
+
+  function cancelIdleReap() {
+    if (idleReapTimer === null) return;
+    cancel(idleReapTimer);
+    idleReapTimer = null;
+  }
+
+  function scheduleIdleReap() {
+    cancelIdleReap();
+    idleReapTimer = schedule(() => {
+      idleReapTimer = null;
+      if (!active) destroyOverlayWindows();
+    }, PICKER_IDLE_REAP_MS);
+    idleReapTimer?.unref?.();
+  }
 
   function collectExcludePids() {
     const pids = new Set();
@@ -700,6 +798,7 @@ function createPointAndChatController({
   }
 
   function destroyOverlayWindows() {
+    cancelIdleReap();
     for (const { win } of overlayWindows.values()) {
       if (!win.isDestroyed?.()) win.destroy?.();
     }
@@ -791,6 +890,7 @@ function createPointAndChatController({
 
   function start() {
     if (!isEnabled()) return;
+    cancelIdleReap();
     if (active) {
       ensureOverlayWindows();
       return;
@@ -822,11 +922,13 @@ function createPointAndChatController({
     if (!keepContexts) contexts = [];
     hideOverlayWindows();
     client.stop({ force });
+    if (overlayWindows.size > 0) scheduleIdleReap();
     onStateChange();
   }
 
-  function destroy() {
-    stop({ force: ctx.quitting === true });
+  /** @param {{ force?: boolean }} [options] */
+  function destroy({ force = ctx.quitting === true } = {}) {
+    stop({ force });
     destroyOverlayWindows();
   }
 
@@ -1129,6 +1231,7 @@ function createPointAndChatController({
   return {
     clearContexts,
     destroy,
+    helperAlive: () => client.isAlive?.() === true,
     hover,
     isActive: () => active,
     isCapturing: () => capturing,
@@ -1142,6 +1245,7 @@ function createPointAndChatController({
     stateView,
     stepLevel,
     stop,
+    waitForHelperExit: () => client.waitForExit?.() ?? Promise.resolve(),
   };
 }
 
@@ -1149,6 +1253,8 @@ module.exports = {
   MACOS_ACCESSIBILITY_SETTINGS_URL,
   MACOS_SCREEN_RECORDING_SETTINGS_URL,
   MAX_CONTEXT_CHIPS,
+  PICKER_IDLE_REAP_MS,
+  PICKER_EXIT_TIMEOUT_MS,
   appendContextChip,
   createPickerClient,
   createPointAndChatController,

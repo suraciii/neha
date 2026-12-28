@@ -3,6 +3,7 @@
 // identity factors, and the Console links/operator posture. Signals live here
 // so the shell and Settings observe the same answers; writes stay with the
 // app that owns the stores.
+
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { type ConsoleLinks, fetchSpaceInvitationCount } from "@/app/shell/consoleLinks";
 import type { ChatState } from "@/pages/chat";
@@ -15,8 +16,9 @@ import type {
   SpaceSettings,
   User,
 } from "@/shared/api";
-import { api, consoleUrl, isLocalDeployment, isSoloLocal, resolveDeployment } from "@/shared/api";
+import { consoleUrl, isLocalDeployment, isSoloLocal } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
+import { api, resolveDeployment } from "@/shared/http";
 import { clearPwaShellCache, syncPwaSpaceName } from "@/shared/lib/browser";
 import { computerDisplayName } from "@/shared/lib/computers";
 import { failureLooksLikeOfflineComputer, messageFor } from "@/shared/lib/errors";

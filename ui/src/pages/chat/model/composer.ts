@@ -1,6 +1,7 @@
 // Sending one Message from the composer: the optimistic row, the File upload,
 // the command, and the Runs its receipt names. A refused Message takes the text
 // back; a lost acknowledgement is not a refusal, so the draft stays.
+
 import type { StoreSetter } from "solid-js";
 import type {
   CommandArgs,
@@ -14,8 +15,6 @@ import type {
   SendOutcome,
 } from "@/shared/api";
 import {
-  ApiError,
-  api,
   classifyPayloadTooLarge,
   formatBytes,
   formatOversizedBytes,
@@ -25,6 +24,7 @@ import {
   mediaTypeFor,
   ProtocolError,
 } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { locale } from "@/shared/i18n";
 import { appContextFor, appContextKey } from "./appContext";
 import { previewOf } from "./messages";

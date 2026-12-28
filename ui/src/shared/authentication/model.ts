@@ -1,4 +1,5 @@
-import { ApiError, type DeploymentConfig, type HostAccount } from "@/shared/api";
+import type { DeploymentConfig, HostAccount } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { credentialFieldMessage } from "@/shared/lib/errors";
 import {

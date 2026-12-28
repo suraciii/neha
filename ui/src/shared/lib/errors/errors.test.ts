@@ -1,6 +1,7 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
-import { ApiError, ProtocolError } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { invalidArgumentReason, messageFor, providerWriteError } from "./errors";
 

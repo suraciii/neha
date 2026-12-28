@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared/api";
+import type { DeploymentConfig, HostAccount } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import PhoneConnectSection from "./PhoneConnectSection";
 

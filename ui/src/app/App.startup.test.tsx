@@ -2,20 +2,13 @@
 // travels in a frame the Space's own decoder accepts. The fake Space refuses a
 // frame whose args shape the real decoder would refuse, so a call site that
 // names the wrong shape cannot reach its first Chat.
+
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
 import App from "@/app/App";
-import {
-  type Account,
-  ApiError,
-  api,
-  type DeploymentConfig,
-  type HostAccount,
-  type Message,
-  type RecordEvent,
-} from "@/shared/api";
+import type { Account, DeploymentConfig, HostAccount, Message, RecordEvent } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { browserLocation } from "@/shared/lib/navigation";
 import { runListItem, runTraceResult, space } from "@/test/fakeSpace";
 import {

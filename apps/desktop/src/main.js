@@ -403,7 +403,3 @@ function createDesktopShell(options = {}) {
 }
 
 module.exports = { createDesktopShell };
-
-if (require.main === module) {
-  createDesktopShell().start();
-}

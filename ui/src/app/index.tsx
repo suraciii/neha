@@ -2,8 +2,9 @@
 import "@/shared/styles/base.css";
 import "./styles.css";
 import { render } from "@solidjs/web";
-import { prefetchSpaceBoot } from "@/shared/api";
+
 import { hydrateDesktopPreferences } from "@/shared/desktop";
+import { prefetchSpaceBoot } from "@/shared/http";
 import { useCatalogs } from "@/shared/i18n";
 import {
   installPreloadReload,

@@ -1,15 +1,15 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  ApiError,
-  type Computer,
-  type ComputerMcpConfigResult,
-  type ComputerMcpServerConfig,
-  type ComputerMcpTestResult,
-  type McpServerInfo,
-  type SshUpgradeJob,
+import type {
+  Computer,
+  ComputerMcpConfigResult,
+  ComputerMcpServerConfig,
+  ComputerMcpTestResult,
+  McpServerInfo,
+  SshUpgradeJob,
 } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import { type MessageKey, setLocale } from "@/shared/i18n";
 import { clearComputerMcpDraftRequest, requestComputerMcpDraft } from "../../../model/route";
 import ComputerInfoSection from "./ComputerInfoSection";

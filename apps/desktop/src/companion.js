@@ -500,6 +500,7 @@ function createCompanionShell({ ctx, electron, lib }) {
   let lastBlurDismissAt = 0;
   /** @type {{ spaceKey: string, requestId: string, priorReplyRequestId: string | null, timer: ReturnType<typeof setTimeout> | null } | null} */
   let barSubmitting = null;
+  let displayListenersInstalled = false;
 
   function clearBarSubmitting() {
     if (barSubmitting === null) return false;
@@ -689,12 +690,12 @@ function createCompanionShell({ ctx, electron, lib }) {
     return Boolean(barWindow && !barWindow.isDestroyed?.() && barWindow.webContents === sender);
   }
 
-  /** @param {unknown} sender */
-  function isCompanionPage(sender) {
-    if (orbWindow && !orbWindow.isDestroyed?.() && orbWindow.webContents === sender) return true;
-    if (isCompanionBarPage(sender)) return true;
-    if (picker.isOverlaySender(sender)) return true;
-    return false;
+  /** @param {unknown} sender
+   * @returns {"bar" | "orb" | "picker" | null} */
+  function companionWindowRole(sender) {
+    if (orbWindow && !orbWindow.isDestroyed?.() && orbWindow.webContents === sender) return "orb";
+    if (isCompanionBarPage(sender)) return "bar";
+    return picker.isOverlaySender(sender) ? "picker" : null;
   }
 
   function broadcastCompanionState() {
@@ -815,6 +816,71 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   /**
+   * Re-clamps the floating Orb and Bar onto the surviving displays and rebuilds
+   * an active Picker session whose overlays captured the old geometry.
+   */
+  function handleDisplayChange() {
+    if (orbWindow && !orbWindow.isDestroyed?.()) {
+      const current = orbWindow.getBounds?.();
+      if (current) {
+        const next = clampOrbPosition(current, displayWorkAreaFor(current), {
+          size: ORB_WINDOW_SIZE,
+        });
+        if (next.x !== current.x || next.y !== current.y) {
+          orbWindow.setBounds({
+            x: next.x,
+            y: next.y,
+            width: ORB_WINDOW_SIZE,
+            height: ORB_WINDOW_SIZE,
+          });
+        }
+      }
+    }
+    if (barWindow && !barWindow.isDestroyed?.()) {
+      const current = barWindow.getBounds?.();
+      if (current) {
+        const workArea = displayWorkAreaFor(preferredBarPosition ?? current);
+        const next = computeBarBounds({
+          workArea,
+          barWidth: current.width,
+          barHeight: current.height,
+          preferred: preferredBarPosition,
+        });
+        if (
+          next.x !== current.x ||
+          next.y !== current.y ||
+          next.width !== current.width ||
+          next.height !== current.height
+        ) {
+          barWindow.setBounds(next);
+        }
+        if (preferredBarPosition !== null) {
+          preferredBarPosition = { x: next.x, y: next.y };
+        }
+      }
+    }
+    if (picker.isActive()) {
+      picker.stop({ keepContexts: true });
+      picker.start();
+    }
+  }
+
+  function installDisplayListeners() {
+    if (displayListenersInstalled || typeof screen?.on !== "function") return;
+    displayListenersInstalled = true;
+    screen.on("display-removed", handleDisplayChange);
+    screen.on("display-metrics-changed", handleDisplayChange);
+  }
+
+  function removeDisplayListeners() {
+    if (!displayListenersInstalled) return;
+    displayListenersInstalled = false;
+    if (typeof screen?.removeListener !== "function") return;
+    screen.removeListener("display-removed", handleDisplayChange);
+    screen.removeListener("display-metrics-changed", handleDisplayChange);
+  }
+
+  /**
    * @param {string} fileName
    * @param {Record<string, string>} [extraParams]
    */
@@ -872,10 +938,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     lockCompanionNavigation(win, "companion-orb.html");
     if (typeof win.on === "function") {
       win.on("closed", () => {
-        if (orbWindow === win) {
-          orbWindow = null;
-          orbLoaded = false;
-        }
+        teardownOrbWindow(win);
       });
     }
     if (typeof win.webContents?.on === "function") {
@@ -886,6 +949,9 @@ function createCompanionShell({ ctx, electron, lib }) {
           if (typeof win.showInactive === "function") win.showInactive();
           else if (typeof win.show === "function") win.show();
         }
+      });
+      win.webContents.on("render-process-gone", () => {
+        teardownOrbWindow(win, { destroy: true });
       });
     }
     orbWindow = win;
@@ -1068,6 +1134,8 @@ function createCompanionShell({ ctx, electron, lib }) {
 
   function syncCompanion() {
     if (!isSupported()) return;
+    // The shell is constructed before Electron is ready to expose screen.
+    installDisplayListeners();
     syncGlobalShortcut();
     syncCompanionOrb();
     broadcastCompanionState();
@@ -1137,6 +1205,21 @@ function createCompanionShell({ ctx, electron, lib }) {
       }
     }
     return cleared;
+  }
+
+  /**
+   * Full teardown when the Orb renderer crashes or its window closes. The next
+   * sync lazily creates a fresh Orb window.
+   * @param {import("electron").BrowserWindow} win
+   * @param {{ destroy?: boolean }} [options]
+   */
+  function teardownOrbWindow(win, { destroy = false } = {}) {
+    if (orbWindow !== win) return;
+    orbWindow = null;
+    orbLoaded = false;
+    if (destroy && !win.isDestroyed?.()) {
+      win.destroy?.();
+    }
   }
 
   /**
@@ -1866,12 +1949,14 @@ function createCompanionShell({ ctx, electron, lib }) {
     return { ok: false };
   }
 
-  function destroyCompanion() {
+  /** @param {{ force?: boolean }} [options] */
+  function destroyCompanion({ force = false } = {}) {
+    removeDisplayListeners();
     setBarDodging(false);
     barDragGrab = null;
     barPinned = false;
     clearBarSubmitting();
-    picker.destroy();
+    picker.destroy({ force: force || ctx.quitting === true });
     if (registeredShortcut && globalShortcut) {
       try {
         globalShortcut.unregister(registeredShortcut);
@@ -1893,6 +1978,12 @@ function createCompanionShell({ ctx, electron, lib }) {
     orbLoaded = false;
   }
 
+  /** @param {{ force?: boolean }} [options] */
+  async function destroyCompanionAsync(options = {}) {
+    destroyCompanion(options);
+    await picker.waitForHelperExit();
+  }
+
   return {
     broadcastCompanionPreferences,
     broadcastCompanionSettings,
@@ -1901,11 +1992,13 @@ function createCompanionShell({ ctx, electron, lib }) {
     companionSettingsView,
     companionStateView,
     destroyCompanion,
+    destroyCompanionAsync,
     forgetCompanionSnapshot,
     handleCompanionAction,
     isCompanionBarPage,
-    isCompanionPage,
+    companionWindowRole,
     openCompanionBar,
+    pickerHelperAlive: () => picker.helperAlive(),
     setCompanionSettings,
     syncCompanion,
     toggleCompanionBar,

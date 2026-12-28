@@ -9,7 +9,8 @@ import type {
   Message,
   ThreadSummary,
 } from "@/shared/api";
-import { api, ProtocolError } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
+import { api } from "@/shared/http";
 import {
   appCard,
   appFile,

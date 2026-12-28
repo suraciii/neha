@@ -26,6 +26,7 @@ import type {
   QuestionDecision,
   QuestionView,
   RunWait,
+  SendOutcome,
   TaskView,
   UnreadThreadSummary,
   User,
@@ -55,7 +56,6 @@ import { compareSeq, sameJson } from "@/shared/lib/primitives";
 import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -63,23 +63,16 @@ import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
 import QueueHint from "@/shared/ui/QueueHint";
 import { LoadingState } from "@/shared/ui/Spinner";
 import {
-  ACTION_CARD_KIND,
-  ActionBarCard,
   ApprovalCard,
   ControlRequestCard,
   CredentialCard,
   GroupApprovalCard,
-  INVITATION_CARD_KIND,
-  InvitationCard,
+  MessageCardRenderer,
   QuestionCard,
-  TASK_CARD_KIND,
-  TaskRefCard,
   type TaskRefCardReference,
 } from "@/widgets/answer-cards";
 import MessageFiles from "@/widgets/message-files";
 import { PageCard, pageCardReference } from "@/widgets/page-viewer";
-import { VIEW_CARD_KIND, ViewCard } from "@/widgets/view-card";
-import { InlineWidgetCard, WIDGET_CARD_KIND } from "@/widgets/widget-card";
 import { boardCommandError } from "../model/errors";
 import { mergeTaskApprovals, withApprovalDecision } from "../model/taskDialogData";
 import "./TaskThread.css";
@@ -185,6 +178,7 @@ export interface TaskThreadProps {
   onOpenTask: (task: TaskView) => void;
   // A ViewCard's prompt action fills the Task's own reply draft.
   onUsePrompt?: (text: string) => void;
+  onSend?: (text: string) => Promise<SendOutcome>;
   // The dialog's scrolling reading pane, for keeping the reader's place when
   // older Messages join the top of the log.
   scrollContainer?: () => HTMLElement | undefined;
@@ -1558,54 +1552,25 @@ export default function TaskThread(props: TaskThreadProps) {
                         </Show>
                         <Show when={message.card}>
                           {(card) => (
-                            <Switch fallback={<CardPlaceholder kind={card().kind} />}>
-                              <Match when={card().kind === TASK_CARD_KIND}>
-                                <TaskRefCard
-                                  card={card()}
-                                  liveState={(ref) =>
-                                    props.tasks?.find((known) => known.task === ref.task)?.state ??
-                                    null
-                                  }
-                                  liveTitle={(ref) =>
-                                    props.tasks?.find((known) => known.task === ref.task)?.title ??
-                                    null
-                                  }
-                                  groupName={(groupId) =>
-                                    props.groups?.find((known) => known.id === groupId)?.name ??
-                                    props.boards?.find((known) => known.board === groupId)?.name ??
-                                    null
-                                  }
-                                  onOpen={props.onOpenTaskRef}
-                                />
-                              </Match>
-                              <Match when={card().kind === INVITATION_CARD_KIND}>
-                                <InvitationCard
-                                  card={card()}
-                                  peopleEvents={props.peopleEvents ?? 0}
-                                />
-                              </Match>
-                              <Match when={card().kind === ACTION_CARD_KIND}>
-                                <ActionBarCard
-                                  card={card()}
-                                  onOpen={(target) => props.onOpenAction?.(target) ?? null}
-                                />
-                              </Match>
-                              <Match when={card().kind === VIEW_CARD_KIND}>
-                                <ViewCard
-                                  card={card()}
-                                  files={props.files}
-                                  onPrompt={canPost() ? props.onUsePrompt : undefined}
-                                />
-                              </Match>
-                              <Match when={card().kind === WIDGET_CARD_KIND}>
-                                <InlineWidgetCard
+                            <Switch
+                              fallback={
+                                <MessageCardRenderer
                                   card={card()}
                                   messageId={message.id}
+                                  files={props.files}
+                                  tasks={props.tasks}
+                                  groups={props.groups}
+                                  boards={props.boards}
+                                  onOpenTaskRef={props.onOpenTaskRef}
+                                  onOpenPage={props.onOpenPage}
+                                  onOpenAction={props.onOpenAction}
+                                  peopleEvents={props.peopleEvents}
                                   canPromote={canPost()}
-                                  onOpenPage={(page) => props.onOpenPage(page)}
+                                  onSend={canPost() ? props.onSend : undefined}
                                   onPrompt={canPost() ? props.onUsePrompt : undefined}
                                 />
-                              </Match>
+                              }
+                            >
                               <Match when={card().kind === "page"}>
                                 <PageCard
                                   card={card()}

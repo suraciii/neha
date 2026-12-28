@@ -1,30 +1,11 @@
 import { createSignal } from "solid-js";
 
 import { pageRelease } from "@/shared/lib/browser";
+import { ProtocolError } from "@/shared/lib/errors";
 import { effectiveSessionTimeZone, subscribeEffectiveTimeZone } from "@/shared/lib/format";
 import { uuidv7 } from "@/shared/lib/primitives";
 import type { ClientFrame, CommandCall, CommandResultMap, RecordEvent } from "../wire";
 import { PROTOCOL_VERSION } from "../wire";
-
-export class ProtocolError extends Error {
-  readonly code: string;
-  /**
-   * Whether the command's outcome is known. A command that never left the
-   * client or that the Space answered with an error is certain; one the client
-   * sent and never heard back about may have been recorded all the same.
-   */
-  readonly certain: boolean;
-  /** The Space's client release when its rejection named one. */
-  readonly release: string | null;
-
-  constructor(code: string, message: string, certain = true, release: string | null = null) {
-    super(message);
-    this.name = "ProtocolError";
-    this.code = code;
-    this.certain = certain;
-    this.release = release;
-  }
-}
 
 interface Pending {
   resolve: (value: unknown) => void;

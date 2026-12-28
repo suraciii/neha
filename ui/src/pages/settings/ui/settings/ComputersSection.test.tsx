@@ -13,8 +13,9 @@ import type {
   SshProbeResult,
   SshUpgradeJob,
 } from "@/shared/api";
-import { api, ProtocolError } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import type { LocalComputerState } from "@/shared/desktop";
+import { api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf } from "@/test/fakeSpace";

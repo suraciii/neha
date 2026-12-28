@@ -2152,7 +2152,7 @@ const app: Record<AppKey, string> = {
   "widget.openPage": "打开页面",
   "widget.savePageFailed": "无法保存为页面。",
   "widget.exportHtml": "导出 HTML",
-  "widget.exportFailed": "无法导出 HTML。",
+  "widget.exportFailed": "无法保存文件。",
   "widget.loading": "正在加载动态视图…",
   "widget.load": "打开动态视图",
   "widget.loadFailed": "无法加载动态视图。",

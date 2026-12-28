@@ -25,11 +25,11 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
-import type { VoiceSessionCallbacks } from "@/shared/audio";
 import { t } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
 import { timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
+import type { VoiceSessionCallbacks } from "@/shared/voice";
 import { stubMatchMedia } from "@/test/browserEnv";
 import { botUsageOf, fileOf, pageOf } from "@/test/fakeSpace";
 import { installStreamLayout, mockScrollIntoView, type StreamLayout } from "@/test/readingLayout";
@@ -40,8 +40,8 @@ import ChatView from "./ChatView";
 
 const voiceMocks = vi.hoisted(() => ({ openVoiceSession: vi.fn() }));
 
-vi.mock("@/shared/audio", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/audio")>();
+vi.mock("@/shared/voice", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/voice")>();
   return { ...actual, openVoiceSession: voiceMocks.openVoiceSession };
 });
 

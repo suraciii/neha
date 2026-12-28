@@ -52,6 +52,10 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.webkit.JavaScriptReplyProxy;
+import androidx.webkit.WebMessageCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -67,6 +71,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
  * The activity around the Space's page.
@@ -131,6 +137,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     private AlertDialog errorDialog;
     private DirectSession directSession;
     private DirectDownload directDownload;
+    /** The exact origin currently allowed to use the write-only export channel, or null. */
+    private String exportOrigin;
     private FrameLayout authLayer;
     private WebView auth;
     private Button authClose;
@@ -164,6 +172,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     private String pendingDownloadUserAgent;
     private String pendingDownloadContentDisposition;
     private String pendingDownloadMimeType;
+    private String pendingExportMessage;
+    private boolean storagePermissionPending;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -282,6 +292,11 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         dismissDeepLinkDialog();
         dismissDirectPairDialog();
         dismissErrorDialog();
+        removeExportListener();
+        if (directDownload != null) {
+            directDownload.shutdown();
+            directDownload = null;
+        }
         if (directSession != null) {
             directSession.close();
             directSession = null;
@@ -621,6 +636,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             committedSpaceUrl = null;
             lastSpaceUrl = null;
             spaceCommitted = false;
+            removeExportListener();
         }
         spaceRequested = true;
         pendingSpaceUrl = url;
@@ -646,6 +662,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             lastSpaceUrl = null;
             spaceCommitted = false;
         }
+        updateExportListenerForPage(url);
         spaceRequested = true;
         pendingSpaceUrl = url;
         // Keep the address or previous page visible until the Space has a
@@ -737,6 +754,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             pendingSpaceUrl = url;
             spaceCommitted = true;
             space.setVisibility(View.VISIBLE);
+            updateExportListenerForPage(url);
             space.onResume();
             space.loadUrl(url);
             if (local != null) local.setVisibility(View.GONE);
@@ -747,6 +765,83 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     /** Returns the active Space origin, or null. */
     String activeSpaceOrigin() {
         return new SpaceStore(this).spaces().activeOrigin();
+    }
+
+    /**
+     * Registers the write-only export channel for exactly the page's Space
+     * origin, before its document starts loading, or removes it when the page
+     * is not a Space page.
+     *
+     * <p>The Capacitor WebView, the auth window, and the deployment root never
+     * receive the object. The Space WebView's page is confined to the active
+     * Space's origin by {@link SpaceWebViewClient}, and the listener also
+     * accepts only main-frame messages whose exact source origin is the one
+     * registered here.
+     */
+    private void updateExportListenerForPage(String url) {
+        if (space != null && url != null && isSpaceAddress(url)) {
+            attachExportListener(SpaceAddress.originOf(url));
+        } else {
+            removeExportListener();
+        }
+    }
+
+    private void attachExportListener(String origin) {
+        if (
+            space == null ||
+            origin == null ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        ) {
+            return;
+        }
+        if (origin.equals(exportOrigin)) return;
+        removeExportListener();
+        try {
+            WebViewCompat.addWebMessageListener(
+                space,
+                ExportDownload.OBJECT_NAME,
+                Collections.singleton(origin),
+                this::onExportMessage
+            );
+            exportOrigin = origin;
+        } catch (RuntimeException refused) {
+            exportOrigin = null;
+        }
+    }
+
+    private void removeExportListener() {
+        String origin = exportOrigin;
+        exportOrigin = null;
+        if (origin == null || space == null) return;
+        try {
+            WebViewCompat.removeWebMessageListener(space, ExportDownload.OBJECT_NAME);
+        } catch (RuntimeException ignored) {
+            // A WebView without an injected object has nothing to remove.
+        }
+    }
+
+    private void onExportMessage(
+        WebView view,
+        WebMessageCompat message,
+        Uri sourceOrigin,
+        boolean isMainFrame,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        if (view != space || !isMainFrame || isFinishing() || isDestroyed()) return;
+        if (message == null || message.getType() != WebMessageCompat.TYPE_STRING) return;
+        String origin = sourceOrigin == null ? null : SpaceAddress.originOf(sourceOrigin.toString());
+        if (origin == null || exportOrigin == null || !origin.equals(exportOrigin)) return;
+        String json = message.getData();
+        if (json == null || json.length() > ExportDownload.MAX_MESSAGE_CHARS) {
+            showErrorNotice(R.string.download_unsupported);
+            return;
+        }
+        if (!hasStoragePermission()) {
+            pendingExportMessage = json;
+            requestStoragePermissionIfNeeded();
+            return;
+        }
+        saveExportMessage(json);
     }
 
     CustomTabsAuth customTabsAuth() {
@@ -1550,6 +1645,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     /** Cancels the Space handoff before a bundled local screen takes over. */
     private void leaveSpace() {
+        removeExportListener();
         denyAllMediaPermissions();
         if (directSession != null) directSession.leave();
         spaceRequested = false;
@@ -1579,6 +1675,14 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             // fragment intact, not replaced by the Space root. Never retain a
             // one-time /__auth handoff URL.
             lastSpaceUrl = url;
+        } else if (origin != null && SpaceAddress.canonicalLocalRedirect(origin, url)) {
+            // A local Space redirected its bare loopback host to its stable
+            // neha-<hash>.localhost origin. The document that already began
+            // loading cannot receive the object under an exact-origin rule and
+            // falls back to data: links; update the channel to the canonical
+            // origin now so the next navigation gets it without a reload.
+            String canonical = SpaceAddress.originOf(url);
+            if (canonical != null) attachExportListener(canonical);
         }
     }
 
@@ -1619,6 +1723,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             if (canonical != null) {
                 if (store.replaceOrigin(origin, canonical)) lastRequested = canonical;
                 lastSpaceUrl = url;
+                attachExportListener(canonical);
                 UnifiedPushManager.syncSessionIfNeeded(this, canonical);
                 BuiltInPushManager.syncSessionIfNeeded(this, canonical);
             }
@@ -1661,6 +1766,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         } else {
             spaceRequested = true;
             pendingSpaceUrl = target;
+            updateExportListenerForPage(target);
             view.loadUrl(target);
         }
     }
@@ -2317,16 +2423,12 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             showErrorNotice(R.string.download_unsupported);
             return;
         }
-        if (
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!hasStoragePermission()) {
             pendingDownloadUrl = url;
             pendingDownloadUserAgent = userAgent;
             pendingDownloadContentDisposition = contentDisposition;
             pendingDownloadMimeType = mimeType;
-            requestStoragePermission();
+            requestStoragePermissionIfNeeded();
             return;
         }
         proceedDownload(url, userAgent, contentDisposition, mimeType);
@@ -2345,7 +2447,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         String mimeType
     ) {
         if (schemeOf(url).equals("data")) {
-            saveDataImage(url, contentDisposition);
+            saveDataLink(url, contentDisposition);
         } else if (BridgeGate.isBridgeOrigin(SpaceAddress.originOf(url))) {
             // A direct download never falls back to DownloadManager, even if
             // the bridge stopped while a storage permission prompt was open.
@@ -2355,7 +2457,15 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         }
     }
 
-    private void requestStoragePermission() {
+    private boolean hasStoragePermission() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            || ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestStoragePermissionIfNeeded() {
+        if (storagePermissionPending) return;
+        storagePermissionPending = true;
         requestPermissions(
             new String[] { Manifest.permission.WRITE_EXTERNAL_STORAGE },
             DOWNLOAD_PERMISSION
@@ -2366,7 +2476,10 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode != DOWNLOAD_PERMISSION) return;
+        storagePermissionPending = false;
         boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        String exportMessage = pendingExportMessage;
+        pendingExportMessage = null;
         String url = pendingDownloadUrl;
         String userAgent = pendingDownloadUserAgent;
         String contentDisposition = pendingDownloadContentDisposition;
@@ -2376,11 +2489,13 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         pendingDownloadContentDisposition = null;
         pendingDownloadMimeType = null;
         if (!granted) {
-            showErrorNotice(R.string.download_storage_permission);
+            if (exportMessage != null || url != null) {
+                showErrorNotice(R.string.download_storage_permission);
+            }
             return;
         }
-        if (url == null) return;
-        proceedDownload(url, userAgent, contentDisposition, mimeType);
+        if (exportMessage != null) saveExportMessage(exportMessage);
+        if (url != null) proceedDownload(url, userAgent, contentDisposition, mimeType);
     }
 
     /**
@@ -2456,40 +2571,159 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     }
 
     /**
-     * Decodes a data: image URL off the main thread and saves it to the system
-     * gallery under Pictures/Neha so other apps' image pickers see it.
+     * Decodes and saves a data: link off the main thread.
+     *
+     * <p>Images keep going to the system gallery under Pictures/Neha so other
+     * apps' image pickers see them. Small non-image links go to Downloads,
+     * like the export channel's files.
      */
-    private void saveDataImage(String url, String contentDisposition) {
+    private void saveDataLink(String url, String contentDisposition) {
         new Thread(
             () -> {
-                DataImageDownload.Image image;
+                String mimeType = ExportDownload.dataUrlMimeType(url);
+                if (mimeType != null && mimeType.startsWith("image/")) {
+                    saveImageDataLink(url, contentDisposition);
+                    return;
+                }
+                ExportDownload.Export export;
                 try {
-                    image = DataImageDownload.decode(url);
+                    String headerName = DownloadName.fromContentDisposition(contentDisposition);
+                    export = ExportDownload.decodeDataUrl(
+                        url,
+                        headerName,
+                        System.currentTimeMillis()
+                    );
                 } catch (IllegalArgumentException refused) {
                     showErrorNotice(R.string.download_unsupported);
                     return;
                 }
-                String named = DownloadName.fromContentDisposition(contentDisposition);
-                String fileName = image.fileNameFor(named, System.currentTimeMillis());
+                saveExportAndNotify(export);
+            },
+            "neha-data-download"
+        ).start();
+    }
+
+    private void saveImageDataLink(String url, String contentDisposition) {
+        DataImageDownload.Image image;
+        try {
+            image = DataImageDownload.decode(url);
+        } catch (IllegalArgumentException refused) {
+            showErrorNotice(R.string.download_unsupported);
+            return;
+        }
+        String named = ExportDownload.dataUrlName(url);
+        if (named == null) named = DownloadName.fromContentDisposition(contentDisposition);
+        String fileName = image.fileNameFor(named, System.currentTimeMillis());
+        try {
+            saveImageToGallery(image, fileName);
+        } catch (IOException | RuntimeException failed) {
+            showErrorNotice(R.string.image_save_failed);
+            return;
+        }
+        runOnUiThread(
+            () -> {
+                if (isFinishing() || isDestroyed()) return;
+                Toast.makeText(
+                    this,
+                    getString(R.string.image_saved, fileName),
+                    Toast.LENGTH_SHORT
+                ).show();
+            }
+        );
+    }
+
+    /**
+     * Decodes the write-only export channel's JSON message off the main
+     * thread. The shell reads only filename, mimeType, and base64; every one
+     * must be a JSON string, and the decoded file must pass the allowlist,
+     * size, and filename rules in {@link ExportDownload}.
+     */
+    private void saveExportMessage(String json) {
+        new Thread(
+            () -> {
+                ExportDownload.Export export;
                 try {
-                    saveImageToGallery(image, fileName);
-                } catch (IOException | RuntimeException failed) {
-                    showErrorNotice(R.string.image_save_failed);
+                    JSONObject message = new JSONObject(json);
+                    String filename = message.getString("filename");
+                    String mimeType = message.getString("mimeType");
+                    String base64 = message.getString("base64");
+                    export = ExportDownload.message(
+                        filename,
+                        mimeType,
+                        base64,
+                        System.currentTimeMillis()
+                    );
+                } catch (JSONException | IllegalArgumentException refused) {
+                    showErrorNotice(R.string.download_unsupported);
                     return;
                 }
-                runOnUiThread(
-                    () -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        Toast.makeText(
-                            this,
-                            getString(R.string.image_saved, fileName),
-                            Toast.LENGTH_SHORT
-                        ).show();
-                    }
-                );
+                saveExportAndNotify(export);
             },
-            "neha-image-download"
+            "neha-export-download"
         ).start();
+    }
+
+    private void saveExportAndNotify(ExportDownload.Export export) {
+        try {
+            saveExport(export);
+        } catch (IOException | RuntimeException failed) {
+            showErrorNotice(R.string.download_failed);
+            return;
+        }
+        runOnUiThread(
+            () -> {
+                if (isFinishing() || isDestroyed()) return;
+                Toast.makeText(
+                    this,
+                    getString(R.string.download_saved, export.fileName),
+                    Toast.LENGTH_SHORT
+                ).show();
+            }
+        );
+    }
+
+    private void saveExport(ExportDownload.Export export) throws IOException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            saveExportToMediaStore(export);
+        } else {
+            saveExportToDownloadsDirectory(export);
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private void saveExportToMediaStore(ExportDownload.Export export) throws IOException {
+        saveBytesToMediaStore(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            Environment.DIRECTORY_DOWNLOADS,
+            export.fileName,
+            export.mimeType,
+            export.bytes
+        );
+    }
+
+    @SuppressWarnings("deprecation")
+    private void saveExportToDownloadsDirectory(ExportDownload.Export export) throws IOException {
+        File directory = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        if (!directory.exists() && !directory.mkdirs()) {
+            throw new IOException("Could not open the Downloads folder");
+        }
+        File target = DirectDownload.uniqueFile(directory, export.fileName);
+        boolean complete = false;
+        try (FileOutputStream output = new FileOutputStream(target)) {
+            output.write(export.bytes);
+            output.flush();
+            complete = true;
+        } finally {
+            if (!complete && target.exists() && !target.delete()) {
+                target.deleteOnExit();
+            }
+        }
+        MediaScannerConnection.scanFile(
+            getApplicationContext(),
+            new String[] { target.getAbsolutePath() },
+            new String[] { export.mimeType },
+            null
+        );
     }
 
     private void saveImageToGallery(DataImageDownload.Image image, String fileName) throws IOException {
@@ -2502,28 +2736,42 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     @RequiresApi(Build.VERSION_CODES.Q)
     private void saveImageToMediaStore(DataImageDownload.Image image, String fileName) throws IOException {
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
-        values.put(MediaStore.Images.Media.MIME_TYPE, image.mimeType);
-        values.put(
-            MediaStore.Images.Media.RELATIVE_PATH,
-            Environment.DIRECTORY_PICTURES + "/" + IMAGE_ALBUM
+        saveBytesToMediaStore(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            Environment.DIRECTORY_PICTURES + "/" + IMAGE_ALBUM,
+            fileName,
+            image.mimeType,
+            image.bytes
         );
-        values.put(MediaStore.Images.Media.IS_PENDING, 1);
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private void saveBytesToMediaStore(
+        Uri collection,
+        String relativePath,
+        String fileName,
+        String mimeType,
+        byte[] bytes
+    ) throws IOException {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
         ContentResolver resolver = getContentResolver();
-        Uri item = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
-        if (item == null) throw new IOException("MediaStore refused the image");
+        Uri item = resolver.insert(collection, values);
+        if (item == null) throw new IOException("MediaStore refused the entry");
         boolean complete = false;
         try {
             try (OutputStream output = resolver.openOutputStream(item)) {
-                if (output == null) throw new IOException("MediaStore refused the image stream");
-                output.write(image.bytes);
+                if (output == null) throw new IOException("MediaStore refused the stream");
+                output.write(bytes);
                 output.flush();
             }
             ContentValues published = new ContentValues();
-            published.put(MediaStore.Images.Media.IS_PENDING, 0);
+            published.put(MediaStore.MediaColumns.IS_PENDING, 0);
             if (resolver.update(item, published, null, null) <= 0) {
-                throw new IOException("MediaStore refused to publish the image");
+                throw new IOException("MediaStore refused to publish");
             }
             complete = true;
         } finally {
@@ -2531,7 +2779,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                 try {
                     resolver.delete(item, null, null);
                 } catch (RuntimeException ignored) {
-                    // A failed pending row is deleted on a best-effort basis.
+                    // A failed pending row is removed on a best-effort basis.
                 }
             }
         }

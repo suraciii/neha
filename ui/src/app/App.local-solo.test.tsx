@@ -2,10 +2,12 @@
 // Group and Board forms, Page viewer, and Library drop their human
 // collaboration controls while keeping multi-Bot Groups, Boards, and the Bot's
 // Group response mode. A Local Space with another member keeps the full shell.
+
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api, type BoardView, type HostMe, ProtocolError } from "@/shared/api";
+import { type BoardView, type HostMe, ProtocolError } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { createPasskey, passkeySupported } from "@/shared/lib/browser";
 import { fileOf, pageOf, space } from "@/test/fakeSpace";
 import {

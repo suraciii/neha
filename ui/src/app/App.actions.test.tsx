@@ -1,11 +1,13 @@
 // Every navigation target an action Card can name, the startup landing and
 // action deep links, and the two Card kinds in the Chat timeline.
+
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pendingPluginAddUrl, pendingPluginFocus } from "@/pages/library";
 import type { BoardView, Card, Group, Message, TaskView, ThreadSummary } from "@/shared/api";
-import { api, ProtocolError } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
+import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import { space, urlPluginPreview } from "@/test/fakeSpace";

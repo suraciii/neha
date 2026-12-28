@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -125,6 +125,56 @@ function localSpaceStarter(main, clock) {
       return serverChild;
     },
   };
+}
+
+function createPickerLifecycleShell(t, clock, spawnPicker) {
+  const overlayWindows = [];
+  class FakeOverlayWindow {
+    constructor() {
+      this.destroyed = false;
+      this.webContents = {
+        isDestroyed: () => this.destroyed,
+        on: () => {},
+        send: () => {},
+        setWindowOpenHandler: () => {},
+      };
+      overlayWindows.push(this);
+    }
+    on() {}
+    isDestroyed() {
+      return this.destroyed;
+    }
+    destroy() {
+      this.destroyed = true;
+    }
+    loadURL() {
+      return Promise.resolve();
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setContentProtection() {}
+    showInactive() {}
+    hide() {}
+  }
+  const main = createLifecycleShell(t, {
+    platform: "darwin",
+    BrowserWindow: FakeOverlayWindow,
+    electron: {
+      screen: {
+        getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }],
+      },
+    },
+    timers: clock,
+    childProcess: {
+      spawn: (command, args, options) =>
+        Array.isArray(args) && args.includes("pick-desktop")
+          ? spawnPicker()
+          : spawn(command, args, options),
+    },
+  });
+  main.ctx.model = selection.setCompanion(main.ctx.model, { enabled: true });
+  main.ctx.handleCompanionAction({ type: "pickerStart" });
+  return { main, overlayWindows };
 }
 
 function readyUpdater(main, clock, home, options = {}) {
@@ -569,6 +619,51 @@ test("a late NSIS library quit is blocked after failure and a retry can launch",
   assert.equal(main.quitCalls(), 2, "the successful library quit is allowed");
   resolveExit();
   assert.equal((await retry).ok, true);
+});
+
+test("quiesce stops the companion Picker helper and waits for its exit", async (t) => {
+  const clock = fakeClock();
+  const pickerChild = fakeChild(clock, 0);
+  const { main, overlayWindows } = createPickerLifecycleShell(t, clock, () => pickerChild);
+  assert.equal(main.ctx.pickerHelperAlive(), true);
+  assert.equal(main.ctx.hasLocalServices(), true, "a live pick-desktop helper is a local service");
+  assert.equal(overlayWindows.length, 1);
+
+  const quiescing = main.ctx.quiesce();
+  await flush();
+  clock.advance(400);
+  await quiescing;
+  assert.equal(pickerChild.killed, true);
+  assert.equal(main.ctx.pickerHelperAlive(), false);
+  assert.equal(main.ctx.hasLocalServices(), false);
+  assert.equal(main.ctx.cleanupDone, true);
+  assert.equal(overlayWindows[0].destroyed, true);
+});
+
+test("fail forcibly tears down the companion and every live Picker helper", (t) => {
+  const clock = fakeClock();
+  const first = fakeChild(clock, 0);
+  const second = fakeChild(clock, 0);
+  const queue = [first, second];
+  const { main, overlayWindows } = createPickerLifecycleShell(
+    t,
+    clock,
+    () => queue.shift() ?? fakeChild(clock, 0),
+  );
+
+  // Stop the first helper but leave it exiting, then start a second one.
+  main.ctx.handleCompanionAction({ type: "pickerCancel" });
+  main.ctx.handleCompanionAction({ type: "pickerStart" });
+  assert.equal(main.ctx.pickerHelperAlive(), true);
+  assert.equal(first.killed, false);
+
+  main.ctx.fail(new Error("boom"));
+  assert.equal(first.killed, true, "fail kills a helper that is already exiting");
+  assert.equal(second.killed, true, "fail kills the current helper");
+  assert.equal(overlayWindows[0].destroyed, true, "companion windows are destroyed synchronously");
+  clock.advance(0);
+  assert.equal(main.ctx.pickerHelperAlive(), false);
+  assert.equal(main.ctx.hasLocalServices(), false);
 });
 
 test("quiesce waits for a stopped pairing write before reporting done", async (t) => {

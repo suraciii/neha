@@ -1,9 +1,9 @@
+import { api } from "@/shared/http";
 import "./account.css";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   type Account,
   type AuthenticatorSetup,
-  api,
   type DeploymentConfig,
   type HostAccount,
   type HostMe,
@@ -11,7 +11,7 @@ import {
   isLocalLoopbackOnly,
   type Session,
   type User,
-} from "@/shared/api";
+} from "@/shared/api/wire";
 import { createResendCooldown } from "@/shared/authentication";
 import { saveSpaceExportAsInDesktop, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";

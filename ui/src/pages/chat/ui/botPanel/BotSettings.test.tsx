@@ -18,8 +18,9 @@ import type {
   Skill,
   User,
 } from "@/shared/api";
-import { api, ProtocolError } from "@/shared/api";
-import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/audio";
+import { ProtocolError } from "@/shared/api";
+import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/dictation";
+import { api } from "@/shared/http";
 import { setLocale, t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";

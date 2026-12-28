@@ -934,20 +934,73 @@ function createIpc({ ctx, electron, lib }) {
   }
 
   /**
-   * Whether an event comes from the main frame of a trusted desktop companion
-   * `neha:` window (floating orb or quick composer bar).
+   * The companion window role for one main-frame `neha:` UI event, or null.
+   * The main-frame and scheme check runs once for every companion IPC handler.
    * @param {IpcInvokeEvent} event
+   * @returns {"bar" | "orb" | "picker" | null}
    */
+  function companionSenderRole(event) {
+    const role = ctx.companionWindowRole?.(event.sender);
+    if (!role || !isMainFrameSender(event)) return null;
+    // Navigation cannot promote an Orb or Picker to a Bar.
+    const page = event.senderFrame?.url?.split("?", 1)[0];
+    return page === `${ctx.UI_SCHEME}://ui/companion-${role}.html` ? role : null;
+  }
+
+  /** @param {IpcInvokeEvent} event */
   function isCompanionUiSender(event) {
-    if (!ctx.isCompanionPage?.(event.sender)) return false;
-    if (typeof event.senderFrame?.url !== "string") return false;
-    if (!isMainFrameSender(event)) return false;
-    try {
-      const parsed = new URL(event.senderFrame.url);
-      return parsed.protocol === `${ctx.UI_SCHEME}:` && parsed.hostname === "ui";
-    } catch {
-      return false;
-    }
+    return companionSenderRole(event) !== null;
+  }
+
+  // Every action each companion document actually sends. A compromised overlay
+  // cannot invoke another surface's actions.
+  /** @type {Record<"bar" | "orb" | "picker", Set<string>>} */
+  const COMPANION_ACTIONS = {
+    bar: new Set([
+      "cancelDictation",
+      "closeBar",
+      "endBarDrag",
+      "moveBar",
+      "openChat",
+      "openExternal",
+      "openMain",
+      "openSettings",
+      "pickerCancel",
+      "pickerOpenSettings",
+      "pickerRemoveContext",
+      "pickerToggle",
+      "resetBarPosition",
+      "resizeBar",
+      "selectBot",
+      "sendMessage",
+      "setBarDictating",
+      "setBarDrafting",
+      "setBarPinned",
+      "startBarDrag",
+      "startVoice",
+      "stopReply",
+      "switchSpace",
+      "transcribeDictation",
+    ]),
+    orb: new Set(["moveOrb", "openOrbMenu", "saveOrbPosition", "toggleBarFromOrb"]),
+    picker: new Set([
+      "pickerCancel",
+      "pickerHover",
+      "pickerSelect",
+      "pickerSelectRect",
+      "pickerStep",
+      "setPickerDragging",
+    ]),
+  };
+
+  /**
+   * @param {"bar" | "orb" | "picker"} role
+   * @param {unknown} action
+   */
+  function isCompanionActionAllowed(role, action) {
+    const type =
+      action && typeof action === "object" ? /** @type {{ type?: unknown }} */ (action).type : null;
+    return typeof type === "string" && COMPANION_ACTIONS[role].has(type);
   }
 
   /** The one check every preference handler applies before reading or writing.
@@ -1366,7 +1419,8 @@ function createIpc({ ctx, electron, lib }) {
     ipcMain.handle(
       CHANNELS.companionAction,
       (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ action) => {
-        if (!isCompanionUiSender(event)) return { ok: false };
+        const role = companionSenderRole(event);
+        if (role === null || !isCompanionActionAllowed(role, action)) return { ok: false };
         return ctx.handleCompanionAction?.(action) ?? { ok: false };
       },
     );

@@ -4,25 +4,17 @@
 // happens when the row appears, and a failed read never blocks the page.
 // A role with no candidate is explained from the Providers and Models the page
 // already holds, and offers the way back to the Provider it needs.
+
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import type { Model, Provider, VoiceConfig, VoiceModelOption } from "@/shared/api";
 import {
-  api,
-  type Model,
-  type Provider,
-  type VoiceConfig,
-  type VoiceModelOption,
-} from "@/shared/api";
-import {
-  currentSpeakId,
   dictationVoiceChoice,
-  type SpeakState,
   setDictationVoiceChoice,
   setSpeechVoiceChoice,
-  speakText,
   speechVoiceChoice,
-  stopSpeak,
   type VoiceModelChoice,
-} from "@/shared/audio";
+} from "@/shared/dictation";
+import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { modelEnabled, providerEnabled, safeProviderName } from "@/shared/lib/models";
 import Banner from "@/shared/ui/Banner";
@@ -31,6 +23,7 @@ import DialogShell from "@/shared/ui/DialogShell";
 import { Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import { LoadingState } from "@/shared/ui/Spinner";
+import { currentSpeakId, type SpeakState, speakText, stopSpeak } from "@/shared/voice";
 import { createModelDialogState } from "./sectionState";
 import "./VoiceModelsFold.css";
 

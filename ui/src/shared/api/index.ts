@@ -2,7 +2,6 @@
 // client through this one door. The folder modules stay the implementation.
 
 export * from "./capabilities";
-export * from "./client";
 export * from "./files";
 export * from "./wire";
 export * from "./ws";

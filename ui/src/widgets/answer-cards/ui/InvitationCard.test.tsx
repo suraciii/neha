@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Card, SpaceInvitation } from "@/shared/api";
-import { ApiError, api } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
+
 import { setLocale } from "@/shared/i18n";
 import InvitationCard from "./InvitationCard";
 

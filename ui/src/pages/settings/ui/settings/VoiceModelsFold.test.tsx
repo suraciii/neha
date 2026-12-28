@@ -3,19 +3,17 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Model, Provider, VoiceConfig, VoiceModelOption } from "@/shared/api";
 import {
-  currentSpeakId,
   dictationVoiceChoice,
   setDictationVoiceChoice,
   setSpeechVoiceChoice,
-  speakText,
   speechVoiceChoice,
-  stopSpeak,
-} from "@/shared/audio";
+} from "@/shared/dictation";
 import { loadAllCatalogs, setLocale } from "@/shared/i18n";
+import { currentSpeakId, speakText, stopSpeak } from "@/shared/voice";
 import VoiceModelsFold, { type VoiceModelsFoldProps } from "./VoiceModelsFold";
 
-vi.mock("@/shared/audio", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/audio")>();
+vi.mock("@/shared/voice", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/voice")>();
   return {
     ...actual,
     speakText: vi.fn(),
@@ -24,7 +22,7 @@ vi.mock("@/shared/audio", async (importOriginal) => {
   };
 });
 
-const { api } = await import("@/shared/api");
+const { api } = await import("@/shared/http");
 
 const openaiTranscribe: VoiceModelOption = {
   provider_id: "p-openai",

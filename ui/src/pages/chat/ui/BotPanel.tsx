@@ -41,8 +41,8 @@ import type {
   ThinkingLevel,
   User,
 } from "@/shared/api";
-import { api } from "@/shared/api";
-import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/audio";
+import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/dictation";
+import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import {
   computerDisplayName,

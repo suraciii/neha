@@ -2,6 +2,7 @@
 // device link's workspace entry, Bot Model writes, provider previews and
 // connection tests, Settings shortcuts, signed-out/device session management,
 // and leaving this browser's membership.
+
 import { untrack } from "solid-js";
 import type { ChatState } from "@/pages/chat";
 import {
@@ -11,8 +12,6 @@ import {
   type SettingsSection,
 } from "@/pages/settings";
 import {
-  ApiError,
-  api,
   type Commands,
   consoleUrl,
   type DeploymentConfig,
@@ -23,6 +22,7 @@ import {
   type ProviderTestResult,
   type ThinkingLevel,
 } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { clearPwaShellCache, syncPwaSpaceName } from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";
 import type { Screen } from "./route";

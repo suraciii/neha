@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "@/shared/http";
 
-import { api } from "@/shared/api";
 import type { PushEnvironment } from "./push";
 import {
   createPushSyncCoordinator,

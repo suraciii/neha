@@ -1,14 +1,14 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { QrCode } from "@/shared/account";
-import {
-  api,
-  type Bot,
-  type ChannelAuthPoll,
-  type ChannelAuthStarted,
-  type ChannelSummary,
-  type ChannelSyncMode,
-  type TelegramAuthStarted,
+import type {
+  Bot,
+  ChannelAuthPoll,
+  ChannelAuthStarted,
+  ChannelSummary,
+  ChannelSyncMode,
+  TelegramAuthStarted,
 } from "@/shared/api";
+import { api } from "@/shared/http";
 import { type MessageKey, t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";

@@ -1,7 +1,8 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, type Group, type Message, type VaultRequest } from "@/shared/api";
+import type { Group, Message, VaultRequest } from "@/shared/api";
+import { api } from "@/shared/http";
 import { space } from "@/test/fakeSpace";
 import {
   element,

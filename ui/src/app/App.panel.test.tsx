@@ -1,8 +1,10 @@
 // The Bot overview and its separate settings surface.
+
 import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import { api, type MemoryEntry, type PlanEntry, type Rule } from "@/shared/api";
+import type { MemoryEntry, PlanEntry, Rule } from "@/shared/api";
+import { api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf, space, usageOf } from "@/test/fakeSpace";
 import {

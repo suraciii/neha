@@ -1,11 +1,5 @@
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
-import {
-  ApiError,
-  api,
-  type DeploymentConfig,
-  type HostAccount,
-  isLocalDeployment,
-} from "@/shared/api";
+import { type DeploymentConfig, type HostAccount, isLocalDeployment } from "@/shared/api/wire";
 import {
   appDownloadStateFrom,
   GetAppsDialog,
@@ -14,6 +8,7 @@ import {
   loginPlatformEntries,
   resolveAppGuide,
 } from "@/shared/client-apps";
+import { ApiError, api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { currentClientEnvironment, getPasskey, passkeySupported } from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";

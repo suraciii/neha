@@ -25,6 +25,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -48,10 +50,12 @@ final class UnifiedPushManager {
     private static final String PREFS_FILE = "neha.unifiedpush";
     private static final String KEY_RECORDS = "records";
     private static final String KEY_DEFAULT_DISTRIBUTOR = "default_distributor";
+    private static final String[] SECRET_FIELDS = {"token", "privateKey", "auth"};
 
     private static final int NETWORK_TIMEOUT_MS = 8000;
     private static final int MAX_RESPONSE_BYTES = 16 * 1024;
     private static final Object LOCK = new Object();
+    private static final Set<String> SYNC_IN_FLIGHT = ConcurrentHashMap.newKeySet();
 
     private static volatile Runnable changeListener;
 
@@ -184,7 +188,8 @@ final class UnifiedPushManager {
         try {
             String normalized = SpaceAddress.parse(origin).origin();
             synchronized (LOCK) {
-                return loadRecords(context).containsKey(normalized);
+                Map<String, Record> records = loadRecords(context);
+                return records != null && records.containsKey(normalized);
             }
         } catch (IllegalArgumentException invalid) {
             return false;
@@ -197,6 +202,7 @@ final class UnifiedPushManager {
         synchronized (LOCK) {
             records = loadRecords(context);
         }
+        if (records == null) records = Collections.emptyMap();
         List<SpacePushState> result = new ArrayList<>(origins.size());
         for (String origin : origins) {
             Record record = records.get(origin);
@@ -286,6 +292,9 @@ final class UnifiedPushManager {
 
         synchronized (LOCK) {
             Map<String, Record> records = loadRecords(context);
+            if (records == null) {
+                throw unavailableFailure(context);
+            }
             Record existing = records.get(normalizedOrigin);
             if (existing != null) {
                 previousDistributor = existing.distributor;
@@ -303,7 +312,9 @@ final class UnifiedPushManager {
             next.endpoint = null;
             next.sessionFingerprint = null;
             records.put(normalizedOrigin, next);
-            saveRecords(context, records);
+            if (!saveRecords(context, records)) {
+                throw unavailableFailure(context);
+            }
             prefs(context).edit().putString(KEY_DEFAULT_DISTRIBUTOR, chosen).apply();
         }
 
@@ -324,6 +335,10 @@ final class UnifiedPushManager {
 
         sendRegister(context, chosen, token, vapidKey);
         notifyChanged();
+    }
+
+    private static IllegalStateException unavailableFailure(Context context) {
+        return new IllegalStateException(context.getString(R.string.error_push_unavailable));
     }
 
     /** Disables UnifiedPush for {@code origin} and cleans up Space & distributor state. */
@@ -352,8 +367,9 @@ final class UnifiedPushManager {
         Record removed;
         synchronized (LOCK) {
             Map<String, Record> records = loadRecords(context);
+            if (records == null) return;
             removed = records.remove(normalizedOrigin);
-            if (removed != null) saveRecords(context, records);
+            if (removed != null && !saveRecords(context, records)) return;
         }
         if (removed == null) return;
         if (removed.endpoint != null && !removed.endpoint.isEmpty()) {
@@ -395,8 +411,15 @@ final class UnifiedPushManager {
         }
         Record snapshot;
         synchronized (LOCK) {
-            Record record = loadRecords(context).get(normalizedOrigin);
-            if (record == null || !record.enabled || record.endpoint == null || record.endpoint.isEmpty()) {
+            Map<String, Record> records = loadRecords(context);
+            if (records == null) return;
+            Record record = records.get(normalizedOrigin);
+            if (
+                record == null
+                    || !record.enabled
+                    || record.endpoint == null
+                    || record.endpoint.isEmpty()
+            ) {
                 return;
             }
             snapshot = copyOf(record);
@@ -410,49 +433,69 @@ final class UnifiedPushManager {
             return;
         }
         Context appContext = context.getApplicationContext();
-        new Thread(
-            () -> {
-                boolean ok;
-                try {
-                    int status = transport.json(
-                        "POST",
-                        "/api/push/subscriptions",
-                        PushPayload.buildSubscribeBody(snapshot.endpoint, snapshot.p256dh, snapshot.auth)
-                    );
-                    ok = status >= 200 && status < 300;
-                } catch (IOException | RuntimeException failed) {
-                    return;
-                }
-                if (!ok) return;
-                synchronized (LOCK) {
-                    Map<String, Record> records = loadRecords(appContext);
-                    Record current = records.get(normalizedOrigin);
-                    if (current != null && snapshot.token.equals(current.token)) {
-                        current.status = "active";
-                        current.sessionFingerprint = fingerprint;
-                        saveRecords(appContext, records);
+        if (!SYNC_IN_FLIGHT.add(normalizedOrigin)) return;
+        try {
+            new Thread(
+                () -> {
+                    try {
+                        boolean ok;
+                        try {
+                            int status = transport.json(
+                                "POST",
+                                "/api/push/subscriptions",
+                                PushPayload.buildSubscribeBody(
+                                    snapshot.endpoint,
+                                    snapshot.p256dh,
+                                    snapshot.auth
+                                )
+                            );
+                            ok = status >= 200 && status < 300;
+                        } catch (IOException | RuntimeException failed) {
+                            return;
+                        }
+                        if (!ok) return;
+                        synchronized (LOCK) {
+                            Map<String, Record> records = loadRecords(appContext);
+                            if (records == null) return;
+                            Record current = records.get(normalizedOrigin);
+                            if (
+                                current != null
+                                    && snapshot.token != null
+                                    && snapshot.token.equals(current.token)
+                            ) {
+                                current.status = "active";
+                                current.sessionFingerprint = fingerprint;
+                                if (!saveRecords(appContext, records)) return;
+                            }
+                        }
+                        notifyChanged();
+                    } finally {
+                        SYNC_IN_FLIGHT.remove(normalizedOrigin);
                     }
-                }
-                notifyChanged();
-            },
-            "neha-push-sync"
-        ).start();
+                },
+                "neha-push-sync"
+            ).start();
+        } catch (RuntimeException | Error failed) {
+            SYNC_IN_FLIGHT.remove(normalizedOrigin);
+            throw failed;
+        }
     }
 
     static void onNewEndpoint(Context context, String token, String endpoint) {
-        Record matched;
+        Record matched = null;
         boolean invalidEndpoint = false;
         synchronized (LOCK) {
             Map<String, Record> records = loadRecords(context);
+            if (records == null) return;
             matched = findByToken(records, token);
             if (matched == null || !matched.enabled) return;
             if (!PushPayload.isValidPushEndpoint(endpoint)) {
                 matched.status = "failed";
-                saveRecords(context, records);
+                if (!saveRecords(context, records)) return;
                 invalidEndpoint = true;
             } else {
                 matched.endpoint = endpoint;
-                saveRecords(context, records);
+                if (!saveRecords(context, records)) return;
                 matched = copyOf(matched);
             }
         }
@@ -464,12 +507,15 @@ final class UnifiedPushManager {
         if (new SpaceStore(context).spaces().isDirect(matched.origin)) {
             synchronized (LOCK) {
                 Map<String, Record> records = loadRecords(context);
+                if (records == null) return;
                 Record current = findByToken(records, token);
                 if (current != null && current.enabled) {
                     current.endpoint = endpoint;
-                    current.status = DirectPushState.afterEndpoint(true, false).name().toLowerCase(Locale.ROOT);
+                    current.status = DirectPushState.afterEndpoint(true, false)
+                        .name()
+                        .toLowerCase(Locale.ROOT);
                     current.sessionFingerprint = null;
-                    saveRecords(context, records);
+                    if (!saveRecords(context, records)) return;
                 }
             }
             notifyChanged();
@@ -483,12 +529,15 @@ final class UnifiedPushManager {
 
         synchronized (LOCK) {
             Map<String, Record> records = loadRecords(context);
+            if (records == null) return;
             Record current = findByToken(records, token);
             if (current != null && current.enabled) {
                 current.endpoint = endpoint;
-                current.status = DirectPushState.afterEndpoint(false, subscribed).name().toLowerCase(Locale.ROOT);
+                current.status = DirectPushState.afterEndpoint(false, subscribed)
+                    .name()
+                    .toLowerCase(Locale.ROOT);
                 current.sessionFingerprint = fingerprint;
-                saveRecords(context, records);
+                if (!saveRecords(context, records)) return;
             }
         }
         notifyChanged();
@@ -498,7 +547,9 @@ final class UnifiedPushManager {
         if (ciphertext == null || ciphertext.length == 0) return;
         Record matched;
         synchronized (LOCK) {
-            Record record = findByToken(loadRecords(context), token);
+            Map<String, Record> records = loadRecords(context);
+            if (records == null) return;
+            Record record = findByToken(records, token);
             if (record == null || !record.enabled) return;
             matched = copyOf(record);
         }
@@ -513,14 +564,15 @@ final class UnifiedPushManager {
     }
 
     static void onUnregistered(Context context, String token) {
-        Record removed = null;
+        Record removed;
         synchronized (LOCK) {
             Map<String, Record> records = loadRecords(context);
+            if (records == null) return;
             Record matched = findByToken(records, token);
             if (matched == null) return;
             removed = copyOf(matched);
             records.remove(matched.origin);
-            saveRecords(context, records);
+            if (!saveRecords(context, records)) return;
         }
         if (removed.endpoint != null && !removed.endpoint.isEmpty()) {
             String cookies = authCookiesFor(removed.origin);
@@ -534,10 +586,11 @@ final class UnifiedPushManager {
     static void onRegistrationFailed(Context context, String token) {
         synchronized (LOCK) {
             Map<String, Record> records = loadRecords(context);
+            if (records == null) return;
             Record matched = findByToken(records, token);
             if (matched == null) return;
             matched.status = "failed";
-            saveRecords(context, records);
+            if (!saveRecords(context, records)) return;
         }
         notifyChanged();
     }
@@ -813,10 +866,16 @@ final class UnifiedPushManager {
         return context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE);
     }
 
+    /**
+     * Loads and decrypts records. Returns {@code null} while the key store is
+     * temporarily unavailable so callers leave all stored state untouched.
+     * Callers must hold {@link #LOCK}.
+     */
     private static Map<String, Record> loadRecords(Context context) {
         Map<String, Record> result = new HashMap<>();
         String raw = prefs(context).getString(KEY_RECORDS, null);
         if (raw == null || raw.isEmpty()) return result;
+        boolean rewrite = false;
         try {
             JSONObject root = new JSONObject(raw);
             Iterator<String> keys = root.keys();
@@ -828,21 +887,64 @@ final class UnifiedPushManager {
                 record.enabled = item.optBoolean("enabled", false);
                 record.status = item.optString("status", "off");
                 record.distributor = optNonEmpty(item, "distributor");
-                record.token = optNonEmpty(item, "token");
                 record.p256dh = optNonEmpty(item, "p256dh");
-                record.privateKey = optNonEmpty(item, "privateKey");
-                record.auth = optNonEmpty(item, "auth");
                 record.endpoint = optNonEmpty(item, "endpoint");
                 record.sessionFingerprint = optNonEmpty(item, "sessionFingerprint");
+                PushSecretStore.Decoded decoded = PushSecretKey.decode(
+                    storedSecretFields(item)
+                );
+                if (decoded.unavailable) return null;
+                if (decoded.unreadable) {
+                    rewrite = true;
+                    if (!record.enabled) continue;
+                    // Fail closed: the registration cannot decrypt its keys, so
+                    // clear it and leave the failure visible until re-enabled.
+                    record.status = "failed";
+                    record.p256dh = null;
+                    record.endpoint = null;
+                    record.sessionFingerprint = null;
+                } else {
+                    record.token = decoded.values.get("token");
+                    record.privateKey = decoded.values.get("privateKey");
+                    record.auth = decoded.values.get("auth");
+                    rewrite |= decoded.needsMigration;
+                }
                 result.put(origin, record);
             }
         } catch (JSONException ignored) {
-            return new HashMap<>();
+            // Unparseable storage is not empty storage; keep the raw value untouched.
+            return null;
+        }
+        if (rewrite) {
+            // Best effort: if encryption is temporarily unavailable the legacy or
+            // unreadable stored value stays untouched for the next read.
+            saveRecords(context, result);
         }
         return result;
     }
 
-    private static void saveRecords(Context context, Map<String, Record> records) {
+    private static Map<String, String> storedSecretFields(JSONObject item) {
+        Map<String, String> fields = new HashMap<>();
+        for (String field : SECRET_FIELDS) {
+            fields.put(field, optNonEmpty(item, field));
+        }
+        return fields;
+    }
+
+    private static Map<String, String> plainSecretFields(Record record) {
+        Map<String, String> fields = new HashMap<>();
+        fields.put("token", record.token);
+        fields.put("privateKey", record.privateKey);
+        fields.put("auth", record.auth);
+        return fields;
+    }
+
+    /**
+     * Encrypts and stores the records. Returns {@code false} without writing
+     * anything when encryption is temporarily unavailable; callers must not
+     * report the change as saved. Callers must hold {@link #LOCK}.
+     */
+    private static boolean saveRecords(Context context, Map<String, Record> records) {
         JSONObject root = new JSONObject();
         try {
             for (Map.Entry<String, Record> entry : records.entrySet()) {
@@ -851,18 +953,25 @@ final class UnifiedPushManager {
                 item.put("enabled", r.enabled);
                 item.put("status", r.status == null ? "off" : r.status);
                 if (r.distributor != null) item.put("distributor", r.distributor);
-                if (r.token != null) item.put("token", r.token);
                 if (r.p256dh != null) item.put("p256dh", r.p256dh);
-                if (r.privateKey != null) item.put("privateKey", r.privateKey);
-                if (r.auth != null) item.put("auth", r.auth);
+                Map<String, String> encrypted = PushSecretKey.protect(
+                    plainSecretFields(r)
+                );
+                if (encrypted == null) return false;
+                for (Map.Entry<String, String> secret : encrypted.entrySet()) {
+                    item.put(secret.getKey(), secret.getValue());
+                }
                 if (r.endpoint != null) item.put("endpoint", r.endpoint);
-                if (r.sessionFingerprint != null) item.put("sessionFingerprint", r.sessionFingerprint);
+                if (r.sessionFingerprint != null) {
+                    item.put("sessionFingerprint", r.sessionFingerprint);
+                }
                 root.put(entry.getKey(), item);
             }
         } catch (JSONException ignored) {
-            return;
+            return false;
         }
         prefs(context).edit().putString(KEY_RECORDS, root.toString()).apply();
+        return true;
     }
 
     private static String optNonEmpty(JSONObject obj, String key) {

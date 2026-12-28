@@ -69,6 +69,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
   function fail(error) {
     ctx.log(/** @type {{ stack?: string }} */ (error)?.stack || String(error));
     ctx.desktopUpdater?.stop();
+    ctx.destroyCompanion?.({ force: true });
     void ctx.stopAllLocalComputers({ force: true });
     void ctx.stopSpace();
     void ctx.stopAllDirectBridges?.().catch(() => {});
@@ -92,6 +93,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
         ctx.officeTasksRunning > 0 ||
         ctx.spaceStopTask ||
         ctx.hasDirectBridges?.() === true ||
+        ctx.pickerHelperAlive?.() === true ||
         // A start or restart between its stop and start is a live service too;
         // cleanup must wait for it instead of finishing before it spawns.
         ctx.localSpaceTransitionsPending?.() === true,
@@ -118,7 +120,12 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
       // removes its staging directory) and wait for both alongside the driver
       // task; they share `officeTask`.
       ctx.cancelOfficeRuntime?.();
-      await Promise.all([ctx.stopAllLocalComputers(), ctx.driverTask, ctx.officeTask]);
+      await Promise.all([
+        ctx.destroyCompanionAsync?.(),
+        ctx.stopAllLocalComputers(),
+        ctx.driverTask,
+        ctx.officeTask,
+      ]);
       // A stopped transaction can still be inside its CLI writer or its
       // conditional rollback; wait for it before this round is called done.
       await Promise.all([...ctx.pairingSessions].map((session) => session.done?.catch(() => {})));
@@ -238,6 +245,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
             ctx.installMenu();
             ctx.desktopUpdater?.start();
             ctx.spaceMonitor?.start();
+            ctx.syncCompanion?.();
             const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
             dialog.showErrorBox(copy.quitFailedTitle, copy.quitFailedMessage);
             return;
@@ -304,7 +312,11 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
               ctx.quitting = next.quitting;
               ctx.cleanupDone = next.cleanupDone;
             },
-            onInstallAborted: ctx.recoverLocalSpaceAfterAbortedInstall,
+            onInstallAborted: () => {
+              const restored = ctx.recoverLocalSpaceAfterAbortedInstall();
+              ctx.syncCompanion?.();
+              return restored;
+            },
             localState: ctx.updaterLocalState,
             log: ctx.log,
             logger: ctx.desktopLog.scope("updater"),

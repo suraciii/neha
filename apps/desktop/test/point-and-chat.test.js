@@ -6,6 +6,8 @@ const {
   MACOS_ACCESSIBILITY_SETTINGS_URL,
   MACOS_SCREEN_RECORDING_SETTINGS_URL,
   MAX_CONTEXT_CHIPS,
+  PICKER_EXIT_TIMEOUT_MS,
+  PICKER_IDLE_REAP_MS,
   appendContextChip,
   createPickerClient,
   createPointAndChatController,
@@ -267,10 +269,47 @@ test("createPickerClient isolates stdout buffer and guards exit/error per spawne
   client.stop({ force: true });
 });
 
+test("picker client treats an error as alive until exit and bounds the exit wait", async () => {
+  const child = Object.assign(new EventEmitter(), {
+    pid: 7001,
+    killed: false,
+    exitCode: null,
+    signalCode: null,
+    stdout: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+    stderr: new EventEmitter(),
+    stdin: { destroyed: false, write: () => true },
+    kill() {
+      this.killed = true;
+    },
+  });
+  const timers = [];
+  const client = createPickerClient({
+    binaryPath: () => "/usr/local/bin/neha",
+    cliInvocation: (bin, args) => ({ command: bin, args, env: {} }),
+    spawn: () => child,
+    setTimeout: (fn, ms) => {
+      timers.push({ fn, ms });
+      return timers.length;
+    },
+    clearTimeout: () => {},
+  });
+  void client.permissions().catch(() => {});
+  child.emit("error", new Error("kill failed"));
+  assert.equal(client.isAlive(), true, "an error before exit does not mark the helper gone");
+  client.stop({ force: true });
+  assert.equal(child.killed, true, "force stop kills a live helper whose handle was cleared");
+  const waiting = client.waitForExit();
+  assert.equal(timers.at(-1).ms, PICKER_EXIT_TIMEOUT_MS);
+  timers.at(-1).fn();
+  await assert.rejects(waiting, /did not exit/);
+});
+
 test("createPointAndChatController steps hierarchy, attaches chips, blocks password fields, and opens macOS settings", async () => {
   const openedUrls = [];
   const createdWindows = [];
   let stateChanges = 0;
+  const timers = new Map();
+  let nextTimerId = 1;
 
   class FakeOverlayWindow {
     constructor(opts) {
@@ -364,8 +403,14 @@ test("createPointAndChatController steps hierarchy, attaches chips, blocks passw
         throw new Error("should use injected client");
       },
       cliInvocation: (b, a) => ({ command: b, args: a, env: {} }),
-      setTimeout,
-      clearTimeout,
+      setTimeout: (fn, ms) => {
+        const id = nextTimerId++;
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeout: (id) => {
+        timers.delete(id);
+      },
     }),
     isSupported: () => true,
     companionPageUrl: (file) => `neha://ui/${file}`,
@@ -418,9 +463,34 @@ test("createPointAndChatController steps hierarchy, attaches chips, blocks passw
   ]);
   assert.ok(stateChanges > 0);
 
+  // Hidden overlays are reaped after the idle window and recreated on the next start.
+  controller.stop({ keepContexts: false });
+  assert.equal(createdWindows[0].visible, false);
+  assert.equal(createdWindows[0].destroyed, false);
+  assert.equal(timers.size, 1);
+  const [[timerId, timer]] = [...timers.entries()];
+  assert.equal(timer.ms, PICKER_IDLE_REAP_MS);
+  timers.delete(timerId);
+  timer.fn();
+  assert.equal(createdWindows[0].destroyed, true);
+
+  controller.start();
+  assert.equal(createdWindows.length, 2);
+  assert.equal(createdWindows[1].visible, true);
+
+  controller.stop({ keepContexts: true });
+  const pendingId = [...timers.keys()][0];
+  controller.start();
+  assert.equal(timers.has(pendingId), false, "start cancels the pending idle reap");
+  assert.equal(createdWindows.length, 2, "a hidden overlay is reused");
+  assert.equal(createdWindows[1].visible, true);
+
+  controller.stop({ keepContexts: false });
   controller.destroy();
   assert.equal(controller.isActive(), false);
   assert.equal(createdWindows[0].destroyed, true);
+  assert.equal(createdWindows[1].destroyed, true);
+  assert.equal(timers.size, 0, "destroy cancels the pending idle reap");
 });
 
 test("selectRect performs quiet 5-point password probing and attaches text only for tight blocks", async () => {

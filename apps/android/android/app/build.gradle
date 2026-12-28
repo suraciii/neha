@@ -8,6 +8,7 @@ def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
 def junitVersion = rootProject.ext.junitVersion
 def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxWorkVersion = rootProject.ext.androidxWorkVersion
+def androidxWebkitVersion = rootProject.ext.androidxWebkitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 def zxingCoreVersion = rootProject.ext.zxingCoreVersion
 def jnaVersion = rootProject.ext.jnaVersion
@@ -109,6 +110,7 @@ dependencies {
     implementation "androidx.camera:camera-view:$androidxCameraVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "androidx.webkit:webkit:$androidxWebkitVersion"
     implementation "androidx.work:work-runtime:$androidxWorkVersion"
     implementation project(':capacitor-android')
     implementation "com.google.zxing:core:$zxingCoreVersion"

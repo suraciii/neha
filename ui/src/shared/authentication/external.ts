@@ -3,7 +3,9 @@
 // provider, and its `callback` route returns to a page that reads the failure
 // or the link it made below from its own address. These helpers keep every
 // sign-in surface building that URL and explaining that answer the same way.
-import { api, type ExternalSignInRequest } from "@/shared/api";
+
+import type { ExternalSignInRequest } from "@/shared/api";
+import { api } from "@/shared/http";
 import { type MessageKey, t } from "@/shared/i18n";
 
 export { oauthErrorCode } from "@/shared/lib/navigation";

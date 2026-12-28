@@ -1,11 +1,11 @@
 import { createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
 import type { Message } from "@/shared/api";
-import type { VoiceSessionWaitKind } from "@/shared/audio";
 import {
   createFoldController,
   type FoldController,
   foldAutoExpandedGroups,
 } from "@/shared/lib/chat";
+import type { VoiceSessionWaitKind } from "@/shared/voice";
 import type { ChatQuote } from "../../model/chatQuote";
 import { isRequestClosed } from "../../model/credentials";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";

@@ -9,18 +9,18 @@ import type {
   NotificationScope,
 } from "@/shared/api";
 import {
-  dictationPolishEnabled,
-  setDictationPolishEnabled,
-  setVoiceSessionMode,
-  type VoiceSessionMode,
-  voiceSessionMode,
-} from "@/shared/audio";
-import {
   acceleratorFromKeyEvent,
   type CompanionSettings,
   formatAccelerator,
   spacePageBridge,
 } from "@/shared/desktop";
+import {
+  dictationPolishEnabled,
+  setDictationPolishEnabled,
+  setVoiceSessionMode,
+  type VoiceSessionMode,
+  voiceSessionMode,
+} from "@/shared/dictation";
 import {
   type Locale,
   type LocalePreference,

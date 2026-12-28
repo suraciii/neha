@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAccountSectionState } from "@/shared/account";
-import { ApiError, api } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
+
 import { setLocale } from "@/shared/i18n";
 import { createPasskey, passkeySupported } from "@/shared/lib/browser";
 import AccountPasskeys from "./AccountPasskeys";

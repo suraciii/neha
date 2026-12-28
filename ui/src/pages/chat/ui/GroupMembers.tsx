@@ -1,7 +1,8 @@
 import { createSignal, For, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { Account, Bot, Computer, Group, GroupPrincipal, GroupRole, User } from "@/shared/api";
-import { api } from "@/shared/api";
+import { api } from "@/shared/http";
+
 import { t } from "@/shared/i18n";
 import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computers";
 import { canManageGroup } from "@/shared/lib/domain";

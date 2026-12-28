@@ -1,10 +1,12 @@
 // What the Account section of Settings shows and does: the clients signed in as
 // the reader, the way to end them, and the password form. The fake Space keeps
 // the sessions and the sign-out route, so a test reads what the page asked of it.
+
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Account, ApiError, api, type DeploymentConfig, ProtocolError } from "@/shared/api";
+import { type Account, type DeploymentConfig, ProtocolError } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { locale, setLocale } from "@/shared/i18n";
 import { clearPwaShellCache } from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";

@@ -685,6 +685,7 @@ const core: Record<CoreKey, string> = {
   "error.currentPassword": "当前密码不正确。",
   "error.directInvitationsUnavailable": "此部署不支持定向邀请。请改为分享邀请链接。",
   "error.displayName": "显示名称需要 1 至 64 个字符。",
+  "error.downloadTooLarge": "文件过大，无法在应用内保存。请在浏览器中下载。",
   "error.email": "请输入有效的邮箱地址。",
   "error.emailUnverified": "请先在“账号与安全”中验证邮箱，再使用邀请功能。",
   "error.generic": "Space 无法完成这个请求。",

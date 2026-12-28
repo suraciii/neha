@@ -41,7 +41,7 @@ import type { ErrorCode } from "@/generated/error";
 import type { FlagReason, FlagStage, LabsScope } from "@/generated/flags";
 import type { PathStyle } from "@/generated/folder";
 import type { DeploymentConfig } from "@/generated/host";
-import type { Account as GeneratedAccount, Role } from "@/generated/identity";
+import type { Role } from "@/generated/identity";
 import type {
   ActionStatus,
   AppContextEntry,
@@ -631,11 +631,6 @@ export function computerComputeSupported(
   return capability?.compute_supported === true || capability?.hosted_computers === true;
 }
 
-export type Account = GeneratedAccount & {
-  /** Whether the signed-in Account holds Deployment Operator authority. */
-  is_operator?: boolean;
-};
-
 // Whether the Deployment runs in Local Mode (desktop or `neha serve --local`).
 export function isLocalDeployment(deployment: DeploymentConfig | null | undefined): boolean {
   return deployment?.deployment_mode === "local";
@@ -916,13 +911,6 @@ export interface SendOptions {
   signal?: AbortSignal;
 }
 
-export interface ApiErrorBody {
-  // The Space's stable code, or the client's name for a failure that arrived
-  // without one.
-  code: ErrorCode | "http_error";
-  message: string;
-}
-
 // What the Chat shows while its run has not finished.
 export interface RunProgress {
   status: "queued" | "running";
@@ -1105,54 +1093,6 @@ export interface PlanRead {
 export type Preview =
   { text: string; file: boolean; card?: boolean; at?: string } | { error: true } | null;
 
-// The HTTP bodies of the push endpoints. They are not the command surface: the
-// Space declares them beside the routes in `server.rs`, as private structs the
-// client never shares, so the client states them here.
-export interface PushStatus {
-  // The public VAPID key, and the Space's current mute.
-  key: string;
-  muted: boolean;
-}
-
-// One browser subscription's address and encryption keys.
-export interface PushSubscriptionBody {
-  endpoint: string;
-  keys: { p256dh: string; auth: string };
-}
-
-// The one-time pairing token a signed-in User mints for adding another
-// Computer. The Space answers the token once and keeps only its digest.
-export interface ComputerPairToken {
-  token: string;
-  expires_in: number;
-}
-
-// The steps one SSH Computer upgrade reports, in the order it runs them.
-export type SshUpgradeStep = "probe" | "download" | "install" | "pair" | "wait" | "done";
-
-// One SSH upgrade job as the Space reports it while the client polls. The
-// fields after `completed` are absent while the upgrade runs and on success.
-export interface SshUpgradeJob {
-  state: "running" | "succeeded" | "failed";
-  step: SshUpgradeStep;
-  completed: SshUpgradeStep[];
-  computer?: string | null;
-  error?: string | null;
-  manual_command?: string | null;
-}
-
-// What starts an SSH upgrade. The Space refuses a request without explicit
-// confirmation, so the caller always names it.
-export interface SshUpgradeRequest {
-  confirm: boolean;
-  release_base?: string;
-}
-
-// The job an SSH upgrade start answers; the client polls this id.
-export interface SshUpgradeStarted {
-  job: string;
-}
-
 // One Chat channel as `/api/channels` lists it. The Space's Rust definition is
 // the authority; the generated types keep the client's shapes aligned.
 export type {
@@ -1162,9 +1102,6 @@ export type {
   ChannelsResponse,
   TelegramAuthStarted,
 } from "@/generated/channel";
-
-/** The two delivery modes one external chat channel connection offers. */
-export type ChannelSyncMode = "smart" | "channel_only" | "wechat_only";
 
 // The command answers, generated from the Rust response types.
 import type { ComputerCapability, MessagePage, VaultRequest } from "@/generated/commands";
@@ -1256,3 +1193,5 @@ export type {
   ProviderView,
 } from "@/generated/state";
 export type { MessageSendResult } from "@/generated/surface";
+export type * from "@/shared/http";
+export { ProtocolError } from "@/shared/lib/errors";

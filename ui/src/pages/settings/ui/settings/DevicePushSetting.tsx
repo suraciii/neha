@@ -1,6 +1,7 @@
 import { type Accessor, createSignal, Loading, onSettled, Show } from "solid-js";
-import { api, type DeploymentConfig } from "@/shared/api";
+import type { DeploymentConfig } from "@/shared/api";
 import { appDownloadStateFrom, GetAppsDialog } from "@/shared/client-apps";
+import { api } from "@/shared/http";
 import { type MessageKey, t } from "@/shared/i18n";
 import {
   createPushSyncCoordinator,
