@@ -65,31 +65,23 @@ import type { ActionTarget } from "@/shared/lib/navigation";
 import { compareSeq } from "@/shared/lib/primitives";
 import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
-import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
 import Spinner from "@/shared/ui/Spinner";
 import Tooltip, { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import {
-  ACTION_CARD_KIND,
-  ActionBarCard,
   ApprovalCard,
   ControlRequestCard,
   CredentialCard,
   CredentialDialog,
   GroupApprovalCard,
-  INVITATION_CARD_KIND,
-  InvitationCard,
+  MessageCardRenderer,
   QuestionCard,
-  TASK_CARD_KIND,
-  TaskRefCard,
   type TaskRefCardReference,
 } from "@/widgets/answer-cards";
 import MessageFiles from "@/widgets/message-files";
 import { PageCard } from "@/widgets/page-viewer";
-import { VIEW_CARD_KIND, ViewCard } from "@/widgets/view-card";
-import { InlineWidgetCard, WIDGET_CARD_KIND } from "@/widgets/widget-card";
 import { appContextKey } from "../../model/appContext";
 import {
   BOT_TEMPLATE_CARD_KIND,
@@ -369,6 +361,24 @@ function TimelineTooltipButton(props: {
 export default function MessageTimeline(props: MessageTimelineProps) {
   const compactActions = createMediaQuery(`${NARROW_QUERY}, (hover: none), (pointer: coarse)`);
   const unavailable = () => props.chat?.bot_usable === false;
+  const canPostCard = () =>
+    !unavailable() && (props.group ? canPostGroup(props.group, props.account) : Boolean(props.bot));
+  const canSendCard = () =>
+    canPostCard() &&
+    (props.group ||
+      ((props.modelsLoaded ?? true) &&
+        (props.modelReadiness === undefined ||
+          props.modelReadiness === "ready" ||
+          (props.modelReadiness === "model_unavailable" && props.canSwitchModel === true))));
+  function sendFromCard(message: Message, text: string) {
+    return props.onSend(
+      text,
+      [],
+      props.group && props.onOpenThread
+        ? { replyTo: message.id, thread: message.thread_id ?? message.id }
+        : undefined,
+    );
+  }
   const sharedBotOwnerName = createMemo(() => {
     const owner = props.bot?.owner;
     if (!owner || owner === props.account.id) return "";
@@ -2794,7 +2804,32 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         repeats them. */}
                       <Show when={message.card}>
                         {(card) => (
-                          <Switch fallback={<CardPlaceholder kind={card().kind} />}>
+                          <Switch
+                            fallback={
+                              <MessageCardRenderer
+                                card={card()}
+                                messageId={message.id}
+                                files={props.files}
+                                tasks={props.tasks}
+                                groups={props.groups}
+                                boards={props.boards}
+                                onOpenTaskRef={props.onOpenTaskRef}
+                                onOpenPage={props.onOpenPage}
+                                onOpenAction={props.onOpenAction}
+                                peopleEvents={props.peopleEvents}
+                                liveTaskOf={props.liveTaskOf}
+                                canPromote={canPostCard()}
+                                onSend={
+                                  canSendCard() ? (text) => sendFromCard(message, text) : undefined
+                                }
+                                onPrompt={
+                                  canSendCard() && !(props.group && props.activeThread)
+                                    ? (props.onPrompt ?? props.onSuggest)
+                                    : undefined
+                                }
+                              />
+                            }
+                          >
                             <Match when={card().kind === "app"}>
                               <AppCard
                                 card={card()}
@@ -2806,18 +2841,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                     : props.conversationId
                                 }
                                 commands={props.commands}
-                                onSend={(text) =>
-                                  props.onSend(
-                                    text,
-                                    [],
-                                    props.group && props.onOpenThread
-                                      ? {
-                                          replyTo: message.id,
-                                          thread: message.thread_id ?? message.id,
-                                        }
-                                      : undefined,
-                                  )
-                                }
+                                onSend={(text) => sendFromCard(message, text)}
                                 onOpenPlugins={props.onOpenPlugins}
                                 closing={hidden()}
                                 onClosed={() => props.timeline.removeRow(row)}
@@ -2829,18 +2853,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 commands={props.commands}
                                 pageEvents={props.pageEvents}
                                 onOpen={props.onOpenPage}
-                              />
-                            </Match>
-                            <Match when={card().kind === INVITATION_CARD_KIND}>
-                              <InvitationCard
-                                card={card()}
-                                peopleEvents={props.peopleEvents ?? 0}
-                              />
-                            </Match>
-                            <Match when={card().kind === ACTION_CARD_KIND}>
-                              <ActionBarCard
-                                card={card()}
-                                onOpen={(target) => props.onOpenAction?.(target) ?? null}
                               />
                             </Match>
                             <Match when={card().kind === BOT_TEMPLATE_CARD_KIND}>
@@ -2866,99 +2878,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 view={skillSave()}
                                 commands={props.commands}
                                 onRefreshConversation={props.onRefreshConversation}
-                              />
-                            </Match>
-                            <Match when={card().kind === TASK_CARD_KIND}>
-                              <TaskRefCard
-                                card={card()}
-                                liveState={(ref) =>
-                                  props.liveTaskOf?.(ref.task)?.state ??
-                                  props.tasks?.find((known) => known.task === ref.task)?.state ??
-                                  null
-                                }
-                                liveTitle={(ref) =>
-                                  props.liveTaskOf?.(ref.task)?.title ??
-                                  props.tasks?.find((known) => known.task === ref.task)?.title ??
-                                  null
-                                }
-                                groupName={(groupId) =>
-                                  props.groups?.find((known) => known.id === groupId)?.name ??
-                                  props.boards?.find((known) => known.board === groupId)?.name ??
-                                  null
-                                }
-                                onOpen={props.onOpenTaskRef}
-                              />
-                            </Match>
-                            <Match when={card().kind === VIEW_CARD_KIND}>
-                              <ViewCard
-                                card={card()}
-                                files={props.files}
-                                onPrompt={
-                                  (props.onPrompt ?? props.onSuggest) &&
-                                  !unavailable() &&
-                                  (props.group
-                                    ? canPostGroup(props.group, props.account) &&
-                                      !props.activeThread
-                                    : Boolean(props.bot) &&
-                                      (props.modelsLoaded ?? true) &&
-                                      (props.modelReadiness === undefined ||
-                                        props.modelReadiness === "ready" ||
-                                        (props.modelReadiness === "model_unavailable" &&
-                                          props.canSwitchModel === true)))
-                                    ? (props.onPrompt ?? props.onSuggest)
-                                    : undefined
-                                }
-                              />
-                            </Match>
-                            <Match when={card().kind === WIDGET_CARD_KIND}>
-                              <InlineWidgetCard
-                                card={card()}
-                                messageId={message.id}
-                                canPromote={
-                                  !unavailable() &&
-                                  (props.group
-                                    ? canPostGroup(props.group, props.account)
-                                    : Boolean(props.bot))
-                                }
-                                onOpenPage={props.onOpenPage}
-                                onSend={
-                                  !unavailable() &&
-                                  (props.group
-                                    ? canPostGroup(props.group, props.account)
-                                    : Boolean(props.bot) &&
-                                      (props.modelsLoaded ?? true) &&
-                                      (props.modelReadiness === undefined ||
-                                        props.modelReadiness === "ready" ||
-                                        (props.modelReadiness === "model_unavailable" &&
-                                          props.canSwitchModel === true)))
-                                    ? (text) =>
-                                        props.onSend(
-                                          text,
-                                          [],
-                                          props.group && props.onOpenThread
-                                            ? {
-                                                replyTo: message.id,
-                                                thread: message.thread_id ?? message.id,
-                                              }
-                                            : undefined,
-                                        )
-                                    : undefined
-                                }
-                                onPrompt={
-                                  (props.onPrompt ?? props.onSuggest) &&
-                                  !unavailable() &&
-                                  (props.group
-                                    ? canPostGroup(props.group, props.account) &&
-                                      !props.activeThread
-                                    : Boolean(props.bot) &&
-                                      (props.modelsLoaded ?? true) &&
-                                      (props.modelReadiness === undefined ||
-                                        props.modelReadiness === "ready" ||
-                                        (props.modelReadiness === "model_unavailable" &&
-                                          props.canSwitchModel === true)))
-                                    ? (props.onPrompt ?? props.onSuggest)
-                                    : undefined
-                                }
                               />
                             </Match>
                             <Match

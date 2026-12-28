@@ -1,5 +1,6 @@
 import { createSignal, Show } from "solid-js";
-import { api, type HostAccount } from "@/shared/api";
+import type { HostAccount } from "@/shared/api";
+import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";

@@ -1,15 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import type { Commands, RunSummary } from "@/shared/api";
-import {
-  currentSpeakId,
-  type SpeakFailure,
-  type SpeakState,
-  speakText,
-  speechFailureMessageKey,
-  stopSpeak,
-  stopVoiceSession,
-} from "@/shared/audio";
 import { t } from "@/shared/i18n";
 import {
   type AudioPlaybackController,
@@ -22,6 +13,15 @@ import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import { markdownToClipboard } from "@/shared/ui/Markdown";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import {
+  currentSpeakId,
+  type SpeakFailure,
+  type SpeakState,
+  speakText,
+  speechFailureMessageKey,
+  stopSpeak,
+  stopVoiceSession,
+} from "@/shared/voice";
 import type { ChatViewProps } from "./props";
 
 // The stable key of one Message action. The hover controls and the bubble's

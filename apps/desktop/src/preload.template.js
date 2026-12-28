@@ -357,6 +357,7 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
   const onNotificationOpen = createBufferedChannel(CHANNELS.notificationOpen);
   const onOpenPhoneConnect = createBufferedChannel(CHANNELS.spaceOpenPhoneConnect, () => []);
   const onAddComputerRequest = createBufferedChannel(CHANNELS.spaceOpenAddComputer, () => []);
+  const onCompanionCommand = createBufferedChannel(CHANNELS.companionCommand);
 
   contextBridge.exposeInMainWorld(
     "nehaDesktop",
@@ -514,11 +515,7 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
     // companion reply stream to the main process, receives relayed companion
     // commands, and edits this computer's companion preferences in Settings.
     reportCompanionSnapshot: (snapshot) => ipcRenderer.invoke(CHANNELS.companionSnapshot, snapshot),
-    onCompanionCommand: (callback) => {
-      const listener = channelListener(callback);
-      ipcRenderer.on(CHANNELS.companionCommand, listener);
-      return () => ipcRenderer.removeListener(CHANNELS.companionCommand, listener);
-    },
+    onCompanionCommand,
     getCompanionSettings: () => ipcRenderer.invoke(CHANNELS.companionSettings),
     setCompanionSettings: (patch) => ipcRenderer.invoke(CHANNELS.companionSettingsSet, patch),
     onCompanionSettingsChanged: (callback) => {

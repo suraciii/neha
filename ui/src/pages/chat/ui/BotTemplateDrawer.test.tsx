@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type BotTemplateStatusResult, type Commands, type Computer } from "@/shared/api";
+import type { BotTemplateStatusResult, Commands, Computer } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import type {
   BotTemplateCardReference,
@@ -524,7 +525,8 @@ describe("BotTemplateDrawer in draft mode", () => {
     click(confirmCheckbox(view));
     await waitFor(() => expect(draftSaveButton(view).disabled).toBe(false));
     click(draftSaveButton(view));
-    await waitFor(() => expect(anchorClicks).toHaveLength(1));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Saved Cart.neha-bot"));
+    expect(anchorClicks).toHaveLength(1);
     expect(commands.calls.filter((call) => call.name === "bot_template_export")).toHaveLength(1);
     const downloads = () =>
       calls.filter((call) => call.url === `/api/bot-template/files/${EXPORT_DIGEST}`).length;
@@ -653,8 +655,8 @@ describe("BotTemplateDrawer in draft mode", () => {
     fireEvent.pointerDown(document.querySelector(".dialog-layer") as HTMLElement);
     expect(onClose).not.toHaveBeenCalled();
     flush(() => resolveExport?.({ ...exportResult, warnings: [] }));
-    await waitFor(() => expect(anchorClicks).toHaveLength(1));
-    expect(dialog?.getAttribute("aria-busy")).toBe("false");
+    await waitFor(() => expect(dialog?.getAttribute("aria-busy")).toBe("false"));
+    expect(anchorClicks).toHaveLength(1);
   });
 });
 

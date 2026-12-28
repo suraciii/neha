@@ -4496,14 +4496,14 @@ describe("design-system convergence invariants", () => {
 
   it("clears the Point-and-Chat SVG scrim fill and highlights picker frames under forced-colors", () => {
     const forcedScrim = findFlatRules(".companion-picker__scrim-path", {
-      path: "pages/companion/ui/CompanionPicker.css",
+      path: "pages/companion-picker/ui/CompanionPicker.css",
       media: /forced-colors\s*:\s*active/,
     }).flatMap((entry) => entry.declarations);
     expect(forcedScrim.find((decl) => decl.prop === "fill")?.value.trim()).toBe("none");
 
     for (const selector of [".companion-picker__highlight", ".companion-picker__drag"]) {
       const forcedFrame = findFlatRules(selector, {
-        path: "pages/companion/ui/CompanionPicker.css",
+        path: "pages/companion-picker/ui/CompanionPicker.css",
         media: /forced-colors\s*:\s*active/,
       }).flatMap((entry) => entry.declarations);
       expect(forcedFrame.find((decl) => decl.prop === "border-color")?.value.trim()).toBe(

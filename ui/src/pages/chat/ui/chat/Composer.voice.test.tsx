@@ -1,24 +1,24 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  type Account as AccountType,
-  type Approval,
-  api,
-  type Bot,
-  type Chat,
-  type ChatStatus,
-  type Commands,
-  type Group,
-  type Model,
-  type Provider,
+import type {
+  Account as AccountType,
+  Approval,
+  Bot,
+  Chat,
+  ChatStatus,
+  Commands,
+  Group,
+  Model,
+  Provider,
 } from "@/shared/api";
+import { api } from "@/shared/http";
+import { t } from "@/shared/i18n";
 import type {
   VoiceSessionCallbacks,
   VoiceSessionOptions,
   VoiceSessionWaitKind,
-} from "@/shared/audio";
-import { t } from "@/shared/i18n";
+} from "@/shared/voice";
 import Composer from "./Composer";
 import { createChatIdentity } from "./identity";
 import { createChatStatus } from "./status";
@@ -29,8 +29,8 @@ const voiceMocks = vi.hoisted(() => ({
   stopSpeak: vi.fn(),
 }));
 
-vi.mock("@/shared/audio", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/audio")>();
+vi.mock("@/shared/voice", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/voice")>();
   return {
     ...actual,
     openVoiceSession: voiceMocks.openVoiceSession,

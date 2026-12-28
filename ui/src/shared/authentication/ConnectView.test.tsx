@@ -1,13 +1,8 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  ApiError,
-  api,
-  type BrowserConnectPolled,
-  type DeploymentConfig,
-  type HostAccount,
-} from "@/shared/api";
+import type { BrowserConnectPolled, DeploymentConfig, HostAccount } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import ConnectView from "./ConnectView";

@@ -4,22 +4,8 @@
 // its live reply stream is projected back to the companion bar.
 
 import { createEffect, createSignal, untrack } from "solid-js";
-
 import { type ChatState, liveActionSummary } from "@/pages/chat";
-import {
-  ApiError,
-  api,
-  type Chat,
-  type Commands,
-  type InFlightMode,
-  type RecordEvent,
-  type VoiceModelOption,
-} from "@/shared/api";
-import {
-  dictationPolishEnabled,
-  dictationVoiceChoice,
-  setDictationVoiceChoice,
-} from "@/shared/audio";
+import type { Chat, Commands, InFlightMode, RecordEvent, VoiceModelOption } from "@/shared/api";
 import {
   COMPANION_START_DICTATION_EVENT,
   COMPANION_START_VOICE_EVENT,
@@ -35,6 +21,12 @@ import {
   type CompanionSnapshotPayload,
   spacePageBridge,
 } from "@/shared/desktop";
+import {
+  dictationPolishEnabled,
+  dictationVoiceChoice,
+  setDictationVoiceChoice,
+} from "@/shared/dictation";
+import { ApiError, api } from "@/shared/http";
 import { locale } from "@/shared/i18n";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import { actionLabel } from "@/shared/lib/tools";

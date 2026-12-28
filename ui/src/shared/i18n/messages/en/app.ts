@@ -2263,7 +2263,7 @@ const app = {
   "widget.openPage": "Open Page",
   "widget.savePageFailed": "Could not save as Page.",
   "widget.exportHtml": "Export HTML",
-  "widget.exportFailed": "Could not export HTML.",
+  "widget.exportFailed": "Could not save the file.",
   "widget.loading": "Loading interactive view…",
   "widget.load": "Open interactive view",
   "widget.loadFailed": "Interactive view could not be loaded.",

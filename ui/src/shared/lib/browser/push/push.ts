@@ -1,4 +1,5 @@
-import { api, type PushSubscriptionBody } from "@/shared/api";
+import type { PushSubscriptionBody } from "@/shared/api";
+import { api } from "@/shared/http";
 import { shouldRegisterServiceWorker } from "../pwa/pwa";
 
 // What this client can do with Web Push. A phone that has not installed the

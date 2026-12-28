@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared/api";
+import type { DeploymentConfig, HostAccount } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import { deploymentConfigOf } from "@/test/builders";

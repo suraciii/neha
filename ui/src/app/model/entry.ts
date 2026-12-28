@@ -2,17 +2,20 @@
 // from the address bar, syncing auth steps on history changes, and choosing
 // which deployment (Space shell, Console fallback, connect or setup page) the
 // page shows before any signed-in surface mounts.
+
+import {
+  applySpaceBootstrap,
+  type DeploymentConfig,
+  isLocalDeployment,
+  type SpaceBootstrap,
+} from "@/shared/api";
 import {
   ApiError,
   api,
-  applySpaceBootstrap,
   clearSpaceBootPrefetch,
-  type DeploymentConfig,
   deploymentFromSpaceBootstrap,
-  isLocalDeployment,
-  type SpaceBootstrap,
   spaceServesPublicPages,
-} from "@/shared/api";
+} from "@/shared/http";
 import { rememberDeploymentMode } from "@/shared/lib/browser";
 import {
   browserLocation,

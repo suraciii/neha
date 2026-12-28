@@ -1,8 +1,8 @@
 // What a test needs to render the client against the fake Space and read the view.
+
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
-
 import App from "@/app/App";
 import type {
   Account,
@@ -14,7 +14,8 @@ import type {
   SpaceBootstrap,
   SpaceInvitation,
 } from "@/shared/api";
-import { ApiError, api, ProtocolError } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { setTheme, THEME_STORAGE_KEY } from "@/shared/lib/interaction";
 import { type MatchMediaStub, stubMatchMedia } from "./browserEnv";

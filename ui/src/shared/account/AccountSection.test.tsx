@@ -2,18 +2,17 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/te
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { AccountSection, createAccountSectionState, type SessionsStatus } from "@/shared/account";
-import {
-  ApiError,
-  type AuthenticatorSetup,
-  api,
-  type DeploymentConfig,
-  type ExternalProviderView,
-  type HostMe,
-  type LinkedIdentityView,
-  type Session,
-  type User,
+import type {
+  AuthenticatorSetup,
+  DeploymentConfig,
+  ExternalProviderView,
+  HostMe,
+  LinkedIdentityView,
+  Session,
+  User,
 } from "@/shared/api";
 import { DEFAULT_SPACE_EXPORT_FILE_NAME } from "@/shared/desktop";
+import { ApiError, api } from "@/shared/http";
 import { setLocale, t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { browserLocation } from "@/shared/lib/navigation";

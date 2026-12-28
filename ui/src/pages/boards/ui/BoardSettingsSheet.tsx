@@ -10,7 +10,8 @@ import type {
   GroupRole,
   User,
 } from "@/shared/api";
-import { api } from "@/shared/api";
+import { api } from "@/shared/http";
+
 import { t } from "@/shared/i18n";
 import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computers";
 import { canManageBoard, taskTags } from "@/shared/lib/domain";

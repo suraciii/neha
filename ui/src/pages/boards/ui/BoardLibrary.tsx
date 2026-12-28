@@ -13,8 +13,6 @@ import type {
   User,
 } from "@/shared/api";
 import {
-  ApiError,
-  api,
   classifyPayloadTooLarge,
   formatBytes,
   formatOversizedBytes,
@@ -22,6 +20,7 @@ import {
   MAX_FILE_LABEL,
   mediaTypeFor,
 } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { canDeleteBoardFile, canPostBoard } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";

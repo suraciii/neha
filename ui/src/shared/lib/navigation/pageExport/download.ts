@@ -1,4 +1,5 @@
 import { isAndroidWebView, isDesktopShell } from "@/shared/lib/browser";
+import { saveBlob, saveLink } from "../download";
 import { pageContentUrl } from "../pageUrl";
 
 // Where one Page's current HTML downloads as an attachment for offline use.
@@ -49,28 +50,6 @@ export async function fetchPageHtml(
   });
   if (content.ok) return content;
   throw new Error("the Page could not be downloaded");
-}
-
-// The link lives only for the click: a download that stays in the document
-// would be a second control on the page. A Blob URL goes away once the browser
-// has it; a direct HTTP download needs no object URL.
-function saveLink(url: string, fileName?: string): void {
-  const link = document.createElement("a");
-  link.href = url;
-  if (fileName !== undefined) link.download = fileName;
-  link.hidden = true;
-  document.body.append(link);
-  link.click();
-  link.remove();
-}
-
-// Hands a Blob to the browser as a named download.
-export function saveBlob(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  saveLink(url, fileName);
-  // Give the browser a turn to start the download before its blob URL
-  // disappears; an immediate revoke can cancel it in some browsers.
-  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 // Android's WebView hands HTTP downloads to DownloadManager, which accepts only

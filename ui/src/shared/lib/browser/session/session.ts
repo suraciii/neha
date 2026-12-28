@@ -1,4 +1,4 @@
-import { ProtocolError } from "@/shared/api";
+import { ProtocolError } from "@/shared/lib/errors";
 
 export { CURSOR_KEY, clearCursor, isCursor, MAX_CURSOR, readCursor, saveCursor } from "./cursor";
 

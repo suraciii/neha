@@ -2,7 +2,7 @@
 import "@/shared/styles/base.css";
 import { render } from "@solidjs/web";
 
-import { CompanionPicker } from "@/pages/companion";
+import { CompanionPicker } from "@/pages/companion-picker";
 import { hydrateDesktopPreferences } from "@/shared/desktop";
 import { applyRequestedLocale, useCatalogs } from "@/shared/i18n";
 

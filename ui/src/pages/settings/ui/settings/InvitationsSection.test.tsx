@@ -1,12 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  api,
-  type CreatedSpaceInvitation,
-  type DeploymentConfig,
-  type SpaceInvitation,
-} from "@/shared/api";
+import type { CreatedSpaceInvitation, DeploymentConfig, SpaceInvitation } from "@/shared/api";
+import { api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import InvitationsSection from "./InvitationsSection";
 import { createInvitationsSectionState } from "./sectionState";

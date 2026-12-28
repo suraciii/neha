@@ -580,7 +580,7 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
   });
 
   it("handles stopRun cleanly (including cancelled runs & early stop) and relays in-bar voice dictation with cancellation", async () => {
-    const { api } = await import("@/shared/api");
+    const { api } = await import("@/shared/http");
     const voiceConfigSpy = vi.spyOn(api, "voiceConfig").mockResolvedValue({
       available: true,
       auto: { provider_id: "p1", model_id: "whisper-1", label: "Whisper" },

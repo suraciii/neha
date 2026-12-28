@@ -619,7 +619,8 @@ export interface ShellContext {
     shortcutError: "conflict" | null;
   };
   companionStateView?: () => Record<string, unknown>;
-  destroyCompanion?: () => void;
+  destroyCompanion?: (options?: { force?: boolean }) => void;
+  destroyCompanionAsync?: (options?: { force?: boolean }) => Promise<void>;
   forgetCompanionSnapshot?: (spaceKey: string) => void;
   handleCompanionAction?: (
     action: unknown,
@@ -627,6 +628,7 @@ export interface ShellContext {
   isCompanionBarPage?: (sender: unknown) => boolean;
   isCompanionPage?: (sender: unknown) => boolean;
   openCompanionBar?: (options?: { startPicker?: boolean }) => void;
+  pickerHelperAlive?: () => boolean;
   setCompanionSettings?: (patch: unknown) => Record<string, unknown>;
   syncCompanion?: () => void;
   toggleCompanionBar?: () => void;

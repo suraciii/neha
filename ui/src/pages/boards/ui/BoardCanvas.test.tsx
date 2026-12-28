@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, CanvasView, Commands } from "@/shared/api";
-import { ApiError } from "@/shared/api";
+import { ApiError } from "@/shared/http";
+
 import { setLocale } from "@/shared/i18n";
 import BoardCanvas, { clearBoardCanvasDrafts } from "./BoardCanvas";
 

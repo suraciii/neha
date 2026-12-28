@@ -16,19 +16,17 @@ import type {
   BotTombstone,
   FileSummary,
   Group,
+  SendOutcome,
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
 import {
-  createDictation,
   DICTATION_WAVE_BAR_FACTORS,
   dictationBarHeight,
-  dictationFailureMessageKey,
-  dictationNoticeMessageKey,
   dictationPolishEnabled,
   formatDictationTime,
   insertDictationText,
-} from "@/shared/audio";
+} from "@/shared/dictation";
 import { locale, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import {
@@ -51,6 +49,11 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { type MenuCloseReason, MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill, { type PillState } from "@/shared/ui/StatePill";
+import {
+  createDictation,
+  dictationFailureMessageKey,
+  dictationNoticeMessageKey,
+} from "@/shared/voice";
 import { BackgroundProcessesPill } from "@/widgets/background-processes";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet from "@/widgets/task-form-sheet";
@@ -1124,29 +1127,35 @@ export default function TaskDialog(props: TaskDialogProps) {
   const promptAction = () =>
     permissions()?.canPost === true && !sending() ? usePrompt : undefined;
 
-  async function sendReply(event: SubmitEvent): Promise<void> {
+  async function submitDraft(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (dictating()) return;
+    const key = draftKey();
+    const raw = drafts.get(key) ?? "";
     setRestore(null);
     if (dictation.failure() !== null) dictation.dismiss();
-    const target = resolvedTarget();
-    const key = taskDraftKey(props.account.id, currentTarget());
-    const raw = drafts.get(key) ?? "";
-    const text = raw.trim();
-    if (
-      text === "" ||
-      sendingKeys()[key] === true ||
-      permissions()?.canPost !== true ||
-      shownTask() === null
-    ) {
-      return;
-    }
-    setSendingKeys((keys) => ({ ...keys, [key]: true }));
     if (sendErrors()[key] !== undefined) {
       const next = { ...sendErrors() };
       delete next[key];
       setSendErrors(next);
     }
+    try {
+      // A receipt must not clear edits made while the reply was in flight.
+      if ((await sendReply(raw.trim())) === "sent" && drafts.get(key) === raw) {
+        drafts.delete(key);
+        setDraftVersion((version) => version + 1);
+      }
+    } catch (reason) {
+      setSendErrors((errors) => ({ ...errors, [key]: messageFor(reason) }));
+    }
+  }
+
+  // Confirmed Card replies share the Task's send lock and target, not its draft.
+  async function sendReply(text: string): Promise<SendOutcome> {
+    if (!text || sending() || permissions()?.canPost !== true || !shownTask()) return "failed";
+    const target = resolvedTarget();
+    const key = draftKey();
+    setSendingKeys((keys) => ({ ...keys, [key]: true }));
     try {
       await props.commands.command("message_send", {
         chat: target.container,
@@ -1154,19 +1163,12 @@ export default function TaskDialog(props: TaskDialogProps) {
         reply_to: target.thread,
         locale: locale(),
       });
-      // Only the sent draft goes; a reply receipt that lands after the reader
-      // opened another Task never clears that Task's input.
-      if ((drafts.get(key) ?? "") === raw) {
-        drafts.delete(key);
-        setDraftVersion((version) => version + 1);
-      }
-      if (taskDraftKey(props.account.id, currentTarget()) === key) {
+      if (draftKey() === key) {
         setThreadRefresh((value) => value + 1);
         setRefreshTick((value) => value + 1);
       }
       props.onTaskChanged?.(target);
-    } catch (reason) {
-      setSendErrors((errors) => ({ ...errors, [key]: messageFor(reason) }));
+      return "sent";
     } finally {
       setSendingKeys((keys) => {
         if (keys[key] !== true) return keys;
@@ -1576,6 +1578,7 @@ export default function TaskDialog(props: TaskDialogProps) {
                     onOpenPage={openPage}
                     onOpenTask={openRelated}
                     onUsePrompt={promptAction()}
+                    onSend={!sending() && !dictating() ? sendReply : undefined}
                     scrollContainer={() => scrollEl}
                     onChanged={handleThreadChanged}
                     onReady={handleThreadReady}
@@ -1605,7 +1608,7 @@ export default function TaskDialog(props: TaskDialogProps) {
         >
           <form
             class="task-dialog__composer"
-            onSubmit={(event) => void sendReply(event)}
+            onSubmit={(event) => void submitDraft(event)}
             onKeyDown={(event) => {
               if (event.key === "Escape" && dictating()) {
                 event.preventDefault();

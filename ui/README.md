@@ -7,10 +7,10 @@ The Solid client the Space serves at its own origin (shared by Web, Desktop, and
 The client enforces [Feature-Sliced Design](https://fsd.how)'s five-layer hierarchy (`app -> pages -> widgets -> entities -> shared`) via Steiger (`ui/steiger.config.js`, run by `just ui-check` and `just ci`):
 
 - `src/app/` — entry modules (`index.tsx`, `console.tsx`, `desktop.tsx`, `spaces.tsx`, `companion-orb.tsx`, `companion-bar.tsx`, `companion-picker.tsx`, paired with root `ui/*.html` shells), signed-in shell, connection/session/route composition root, and global styles.
-- `src/pages/` — page slices (`chat`, `library`, `settings`, `search`, `boards`, `companion`, `console`, `desktop-launcher`, `spaces`, `vault`); each exposes a single public `index.ts` barrel and never imports another page or `app`.
+- `src/pages/` — page slices (`chat`, `library`, `settings`, `search`, `boards`, `companion-orb`, `companion-picker`, `companion-bar`, `console`, `desktop-launcher`, `spaces`, `vault`); each exposes a single public `index.ts` barrel and never imports another page or `app`.
 - `src/widgets/` — cross-page domain composites (`answer-cards`, `background-processes`, `computer-update`, `message-files`, `page-viewer`, `provider-connect`, `space-switcher`, `task-card-menu`, `task-form-sheet`, `view-card`); each exposes a single public `index.ts` barrel and may import from `entities/` and `shared/` only.
 - `src/entities/` — shared domain UI (`bot`, `file`, `provider-model`, `usage`, `vault`); each exposes a single public `index.ts` barrel and may import from `shared/` only.
-- `src/shared/` — transport (`@/shared/api`), desktop bridge (`@/shared/desktop`), i18n, domain-free UI primitives (`@/shared/ui/*`, strictly `@layer primitives` with zero domain imports), and pure helpers (`@/shared/lib/*`).
+- `src/shared/` — HTTP transport (`@/shared/http`), WebSocket and wire transport (`@/shared/api`), desktop bridge (`@/shared/desktop`), i18n, browser-local dictation and device voice preferences (`@/shared/dictation`), server-backed voice and read-aloud (`@/shared/voice`), domain-free UI primitives (`@/shared/ui/*`, strictly `@layer primitives` with zero domain imports), and pure helpers (`@/shared/lib/*`).
 
 `features/` is omitted until cross-page user-action slices need an independent layer. Each entry keeps its own bundle and split language catalog. `src/generated/` is generated from Rust by `just wire-types` and must never be edited by hand.
 

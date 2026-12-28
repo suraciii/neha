@@ -11,8 +11,9 @@ import {
   onCleanup,
   reconcile,
 } from "solid-js";
-import { type CommandResultMap, type Commands, ProtocolError } from "@/shared/api";
+import type { CommandResultMap, Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { ProtocolError } from "@/shared/lib/errors";
 import { durationLabel } from "@/shared/lib/format";
 
 export type BackgroundProcessItem = CommandResultMap["background_process_list"]["sessions"][number];

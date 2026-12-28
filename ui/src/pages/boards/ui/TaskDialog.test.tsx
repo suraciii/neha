@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -19,12 +19,13 @@ import type {
   ThreadSummary,
   User,
 } from "@/shared/api";
-import { api, ProtocolError } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
+import { api } from "@/shared/http";
 import { setLocale, t } from "@/shared/i18n";
 import type { TaskTarget } from "@/shared/lib/domain";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { element, mobile, useView } from "@/test/view";
-import { VIEW_CARD_KIND } from "@/widgets/view-card";
+import { VIEW_CARD_KIND } from "@/widgets/answer-cards";
 import type { TaskDialogProps } from "../model/taskDialog";
 import TaskDialog from "./TaskDialog";
 
@@ -1755,6 +1756,50 @@ describe("TaskDialog", () => {
         { chat: "board1", text: "回复", reply_to: "m1", locale: "zh-CN" },
       ]),
     );
+  });
+
+  it("sends a confirmed interactive view reply to this Task without consuming the draft", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>Forecast</div>")),
+    );
+    try {
+      const fixture = renderDialog({
+        tasks: [taskOf({ state: "completed" })],
+        messages: [
+          messageOf("m1", "Print hello"),
+          messageOf("m2", "", {
+            author: { kind: "bot", id: "b1" },
+            card: { kind: "widget", file: "forecast", input: { title: "Forecast" } },
+          }),
+        ],
+      });
+      const frame = await screen.findByTitle<HTMLIFrameElement>("Forecast");
+      const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+      flush(() => fireEvent.input(input, { target: { value: "Unfinished draft" } }));
+      flush(() =>
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: frame.contentWindow,
+            origin: window.location.origin,
+            data: {
+              neha: "widget-message",
+              payload: { type: "propose-message", text: "Show monthly totals" },
+            },
+          }),
+        ),
+      );
+      expect(called(fixture.command, "message_send")).toHaveLength(0);
+      const proposal = screen.getByRole("region", { name: t("widget.propose.title") });
+      flush(() => fireEvent.click(within(proposal).getByRole("button", { name: "Send" })));
+      await waitFor(() => expect(screen.queryByText("Show monthly totals")).toBeNull());
+      expect(called(fixture.command, "message_send")).toEqual([
+        { chat: "board1", text: "Show monthly totals", reply_to: "m1", locale: "en-US" },
+      ]);
+      expect(input.value).toBe("Unfinished draft");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("renders a ViewCard in the work log and fills the focused reply draft from its prompt action", async () => {

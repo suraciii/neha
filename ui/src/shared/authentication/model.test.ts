@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { ApiError } from "@/shared/api";
+import { ApiError } from "@/shared/http";
+
 import { setLocale } from "@/shared/i18n";
 import { entryError, formatDeviceCode, normalizeDeviceCode } from "./model";
 

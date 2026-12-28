@@ -64,6 +64,14 @@ final class DirectDownload {
     }
 
     /**
+     * Stops accepting transfers and interrupts one in flight; the activity is
+     * going away, so the worker thread must not outlive it.
+     */
+    void shutdown() {
+        io.shutdownNow();
+    }
+
+    /**
      * Starts the transfer. {@code url} must be a page of {@code bridge}; the
      * cookie header comes from the session and is sent to nothing else.
      */
@@ -80,6 +88,7 @@ final class DirectDownload {
             tell(listener::onFailed);
             return;
         }
+        if (io.isShutdown()) return;
         Uri parsed = Uri.parse(url);
         StringBuilder target = new StringBuilder(parsed.getEncodedPath() == null ? "/" : parsed.getEncodedPath());
         if (parsed.getEncodedQuery() != null) target.append('?').append(parsed.getEncodedQuery());
@@ -201,7 +210,7 @@ final class DirectDownload {
         }
     }
 
-    private static File uniqueFile(File directory, String name) {
+    static File uniqueFile(File directory, String name) {
         File candidate = new File(directory, name);
         int suffix = 1;
         int dot = name.lastIndexOf('.');

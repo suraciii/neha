@@ -7,8 +7,10 @@ import java.util.Locale;
  *
  * <p>Plain Java so the MIME whitelist, encoded and decoded size ceilings,
  * base64 decoding, and file-signature checks are unit-tested without Android.
- * Its self-contained base64 decoder enforces strict padding and rejects
- * oversized payloads before allocating, avoiding Android-only APIs.
+ * It shares {@link ExportDownload}'s strict base64 decoder, which enforces
+ * padding and rejects oversized payloads before allocating, and it ignores
+ * other data URL metadata parameters such as the {@code name=} used to carry
+ * a filename.
  */
 final class DataImageDownload {
 
@@ -62,7 +64,8 @@ final class DataImageDownload {
     private DataImageDownload() {}
 
     /**
-     * Decodes a {@code data:image/...;base64,...} URL.
+     * Decodes a {@code data:image/...;base64,...} URL, ignoring any other
+     * metadata parameters such as {@code name=}.
      *
      * @throws IllegalArgumentException when the URL is not a whitelisted,
      *     base64-encoded image whose bytes match its declared type
@@ -89,8 +92,8 @@ final class DataImageDownload {
         int payloadLength = url.length() - payloadStart;
         if (payloadLength <= 0 || payloadLength > MAX_ENCODED_CHARS) throw invalid();
         if (payloadLength % 4 != 0) throw invalid();
-        byte[] bytes = decodeBase64(url, payloadStart, payloadLength);
-        if (bytes.length == 0 || bytes.length > MAX_DECODED_BYTES) throw invalid();
+        byte[] bytes = ExportDownload.decodeBase64(url, payloadStart, payloadLength, MAX_DECODED_BYTES);
+        if (bytes.length == 0) throw invalid();
         String extension = verifiedExtension(bytes, mimeType);
         return new Image(bytes, mimeType, extension);
     }
@@ -99,64 +102,6 @@ final class DataImageDownload {
         return "image/png".equals(mimeType)
             || "image/jpeg".equals(mimeType)
             || "image/webp".equals(mimeType);
-    }
-
-    private static byte[] decodeBase64(String source, int offset, int length) {
-        int padding = 0;
-        if (source.charAt(offset + length - 1) == '=') {
-            padding++;
-            if (source.charAt(offset + length - 2) == '=') padding++;
-        }
-        long decodedLength = ((long) length / 4L) * 3L - padding;
-        if (decodedLength <= 0 || decodedLength > MAX_DECODED_BYTES) throw invalid();
-        byte[] output = new byte[(int) decodedLength];
-        int written = 0;
-        int end = offset + length;
-        int lastGroupStart = end - 4;
-        for (int index = offset; index < end; index += 4) {
-            boolean last = index == lastGroupStart;
-            int value0 = sextet(source.charAt(index));
-            int value1 = sextet(source.charAt(index + 1));
-            if (value0 < 0 || value1 < 0) throw invalid();
-            char third = source.charAt(index + 2);
-            char fourth = source.charAt(index + 3);
-            int value2;
-            int value3;
-            int groupPadding;
-            if (third == '=') {
-                if (!last || fourth != '=') throw invalid();
-                value2 = 0;
-                value3 = 0;
-                groupPadding = 2;
-            } else {
-                value2 = sextet(third);
-                if (value2 < 0) throw invalid();
-                if (fourth == '=') {
-                    if (!last) throw invalid();
-                    value3 = 0;
-                    groupPadding = 1;
-                } else {
-                    value3 = sextet(fourth);
-                    if (value3 < 0) throw invalid();
-                    groupPadding = 0;
-                }
-            }
-            int triple = (value0 << 18) | (value1 << 12) | (value2 << 6) | value3;
-            if (written < output.length) output[written++] = (byte) (triple >> 16);
-            if (groupPadding < 2 && written < output.length) output[written++] = (byte) (triple >> 8);
-            if (groupPadding == 0 && written < output.length) output[written++] = (byte) triple;
-        }
-        if (written != output.length) throw invalid();
-        return output;
-    }
-
-    private static int sextet(char character) {
-        if (character >= 'A' && character <= 'Z') return character - 'A';
-        if (character >= 'a' && character <= 'z') return character - 'a' + 26;
-        if (character >= '0' && character <= '9') return character - '0' + 52;
-        if (character == '+') return 62;
-        if (character == '/') return 63;
-        return -1;
     }
 
     private static String verifiedExtension(byte[] bytes, String mimeType) {

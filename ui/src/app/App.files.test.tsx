@@ -2,7 +2,8 @@ import { fireEvent, type render, screen, waitFor } from "@solidjs/testing-librar
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { FileSummary, Message, RecordEvent } from "@/shared/api";
-import { ApiError, api, MAX_FILE_BYTES } from "@/shared/api";
+import { MAX_FILE_BYTES } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import {

@@ -277,7 +277,8 @@ function DraftCopyReview(props: {
       }
       const bytes = await downloadBotTemplateBytes(exported.file);
       if (disposed || attemptRevision !== revision()) return;
-      saveBotTemplateFile(exported.file_name, bytes);
+      await saveBotTemplateFile(exported.file_name, bytes);
+      if (disposed || attemptRevision !== revision()) return;
       setSavedName(exported.file_name);
       onSaved?.(exported.file_name);
     } catch (reason) {

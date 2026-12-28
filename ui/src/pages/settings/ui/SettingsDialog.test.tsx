@@ -1,24 +1,24 @@
 // The dialog is the real entry point for the extracted sections. These tests
 // pin the state lifetime and message precedence that a module split can change
 // without changing any one section's markup.
+
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { type ComponentProps, createSignal, createStore, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  type Account,
-  ApiError,
-  api,
-  type Bot,
-  type Commands,
-  type Computer,
-  type DeploymentConfig,
-  type Model,
-  type Provider,
-  type Session,
-  type SpaceMember,
-  type User,
-  type WebSearchSettingsView,
+import type {
+  Account,
+  Bot,
+  Commands,
+  Computer,
+  DeploymentConfig,
+  Model,
+  Provider,
+  Session,
+  SpaceMember,
+  User,
+  WebSearchSettingsView,
 } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { botUsageOf } from "@/test/fakeSpace";

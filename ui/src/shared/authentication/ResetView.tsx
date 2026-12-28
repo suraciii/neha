@@ -1,5 +1,6 @@
 import { createSignal, Show } from "solid-js";
-import { api, type DeploymentConfig } from "@/shared/api";
+import type { DeploymentConfig } from "@/shared/api";
+import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";

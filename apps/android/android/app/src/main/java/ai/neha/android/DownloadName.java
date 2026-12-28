@@ -175,7 +175,11 @@ final class DownloadName {
         return -1;
     }
 
-    private static String sanitize(String raw) {
+    /**
+     * Reduces a caller-provided name to one safe base name of at most
+     * {@value #MAX_LENGTH} characters, or null when nothing safe remains.
+     */
+    static String sanitize(String raw) {
         if (raw == null) return null;
         String value = raw.trim();
         if (value.isEmpty()) return null;

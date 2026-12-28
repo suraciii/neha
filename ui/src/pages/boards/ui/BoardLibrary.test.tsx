@@ -474,7 +474,7 @@ describe("the Board Library's row menus", () => {
     setLocale("en-US");
     vi.useFakeTimers();
     try {
-      const { api } = await import("@/shared/api");
+      const { api } = await import("@/shared/http");
       let libraryReads = 0;
       let releaseRefresh: (() => void) | undefined;
       const command = vi.fn(async (name: string, args: { board?: string }) => {

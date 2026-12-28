@@ -1,8 +1,8 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-import { api, type DeploymentConfig, type HostAccount } from "@/shared/api";
+import type { DeploymentConfig, HostAccount } from "@/shared/api";
+import { api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { type ClientEnvironment, clientEnvironmentFrom } from "@/shared/lib/browser";
 import ConnectView from "./ConnectView";

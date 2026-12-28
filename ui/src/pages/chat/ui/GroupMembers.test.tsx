@@ -1,10 +1,12 @@
 // The Group members sheet takes the keyboard when it opens, holds a stray
 // focus, and gives the keyboard back to the control that opened it.
+
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Computer, Group, GroupPrincipal, GroupRole, User } from "@/shared/api";
-import { api, ProtocolError } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
+import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf } from "@/test/fakeSpace";

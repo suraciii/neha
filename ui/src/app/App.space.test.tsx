@@ -1,11 +1,12 @@
 // The window's title names the Space the page shows and counts what waits for
 // the User there, in the one shape the desktop shell parses. The browser client
 // names the host it was opened on.
+
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-import { ApiError, api, type RecordEvent } from "@/shared/api";
+import type { RecordEvent } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { browserLocation } from "@/shared/lib/navigation";
 import { space } from "@/test/fakeSpace";
 import { element, openChat, renderApp, useView, type View } from "@/test/view";

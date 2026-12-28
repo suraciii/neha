@@ -75,6 +75,8 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
 (function () {
   "use strict";
   var parentWindow = window.parent;
+  var parentOrigin = window.location.origin;
+  if (!parentOrigin || parentOrigin === "null") return;
   var inner = null;
   var mounted = false;
   var inert = false;
@@ -82,7 +84,7 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
 
   function post(message) {
     try {
-      parentWindow.postMessage(message, "*");
+      parentWindow.postMessage(message, parentOrigin);
     } catch (_) {}
   }
 
@@ -357,7 +359,7 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
   window.addEventListener("message", function (event) {
     var data = event.data;
     if (event.source === parentWindow) {
-      if (!data || typeof data !== "object") return;
+      if (event.origin !== parentOrigin || !data || typeof data !== "object") return;
       if (data.neha === "mount") {
         mount(data);
         return;

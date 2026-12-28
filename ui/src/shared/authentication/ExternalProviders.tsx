@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
-import { ApiError, type ExternalProviderView } from "@/shared/api";
+import type { ExternalProviderView } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";

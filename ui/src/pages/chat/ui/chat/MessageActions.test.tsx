@@ -2,19 +2,19 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-li
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Commands } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { createAudioPlaybackController } from "@/shared/lib/interaction";
 import {
   currentSpeakId,
   type SpeakState,
   speakText,
   stopSpeak,
   stopVoiceSession,
-} from "@/shared/audio";
-import { setLocale } from "@/shared/i18n";
-import { createAudioPlaybackController } from "@/shared/lib/interaction";
+} from "@/shared/voice";
 import { MessageActions } from "./MessageTimeline";
 
-vi.mock("@/shared/audio", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/audio")>();
+vi.mock("@/shared/voice", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/voice")>();
   return {
     ...actual,
     speakText: vi.fn(),

@@ -5,39 +5,40 @@
 // The wire shapes come from the generated `src/generated` types; the parsing
 // and HTTP helpers below are the client's own.
 
-import {
-  ApiError,
-  type BotPicture,
-  type BotTemplate,
-  type BotTemplateCardMode,
-  type BotTemplateCardReference,
-  type BotTemplateExport,
-  type BotTemplateExportResult,
-  type BotTemplateImport,
-  type BotTemplateImportResult,
-  type BotTemplatePlugin,
-  type BotTemplatePluginState,
-  type BotTemplatePluginStatus,
-  type BotTemplatePreview,
-  type BotTemplatePreviewResult,
-  type BotTemplatePublish,
-  type BotTemplatePublishResult,
-  type BotTemplateReference,
-  type BotTemplateRevoke,
-  type BotTemplateRevokeResult,
-  type BotTemplateSkill,
-  type BotTemplateSkillScript,
-  type BotTemplateStatus,
-  type BotTemplateStatusResult,
-  type BotTemplateSummary,
-  type Card,
-  type Commands,
-  type TemplateSecretHit,
-  type TemplateSecretRule,
-  type TemplateSecretSeverity,
+import type {
+  BotPicture,
+  BotTemplate,
+  BotTemplateCardMode,
+  BotTemplateCardReference,
+  BotTemplateExport,
+  BotTemplateExportResult,
+  BotTemplateImport,
+  BotTemplateImportResult,
+  BotTemplatePlugin,
+  BotTemplatePluginState,
+  BotTemplatePluginStatus,
+  BotTemplatePreview,
+  BotTemplatePreviewResult,
+  BotTemplatePublish,
+  BotTemplatePublishResult,
+  BotTemplateReference,
+  BotTemplateRevoke,
+  BotTemplateRevokeResult,
+  BotTemplateSkill,
+  BotTemplateSkillScript,
+  BotTemplateStatus,
+  BotTemplateStatusResult,
+  BotTemplateSummary,
+  Card,
+  Commands,
+  TemplateSecretHit,
+  TemplateSecretRule,
+  TemplateSecretSeverity,
 } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { invalidArgumentReason, messageFor } from "@/shared/lib/errors";
+import { downloadClientFile } from "@/shared/lib/navigation";
 
 export type {
   BotTemplate,
@@ -854,30 +855,12 @@ async function httpError(response: Response): Promise<ApiError> {
 
 // Hands the `.neha-bot` bytes to the browser as a named download. The name the
 // Space chose is kept; a name without the suffix still downloads as a template.
-export function saveBotTemplateFile(fileName: string, bytes: Uint8Array): void {
-  if (
-    typeof URL === "undefined" ||
-    typeof URL.createObjectURL !== "function" ||
-    typeof document === "undefined"
-  ) {
-    return;
-  }
+export function saveBotTemplateFile(fileName: string, bytes: Uint8Array): Promise<void> {
   const trimmed = fileName.trim();
   const named = trimmed === "" ? "bot-template" : trimmed;
   const name = named.toLowerCase().endsWith(BOT_TEMPLATE_FILE_SUFFIX)
     ? named
     : `${named}${BOT_TEMPLATE_FILE_SUFFIX}`;
   const blob = new Blob([new Uint8Array(bytes)], { type: BOT_TEMPLATE_MEDIA_TYPE });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.hidden = true;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  // Give the browser a turn to start the download before its blob URL goes.
-  if (typeof URL.revokeObjectURL === "function") {
-    setTimeout(() => URL.revokeObjectURL(url), 0);
-  }
+  return downloadClientFile(blob, name, "application/octet-stream");
 }

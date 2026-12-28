@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stubDesktopBridge, stubObjectUrl } from "@/test/browserEnv";
+import { ClientDownloadTooLarge, downloadClientFile } from "../download";
 import { downloadPageHtml } from "./download";
 
 const androidWebView =
@@ -23,6 +24,43 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("downloadClientFile", () => {
+  it("hands a full 2 MiB export to the Android channel without navigating", async () => {
+    const postMessage = vi.fn();
+    vi.stubGlobal("nehaExportDownload", { postMessage });
+    const saved = anchorClicks();
+    const bytes = new Uint8Array(2 * 1024 * 1024);
+    bytes[bytes.length - 1] = 255;
+    const file = new Blob([bytes], { type: "text/csv;charset=utf-8" });
+    await downloadClientFile(file, "表格.csv");
+    const payload = JSON.parse(postMessage.mock.calls[0]?.[0]);
+    expect(payload.filename).toBe("表格.csv");
+    expect(payload.mimeType).toBe("text/csv");
+    const decoded = atob(payload.base64);
+    expect(decoded.length).toBe(bytes.length);
+    expect(decoded.charCodeAt(decoded.length - 1)).toBe(255);
+    await expect(downloadClientFile(new Blob([file, "x"]), "large.csv")).rejects.toBeInstanceOf(
+      ClientDownloadTooLarge,
+    );
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(saved).toHaveLength(0);
+  });
+
+  it("uses only bounded data URLs when WebView lacks the export channel", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(androidWebView);
+    const saved = anchorClicks();
+    await downloadClientFile(new Blob(["{}"]), "Cart.neha-bot", "application/octet-stream");
+    expect(saved[0]?.href).toBe("data:application/octet-stream;name=Cart.neha-bot;base64,e30=");
+    const large = new Blob([new Uint8Array(1_400_001)]);
+    await expect(downloadClientFile(large, "big.txt")).rejects.toBeInstanceOf(
+      ClientDownloadTooLarge,
+    );
+    expect(saved).toHaveLength(1);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
 });
 
 describe("downloadPageHtml", () => {

@@ -1,0 +1,475 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Card, SendOutcome } from "@/shared/api";
+import { assembleExportHtml, clearWidgetAssetCache, loadWidgetHtml } from "../model/widgetAssets";
+import {
+  clampWidgetHeight,
+  MAX_WIDGET_COPY_CHARS,
+  safeWidgetDownloadFilename,
+  safeWidgetExternalUrl,
+  WIDGET_CARD_KIND,
+  widgetCardReference,
+} from "../model/widgetCardReference";
+import {
+  activeWidgetCount,
+  claimWidgetSlot,
+  clearWidgetPool,
+  MAX_ACTIVE_WIDGETS,
+} from "../model/widgetPool";
+import InlineWidgetCard from "./InlineWidgetCard";
+
+function widgetCard(overrides: Partial<Card> = {}): Card {
+  return {
+    kind: WIDGET_CARD_KIND,
+    file: "00000000-0000-0000-0000-000000000001",
+    input: {
+      title: "Compound Interest",
+      description: "Compare 10-year and 30-year returns.",
+      height: 360,
+      libs: ["chart.js"],
+      theme: "app",
+    },
+    ...overrides,
+  };
+}
+
+describe("widgetCardReference & helpers", () => {
+  it("parses valid widget cards and rejects missing file or title", () => {
+    const parsed = widgetCardReference(widgetCard());
+    expect(parsed).toEqual({
+      file: "00000000-0000-0000-0000-000000000001",
+      input: {
+        title: "Compound Interest",
+        description: "Compare 10-year and 30-year returns.",
+        height: 360,
+        libs: ["chart.js"],
+        theme: "app",
+      },
+    });
+    expect(widgetCardReference(widgetCard({ file: null }))).toBeNull();
+    expect(widgetCardReference(widgetCard({ input: { title: "   " } }))).toBeNull();
+    expect(widgetCardReference(widgetCard({ kind: "view" }))).toBeNull();
+  });
+
+  it("clamps heights and allowlists safe download extensions", () => {
+    expect(clampWidgetHeight(20)).toBe(120);
+    expect(clampWidgetHeight(999)).toBe(560);
+    expect(clampWidgetHeight(undefined)).toBe(320);
+
+    expect(safeWidgetDownloadFilename("report.csv")).toBe("report.csv");
+    expect(safeWidgetDownloadFilename("../dir/data.JSON")).toBe("data.JSON");
+    expect(safeWidgetDownloadFilename("notes.md")).toBe("notes.md");
+    expect(safeWidgetDownloadFilename("log.txt")).toBe("log.txt");
+    expect(safeWidgetDownloadFilename("../dir/chart.SVG")).toBeNull();
+    expect(safeWidgetDownloadFilename("page.html")).toBeNull();
+    expect(safeWidgetDownloadFilename("payload.exe")).toBeNull();
+    expect(safeWidgetDownloadFilename("script.sh")).toBeNull();
+    expect(safeWidgetDownloadFilename("run.js")).toBeNull();
+    expect(safeWidgetDownloadFilename(".hidden.txt")).toBeNull();
+  });
+
+  it("restricts widget external links to https and loopback http without credentials or controls", () => {
+    expect(safeWidgetExternalUrl("https://example.com/docs?q=1")).toBe(
+      "https://example.com/docs?q=1",
+    );
+    expect(safeWidgetExternalUrl("http://localhost:3000/app")).toBe("http://localhost:3000/app");
+    expect(safeWidgetExternalUrl("http://127.0.0.1:8080/")).toBe("http://127.0.0.1:8080/");
+    expect(safeWidgetExternalUrl("http://[::1]:8080/")).toBe("http://[::1]:8080/");
+    expect(safeWidgetExternalUrl("mailto:user@example.com")).toBeNull();
+    expect(safeWidgetExternalUrl("http://example.com/insecure")).toBeNull();
+    expect(safeWidgetExternalUrl("https://user:pass@example.com/")).toBeNull();
+    expect(safeWidgetExternalUrl("https://example.com/a\nb")).toBeNull();
+    expect(safeWidgetExternalUrl(`https://example.com/${"a".repeat(4100)}`)).toBeNull();
+  });
+
+  it("assembles standalone export HTML without $ replacement corruption or header bypass", () => {
+    const out = assembleExportHtml(
+      "<!doctype html><!-- <head> --><script>userCode()</script>",
+      { title: "Demo", libs: ["chart.js"], theme: "app" },
+      { baseCss: ":root{--ink:#0a0a0a}", libStyles: [], libScripts: ["var x = '$& $` $1';"] },
+      "window.neha = {};",
+    );
+    expect(out.startsWith('<!doctype html>\n<meta charset="utf-8">')).toBe(true);
+    expect(out).toContain("var x = '$& $` $1';");
+    expect(out.indexOf("Content-Security-Policy")).toBeLessThan(out.indexOf("userCode()"));
+  });
+});
+
+describe("widgetPool", () => {
+  afterEach(() => {
+    clearWidgetPool();
+  });
+
+  it("caps active iframes at 4 and evicts the oldest unpinned widget", () => {
+    const evicted: string[] = [];
+    for (let i = 1; i <= MAX_ACTIVE_WIDGETS; i++) {
+      claimWidgetSlot(`w-${i}`, () => evicted.push(`w-${i}`), i === 1);
+    }
+    expect(activeWidgetCount()).toBe(4);
+    expect(evicted).toEqual([]);
+
+    claimWidgetSlot("w-5", () => evicted.push("w-5"), false);
+    expect(activeWidgetCount()).toBe(4);
+    // w-1 is pinned, so w-2 is evicted first.
+    expect(evicted).toEqual(["w-2"]);
+  });
+});
+
+describe("InlineWidgetCard", () => {
+  beforeEach(() => {
+    clearWidgetPool();
+    clearWidgetAssetCache();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    clearWidgetPool();
+    clearWidgetAssetCache();
+  });
+
+  it("never puts a previous session's pending file in the next session's cache", async () => {
+    const fetchFile = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("previous"))
+      .mockResolvedValueOnce(new Response("current"));
+    const previous = loadWidgetHtml("same-id");
+    clearWidgetAssetCache();
+    expect(await previous).toBe("previous");
+    expect(await loadWidgetHtml("same-id")).toBe("current");
+    expect(await loadWidgetHtml("same-id")).toBe("current");
+    expect(fetchFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("requires explicit user confirmation before sending proposed messages", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/content")) {
+        return new Response("<div>Calculator</div>", { status: 200 });
+      }
+      if (url.includes("/assets/base.css")) {
+        return new Response(":root{--ink:#0a0a0a}", { status: 200 });
+      }
+      if (url.includes("/assets/chart.js")) {
+        return new Response("window.Chart=function(){};", { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onSend = vi.fn(async (): Promise<SendOutcome> => "sent");
+    const onPrompt = vi.fn();
+    const view = render(() => (
+      <InlineWidgetCard card={widgetCard()} messageId="msg-1" onSend={onSend} onPrompt={onPrompt} />
+    ));
+
+    const frame = await waitFor(() => {
+      const iframe = view.getByTitle("Compound Interest");
+      expect(iframe.tagName).toBe("IFRAME");
+      return iframe as HTMLIFrameElement;
+    });
+
+    const propose = (source: Window | null, origin: string) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source,
+          origin,
+          data: {
+            neha: "widget-message",
+            payload: { type: "propose-message", text: "Recalculate at 7.5% rate" },
+          },
+        }),
+      );
+    flush(() => {
+      propose(frame.contentWindow, "https://other.example");
+      propose(frame.contentWindow, "null");
+      propose(window, window.location.origin);
+    });
+    expect(view.queryByText("Recalculate at 7.5% rate")).toBeNull();
+    propose(frame.contentWindow, window.location.origin);
+
+    // Must NOT auto-send; must show explicit plaintext confirmation bar.
+    await waitFor(() => {
+      expect(view.container.textContent).toContain("Recalculate at 7.5% rate");
+    });
+    expect(onSend).not.toHaveBeenCalled();
+
+    fireEvent.click(view.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith("Recalculate at 7.5% rate");
+    });
+  });
+
+  it("promotes a widget to a Page and shows Open Page receipt without mutating the card", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/promote") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            page: "page-123",
+            title: "Compound Interest",
+            version: 1,
+            chat: "chat-1",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/content")) return new Response("<div>ok</div>", { status: 200 });
+      return new Response("", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onOpenPage = vi.fn();
+    const view = render(() => (
+      <InlineWidgetCard card={widgetCard()} messageId="msg-promote" onOpenPage={onOpenPage} />
+    ));
+
+    const saveBtn = view.getByRole("button", { name: "Save as Page" });
+    fireEvent.click(saveBtn);
+
+    const openBtn = await waitFor(() => view.getByRole("button", { name: "Open Page" }));
+    fireEvent.click(openBtn);
+    expect(onOpenPage).toHaveBeenCalledWith("page-123");
+  });
+
+  it("hides Save as Page when canPromote is false and ignores propose-message when read-only", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>readonly</div>", { status: 200 })),
+    );
+    const view = render(() => (
+      <InlineWidgetCard card={widgetCard()} messageId="msg-ro" canPromote={false} />
+    ));
+
+    expect(view.queryByRole("button", { name: "Save as Page" })).toBeNull();
+    const frame = (await waitFor(() => view.getByTitle("Compound Interest"))) as HTMLIFrameElement;
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.contentWindow,
+        origin: window.location.origin,
+        data: {
+          neha: "widget-message",
+          payload: { type: "propose-message", text: "Should be ignored" },
+        },
+      }),
+    );
+    expect(view.container.textContent).not.toContain("Should be ignored");
+  });
+
+  it("gates open-link behind host confirmation with a real anchor and rejects disallowed schemes", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>links</div>", { status: 200 })),
+    );
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const view = render(() => <InlineWidgetCard card={widgetCard()} messageId="msg-link" />);
+    const frame = (await waitFor(() => view.getByTitle("Compound Interest"))) as HTMLIFrameElement;
+
+    // Disallowed schemes (mailto:, plain http:) never surface a confirmation bar.
+    for (const bad of ["mailto:a@example.com", "http://evil.example/phish"]) {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          origin: window.location.origin,
+          data: { neha: "widget-message", payload: { type: "open-link", url: bad } },
+        }),
+      );
+    }
+    expect(view.queryByRole("link", { name: "Open link" })).toBeNull();
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // Valid https link shows a confirmation bar with an anchor and never calls window.open.
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.contentWindow,
+        origin: window.location.origin,
+        data: {
+          neha: "widget-message",
+          payload: { type: "open-link", url: "https://example.com/report" },
+        },
+      }),
+    );
+    const link = (await waitFor(() =>
+      view.getByRole("link", { name: "Open link" }),
+    )) as HTMLAnchorElement;
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(link.getAttribute("href")).toBe("https://example.com/report");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(view.container.textContent).toContain("https://example.com/report");
+
+    flush(() => fireEvent.click(link));
+    expect(view.queryByRole("link", { name: "Open link" })).toBeNull();
+  });
+
+  it("gates download behind host confirmation and rejects active markup formats", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>download</div>", { status: 200 })),
+    );
+    const createObjectURL = vi.fn(() => "blob:test-download");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL,
+      revokeObjectURL,
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    const view = render(() => <InlineWidgetCard card={widgetCard()} messageId="msg-dl" />);
+    const frame = (await waitFor(() => view.getByTitle("Compound Interest"))) as HTMLIFrameElement;
+
+    // Active markup extensions (.html, .svg) are rejected.
+    for (const filename of ["evil.html", "chart.svg"]) {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          origin: window.location.origin,
+          data: {
+            neha: "widget-message",
+            payload: { type: "download", filename, content: "<script>alert(1)</script>" },
+          },
+        }),
+      );
+    }
+    expect(view.queryByRole("button", { name: "Download" })).toBeNull();
+
+    // Safe CSV download waits for explicit user confirmation.
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.contentWindow,
+        origin: window.location.origin,
+        data: {
+          neha: "widget-message",
+          payload: { type: "download", filename: "rates.csv", content: "year,rate\n10,7.5\n" },
+        },
+      }),
+    );
+    const confirmBtn = await waitFor(() => view.getByRole("button", { name: "Download" }));
+    expect(view.container.textContent).toContain("rates.csv");
+    expect(view.container.textContent).toContain("17 B");
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(clickSpy).not.toHaveBeenCalled();
+
+    flush(() => fireEvent.click(confirmBtn));
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("button", { name: "Download" })).toBeNull();
+  });
+
+  it("requires active userActivation and caps copy payloads at 100k chars", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>copy</div>", { status: 200 })),
+    );
+    const writeText = vi.fn(async () => {});
+    const originalClipboard = navigator.clipboard;
+    const originalActivation = (navigator as { userActivation?: unknown }).userActivation;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      const view = render(() => <InlineWidgetCard card={widgetCard()} messageId="msg-copy" />);
+      const frame = (await waitFor(() =>
+        view.getByTitle("Compound Interest"),
+      )) as HTMLIFrameElement;
+
+      Object.defineProperty(navigator, "userActivation", {
+        configurable: true,
+        value: { isActive: false },
+      });
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          origin: window.location.origin,
+          data: { neha: "widget-message", payload: { type: "copy", text: "blocked" } },
+        }),
+      );
+      expect(writeText).not.toHaveBeenCalled();
+
+      Object.defineProperty(navigator, "userActivation", {
+        configurable: true,
+        value: { isActive: true },
+      });
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          origin: window.location.origin,
+          data: {
+            neha: "widget-message",
+            payload: { type: "copy", text: "x".repeat(MAX_WIDGET_COPY_CHARS + 1) },
+          },
+        }),
+      );
+      expect(writeText).not.toHaveBeenCalled();
+
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          origin: window.location.origin,
+          data: { neha: "widget-message", payload: { type: "copy", text: "allowed" } },
+        }),
+      );
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("allowed"));
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+      if (originalActivation === undefined) {
+        Reflect.deleteProperty(navigator, "userActivation");
+      } else {
+        Object.defineProperty(navigator, "userActivation", {
+          configurable: true,
+          value: originalActivation,
+        });
+      }
+    }
+  });
+
+  it("sets dialog semantics, renders a scrim, moves focus, and ignores resize while expanded", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>expand</div>", { status: 200 })),
+    );
+    const view = render(() => <InlineWidgetCard card={widgetCard()} messageId="msg-expand" />);
+    const frame = (await waitFor(() => view.getByTitle("Compound Interest"))) as HTMLIFrameElement;
+
+    const expandBtn = view.getByRole("button", { name: "Expand" });
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(view.container.querySelector("[data-widget-scrim]")).toBeNull();
+
+    flush(() => fireEvent.click(expandBtn));
+    const dialog = view.getByRole("dialog", { name: "Compound Interest" });
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    const scrim = view.container.querySelector("[data-widget-scrim]");
+    expect(scrim).not.toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.getByRole("button", { name: "Close expanded view" }),
+      ),
+    );
+
+    // Resize messages received while fullscreen must not latch inline height to 560px.
+    flush(() =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          origin: window.location.origin,
+          data: { neha: "widget-message", payload: { type: "resize", height: 900 } },
+        }),
+      ),
+    );
+
+    flush(() => fireEvent.click(scrim as HTMLElement));
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(view.container.querySelector("[data-widget-scrim]")).toBeNull();
+    expect((frame.parentElement as HTMLElement).style.height).toBe("360px");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Expand" })),
+    );
+  });
+});

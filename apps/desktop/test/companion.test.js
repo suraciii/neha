@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
 const { test } = require("node:test");
 
 const { CHANNELS } = require("../src/ipc-channels");
@@ -1510,6 +1511,19 @@ test("companion bar intercepts OS close, tears down on unexpected closed/crash, 
     assert.equal(shell.companionStateView().barPinned, false);
     assert.equal(shell.companionStateView().reply, null);
     assert.deepEqual(shell.companionStateView().history, []);
+
+    // 6. Orb renderer crash destroys it; the next sync lazily creates a fresh Orb.
+    shell.syncCompanion();
+    const orbWin = createdWindows.at(-1);
+    assert.equal(shell.isCompanionPage(orbWin.webContents), true);
+    orbWin.wcEvents.get("render-process-gone")();
+    assert.equal(orbWin.destroyed, true);
+    assert.equal(shell.isCompanionPage(orbWin.webContents), false);
+    shell.syncCompanion();
+    const freshOrbWin = createdWindows.at(-1);
+    assert.notEqual(freshOrbWin, orbWin);
+    assert.equal(freshOrbWin.destroyed, false);
+    assert.equal(shell.isCompanionPage(freshOrbWin.webContents), true);
   } finally {
     shell.destroyCompanion();
   }
@@ -1551,9 +1565,10 @@ test("screen point bounds, display lookup fallback, resizeBar dedup, and explici
     constructor(opts) {
       this.bounds = { x: opts.x ?? 0, y: opts.y ?? 0, width: opts.width, height: opts.height };
       this.visible = false;
+      this.destroyed = false;
       this.setBoundsCalls = 0;
       this.webContents = {
-        isDestroyed: () => false,
+        isDestroyed: () => this.destroyed,
         setWindowOpenHandler() {},
         on() {},
         send() {},
@@ -1561,7 +1576,7 @@ test("screen point bounds, display lookup fallback, resizeBar dedup, and explici
       windows.push(this);
     }
     isDestroyed() {
-      return false;
+      return this.destroyed;
     }
     isVisible() {
       return this.visible;
@@ -1577,7 +1592,9 @@ test("screen point bounds, display lookup fallback, resizeBar dedup, and explici
     }
     focus() {}
     moveTop() {}
-    destroy() {}
+    destroy() {
+      this.destroyed = true;
+    }
     setAlwaysOnTop() {}
     setVisibleOnAllWorkspaces() {}
     setContentProtection() {}
@@ -1594,7 +1611,17 @@ test("screen point bounds, display lookup fallback, resizeBar dedup, and explici
     on() {}
   }
 
-  const { EventEmitter } = require("node:events");
+  const screen = new EventEmitter();
+  Object.assign(screen, {
+    getPrimaryDisplay: () => ({ id: 1, bounds: workArea, workArea }),
+    getAllDisplays: () => [{ id: 1, bounds: workArea, workArea }],
+    getCursorScreenPoint: () => ({ x: 500, y: 200 }),
+    getDisplayNearestPoint: () => {
+      if (throwDisplayLookup) throw new Error("invalid screen point");
+      return { id: 1, bounds: workArea, workArea };
+    },
+  });
+
   const fakeSpawn = () => {
     const proc = new EventEmitter();
     proc.pid = 4242;
@@ -1677,15 +1704,7 @@ test("screen point bounds, display lookup fallback, resizeBar dedup, and explici
       BrowserWindow: BoundsTrackWindow,
       Menu: { buildFromTemplate: () => ({ popup() {} }) },
       globalShortcut: { register: () => true, unregister: () => {} },
-      screen: {
-        getPrimaryDisplay: () => ({ id: 1, bounds: workArea, workArea }),
-        getAllDisplays: () => [{ id: 1, bounds: workArea, workArea }],
-        getCursorScreenPoint: () => ({ x: 500, y: 200 }),
-        getDisplayNearestPoint: () => {
-          if (throwDisplayLookup) throw new Error("invalid screen point");
-          return { id: 1, bounds: workArea, workArea };
-        },
-      },
+      screen,
       shell: { openExternal: async () => {} },
     },
     lib: {
@@ -1758,7 +1777,27 @@ test("screen point bounds, display lookup fallback, resizeBar dedup, and explici
       dispatched.find((cmd) => cmd.requestId === "req-fallback-ctx")?.contexts.length,
       1,
     );
+
+    // 3. A display geometry change re-clamps the Orb and Bar and rebuilds the active Picker.
+    shell.handleCompanionAction({ type: "pickerStart" });
+    const overlayWin = windows.at(-1);
+    shell.syncCompanion();
+    const orbWin = windows.at(-1);
+    orbWin.bounds = { x: 1400, y: 850, width: 80, height: 80 };
+    workArea.width = 900;
+    workArea.height = 700;
+    screen.emit("display-metrics-changed", {}, { id: 1 }, ["bounds", "workArea"]);
+    assert.equal(orbWin.bounds.x, 900 - 80);
+    assert.equal(orbWin.bounds.y, 700 - 80);
+    assert.equal(barWin.bounds.x, 900 - barWin.bounds.width - 16);
+    assert.equal(barWin.bounds.y, 200);
+    assert.equal(overlayWin.destroyed, true);
+    assert.notEqual(windows.at(-1), overlayWin);
+    assert.equal(windows.at(-1).visible, true);
+    assert.equal(shell.companionStateView().picker.active, true);
   } finally {
     shell.destroyCompanion();
   }
+  assert.equal(screen.listenerCount("display-removed"), 0);
+  assert.equal(screen.listenerCount("display-metrics-changed"), 0);
 });

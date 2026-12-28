@@ -1,6 +1,6 @@
 //! The Console's error adapter over the shared HTTP client.
 
-import { ApiError, apiRequest } from "@/shared/api";
+import { ApiError, apiRequest } from "@/shared/http";
 import { t } from "@/shared/i18n";
 
 import type { Account } from "./hostTypes";

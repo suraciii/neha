@@ -26,9 +26,13 @@ Space's session and a provider sign-in still work.
   Connect a phone dialog. Camera access is requested only for that tap; the
   scanned text goes through the same address rules and saved-Space flow as a
   typed address, and the Space WebView still has no native bridge.
-- **A plain Space WebView.** The remote page gets no JavaScript interface and
-  no Capacitor bridge; it may use its own client and session, not the shell's
-  native operations.
+- **A plain Space WebView.** The remote page gets no Capacitor bridge and no
+  privileged JavaScript interface; it may use its own client and session, not
+  the shell's native operations. Only the active Space's exact origin may use
+  one write-only `nehaExportDownload` channel that saves generated files to
+  Downloads; it cannot reach saved Spaces or shell controls. A local Space's
+  first canonical redirect falls back to `data:` links until the next
+  navigation.
 - **Saved Spaces**, up to 20, with one active Space at a time. Android's cookie
   jar is scoped by hostname rather than port or scheme, so another address for
   the same hostname is refused rather than silently replacing the saved origin.
@@ -82,8 +86,14 @@ Space's session and a provider sign-in still work.
   cookies rotate, marks 401/403/410 states for sign-in or reconnect instead of
   retrying forever, and cleans up subscriptions/channels before `forget()`. With
   no saved Space, the gear still opens Version and updates directly.
-- **Downloads** go through Android's `DownloadManager`, carrying the Space's
-  cookie, so a File lands in the system Downloads folder.
+- **Downloads.** Server files download through Android's `DownloadManager`,
+  carrying the Space's cookie, so a File lands in the system Downloads folder.
+  Files the page generates in the browser (exported Interactive view HTML,
+  CSV/JSON/text/Markdown downloads, and `.neha-bot` templates) cross the
+  write-only `nehaExportDownload` channel to `MediaStore.Downloads` (API 29+)
+  or the Downloads directory (API 26–28); older WebViews fall back to a
+  `data:` link for files up to 1.4 MiB, as does a local Space's first canonical
+  redirect. Images still save to `Pictures/Neha`.
 - **Offline** uses the bundled error page: `error.html` offers Try again and
   Change Space. The shell has no copy of the record.
 - **Shell updates** come only from the official [GitHub Releases](https://github.com/suraciii/neha/releases). A Stable or Beta,
@@ -222,10 +232,11 @@ origin change and saves the canonical address.
   RFC 8187 `filename*` wins over `filename`), falling back to the URL's name
   when the header names no file.
 - `data:` image downloads (PNG, JPEG, or WebP) save to `Pictures/Neha` in the
-  system gallery so other apps' image pickers see them immediately. `blob:`
-  and non-image `data:` downloads have no URL for `DownloadManager`; the app
-  reports that it cannot download them. Files in Chats are served over HTTPS
-  and download normally.
+  system gallery so other apps' image pickers see them immediately. Non-image
+  `data:` links and the export channel save only the allowlisted types up to
+  2 MiB, with a sanitized name and the MIME type's own extension; a plain
+  `blob:` navigation still has no URL for `DownloadManager` and is refused.
+  Files in Chats are served over HTTPS and download normally.
 - The file picker honours single and multiple selection, accepted file types,
   and camera capture. A Space page's camera or microphone request shows that
   Space's hostname and asks the User before Android's own permission prompt.

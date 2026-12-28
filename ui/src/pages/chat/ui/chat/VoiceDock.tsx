@@ -3,20 +3,22 @@ import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   DICTATION_WAVE_BAR_FACTORS,
   dictationBarScale,
-  type VoiceSession,
-  type VoiceSessionFailure,
-  type VoiceSessionFailureKind,
-  type VoiceSessionLevel,
   type VoiceSessionMode,
-  type VoiceSessionPhase,
-  type VoiceSessionWait,
-  type VoiceSessionWaitKind,
-} from "@/shared/audio";
+} from "@/shared/dictation";
 import { type MessageKey, t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import Spinner from "@/shared/ui/Spinner";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import type {
+  VoiceSession,
+  VoiceSessionFailure,
+  VoiceSessionFailureKind,
+  VoiceSessionLevel,
+  VoiceSessionPhase,
+  VoiceSessionWait,
+  VoiceSessionWaitKind,
+} from "@/shared/voice";
 import "./VoiceDock.css";
 
 // The voice session surface the dock drives. A View passes its live session;

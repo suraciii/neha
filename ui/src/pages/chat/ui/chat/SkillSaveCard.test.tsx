@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type Card, type Commands } from "@/shared/api";
+import type { Card, Commands } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import {
   SKILL_SAVE_CARD_KIND,

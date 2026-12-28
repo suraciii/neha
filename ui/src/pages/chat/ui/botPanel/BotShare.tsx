@@ -1,17 +1,17 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
-import {
-  type Account,
-  type AccountCreditSummary,
-  api,
-  type Bot,
-  type BotAccess,
-  type BotTemplateStatusResult,
-  type Commands,
-  type Computer,
-  type Model,
-  type Provider,
-  type User,
+import type {
+  Account,
+  AccountCreditSummary,
+  Bot,
+  BotAccess,
+  BotTemplateStatusResult,
+  Commands,
+  Computer,
+  Model,
+  Provider,
+  User,
 } from "@/shared/api";
+import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
 import { createCopyFeedback } from "@/shared/lib/interaction";

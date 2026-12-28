@@ -2,7 +2,7 @@
 import "@/shared/styles/base.css";
 import { render } from "@solidjs/web";
 
-import { CompanionBar } from "@/pages/companion";
+import { CompanionBar } from "@/pages/companion-bar";
 import { hydrateDesktopPreferences } from "@/shared/desktop";
 import { applyRequestedLocale, useCatalogs } from "@/shared/i18n";
 

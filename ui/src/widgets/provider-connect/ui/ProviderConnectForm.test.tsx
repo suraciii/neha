@@ -1,15 +1,15 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  ApiError,
-  type CatalogVendor,
-  type PreviewModel,
-  type Provider,
-  type ProviderPreviewResult,
-  type ProviderProtocol,
-  type ProviderTestResult,
+import type {
+  CatalogVendor,
+  PreviewModel,
+  Provider,
+  ProviderPreviewResult,
+  ProviderProtocol,
+  ProviderTestResult,
 } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { popularVendorOrder } from "@/shared/lib/domain";
 import ProviderConnectForm, {

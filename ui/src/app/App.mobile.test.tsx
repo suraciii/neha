@@ -1145,7 +1145,7 @@ describe("the mobile client", () => {
   it("unwinds phone subpage history when switching from Connect phone to Channels", async () => {
     history.replaceState(null, "");
     mobile();
-    const { api } = await import("@/shared/api");
+    const { api } = await import("@/shared/http");
     vi.spyOn(api, "connectPair").mockResolvedValue({
       nonce: "nonce-1",
       connect_url: "https://phone.space.test/connect?pair=nonce-1",

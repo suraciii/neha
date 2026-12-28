@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -47,12 +48,14 @@ final class BuiltInPushManager {
     private static final String KEY_TRANSPORT = "transport";
     private static final String KEY_CUSTOM_RELAY_URL = "custom_relay_url";
     private static final String KEY_CUSTOM_RELAY_TOKEN = "custom_relay_token";
+    private static final String[] SECRET_FIELDS = {"streamToken", "privateKey", "auth"};
     private static final int NETWORK_TIMEOUT_MS = 8000;
     private static final int MAX_STATUS_BYTES = 16 * 1024;
     private static final int MAX_JSON_BYTES = 8 * 1024 * 1024;
     private static final Object LOCK = new Object();
     private static final ConcurrentHashMap<String, Object> ORIGIN_LOCKS =
         new ConcurrentHashMap<>();
+    private static final Set<String> SYNC_IN_FLIGHT = ConcurrentHashMap.newKeySet();
     private static final PushRelayProtocol.RecentMessageIds RECENT_MESSAGES =
         new PushRelayProtocol.RecentMessageIds(256);
 
@@ -174,9 +177,35 @@ final class BuiltInPushManager {
     static String customRelayToken(Context context) {
         if (context == null) return null;
         synchronized (LOCK) {
-            return PushRelayProtocol.normalizeCustomRelayToken(
-                prefs(context).getString(KEY_CUSTOM_RELAY_TOKEN, null)
+            SharedPreferences sp = prefs(context);
+            String stored = sp.getString(KEY_CUSTOM_RELAY_TOKEN, null);
+            if (stored == null || stored.isEmpty()) return null;
+            PushSecretStore.Decoded decoded = PushSecretKey.decode(
+                Collections.singletonMap(KEY_CUSTOM_RELAY_TOKEN, stored)
             );
+            if (decoded.unavailable) return null;
+            if (decoded.unreadable) {
+                // Unreadable relay credential: clear only this setting.
+                sp.edit().remove(KEY_CUSTOM_RELAY_TOKEN).apply();
+                return null;
+            }
+            String token = PushRelayProtocol.normalizeCustomRelayToken(
+                decoded.values.get(KEY_CUSTOM_RELAY_TOKEN)
+            );
+            if (decoded.needsMigration && token != null) {
+                Map<String, String> encrypted = PushSecretKey.protect(
+                    Collections.singletonMap(KEY_CUSTOM_RELAY_TOKEN, token)
+                );
+                if (encrypted != null) {
+                    sp.edit()
+                        .putString(
+                            KEY_CUSTOM_RELAY_TOKEN,
+                            encrypted.get(KEY_CUSTOM_RELAY_TOKEN)
+                        )
+                        .apply();
+                }
+            }
+            return token;
         }
     }
 
@@ -187,11 +216,26 @@ final class BuiltInPushManager {
     static void setCustomRelay(Context context, String url, String token) {
         Context app = context.getApplicationContext();
         synchronized (LOCK) {
-            prefs(app)
+            String protectedToken = null;
+            if (token != null && !token.isEmpty()) {
+                Map<String, String> encrypted = PushSecretKey.protect(
+                    Collections.singletonMap(KEY_CUSTOM_RELAY_TOKEN, token)
+                );
+                if (encrypted == null) {
+                    // Keep the existing setting untouched when encryption fails.
+                    return;
+                }
+                protectedToken = encrypted.get(KEY_CUSTOM_RELAY_TOKEN);
+            }
+            SharedPreferences.Editor editor = prefs(app)
                 .edit()
-                .putString(KEY_CUSTOM_RELAY_URL, url)
-                .putString(KEY_CUSTOM_RELAY_TOKEN, token)
-                .apply();
+                .putString(KEY_CUSTOM_RELAY_URL, url);
+            if (protectedToken == null) {
+                editor.remove(KEY_CUSTOM_RELAY_TOKEN);
+            } else {
+                editor.putString(KEY_CUSTOM_RELAY_TOKEN, protectedToken);
+            }
+            editor.apply();
         }
         notifyChanged();
     }
@@ -204,11 +248,8 @@ final class BuiltInPushManager {
             String clearedUrl = PushRelayProtocol.normalizeCustomRelayUrl(
                 sp.getString(KEY_CUSTOM_RELAY_URL, null)
             );
-            sp.edit()
-                .remove(KEY_CUSTOM_RELAY_URL)
-                .remove(KEY_CUSTOM_RELAY_TOKEN)
-                .apply();
             Map<String, Record> records = loadRecords(app);
+            if (records == null) return;
             boolean changed = false;
             Iterator<Map.Entry<String, Record>> it = records.entrySet().iterator();
             while (it.hasNext()) {
@@ -222,7 +263,11 @@ final class BuiltInPushManager {
                     changed = true;
                 }
             }
-            if (changed) saveRecords(app, records);
+            if (changed && !saveRecords(app, records)) return;
+            sp.edit()
+                .remove(KEY_CUSTOM_RELAY_URL)
+                .remove(KEY_CUSTOM_RELAY_TOKEN)
+                .apply();
         }
         syncBackground(app);
         notifyChanged();
@@ -249,7 +294,7 @@ final class BuiltInPushManager {
         synchronized (LOCK) {
             prefs(app).edit().putBoolean(KEY_REALTIME, realtime).apply();
         }
-        if (!realtime && hasStreamable(app)) {
+        if (!realtime && Boolean.TRUE.equals(streamable(app))) {
             PushPollWorker.schedulePeriodic(app);
             PushPollWorker.scheduleOneTime(app);
         }
@@ -275,6 +320,7 @@ final class BuiltInPushManager {
         synchronized (LOCK) {
             records = loadRecords(context);
         }
+        if (records == null) records = Collections.emptyMap();
         List<SpacePushState> result = new ArrayList<>(origins.size());
         for (String origin : origins) {
             Record record = records.get(origin);
@@ -298,18 +344,25 @@ final class BuiltInPushManager {
         String normalized = normalizeOrigin(origin);
         if (normalized == null) return false;
         synchronized (LOCK) {
-            return loadRecords(context).containsKey(normalized);
+            Map<String, Record> records = loadRecords(context);
+            return records != null && records.containsKey(normalized);
         }
     }
 
-    /** Whether any enabled built-in record is currently streaming/pollable. */
-    static boolean hasStreamable(Context context) {
+    /**
+     * Whether any enabled built-in record is currently streaming/pollable, or
+     * {@code null} while the keystore is temporarily unavailable so callers
+     * leave the running service alone.
+     */
+    private static Boolean streamable(Context context) {
         synchronized (LOCK) {
-            for (Record record : loadRecords(context).values()) {
+            Map<String, Record> records = loadRecords(context);
+            if (records == null) return null;
+            for (Record record : records.values()) {
                 if (isStreamable(record)) return true;
             }
+            return false;
         }
-        return false;
     }
 
     private static boolean isStreamable(Record record) {
@@ -322,9 +375,10 @@ final class BuiltInPushManager {
     }
 
     static List<PushRelayProtocol.StreamGroup> streamGroups(Context context) {
-        List<Record> records;
+        List<Record> records = new ArrayList<>();
         synchronized (LOCK) {
-            records = new ArrayList<>(loadRecords(context).values());
+            Map<String, Record> loaded = loadRecords(context);
+            if (loaded != null) records.addAll(loaded.values());
         }
         Collections.sort(
             records,
@@ -389,7 +443,11 @@ final class BuiltInPushManager {
             }
             Record previous;
             synchronized (LOCK) {
-                Record saved = loadRecords(app).get(normalized);
+                Map<String, Record> records = loadRecords(app);
+                if (records == null) {
+                    throw unavailableFailure(app);
+                }
+                Record saved = records.get(normalized);
                 if (requireExisting) {
                     if (saved == null || !saved.enabled) return;
                     if (STATUS_ACTIVE.equals(saved.status) && saved.channelId != null) {
@@ -498,6 +556,9 @@ final class BuiltInPushManager {
                 cleanupRemote(app, previous, directTransport);
                 synchronized (LOCK) {
                     Map<String, Record> records = loadRecords(app);
+                    if (records == null) {
+                        throw unavailableFailure(app);
+                    }
                     Record current = records.get(normalized);
                     if (
                         current != null
@@ -509,7 +570,9 @@ final class BuiltInPushManager {
                         current.streamToken = null;
                         current.pushUrl = null;
                         current.sessionFingerprint = null;
-                        saveRecords(app, records);
+                        if (!saveRecords(app, records)) {
+                            throw unavailableFailure(app);
+                        }
                     }
                 }
             }
@@ -624,6 +687,9 @@ final class BuiltInPushManager {
             boolean abandoned = false;
             synchronized (LOCK) {
                 Map<String, Record> records = loadRecords(app);
+                if (records == null) {
+                    throw unavailableFailure(app);
+                }
                 if (requireExisting) {
                     Record current = records.get(normalized);
                     if (current == null || !current.enabled) {
@@ -632,7 +698,9 @@ final class BuiltInPushManager {
                 }
                 if (!abandoned) {
                     records.put(normalized, next);
-                    saveRecords(app, records);
+                    if (!saveRecords(app, records)) {
+                        throw unavailableFailure(app);
+                    }
                 }
             }
             if (abandoned) {
@@ -674,17 +742,26 @@ final class BuiltInPushManager {
         if (previous != null) {
             synchronized (LOCK) {
                 Map<String, Record> records = loadRecords(context);
-                Record current = records.get(origin);
-                if (current != null) {
-                    current.enabled = true;
-                    current.status = nextStatus;
-                    saveRecords(context, records);
+                if (records != null) {
+                    Record current = records.get(origin);
+                    if (current != null) {
+                        current.enabled = true;
+                        current.status = nextStatus;
+                        saveRecords(context, records);
+                    }
                 }
             }
             syncBackground(context);
             notifyChanged();
         }
         throw new PushFailure(context.getString(messageRes), nextStatus);
+    }
+
+    private static PushFailure unavailableFailure(Context context) {
+        return new PushFailure(
+            context.getString(R.string.error_push_unavailable),
+            STATUS_FAILED
+        );
     }
 
     static void disable(Context context, String origin) {
@@ -716,8 +793,9 @@ final class BuiltInPushManager {
             Record removed;
             synchronized (LOCK) {
                 Map<String, Record> records = loadRecords(app);
+                if (records == null) return;
                 removed = records.remove(normalized);
-                if (removed != null) saveRecords(app, records);
+                if (removed != null && !saveRecords(app, records)) return;
             }
             if (removed == null) return;
             cleanupRemote(app, removed, directTransport);
@@ -807,7 +885,9 @@ final class BuiltInPushManager {
         if (direct && directTransport == null) return;
         Record snapshot;
         synchronized (LOCK) {
-            Record record = loadRecords(app).get(normalized);
+            Map<String, Record> records = loadRecords(app);
+            if (records == null) return;
+            Record record = records.get(normalized);
             if (record == null || !record.enabled) return;
             snapshot = copyOf(record);
         }
@@ -830,110 +910,131 @@ final class BuiltInPushManager {
         if (active && fingerprint.equals(snapshot.sessionFingerprint)) {
             return;
         }
-        new Thread(
-            () -> {
-                if (!active) {
-                    if (direct && !hasCustomRelay(app)) return;
-                    // A failed, signed-out, or expired-channel record has no
-                    // usable subscription left; rebuild channel + subscription.
+        if (!SYNC_IN_FLIGHT.add(normalized)) return;
+        try {
+            new Thread(
+                () -> {
                     try {
-                        enableInternal(app, normalized, true, directTransport);
-                    } catch (PushFailure ignored) {
-                        // enableInternal() already persisted the next status.
-                    }
-                    return;
-                }
-                synchronized (originLock(normalized)) {
-                    Record current;
-                    synchronized (LOCK) {
-                        current = loadRecords(app).get(normalized);
-                        if (current == null || !current.enabled) return;
-                        if (
-                            STATUS_ACTIVE.equals(current.status)
-                                && fingerprint.equals(current.sessionFingerprint)
-                        ) {
+                        if (!active) {
+                            if (direct && !hasCustomRelay(app)) return;
+                            // A failed, signed-out, or expired-channel record has no
+                            // usable subscription left; rebuild channel + subscription.
+                            try {
+                                enableInternal(app, normalized, true, directTransport);
+                            } catch (PushFailure ignored) {
+                                // enableInternal() already persisted the next status.
+                            }
                             return;
                         }
-                    }
-                    String subscribeBody = PushPayload.buildSubscribeBody(
-                        snapshot.pushUrl,
-                        snapshot.p256dh,
-                        snapshot.auth
-                    );
-                    int responseStatus;
-                    if (direct) {
-                        try {
-                            responseStatus = directTransport.json(
-                                "POST",
-                                "/api/push/subscriptions",
-                                subscribeBody
+                        synchronized (originLock(normalized)) {
+                            Record current;
+                            synchronized (LOCK) {
+                                Map<String, Record> records = loadRecords(app);
+                                if (records == null) return;
+                                current = records.get(normalized);
+                                if (current == null || !current.enabled) return;
+                                if (
+                                    STATUS_ACTIVE.equals(current.status)
+                                        && fingerprint.equals(current.sessionFingerprint)
+                                ) {
+                                    return;
+                                }
+                            }
+                            String subscribeBody = PushPayload.buildSubscribeBody(
+                                snapshot.pushUrl,
+                                snapshot.p256dh,
+                                snapshot.auth
                             );
-                        } catch (IOException | RuntimeException failed) {
-                            return;
-                        }
-                    } else {
-                        responseStatus = httpJson(
-                            "POST",
-                            normalized + "/api/push/subscriptions",
-                            normalized,
-                            cookies,
-                            subscribeBody
-                        ).status;
-                    }
-                    if (responseStatus >= 200 && responseStatus < 300) {
-                        boolean changed = false;
-                        synchronized (LOCK) {
-                            Map<String, Record> records = loadRecords(app);
-                            Record latest = records.get(normalized);
-                            if (
-                                latest != null
-                                    && latest.enabled
-                                    && snapshot.channelId != null
-                                    && snapshot.channelId.equals(latest.channelId)
+                            int responseStatus;
+                            if (direct) {
+                                try {
+                                    responseStatus = directTransport.json(
+                                        "POST",
+                                        "/api/push/subscriptions",
+                                        subscribeBody
+                                    );
+                                } catch (IOException | RuntimeException failed) {
+                                    return;
+                                }
+                            } else {
+                                responseStatus = httpJson(
+                                    "POST",
+                                    normalized + "/api/push/subscriptions",
+                                    normalized,
+                                    cookies,
+                                    subscribeBody
+                                ).status;
+                            }
+                            if (responseStatus >= 200 && responseStatus < 300) {
+                                boolean changed = false;
+                                synchronized (LOCK) {
+                                    Map<String, Record> records = loadRecords(app);
+                                    if (records != null) {
+                                        Record latest = records.get(normalized);
+                                        if (
+                                            latest != null
+                                                && latest.enabled
+                                                && snapshot.channelId != null
+                                                && snapshot.channelId.equals(
+                                                    latest.channelId
+                                                )
+                                        ) {
+                                            latest.status = STATUS_ACTIVE;
+                                            latest.sessionFingerprint = fingerprint;
+                                            changed = saveRecords(app, records);
+                                        }
+                                    }
+                                }
+                                if (changed) {
+                                    syncBackground(app);
+                                    notifyChanged();
+                                }
+                            } else if (
+                                responseStatus == 401 || responseStatus == 403
                             ) {
-                                latest.status = STATUS_ACTIVE;
-                                latest.sessionFingerprint = fingerprint;
-                                saveRecords(app, records);
-                                changed = true;
+                                boolean changed = false;
+                                synchronized (LOCK) {
+                                    Map<String, Record> records = loadRecords(app);
+                                    if (records != null) {
+                                        Record latest = records.get(normalized);
+                                        if (
+                                            latest != null
+                                                && latest.enabled
+                                                && snapshot.channelId != null
+                                                && snapshot.channelId.equals(
+                                                    latest.channelId
+                                                )
+                                        ) {
+                                            latest.status = STATUS_SIGNIN;
+                                            changed = saveRecords(app, records);
+                                        }
+                                    }
+                                }
+                                if (changed) {
+                                    syncBackground(app);
+                                    notifyChanged();
+                                }
                             }
                         }
-                        if (changed) {
-                            syncBackground(app);
-                            notifyChanged();
-                        }
-                    } else if (responseStatus == 401 || responseStatus == 403) {
-                        boolean changed = false;
-                        synchronized (LOCK) {
-                            Map<String, Record> records = loadRecords(app);
-                            Record latest = records.get(normalized);
-                            if (
-                                latest != null
-                                    && latest.enabled
-                                    && snapshot.channelId != null
-                                    && snapshot.channelId.equals(latest.channelId)
-                            ) {
-                                latest.status = STATUS_SIGNIN;
-                                saveRecords(app, records);
-                                changed = true;
-                            }
-                        }
-                        if (changed) {
-                            syncBackground(app);
-                            notifyChanged();
-                        }
+                    } finally {
+                        SYNC_IN_FLIGHT.remove(normalized);
                     }
-                }
-            },
-            "neha-builtin-push-sync"
-        ).start();
+                },
+                "neha-builtin-push-sync"
+            ).start();
+        } catch (RuntimeException | Error failed) {
+            SYNC_IN_FLIGHT.remove(normalized);
+            throw failed;
+        }
     }
 
     /** Starts or stops the foreground stream and WorkManager fallback to match prefs. */
     static void syncBackground(Context context) {
         if (context == null) return;
         Context app = context.getApplicationContext();
-        boolean streamable = hasStreamable(app);
-        if (!streamable) {
+        Boolean canStream = streamable(app);
+        if (canStream == null) return;
+        if (!canStream) {
             PushStreamService.stop(app);
             PushPollWorker.cancelAll(app);
             return;
@@ -950,7 +1051,9 @@ final class BuiltInPushManager {
     static void ensureBackground(Context context) {
         if (context == null) return;
         Context app = context.getApplicationContext();
-        if (!hasStreamable(app)) {
+        Boolean canStream = streamable(app);
+        if (canStream == null) return;
+        if (!canStream) {
             PushStreamService.stop(app);
             return;
         }
@@ -983,6 +1086,7 @@ final class BuiltInPushManager {
         boolean changed = false;
         synchronized (LOCK) {
             Map<String, Record> records = loadRecords(app);
+            if (records == null) return false;
             for (PushRelayProtocol.ChannelBinding binding : channels) {
                 Record record = records.get(binding.origin);
                 if (record == null || !record.enabled) continue;
@@ -991,7 +1095,7 @@ final class BuiltInPushManager {
                 record.status = status;
                 changed = true;
             }
-            if (changed) saveRecords(app, records);
+            if (changed && !saveRecords(app, records)) return false;
         }
         if (changed) {
             syncBackground(app);
@@ -1063,7 +1167,9 @@ final class BuiltInPushManager {
         if (context == null || message == null) return false;
         Record matched = null;
         synchronized (LOCK) {
-            for (Record record : loadRecords(context).values()) {
+            Map<String, Record> records = loadRecords(context);
+            if (records == null) return false;
+            for (Record record : records.values()) {
                 if (record.enabled && message.channelId.equals(record.channelId)) {
                     matched = copyOf(record);
                     break;
@@ -1174,7 +1280,7 @@ final class BuiltInPushManager {
     /** Restores background delivery after boot or an app update, never throwing. */
     static void onBoot(Context context) {
         Context app = context.getApplicationContext();
-        if (!hasStreamable(app)) return;
+        if (!Boolean.TRUE.equals(streamable(app))) return;
         PushPollWorker.schedulePeriodic(app);
         if (isRealTime(app)) {
             PushStreamService.start(app);
@@ -1336,10 +1442,16 @@ final class BuiltInPushManager {
         return context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE);
     }
 
+    /**
+     * Loads and decrypts records. Returns {@code null} while the key store is
+     * temporarily unavailable so callers leave all stored state untouched.
+     * Callers must hold {@link #LOCK}.
+     */
     private static Map<String, Record> loadRecords(Context context) {
         Map<String, Record> result = new HashMap<>();
         String raw = prefs(context).getString(KEY_RECORDS, null);
         if (raw == null || raw.isEmpty()) return result;
+        boolean rewrite = false;
         try {
             JSONObject root = new JSONObject(raw);
             Iterator<String> keys = root.keys();
@@ -1352,22 +1464,69 @@ final class BuiltInPushManager {
                 record.status = item.optString("status", "off");
                 record.relayUrl = optNonEmpty(item, "relayUrl");
                 record.channelId = optNonEmpty(item, "channelId");
-                record.streamToken = optNonEmpty(item, "streamToken");
                 record.pushUrl = optNonEmpty(item, "pushUrl");
                 record.p256dh = optNonEmpty(item, "p256dh");
-                record.privateKey = optNonEmpty(item, "privateKey");
-                record.auth = optNonEmpty(item, "auth");
                 record.sessionFingerprint = optNonEmpty(item, "sessionFingerprint");
                 record.customRelay = item.optBoolean("customRelay", false);
+                PushSecretStore.Decoded decoded = PushSecretKey.decode(
+                    storedSecretFields(item)
+                );
+                if (decoded.unavailable) return null;
+                if (decoded.unreadable) {
+                    rewrite = true;
+                    if (!record.enabled) continue;
+                    // Fail closed: clear this unreadable channel and keep the Space
+                    // enabled so the next sync re-registers cleanly.
+                    if (STATUS_ACTIVE.equals(record.status)) {
+                        record.status = STATUS_RECONNECT;
+                    }
+                    record.relayUrl = null;
+                    record.channelId = null;
+                    record.pushUrl = null;
+                    record.p256dh = null;
+                    record.sessionFingerprint = null;
+                } else {
+                    record.streamToken = decoded.values.get("streamToken");
+                    record.privateKey = decoded.values.get("privateKey");
+                    record.auth = decoded.values.get("auth");
+                    rewrite |= decoded.needsMigration;
+                }
                 result.put(origin, record);
             }
         } catch (JSONException ignored) {
-            return new HashMap<>();
+            // Unparseable storage is not empty storage; keep the raw value untouched.
+            return null;
+        }
+        if (rewrite) {
+            // Best effort: if encryption is temporarily unavailable the legacy or
+            // unreadable stored value stays untouched for the next read.
+            saveRecords(context, result);
         }
         return result;
     }
 
-    private static void saveRecords(Context context, Map<String, Record> records) {
+    private static Map<String, String> storedSecretFields(JSONObject item) {
+        Map<String, String> fields = new HashMap<>();
+        for (String field : SECRET_FIELDS) {
+            fields.put(field, optNonEmpty(item, field));
+        }
+        return fields;
+    }
+
+    private static Map<String, String> plainSecretFields(Record record) {
+        Map<String, String> fields = new HashMap<>();
+        fields.put("streamToken", record.streamToken);
+        fields.put("privateKey", record.privateKey);
+        fields.put("auth", record.auth);
+        return fields;
+    }
+
+    /**
+     * Encrypts and stores the records. Returns {@code false} without writing
+     * anything when encryption is temporarily unavailable; callers must not
+     * report the change as saved. Callers must hold {@link #LOCK}.
+     */
+    private static boolean saveRecords(Context context, Map<String, Record> records) {
         JSONObject root = new JSONObject();
         try {
             for (Map.Entry<String, Record> entry : records.entrySet()) {
@@ -1377,11 +1536,15 @@ final class BuiltInPushManager {
                 item.put("status", r.status == null ? "off" : r.status);
                 if (r.relayUrl != null) item.put("relayUrl", r.relayUrl);
                 if (r.channelId != null) item.put("channelId", r.channelId);
-                if (r.streamToken != null) item.put("streamToken", r.streamToken);
+                Map<String, String> encrypted = PushSecretKey.protect(
+                    plainSecretFields(r)
+                );
+                if (encrypted == null) return false;
+                for (Map.Entry<String, String> secret : encrypted.entrySet()) {
+                    item.put(secret.getKey(), secret.getValue());
+                }
                 if (r.pushUrl != null) item.put("pushUrl", r.pushUrl);
                 if (r.p256dh != null) item.put("p256dh", r.p256dh);
-                if (r.privateKey != null) item.put("privateKey", r.privateKey);
-                if (r.auth != null) item.put("auth", r.auth);
                 if (r.sessionFingerprint != null) {
                     item.put("sessionFingerprint", r.sessionFingerprint);
                 }
@@ -1391,9 +1554,10 @@ final class BuiltInPushManager {
                 root.put(entry.getKey(), item);
             }
         } catch (JSONException ignored) {
-            return;
+            return false;
         }
         prefs(context).edit().putString(KEY_RECORDS, root.toString()).apply();
+        return true;
     }
 
     private static String optNonEmpty(JSONObject obj, String key) {

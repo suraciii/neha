@@ -1,23 +1,22 @@
 import { createRoot, createSignal, createStore, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRecordFeed } from "@/app/model/record";
-import {
-  type Account,
-  ApiError,
-  api,
-  type CatalogStatus,
-  type CatalogVendor,
-  type Commands,
-  type Computer,
-  type RecordEvent,
-  type SpaceInvitation,
-  type SpaceMember,
-  type SubscriptionHandlers,
-  type User,
-  type VaultEntry,
-  type VaultList,
-  type VaultRequest,
+import type {
+  Account,
+  CatalogStatus,
+  CatalogVendor,
+  Commands,
+  Computer,
+  RecordEvent,
+  SpaceInvitation,
+  SpaceMember,
+  SubscriptionHandlers,
+  User,
+  VaultEntry,
+  VaultList,
+  VaultRequest,
 } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { createChatRuntime, type VaultRefreshResult } from "../../chat/model/runtime";
 import { emptyChatState } from "../../chat/model/store";
 import type { SettingsSection } from "./route";

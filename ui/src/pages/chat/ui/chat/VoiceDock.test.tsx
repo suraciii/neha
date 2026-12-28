@@ -1,14 +1,14 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { VoiceSessionMode } from "@/shared/dictation";
+import { setLocale } from "@/shared/i18n";
 import type {
   VoiceSessionFailure,
   VoiceSessionLevel,
-  VoiceSessionMode,
   VoiceSessionPhase,
   VoiceSessionWait,
-} from "@/shared/audio";
-import { setLocale } from "@/shared/i18n";
+} from "@/shared/voice";
 import VoiceDock from "./VoiceDock";
 
 function fakeSession() {

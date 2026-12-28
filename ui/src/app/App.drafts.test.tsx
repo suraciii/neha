@@ -1,10 +1,12 @@
 // What the composer keeps for each Chat: one draft per Chat, restored when the
 // User returns to it, cleared by a send, and never carrying a picked File.
+
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { FileSummary } from "@/shared/api";
-import { ApiError, api, ProtocolError } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { appCard, appHtml, serveFiles, space } from "@/test/fakeSpace";
 import {
   drain,

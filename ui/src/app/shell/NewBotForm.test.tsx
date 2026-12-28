@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-li
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotTemplatePreviewResult } from "@/pages/chat";
-import { ApiError, type Commands, type Computer } from "@/shared/api";
+import type { Commands, Computer } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import NewBotForm from "./NewBotForm";

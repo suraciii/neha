@@ -230,9 +230,9 @@ const CLASS_SELECTOR_CEILINGS: Readonly<Record<string, number>> = {
   "pages/chat/ui/chat/MessageTimeline.responsive.test.tsx": 21,
   "pages/chat/ui/chat/SkillSaveCard.test.tsx": 11,
   "pages/chat/ui/chat/VoiceDock.test.tsx": 26,
-  "pages/companion/ui/CompanionBar.test.tsx": 6,
-  "pages/companion/ui/CompanionOrb.test.tsx": 2,
-  "pages/companion/ui/CompanionPicker.test.tsx": 5,
+  "pages/companion-bar/ui/CompanionBar.test.tsx": 6,
+  "pages/companion-orb/ui/CompanionOrb.test.tsx": 2,
+  "pages/companion-picker/ui/CompanionPicker.test.tsx": 5,
   "pages/console/ui/AdminWebSearchSection.test.tsx": 4,
   "pages/console/ui/ConsoleApp.admin.test.tsx": 18,
   "pages/console/ui/ConsoleApp.invitations.test.tsx": 1,
@@ -329,7 +329,7 @@ const CLASS_SELECTOR_CEILINGS: Readonly<Record<string, number>> = {
   "widgets/space-switcher/ui/DesktopUpdateFooter/DesktopUpdateFooter.test.tsx": 6,
   "widgets/space-switcher/ui/SpaceList/SpaceList.test.tsx": 14,
   "widgets/task-form-sheet/ui/TaskFormSheet.test.tsx": 13,
-  "widgets/view-card/ui/ViewCard.test.tsx": 25,
+  "widgets/answer-cards/ui/ViewCard.test.tsx": 25,
 };
 
 const DOM_SELECTOR_METHODS = new Set(["querySelector", "querySelectorAll", "closest"]);

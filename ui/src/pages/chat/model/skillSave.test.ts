@@ -1,6 +1,7 @@
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ApiError, type Card } from "@/shared/api";
+import type { Card } from "@/shared/api";
+import { ApiError } from "@/shared/http";
 import { catalogs, loadAllCatalogs, setLocale } from "@/shared/i18n";
 import {
   deriveSkillSaveCards,

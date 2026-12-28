@@ -1,9 +1,9 @@
+import { api } from "@/shared/http";
 import "./account.css";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   type Account,
   type AuthenticatorSetup,
-  api,
   type DeploymentConfig,
   type HostAccount,
   type HostMe,

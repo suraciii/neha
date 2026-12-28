@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BoardView, Bot, Group, LabFlagView, NotificationScope } from "@/shared/api";
-import { dictationPolishEnabled, voiceSessionMode } from "@/shared/audio";
+import { dictationPolishEnabled, voiceSessionMode } from "@/shared/dictation";
 import {
   applyDesktopLocale,
   locale,

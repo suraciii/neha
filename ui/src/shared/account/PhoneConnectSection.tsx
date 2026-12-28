@@ -1,9 +1,10 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
-import { api, type ConnectPairResponse, type DeploymentConfig } from "@/shared/api";
+import type { ConnectPairResponse, DeploymentConfig } from "@/shared/api";
 import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
 import { appDownloadStateFrom, resolveAppConnectability } from "@/shared/client-apps";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
+import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { connectRateLimited, connectRequestGone } from "@/shared/lib/browser";
 import Banner from "@/shared/ui/Banner";

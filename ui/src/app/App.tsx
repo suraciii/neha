@@ -94,7 +94,6 @@ import {
 } from "@/pages/settings";
 import { type VaultHead, VaultPage } from "@/pages/vault";
 import {
-  api,
   type BoardView,
   type Bot,
   Commands,
@@ -104,6 +103,7 @@ import {
 } from "@/shared/api";
 import { appDownloadStateFrom } from "@/shared/client-apps";
 import { spacePageBridge } from "@/shared/desktop";
+import { api } from "@/shared/http";
 import { locale, t, useCatalog } from "@/shared/i18n";
 import {
   browserConnectHintApplies,

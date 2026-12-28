@@ -1,10 +1,12 @@
 // One Board's management sheet grants and revokes Bots by ID. Two Bots named
 // alike must read apart wherever the sheet lets the User act on one.
+
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Bot, Commands, Computer, GroupRole, User } from "@/shared/api";
-import { api, ProtocolError } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
+import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/interaction";

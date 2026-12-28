@@ -1,15 +1,14 @@
 import { createSignal, onCleanup, onSettled, Show } from "solid-js";
 import { AccountSection, createAccountSectionState, type SessionsStatus } from "@/shared/account";
-import {
-  ApiError,
-  type AuthenticatorSetup,
-  api,
-  type DeploymentConfig,
-  type HostAccount,
-  type HostMe,
-  type Session,
-  type Account as SpaceAccount,
+import type {
+  AuthenticatorSetup,
+  DeploymentConfig,
+  HostAccount,
+  HostMe,
+  Session,
+  Account as SpaceAccount,
 } from "@/shared/api";
+import { ApiError, api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import Banner from "@/shared/ui/Banner";

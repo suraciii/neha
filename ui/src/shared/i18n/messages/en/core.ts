@@ -746,6 +746,8 @@ const core = {
   "error.directInvitationsUnavailable":
     "This Deployment does not offer direct invitations. Share an invitation link instead.",
   "error.displayName": "Use a display name of 1 to 64 characters.",
+  "error.downloadTooLarge":
+    "This file is too large to save in the app. Download it in a browser instead.",
   "error.email": "Enter an email address, such as you@example.com.",
   "error.emailUnverified":
     "Verify your email address in Account & security before using invitations.",

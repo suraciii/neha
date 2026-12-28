@@ -67,7 +67,9 @@ const DOMAIN_MODULE_PREFIXES = [
   "shared/desktop",
   "shared/account",
   "shared/authentication",
-  "shared/audio",
+  "shared/dictation",
+  "shared/http",
+  "shared/voice",
   "shared/terminal",
 ];
 
@@ -1279,7 +1281,7 @@ const a = <>
       ['import { bridge } from "@/shared/desktop";', "@/shared/desktop"],
       ['import { auth } from "@/shared/authentication";', "@/shared/authentication"],
       ['import { account } from "@/shared/account";', "@/shared/account"],
-      ['import { voice } from "@/shared/audio";', "@/shared/audio"],
+      ['import { voice } from "@/shared/voice";', "@/shared/voice"],
       ['import { term } from "@/shared/terminal";', "@/shared/terminal"],
       ['import type { WireBot } from "@/generated/record";', "@/generated/record"],
       ['import App from "@/app/App";', "@/app/App"],

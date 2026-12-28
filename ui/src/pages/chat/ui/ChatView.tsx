@@ -23,7 +23,6 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { computerComputeSupported } from "@/shared/api";
-import type { VoiceSessionWaitKind } from "@/shared/audio";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { registerClientUpdateGuard, resetAndReloadApp } from "@/shared/lib/browser";
@@ -78,6 +77,7 @@ import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Icon from "@/shared/ui/Icon";
 import SplitResizer from "@/shared/ui/SplitResizer";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import type { VoiceSessionWaitKind } from "@/shared/voice";
 import { taskRefCardReference } from "@/widgets/answer-cards";
 import { CodingSummaryBar } from "@/widgets/background-processes";
 import PageViewer from "@/widgets/page-viewer";

@@ -6,6 +6,8 @@ import solid from "@solidjs/vite-plugin";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 
+import { bundleBoundaryPlugin } from "./scripts/bundle-boundaries.mjs";
+
 // `neha serve` prints the browser hostname; set NEHA_SPACE to that URL for
 // dev. The proxy preserves the dev origin's Host so the Space sees the same
 // per-Space hostname and accepts the cookie.
@@ -152,13 +154,36 @@ function bundleWidgetLibs(): Plugin {
   };
 }
 
+// `shared/api` also carries the pure wire helpers, and its public barrel
+// re-exports the WebSocket client beside them. The WebSocket client only
+// declares classes and constants, so a caller that imports a wire helper must
+// not inherit it; marking that module side-effect-free lets the emitted chunk
+// graph drop its unused exports.
+function sideEffectFreeWebSocket(): Plugin {
+  return {
+    name: "neha-side-effect-free-ws",
+    apply: "build",
+    transform(code, id) {
+      if (!id.includes("/src/shared/api/ws/")) return null;
+      return { code, map: null, moduleSideEffects: false };
+    },
+  };
+}
+
 export default defineConfig({
   css: {
     // Vite 8 bundles Lightning CSS. The native nesting and the cascade layers
     // the client authors are lowered here, and one compressor handles both.
     transformer: "lightningcss",
   },
-  plugins: [solid(), deferEntryStyles(), hashStaticAssets(), bundleWidgetLibs()],
+  plugins: [
+    solid(),
+    deferEntryStyles(),
+    hashStaticAssets(),
+    bundleWidgetLibs(),
+    sideEffectFreeWebSocket(),
+    bundleBoundaryPlugin(),
+  ],
   resolve: {
     // The client is organized by Feature-Sliced Design; `@/` names `src/` so a
     // slice can be imported without counting directory levels.

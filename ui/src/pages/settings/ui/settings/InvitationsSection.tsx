@@ -1,12 +1,12 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { QrCode } from "@/shared/account";
-import {
-  api,
-  type CreatedSpaceInvitation,
-  type DeploymentConfig,
-  type SpaceInvitation,
-  type SpaceInvitationKind,
+import type {
+  CreatedSpaceInvitation,
+  DeploymentConfig,
+  SpaceInvitation,
+  SpaceInvitationKind,
 } from "@/shared/api";
+import { api } from "@/shared/http";
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import { createCopyFeedback, openShortcutLayer } from "@/shared/lib/interaction";
