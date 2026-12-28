@@ -56,17 +56,18 @@ pub use present_widget::{
 pub use space_management::{
     AddComputerArguments, AddSshComputerArguments, BoardCanvasMode, BoardCanvasWriteArguments,
     BoardTaskArguments, ComputerGrantArguments, CreateBoardArguments, CreateGroupArguments,
-    CreateInvitationArguments, MoveBotArguments, ReadBoardArguments, ReadContextArguments,
-    RouteToBoardArguments, SPACE_ADD_COMPUTER, SPACE_ADD_GROUP_MEMBER, SPACE_ADD_SSH_COMPUTER,
-    SPACE_ATTENTION_SUMMARY, SPACE_CREATE_BOARD, SPACE_CREATE_BOT, SPACE_CREATE_GROUP,
-    SPACE_CREATE_INVITATION, SPACE_DELETE_BOARD, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER,
-    SPACE_INFO, SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS,
-    SPACE_LIST_GROUPS, SPACE_LIST_MEMBERS, SPACE_MANAGEMENT_NAMES, SPACE_MOVE_BOT,
-    SPACE_READ_BOARD, SPACE_READ_CONTEXT, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT,
-    SPACE_ROUTE_TO_BOARD, SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UNGRANT_COMPUTER,
-    SPACE_UPDATE_BOARD, SPACE_UPDATE_BOT, SPACE_UPDATE_COMPUTER, SPACE_UPDATE_GROUP,
-    SpaceManagementApproval, SpaceManagementCall, SpaceManagementRisk, UpdateBoardArguments,
-    UpdateComputerArguments, UpdateGroupArguments, is_space_management, is_space_management_read,
+    CreateInvitationArguments, InstallMcpUrlArgs, MoveBotArguments, ReadBoardArguments,
+    ReadContextArguments, RouteToBoardArguments, SPACE_ADD_COMPUTER, SPACE_ADD_GROUP_MEMBER,
+    SPACE_ADD_SSH_COMPUTER, SPACE_ATTENTION_SUMMARY, SPACE_CREATE_BOARD, SPACE_CREATE_BOT,
+    SPACE_CREATE_GROUP, SPACE_CREATE_INVITATION, SPACE_DELETE_BOARD, SPACE_DELETE_BOT,
+    SPACE_GRANT_COMPUTER, SPACE_INFO, SPACE_INSTALL_MCP_URL, SPACE_LIST_BOARDS, SPACE_LIST_BOTS,
+    SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS, SPACE_LIST_GROUPS, SPACE_LIST_MEMBERS,
+    SPACE_MANAGEMENT_NAMES, SPACE_MOVE_BOT, SPACE_READ_BOARD, SPACE_READ_CONTEXT,
+    SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT, SPACE_ROUTE_TO_BOARD,
+    SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UNGRANT_COMPUTER, SPACE_UPDATE_BOARD,
+    SPACE_UPDATE_BOT, SPACE_UPDATE_COMPUTER, SPACE_UPDATE_GROUP, SpaceManagementApproval,
+    SpaceManagementCall, SpaceManagementRisk, UpdateBoardArguments, UpdateComputerArguments,
+    UpdateGroupArguments, is_space_management, is_space_management_read,
     normalize_capability_names, space_management_always_asks, space_management_call,
     space_management_lasting_policy, space_management_lasting_scope, space_management_risk,
     space_management_rule_may_cover, space_management_specs, space_management_tool_always_asks,
@@ -201,7 +202,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// `load_tools`. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 97] = [
+pub const NAMES: [&str; 98] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -277,6 +278,7 @@ pub const NAMES: [&str; 97] = [
     SPACE_LIST_MEMBERS,
     SPACE_CREATE_INVITATION,
     SPACE_UPDATE_COMPUTER,
+    SPACE_INSTALL_MCP_URL,
     SCREENSHOT,
     SCREEN_ACT,
     BROWSER_NAVIGATE,

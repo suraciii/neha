@@ -3,12 +3,12 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { pendingPluginFocus } from "@/pages/library";
+import { pendingPluginAddUrl, pendingPluginFocus } from "@/pages/library";
 import type { BoardView, Card, Group, Message, TaskView, ThreadSummary } from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
-import { space } from "@/test/fakeSpace";
+import { space, urlPluginPreview } from "@/test/fakeSpace";
 import {
   button,
   element,
@@ -256,6 +256,90 @@ describe("action Card navigation", () => {
       expect(added.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
   });
+
+  it("previews an Admin's add_url action without installing it", async () => {
+    const url = "https://mcp.example.com/@alpha/mcp";
+    space.urlPreviews[url] = urlPluginPreview({ plugin: { url, name: "alpha" } });
+    const view = await openActionInChat(
+      { kind: "plugins", add_url: url, name: "Alpha" },
+      "Connect Alpha",
+    );
+    expect(view.container.querySelector("[data-action-url]")?.textContent).toBe(url);
+    clickAction(view);
+
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-plugins-tab="discover"]')).toBeTruthy(),
+    );
+    await waitFor(() => expect(space.asked).toContain("plugin_preview_url"));
+    expect(space.frames.find((frame) => frame.name === "plugin_preview_url")?.args).toEqual({
+      url,
+      name: "Alpha",
+      from_public_directory: false,
+    });
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
+    expect(space.asked).not.toContain("plugin_install_url");
+    expect(space.asked).not.toContain("mcp_add");
+    expect(space.asked).not.toContain("bot_mcp_enable");
+    expect(pendingPluginAddUrl()).toBeNull();
+  });
+
+  it("normalizes a Member's add_url name to a slug and previews it without writing", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.users = [{ id: "u1", display_name: "Ada", role: "member", authenticator: false }];
+    const url = "https://mcp.example.com/team/mcp";
+    const view = await openActionInChat(
+      { kind: "plugins", add_url: url, name: "My Team Server" },
+      "Connect the team server",
+    );
+    clickAction(view);
+
+    await waitFor(() => expect(space.asked).toContain("mcp_preview_url"));
+    expect(space.frames.find((frame) => frame.name === "mcp_preview_url")?.args).toEqual({
+      url,
+      name: "my-team-server",
+      from_public_directory: false,
+    });
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-personal-mcp-preview]")).toBeTruthy(),
+    );
+    expect(space.asked).not.toContain("mcp_add");
+    expect(space.asked).not.toContain("plugin_install_url");
+    expect(space.asked).not.toContain("bot_mcp_enable");
+    expect(pendingPluginAddUrl()).toBeNull();
+  });
+
+  it.each(["Admin", "Member"])(
+    "shows the disabled-URL banner without probing (%s)",
+    async (role) => {
+      if (role === "Member") {
+        space.account.is_admin = false;
+        space.account.role = "member";
+      }
+      space.browse = { ...space.browse, allow_custom_mcp_urls: false };
+      const view = await openActionInChat(
+        { kind: "plugins", add_url: "https://mcp.example.com/mcp" },
+        "Connect the server",
+      );
+      clickAction(view);
+
+      await waitFor(() =>
+        expect(view.baseElement.querySelector('[role="alert"]')?.textContent).toContain(
+          "Custom MCP URLs are turned off by this deployment.",
+        ),
+      );
+      expect(space.asked).not.toContain("plugin_preview_url");
+      expect(space.asked).not.toContain("plugin_install_url");
+      expect(space.asked).not.toContain("mcp_preview_url");
+      expect(space.asked).not.toContain("mcp_add");
+      expect(
+        view.baseElement.querySelector("[data-package-detail], [data-personal-mcp-preview]"),
+      ).toBeNull();
+      expect(pendingPluginAddUrl()).toBeNull();
+    },
+  );
 
   it("focuses a plugin after the library finishes its busy reads", async () => {
     const release = space.holdCommand("plugin_list");

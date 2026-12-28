@@ -809,7 +809,7 @@ async fn web_fetch_url_secret(redactor: Option<&dyn ReasoningRedactor>, url: &st
 }
 
 /// Decodes one URL's `%xx` escapes once, leaving malformed escapes as written.
-fn percent_decode_url(url: &str) -> String {
+pub(super) fn percent_decode_url(url: &str) -> String {
     let bytes = url.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;

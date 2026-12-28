@@ -4331,6 +4331,7 @@ const app = {
   "tool.spaceDeleteBot": "Delete Bot",
   "tool.spaceGrantComputer": "Grant Computer access",
   "tool.spaceInfo": "Space info",
+  "tool.spaceInstallMcpUrl": "Install MCP server from URL",
   "tool.spaceAttentionSummary": "Summarize waiting work",
   "tool.spaceListBoards": "List Boards",
   "tool.spaceListBots": "List Bots",

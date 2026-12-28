@@ -1737,6 +1737,13 @@ pub struct ApprovalView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ssh_host_key_fingerprint: Option<String>,
+    /// The remote MCP URL install plan a Space management card pins.
+    ///
+    /// Every other card, and a record written before the field existed,
+    /// carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mcp_url_plan: Option<neha::record::PinnedMcpUrlApproval>,
     /// The cautions the User reads before allowing the action.
     pub cautions: Vec<Caution>,
     /// The answer, once the acting User gave one.

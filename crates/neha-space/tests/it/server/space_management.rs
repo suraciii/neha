@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
@@ -11,10 +12,10 @@ use neha::surface::CommandCall;
 use neha_loop::tools::{
     SPACE_ADD_COMPUTER, SPACE_ADD_SSH_COMPUTER, SPACE_CREATE_BOARD, SPACE_CREATE_BOT,
     SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER,
-    SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS,
-    SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_MOVE_BOT, SPACE_READ_BOARD,
-    SPACE_ROUTE_TO_BOARD, SPACE_UNGRANT_COMPUTER, SPACE_UPDATE_BOARD, SPACE_UPDATE_BOT,
-    SPACE_UPDATE_GROUP,
+    SPACE_INSTALL_MCP_URL, SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES,
+    SPACE_LIST_COMPUTERS, SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_MOVE_BOT,
+    SPACE_READ_BOARD, SPACE_ROUTE_TO_BOARD, SPACE_UNGRANT_COMPUTER, SPACE_UPDATE_BOARD,
+    SPACE_UPDATE_BOT, SPACE_UPDATE_GROUP,
 };
 use neha_space::test_support::ssh::MockSshServer;
 use serde_json::{Value, json};
@@ -4204,4 +4205,421 @@ async fn space_add_ssh_computer_keeps_a_persistent_vault_entry() {
         "creating from a persistent entry records no removal"
     );
     fixture.shutdown().await;
+}
+
+/// Returns the remote MCP URL plan one waiting Run recorded with its card.
+fn mcp_url_plan(events: &[Event], run: Id) -> Value {
+    events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::ApprovalRequested
+                && event.data["run"] == json!(run)
+                && event.data["tool"] == json!(SPACE_INSTALL_MCP_URL)
+        })
+        .unwrap_or_else(|| panic!("run {run} recorded no remote MCP URL plan"))
+        .data["mcp_url_plan"]
+        .clone()
+}
+
+/// The install, server and Bot binding belong to one command, once each.
+fn assert_one_mcp_install(events: &[Event]) {
+    let mut commands = Vec::new();
+    for kind in [
+        EventKind::PluginInstalled,
+        EventKind::McpServerAdded,
+        EventKind::BotMcpEnabled,
+    ] {
+        let mut events = events.iter().filter(|event| event.kind == kind);
+        commands.push(
+            events
+                .next()
+                .expect("missing install event")
+                .command
+                .unwrap(),
+        );
+        assert!(events.next().is_none(), "duplicate {kind:?}");
+    }
+    assert!(commands.iter().all(|command| command == &commands[0]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_mcp_url_policy_stops_both_chat_paths_before_discovery() {
+    let (url, log, server) = fake_mcp_server(|_| json!({"content": []})).await;
+    let mut fixture = Fixture::with(
+        vec![
+            tool(SPACE_LIST_CAPABILITIES, json!({})),
+            tool("load_tools", json!({"tools":["present_action"]})),
+            tool(
+                "present_action",
+                json!({"target":{"kind":"plugins", "add_url":url}, "label":"Preview"}),
+            ),
+            tool(SPACE_INSTALL_MCP_URL, json!({"url":url})),
+            text("done"),
+        ],
+        Some("[plugins]\nallow_custom_mcp_urls = false\n"),
+        false,
+    )
+    .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "connect", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    let capabilities: Value =
+        serde_json::from_str(&action_output(&events, run, SPACE_LIST_CAPABILITIES)).unwrap();
+    assert_eq!(capabilities["allow_custom_mcp_urls"], false);
+    for tool in ["present_action", SPACE_INSTALL_MCP_URL] {
+        let refusal = finished_call_text(&events, run, tool);
+        assert!(
+            refusal.contains("does not allow adding a custom MCP URL"),
+            "{refusal}"
+        );
+    }
+    assert!(log.lock().unwrap().is_empty());
+    fixture.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_install_mcp_url_survives_restart_and_installs_a_sign_in_server() {
+    let (mcp_url, _authorization_server, _tokens, _forms, calls, _registrations, mcp_task, as_task) =
+        fake_sign_in_landscape().await;
+    let mut fixture = Fixture::new(vec![
+        tool(
+            SPACE_INSTALL_MCP_URL,
+            json!({"url": mcp_url, "name": "docs"}),
+        ),
+        text("Added."),
+    ])
+    .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "install docs", None).await);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    assert_eq!(approval["tool"], SPACE_INSTALL_MCP_URL);
+    assert_eq!(
+        approval["lasting_scope"],
+        Value::Null,
+        "the remote MCP install is always a one-shot card"
+    );
+    let approval_id = id_of(&approval["approval"]);
+    let events = fixture.events().await;
+    let plan = mcp_url_plan(&events, run);
+    assert_eq!(plan["url"].as_str(), Some(mcp_url.as_str()));
+    assert_eq!(plan["name"], json!("docs"));
+    assert_eq!(plan["auth_required"], json!(true));
+    assert_eq!(plan["digest"].as_str().unwrap().len(), 64);
+    assert_eq!(plan["bot_id"], json!(fixture.bot));
+    assert!(plan.get("existing_plugin").is_none());
+    assert!(
+        !events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::PluginInstalled | EventKind::McpServerAdded | EventKind::BotMcpEnabled
+        )),
+        "nothing installs or binds before the User allows the card"
+    );
+    let probed = calls.load(Ordering::SeqCst);
+
+    let mut fixture = fixture.restart().await;
+    let restored = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(restored["approval"], json!(approval_id));
+    assert_eq!(mcp_url_plan(&fixture.events().await, run), plan);
+    decide_approval(&mut fixture.socket, approval_id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        probed,
+        "the approved install repeats no network probe"
+    );
+    let events = fixture.events().await;
+    assert_one_mcp_install(&events);
+    let output: Value =
+        serde_json::from_str(&action_output(&events, run, SPACE_INSTALL_MCP_URL)).unwrap();
+    assert_eq!(output["name"], json!("docs"));
+    assert_eq!(output["url"].as_str(), Some(mcp_url.as_str()));
+    assert_eq!(output["bot_id"], json!(fixture.bot));
+    assert_eq!(output["already_installed"], json!(false));
+    assert_eq!(output["enabled_for_bot"], json!(true));
+    assert_eq!(
+        output["needs_connection"],
+        json!(true),
+        "a sign-in server reports that it still needs its OAuth connection"
+    );
+    let listed = command(&mut fixture.socket, Id::new(), CommandCall::PluginList).await;
+    assert_eq!(listed[0]["plugin"], output["plugin_id"]);
+    assert_eq!(listed[0]["digest"], plan["digest"]);
+    assert_eq!(listed[0]["servers"][0]["server"], output["server_id"]);
+
+    fixture.shutdown().await;
+    mcp_task.abort();
+    as_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_install_mcp_url_repeats_read_only_for_the_same_normalized_url() {
+    let (url, log, server_task) = fake_mcp_server(|_| json!({"content": []})).await;
+    let mut fixture = Fixture::new(vec![
+        tool(
+            SPACE_INSTALL_MCP_URL,
+            json!({"url": url.clone(), "name": "docs"}),
+        ),
+        tool(SPACE_INSTALL_MCP_URL, json!({"url": format!("{url}/")})),
+        text("done"),
+    ])
+    .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "install docs twice",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    let probed = log.lock().unwrap().len();
+    decide_approval(
+        &mut fixture.socket,
+        id_of(&approval["approval"]),
+        true,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+
+    assert_eq!(
+        log.lock().unwrap().len(),
+        probed,
+        "the repeat uses the installed Plugin without another probe"
+    );
+    let events = fixture.events().await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| {
+                event.kind == EventKind::ApprovalRequested && event.data["run"] == json!(run)
+            })
+            .count(),
+        1,
+        "the same normalized URL raises no second card"
+    );
+    assert_one_mcp_install(&events);
+    let outputs: Vec<Value> = events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::ActionFinished
+                && event.data["run"] == json!(run)
+                && event.data["tool"] == json!(SPACE_INSTALL_MCP_URL)
+        })
+        .map(|event| serde_json::from_str(event.data["output"].as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(outputs[0]["already_installed"], json!(false));
+    assert_eq!(outputs[1]["already_installed"], json!(true));
+    assert_eq!(outputs[1]["enabled_for_bot"], json!(true));
+    assert_eq!(outputs[1]["name"], json!("docs"));
+
+    fixture.shutdown().await;
+    server_task.abort();
+}
+
+/// Previews and installs one remote MCP URL through the Admin commands.
+async fn install_url_plugin(socket: &mut Socket, url: &str, name: &str) -> (Id, Id) {
+    let preview = command(
+        socket,
+        Id::new(),
+        CommandCall::PluginPreviewUrl(neha::plugin::UrlPreviewRequest {
+            url: url.to_owned(),
+            name: Some(name.to_owned()),
+            version: None,
+            description: None,
+            homepage: None,
+            headers: BTreeMap::new(),
+            auth_required: None,
+            from_public_directory: false,
+            directory_query: None,
+        }),
+    )
+    .await;
+    let plugin: neha::plugin::UrlPluginInput =
+        serde_json::from_value(preview["plugin"].clone()).expect("a previewed URL Plugin");
+    let digest = preview["package"]["digest"]
+        .as_str()
+        .expect("a previewed URL digest")
+        .to_owned();
+    let installed = command(
+        socket,
+        Id::new(),
+        CommandCall::PluginInstallUrl(neha::plugin::UrlInstallRequest {
+            plugin,
+            expected_digest: digest,
+            expected_installed_digest: None,
+        }),
+    )
+    .await;
+    (
+        id_of(&installed["plugin"]),
+        id_of(&installed["servers"][0]["server"]),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_install_mcp_url_refuses_an_installed_plugin_disabled_in_the_space() {
+    let (url, log, server_task) = fake_mcp_server(|_| json!({"content": []})).await;
+    let mut fixture = Fixture::new(vec![
+        tool(
+            SPACE_INSTALL_MCP_URL,
+            json!({"url": url.clone(), "name": "docs"}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let (plugin, server) = install_url_plugin(&mut fixture.socket, &url, "docs").await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::PluginDisable { plugin },
+    )
+    .await;
+    let probed = log.lock().unwrap().len();
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "install docs", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    let refusal = finished_call_text(&events, run, SPACE_INSTALL_MCP_URL);
+    assert!(
+        refusal.contains("disabled in this Space"),
+        "the disabled Plugin is refused instead of re-enabled: {refusal}"
+    );
+    assert!(
+        !events.iter().any(|event| {
+            event.kind == EventKind::ApprovalRequested && event.data["run"] == json!(run)
+        }),
+        "a disabled Plugin raises no install card"
+    );
+    assert_eq!(
+        log.lock().unwrap().len(),
+        probed,
+        "a disabled Plugin is refused before any network probe"
+    );
+    let listed = command(&mut fixture.socket, Id::new(), CommandCall::PluginList).await;
+    assert_eq!(listed[0]["plugin"], json!(plugin));
+    assert_eq!(
+        listed[0]["enabled"],
+        json!(false),
+        "the refusal leaves the Plugin disabled"
+    );
+    let bots = command(&mut fixture.socket, Id::new(), CommandCall::BotList).await;
+    let bot = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == json!(fixture.bot))
+        .expect("the default Bot");
+    assert!(
+        !bot["mcps"].as_array().unwrap().contains(&json!(server)),
+        "the refusal adds no Bot binding: {bot}"
+    );
+
+    fixture.shutdown().await;
+    server_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_install_mcp_url_binds_an_installed_plugin_to_another_owned_bot_without_reinstalling()
+{
+    let (url, log, server_task) = fake_mcp_server(|_| json!({"content": []})).await;
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let (plugin, server) = install_url_plugin(&mut fixture.socket, &url, "docs").await;
+    // Keep the caller unbound: a bound Bot discovers its tools on Run startup.
+    let listed = command(&mut fixture.socket, Id::new(), CommandCall::PluginList).await;
+    let digest = listed[0]["digest"].clone();
+    let bot_b = fixture.add_owned_bot().await;
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_INSTALL_MCP_URL,
+                json!({"url": url.clone(), "bot": bot_b}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let before = fixture.events().await.len();
+    let probed = log.lock().unwrap().len();
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "add docs to the other bot",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    assert_eq!(approval["tool"], SPACE_INSTALL_MCP_URL);
+    assert_eq!(approval["lasting_scope"], Value::Null);
+    let plan = mcp_url_plan(&fixture.events().await, run);
+    assert_eq!(plan["existing_plugin"], json!(plugin));
+    assert_eq!(plan["bot_id"], json!(bot_b));
+    assert_eq!(plan["digest"], digest);
+    assert_eq!(
+        log.lock().unwrap().len(),
+        probed,
+        "binding an installed Plugin probes nothing before the card"
+    );
+    decide_approval(
+        &mut fixture.socket,
+        id_of(&approval["approval"]),
+        true,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        log.lock().unwrap().len(),
+        probed,
+        "the bind-only approval probes nothing"
+    );
+    let events = fixture.events().await;
+    assert!(!events[before..].iter().any(|event| matches!(
+        event.kind,
+        EventKind::PluginInstalled | EventKind::McpServerAdded
+    )));
+    let output: Value =
+        serde_json::from_str(&action_output(&events, run, SPACE_INSTALL_MCP_URL)).unwrap();
+    assert_eq!(output["already_installed"], json!(true));
+    assert_eq!(output["enabled_for_bot"], json!(true));
+    assert_eq!(output["plugin_id"], json!(plugin));
+    assert_eq!(output["server_id"], json!(server));
+    assert_eq!(output["bot_id"], json!(bot_b));
+    assert_eq!(output["needs_connection"], json!(false));
+    let bots = command(&mut fixture.socket, Id::new(), CommandCall::BotList).await;
+    for bot_id in [fixture.bot, bot_b] {
+        let bot = bots
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|bot| bot["id"] == json!(bot_id))
+            .expect("an owned Bot");
+        assert_eq!(
+            bot["mcps"].as_array().unwrap().contains(&json!(server)),
+            bot_id == bot_b
+        );
+    }
+
+    fixture.shutdown().await;
+    server_task.abort();
 }

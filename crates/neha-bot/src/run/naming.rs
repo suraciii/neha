@@ -140,6 +140,13 @@ pub fn summary_names(
         SpaceManagementCall::UpdateComputer(arguments) => {
             (owned_computer_name(state, acting, arguments.computer), None)
         }
+        SpaceManagementCall::InstallMcpUrl(arguments) => (
+            arguments
+                .bot
+                .and_then(|bot| state.owned_bot(bot, acting))
+                .map(|bot| bot.name.clone()),
+            None,
+        ),
         SpaceManagementCall::ListMembers => (None, None),
         SpaceManagementCall::CreateBoard(_) | SpaceManagementCall::CreateBot(_) => (None, None),
         SpaceManagementCall::ListBots

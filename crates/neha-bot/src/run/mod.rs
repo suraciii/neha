@@ -71,7 +71,7 @@ pub use journal::{
 };
 pub use journal::{
     CallIndex, Compactor, InstructionState, McpCatalog, PromptParts, ReasoningRedactor, RunLog,
-    RunRecorder, TrustedMcp, exceeded_budget,
+    RunRecorder, TrustedMcp, check_mcp_url_for_log, exceeded_budget,
 };
 pub use journal::{ComputerMcpSource, ExposedMcpTool};
 #[cfg(any(test, feature = "test-support"))]

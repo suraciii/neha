@@ -384,6 +384,20 @@ fn record_tool_failure(tool: &str, server: bool, status: BotToolFailureStatus) {
 }
 
 impl BotHost for CommandPlane {
+    fn preflight_mcp_url_install<'a>(
+        &'a self,
+        acting: Id,
+        bot: Id,
+        url: &'a str,
+        name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<(neha::record::PinnedMcpUrlApproval, String)>, BotError>> {
+        Box::pin(async move {
+            super::plugins::conversation::preflight(self, acting, bot, url, name)
+                .await
+                .map_err(bot_error)
+        })
+    }
+
     fn publish(&self, events: &[Event]) {
         crate::fanout::publish(&self.events, &self.state, &self.fanout, events);
     }

@@ -27,7 +27,12 @@ import { orderBots } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { createCapabilities } from "./capabilities";
 import type { DirectoryMeta } from "./directory";
-import { clearPendingPluginFocus, pendingPluginFocusSignal, setPendingPluginFocus } from "./focus";
+import {
+  clearPendingPluginAddUrl,
+  clearPendingPluginFocus,
+  pendingPluginFocusSignal,
+  setPendingPluginFocus,
+} from "./focus";
 import { browseBase } from "./selectors";
 import { isNewerVersion } from "./version";
 
@@ -219,6 +224,7 @@ export function createLibrary(deps: LibraryDeps) {
     () => section() !== "plugins",
     (away) => {
       if (!away) return;
+      clearPendingPluginAddUrl();
       clearPendingPluginFocus();
       closePackageDetail();
       closeBrowsePreview();
@@ -239,6 +245,7 @@ export function createLibrary(deps: LibraryDeps) {
   );
 
   onSettled(() => () => {
+    clearPendingPluginAddUrl();
     clearPendingPluginFocus();
   });
 
@@ -1201,6 +1208,10 @@ export function createLibrary(deps: LibraryDeps) {
     directory: DirectoryMeta | null = null,
   ): Promise<boolean> {
     if (!isAdmin() || libraryBusy() || request.url.trim() === "") return false;
+    if (!request.from_public_directory && browseView()?.allow_custom_mcp_urls === false) {
+      setBrowseError(t("plugins.manual.url.disabled"));
+      return false;
+    }
     const token = ++urlPreviewToken;
     beginLibraryWork();
     setBrowseError(null);
@@ -1239,6 +1250,10 @@ export function createLibrary(deps: LibraryDeps) {
     errorTarget: "library" | "directory" = "library",
   ): Promise<boolean> {
     if (libraryBusy() || request.url.trim() === "") return false;
+    if (!request.from_public_directory && browseView()?.allow_custom_mcp_urls === false) {
+      setLibraryError(t("plugins.manual.url.disabled"));
+      return false;
+    }
     const token = ++personalUrlPreviewToken;
     beginLibraryWork();
     if (errorTarget === "directory") {

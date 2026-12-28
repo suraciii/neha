@@ -1,9 +1,13 @@
 // The library page's public API: what the shell and the other surfaces read.
 import { lazy } from "solid-js";
 
+export type { PluginAddUrlRequest } from "./model/focus";
 export {
+  clearPendingPluginAddUrl,
   clearPendingPluginFocus,
+  pendingPluginAddUrl,
   pendingPluginFocus,
+  requestPluginAddUrl,
   requestPluginFocus,
 } from "./model/focus";
 export type { LibrarySection, PluginsTab } from "./model/library";

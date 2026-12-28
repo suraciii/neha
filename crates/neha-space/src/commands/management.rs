@@ -33,6 +33,7 @@ use neha_record::state::{HasGrants, State, StateAccess, TaskView};
 
 use super::CommandContext;
 use super::board::{BotTaskOrigin, task_create_from_bot};
+use super::plugins::conversation;
 use crate::commands::viewed_computer;
 
 /// Reads the provenance one Bot Run passes to a Task it creates.
@@ -156,27 +157,14 @@ async fn serve(
                 command,
                 fingerprint,
                 BotUpdate {
-                    picture: None,
-                    bot: arguments.bot,
-                    computer: None,
                     name: arguments.name,
                     description: arguments.description,
                     clear_description: arguments.clear_description,
-                    full_access: None,
-                    full_access_consent: None,
-                    grants: None,
-                    grant_add: None,
-                    read_grants: None,
-                    read_grant_add: None,
-                    read_grant_remove: None,
-                    grant_remove: None,
                     model: arguments.model,
                     thinking: arguments.thinking,
-                    reset_model: false,
-                    reset_thinking: false,
-                    response_mode: None,
                     instructions: arguments.instructions,
                     clear_instructions: arguments.clear_instructions,
+                    ..empty_bot_update(arguments.bot)
                 },
             )
             .await?;
@@ -335,6 +323,7 @@ async fn serve(
             let result = record_composed(plane, log, command, &fingerprint, result).await;
             (result, queued)
         }
+        SpaceManagementCall::InstallMcpUrl(_) => unreachable!("handled as a Bot capability"),
         SpaceManagementCall::AddSshComputer(_) => {
             return Err(ApiError::internal(
                 "an SSH Computer call bypassed its pre-lock probe",
@@ -1383,6 +1372,7 @@ async fn ssh_approval_pin(
 /// Returns whether one management call asks to change a Bot's Plugins or Skills.
 fn is_capability_bot_call(call: &SpaceManagementCall) -> bool {
     match call {
+        SpaceManagementCall::InstallMcpUrl(_) => true,
         SpaceManagementCall::CreateBot(arguments) => {
             !arguments.plugins.is_empty() || !arguments.skills.is_empty()
         }
@@ -1419,18 +1409,21 @@ async fn serve_bot_capabilities(
         return Ok(result);
     }
     let tool_name = call.name();
-    let approved = plane
+    let approval = plane
         .store
         .reader()
         .approval_for_action(log.run, action)
         .await
-        .map_err(crate::commands::store_error)?
-        .is_some_and(|view| {
-            view.decided == Some(true)
-                && view.reason == ApprovalReason::SpaceManagement
-                && view.tool == tool_name
-        });
-    let capabilities = match &call {
+        .map_err(crate::commands::store_error)?;
+    let approved = approval.as_ref().is_some_and(|view| {
+        view.run == log.run
+            && view.action == action
+            && view.decided == Some(true)
+            && view.reason == ApprovalReason::SpaceManagement
+            && view.tool == tool_name
+    });
+    let mut capabilities = match &call {
+        SpaceManagementCall::InstallMcpUrl(_) => BotCapabilities::default(),
         SpaceManagementCall::CreateBot(arguments) => BotCapabilities {
             enable_plugins: arguments.plugins.clone(),
             disable_plugins: Vec::new(),
@@ -1447,6 +1440,21 @@ async fn serve_bot_capabilities(
     };
     let mut prepared: PreparedCapabilities =
         prepare_capabilities(&request_context, &account, &capabilities.enable_plugins).await?;
+    if let SpaceManagementCall::InstallMcpUrl(args) = &call
+        && let Some(view) = approval
+    {
+        if !approved || view.acting != log.acting || view.bot != log.bot {
+            return Err(ApiError::forbidden(
+                "the MCP URL approval does not match this action",
+            ));
+        }
+        let pin = view
+            .mcp_url_plan
+            .ok_or_else(|| ApiError::forbidden("missing approved MCP URL"))?;
+        let url = conversation::PreparedUrlPlugin::new(pin, args, log.bot)?;
+        capabilities.enable_plugins.push(url.name().to_owned());
+        prepared.mcp_url = Some(Box::new(url));
+    }
     let _roles = plane.locks.roles().await;
     let _management = plane.locks.management().await;
     check_authority(log)?;
@@ -1455,6 +1463,26 @@ async fn serve_bot_capabilities(
     context.management_held = true;
     context.library_held = true;
     let (result, queued) = match call {
+        SpaceManagementCall::InstallMcpUrl(args) => {
+            let bot = args.bot.unwrap_or(log.bot);
+            if !approved {
+                // No card is only valid for a read-only repeat. Never upgrade
+                // a stale no-op to a write if the binding changed in between.
+                return conversation::already_bound(&context, &account, bot, &args.url).await;
+            }
+            let outcome = crate::commands::bots::bot_update_with_capabilities(
+                &context,
+                &account,
+                command,
+                fingerprint,
+                empty_bot_update(bot),
+                capabilities,
+                &mut prepared,
+                approved,
+            )
+            .await?;
+            (outcome.result, outcome.queued)
+        }
         SpaceManagementCall::CreateBot(arguments) => {
             let outcome = crate::commands::bots::bot_create_with_capabilities(
                 &context,
@@ -1484,27 +1512,14 @@ async fn serve_bot_capabilities(
                 command,
                 fingerprint,
                 BotUpdate {
-                    picture: None,
-                    bot: arguments.bot,
-                    computer: None,
                     name: arguments.name,
                     description: arguments.description,
                     clear_description: arguments.clear_description,
-                    full_access: None,
-                    full_access_consent: None,
-                    grants: None,
-                    grant_add: None,
-                    read_grants: None,
-                    read_grant_add: None,
-                    read_grant_remove: None,
-                    grant_remove: None,
                     model: arguments.model,
                     thinking: arguments.thinking,
-                    reset_model: false,
-                    reset_thinking: false,
-                    response_mode: None,
                     instructions: arguments.instructions,
                     clear_instructions: arguments.clear_instructions,
+                    ..empty_bot_update(arguments.bot)
                 },
                 capabilities,
                 &mut prepared,
@@ -1519,6 +1534,33 @@ async fn serve_bot_capabilities(
         plane.runs.enqueue_deps(log.deps, bot);
     }
     Ok(result)
+}
+
+/// A capability-only update leaves every unrelated Bot setting unchanged.
+fn empty_bot_update(bot: Id) -> BotUpdate {
+    BotUpdate {
+        bot,
+        picture: None,
+        computer: None,
+        name: None,
+        description: None,
+        clear_description: false,
+        full_access: None,
+        full_access_consent: None,
+        grants: None,
+        grant_add: None,
+        read_grants: None,
+        read_grant_add: None,
+        read_grant_remove: None,
+        grant_remove: None,
+        model: None,
+        thinking: None,
+        reset_model: false,
+        reset_thinking: false,
+        response_mode: None,
+        instructions: None,
+        clear_instructions: false,
+    }
 }
 
 /// Executes one approved SSH Computer create against the pinned host key.
@@ -2303,7 +2345,7 @@ pub(crate) async fn present_action(
     input
         .validate()
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
-    validate_action_target(plane, log.acting, &input.target)?;
+    validate_action_target(plane, log, &input).await?;
     let card = CardData {
         kind: ACTION_CARD_KIND.to_owned(),
         file: None,
@@ -2410,11 +2452,13 @@ async fn recorded_action_cards(plane: &CommandPlane, log: &RunLog<'_>) -> Result
 }
 
 /// Checks that a presentation target exists and the acting User may open it.
-fn validate_action_target(
+async fn validate_action_target(
     plane: &CommandPlane,
-    acting: Id,
-    target: &ActionTarget,
+    log: &RunLog<'_>,
+    input: &ActionCardInput,
 ) -> Result<(), ApiError> {
+    let target = &input.target;
+    let acting = log.acting;
     let solo_local = plane.solo_local();
     match target {
         ActionTarget::Settings {
@@ -2441,6 +2485,24 @@ fn validate_action_target(
         _ => {}
     }
     match target {
+        ActionTarget::PluginAddUrl { add_url, name } => {
+            conversation::policy(plane, add_url).await?;
+            let tainted = neha_record::state::taint::run_external_tainted_reader(
+                &log.store().reader(),
+                log.state(),
+                log.run,
+            )
+            .await;
+            let display = [
+                input.label.as_str(),
+                input.description.as_deref().unwrap_or_default(),
+                name.as_deref().unwrap_or_default(),
+            ];
+            neha_bot::run::check_mcp_url_for_log(log, add_url, tainted, &display)
+                .await
+                .map_err(ApiError::forbidden)?;
+            check_present_action_authority(log)?;
+        }
         ActionTarget::Plugin { plugin } => {
             let installed = {
                 let state = plane
@@ -3395,6 +3457,7 @@ fn list_computers(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value>
 /// the State lock: everything except the async package descriptions and MCP
 /// connection checks.
 struct CapabilitiesSnapshot {
+    allow_custom_mcp_urls: bool,
     models: Vec<Value>,
     skills: Vec<Value>,
     mcp_servers: Vec<Value>,
@@ -3528,6 +3591,7 @@ fn capabilities_snapshot(
         })
         .collect();
     CapabilitiesSnapshot {
+        allow_custom_mcp_urls: plugins.is_some_and(|config| config.allow_custom_mcp_urls),
         models,
         skills,
         mcp_servers: mcps,
@@ -3573,6 +3637,7 @@ async fn render_capabilities(
         }));
     }
     Ok(json!({
+        "allow_custom_mcp_urls": snapshot.allow_custom_mcp_urls,
         "models": snapshot.models,
         "skills": snapshot.skills,
         "mcp_servers": snapshot.mcp_servers,

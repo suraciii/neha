@@ -50,6 +50,7 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   space_read_context: "tool.spaceReadContext",
   space_list_capabilities: "tool.spaceListCapabilities",
   space_info: "tool.spaceInfo",
+  space_install_mcp_url: "tool.spaceInstallMcpUrl",
   space_create_bot: "tool.spaceCreateBot",
   space_update_bot: "tool.spaceUpdateBot",
   space_delete_bot: "tool.spaceDeleteBot",

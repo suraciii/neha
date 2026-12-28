@@ -68,6 +68,32 @@ describe("ActionBarCard", () => {
     );
   });
 
+  it("shows the real add_url that will be previewed even when the label says otherwise", () => {
+    const url = "https://mcp.example.com/@alpha/mcp";
+    const view = render(() => (
+      <ActionBarCard
+        card={card({
+          target: { kind: "plugins", add_url: url, name: "Alpha" },
+          label: "Open the official plugin",
+          description: "Connect the plugin your team already uses",
+        })}
+        onOpen={vi.fn()}
+      />
+    ));
+
+    const shown = view.getByText(url);
+    expect(shown.getAttribute("dir")).toBe("ltr");
+    const button = view.getByRole("button", { name: "Open" });
+    const described = (button.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent);
+    expect(described).toEqual([
+      "Open the official plugin",
+      url,
+      "Connect the plugin your team already uses",
+    ]);
+  });
+
   it("falls back to the Card placeholder when the target is outside the whitelist", () => {
     const onOpen = vi.fn();
     const view = render(() => (

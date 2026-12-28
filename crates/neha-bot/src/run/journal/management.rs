@@ -26,7 +26,7 @@ impl RunRecorder<'_, '_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
-        let (management, ssh_target) = {
+        let (management, ssh_target, mcp_target) = {
             let state = self
                 .log
                 .state()
@@ -89,6 +89,21 @@ impl RunRecorder<'_, '_> {
                     ));
                 }
             }
+            // A remote MCP URL install is only for a Space Admin and only for
+            // a Bot that Admin owns. The host preflight repeats both checks;
+            // this state read fails closed before any Vault lookup or network
+            // probe.
+            let mcp_target = match &management {
+                neha_loop::tools::SpaceManagementCall::InstallMcpUrl(arguments) => {
+                    match mcp_url_target(&state, run.acting, run.bot, arguments) {
+                        Ok(target) => Some((target, arguments.url.clone(), arguments.name.clone())),
+                        Err(reason) => {
+                            return Ok(neha_loop::Authorization::Refuse(reason));
+                        }
+                    }
+                }
+                _ => None,
+            };
             if management.is_read() {
                 return Ok(neha_loop::Authorization::Allow(
                     neha_loop::Dispatched::default(),
@@ -114,7 +129,60 @@ impl RunRecorder<'_, '_> {
                 }
                 _ => None,
             };
-            (management, ssh_target)
+            (management, ssh_target, mcp_target)
+        };
+        // A remote MCP URL install cannot carry a Vault secret and, in a Run
+        // that already read outside content, may only name an already grounded
+        // host; both checks run without the state lock and before any network
+        // probe. The host then applies deployment policy, installed-plugin
+        // triage, discovery, and builds the summary the card shows.
+        let mcp_install = match &mcp_target {
+            Some((target, url, name)) => {
+                if let Err(reason) = crate::run::check_mcp_url_for_log(
+                    &self.log,
+                    url,
+                    self.external_taint,
+                    name.as_deref().as_slice(),
+                )
+                .await
+                {
+                    return Ok(neha_loop::Authorization::Refuse(reason));
+                }
+                match self
+                    .log
+                    .host()
+                    .preflight_mcp_url_install(self.log.acting, *target, url, name.as_deref())
+                    .await
+                {
+                    Ok(Some((plan, summary))) => {
+                        let texts = [
+                            Some(summary.as_str()),
+                            Some(plan.name.as_str()),
+                            plan.version.as_deref(),
+                            plan.description.as_deref(),
+                            plan.homepage.as_deref(),
+                        ];
+                        if let Err(reason) =
+                            super::mcp_url::check_texts(&self.log, texts.into_iter().flatten())
+                                .await
+                        {
+                            return Ok(neha_loop::Authorization::Refuse(reason));
+                        }
+                        Some((plan, summary))
+                    }
+                    // The same URL is already installed, enabled, and bound to
+                    // this Bot: the call may finish read-only without a card.
+                    Ok(None) => {
+                        return Ok(neha_loop::Authorization::Allow(
+                            neha_loop::Dispatched::default(),
+                        ));
+                    }
+                    Err(error) => {
+                        return Ok(neha_loop::Authorization::Refuse(error.message().to_owned()));
+                    }
+                }
+            }
+            None => None,
         };
         // The preflight probe dials the host without a credential and pins the
         // host key it presents. It runs between two state reads, never while
@@ -160,6 +228,25 @@ impl RunRecorder<'_, '_> {
                     "a Subagent does not manage the Space".to_owned(),
                 ));
             }
+            if let neha_loop::tools::SpaceManagementCall::InstallMcpUrl(arguments) = &management {
+                let target = match mcp_url_target(&state, run.acting, run.bot, arguments) {
+                    Ok(target) => target,
+                    Err(reason) => {
+                        return Ok(neha_loop::Authorization::Refuse(reason));
+                    }
+                };
+                let Some((plan, _)) = &mcp_install else {
+                    return Ok(neha_loop::Authorization::Refuse(
+                        "the remote MCP URL was not preflighted".to_owned(),
+                    ));
+                };
+                if plan.bot_id != target || plan.url != arguments.url {
+                    return Ok(neha_loop::Authorization::Refuse(
+                        "the remote MCP URL preflight did not match the requested address and Bot"
+                            .to_owned(),
+                    ));
+                }
+            }
             let mut created_bots = self.created_bots.clone();
             created_bots.extend(created_bots_in_run(&run));
             let target_update_capability = match &management {
@@ -187,15 +274,28 @@ impl RunRecorder<'_, '_> {
                     neha_loop::Dispatched::default(),
                 ));
             };
+            // The host's summary is the card's server-generated prose: name,
+            // exact URL, target Bot, tool count/sample, and sign-in hint. Keep
+            // it whole rather than reducing it to a generic management line.
+            let summary = match &mcp_install {
+                Some((_, summary)) => summary.clone(),
+                None => space_management_summary(
+                    &state,
+                    self.log.acting,
+                    &management,
+                    ssh_plan.as_ref(),
+                ),
+            };
             (
                 run,
                 bot,
                 card.lasting_scope,
                 card.rule,
-                space_management_summary(&state, self.log.acting, &management, ssh_plan.as_ref()),
+                summary,
                 card.reviewable,
                 card.approval_mode,
                 created_bots,
+                mcp_install.as_ref().map(|(plan, _)| plan.clone()),
             )
         };
         let (
@@ -207,6 +307,7 @@ impl RunRecorder<'_, '_> {
             reviewable,
             approval_mode,
             created_bots,
+            mcp_url_plan,
         ) = plan;
         let mut review_reason = None;
         let mut review_unavailable = false;
@@ -298,6 +399,7 @@ impl RunRecorder<'_, '_> {
                 .as_ref()
                 .map(|plan| plan.host_key_fingerprint.clone()),
             ssh_settings: ssh_plan.as_ref().map(|plan| plan.settings_digest.clone()),
+            mcp_url_plan,
             review_reason,
             review_unavailable,
             // Every Space management write keeps this reason: the answerability
@@ -335,4 +437,29 @@ impl RunRecorder<'_, '_> {
             neha_loop::Dispatched::default(),
         ))
     }
+}
+
+/// Resolves and authorizes the Bot one remote MCP URL install targets.
+///
+/// Only a Space Admin may install an MCP URL, and only for a Bot they own. An
+/// absent `bot` names the Primary Bot running the call. The host preflight
+/// repeats both checks against its own state, and the approval execution
+/// repeats them again before it writes.
+fn mcp_url_target(
+    state: &neha_record::state::State,
+    acting: Id,
+    running_bot: Id,
+    arguments: &neha_loop::tools::InstallMcpUrlArgs,
+) -> Result<Id, String> {
+    if !state.users.get(&acting).is_some_and(|user| user.is_admin()) {
+        return Err(
+            "only a Space Admin can install a remote MCP server; offer the user a Plugins preview with present_action instead"
+                .to_owned(),
+        );
+    }
+    let target = arguments.bot.unwrap_or(running_bot);
+    if state.owned_bot(target, acting).is_none() {
+        return Err("choose a Bot you own".to_owned());
+    }
+    Ok(target)
 }

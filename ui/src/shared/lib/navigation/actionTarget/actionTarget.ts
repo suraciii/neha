@@ -28,6 +28,7 @@ export type ActionTarget =
   | { kind: "remote_access" }
   | { kind: "plugins"; tab: "discover" | "added" }
   | { kind: "plugins"; plugin: string }
+  | { kind: "plugins"; add_url: string; name?: string }
   | { kind: "automations" }
   | { kind: "board"; board_id: string; open: "view" | "share" }
   | { kind: "group"; group_id: string; open: "view" | "members" };
@@ -55,6 +56,11 @@ function hasUnprintable(value: string): boolean {
 }
 
 const MAX_PLUGIN_LENGTH = 80;
+const MAX_CONVERSATION_URL_BYTES = 512;
+// JavaScript's `\s` covers Rust's `char::is_whitespace` set; the C1 rest
+// (for example U+0085) is a control character that `hasUnprintable` refuses.
+const URL_WHITESPACE = /\s/u;
+const DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -89,6 +95,63 @@ export function readablePluginTarget(value: unknown): string | null {
   return trimmed;
 }
 
+function isUsablePort(value: string): boolean {
+  if (value === "" || value.length > 5 || !/^\d+$/.test(value)) return false;
+  const port = Number(value);
+  return port > 0 && port <= 65535;
+}
+
+// The record's `McpServerAdded::valid_conversation_url`. The URL constructor
+// owns address syntax, including IPv6; the checks around it mirror the
+// record's extra limits: https or loopback http, a DNS host, and no query,
+// fragment, userinfo, whitespace, control, or bidi spoofing. Userinfo is
+// refused in the authority only, so a path may still name an `@org`.
+function readableConversationUrl(value: unknown): string | null {
+  if (typeof value !== "string" || value === "") return null;
+  if (new TextEncoder().encode(value).length > MAX_CONVERSATION_URL_BYTES) return null;
+  if (/[?#\\]/.test(value) || URL_WHITESPACE.test(value) || hasUnprintable(value)) return null;
+
+  const scheme = value.startsWith("https://")
+    ? "https"
+    : value.startsWith("http://")
+      ? "http"
+      : null;
+  if (scheme === null) return null;
+  const rest = value.slice(scheme.length + "://".length);
+  const authority = rest.split(/[/?#]/, 1)[0] ?? "";
+  if (authority === "" || authority.includes("@")) return null;
+
+  let host = authority;
+  let port: string | undefined;
+  if (authority.startsWith("[")) {
+    const close = authority.indexOf("]");
+    if (close < 0) return null;
+    host = authority.slice(1, close);
+    const after = authority.slice(close + 1);
+    if (after !== "") {
+      if (!after.startsWith(":")) return null;
+      port = after.slice(1);
+    }
+  } else {
+    const colon = authority.lastIndexOf(":");
+    if (colon >= 0) {
+      host = authority.slice(0, colon);
+      port = authority.slice(colon + 1);
+    }
+  }
+  if (host === "" || (port !== undefined && !isUsablePort(port))) return null;
+  const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  if (scheme === "http" && !loopback) return null;
+  if (!host.includes(":") && !host.split(".").every((label) => DNS_LABEL.test(label))) return null;
+
+  try {
+    if (new URL(value).protocol !== `${scheme}:`) return null;
+  } catch {
+    return null;
+  }
+  return value;
+}
+
 function exactKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
 }
@@ -111,16 +174,26 @@ function parseSettings(value: Record<string, unknown>): ActionTarget | null {
 function parsePlugins(value: Record<string, unknown>): ActionTarget | null {
   const hasTab = "tab" in value;
   const hasPlugin = "plugin" in value;
-  if (hasTab === hasPlugin) return null;
+  const hasAddUrl = "add_url" in value;
+  if (Number(hasTab) + Number(hasPlugin) + Number(hasAddUrl) !== 1) return null;
   if (hasTab) {
     if (!exactKeys(value, ["kind", "tab"])) return null;
     if (value.tab !== "discover" && value.tab !== "added") return null;
     return { kind: "plugins", tab: value.tab };
   }
-  if (!exactKeys(value, ["kind", "plugin"])) return null;
-  const plugin = readablePluginTarget(value.plugin);
-  if (plugin === null) return null;
-  return { kind: "plugins", plugin };
+  if (hasPlugin) {
+    if (!exactKeys(value, ["kind", "plugin"])) return null;
+    const plugin = readablePluginTarget(value.plugin);
+    if (plugin === null) return null;
+    return { kind: "plugins", plugin };
+  }
+  if (!exactKeys(value, ["kind", "add_url", "name"])) return null;
+  const add_url = readableConversationUrl(value.add_url);
+  if (add_url === null) return null;
+  if (value.name === undefined) return { kind: "plugins", add_url };
+  const name = readablePluginTarget(value.name);
+  if (name === null) return null;
+  return { kind: "plugins", add_url, name };
 }
 
 function parseBoard(value: Record<string, unknown>): ActionTarget | null {

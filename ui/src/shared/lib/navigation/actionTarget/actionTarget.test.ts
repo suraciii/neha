@@ -111,6 +111,113 @@ describe("parseActionTarget", () => {
     expect(parseActionTarget(null)).toBeNull();
     expect(parseActionTarget([])).toBeNull();
   });
+
+  it("accepts a plugins add_url target and its optional display name", () => {
+    expect(
+      parseActionTarget({
+        kind: "plugins",
+        add_url: "https://mcp.example.com/@alpha/mcp",
+        name: "  Alpha Pilot  ",
+      }),
+    ).toEqual({
+      kind: "plugins",
+      add_url: "https://mcp.example.com/@alpha/mcp",
+      name: "Alpha Pilot",
+    });
+    expect(parseActionTarget({ kind: "plugins", add_url: "http://localhost:8080/mcp" })).toEqual({
+      kind: "plugins",
+      add_url: "http://localhost:8080/mcp",
+    });
+    expect(parseActionTarget({ kind: "plugins", add_url: "http://127.0.0.1/mcp" })).toEqual({
+      kind: "plugins",
+      add_url: "http://127.0.0.1/mcp",
+    });
+    expect(parseActionTarget({ kind: "plugins", add_url: "http://[::1]:9000/mcp" })).toEqual({
+      kind: "plugins",
+      add_url: "http://[::1]:9000/mcp",
+    });
+    expect(parseActionTarget({ kind: "plugins", add_url: "https://[2001:db8::1]/mcp" })).toEqual({
+      kind: "plugins",
+      add_url: "https://[2001:db8::1]/mcp",
+    });
+    expect(parseActionTarget({ kind: "plugins", add_url: "https://single" })).toEqual({
+      kind: "plugins",
+      add_url: "https://single",
+    });
+
+    const base = "https://example.com/";
+    const longest = `${base}${"a".repeat(512 - base.length)}`;
+    expect(parseActionTarget({ kind: "plugins", add_url: longest })).toEqual({
+      kind: "plugins",
+      add_url: longest,
+    });
+    // The limit counts UTF-8 bytes, not UTF-16 code units.
+    const unicode = `${base}${"😀".repeat(123)}`;
+    expect(new TextEncoder().encode(unicode).length).toBe(512);
+    expect(parseActionTarget({ kind: "plugins", add_url: unicode })).toEqual({
+      kind: "plugins",
+      add_url: unicode,
+    });
+  });
+
+  it("refuses malformed add_url targets, URLs, and names", () => {
+    const url = "https://mcp.example.com/mcp";
+    expect(parseActionTarget({ kind: "plugins", add_url: url, tab: "discover" })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", add_url: url, plugin: "gmail" })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", add_url: url, extra: true })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", name: "Alpha" })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", plugin: "gmail", name: "Alpha" })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", tab: "discover", name: "Alpha" })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", add_url: 42 })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", add_url: null })).toBeNull();
+
+    for (const bad of [
+      "",
+      "http://example.com/mcp",
+      "ftp://example.com/mcp",
+      "HTTPS://example.com/mcp",
+      "https://",
+      "https:///mcp",
+      "https://example.com/mcp?key=1",
+      "https://example.com/mcp#fragment",
+      "https://user:token@example.com/mcp",
+      "https://example.com:0/mcp",
+      "https://example.com:65536/mcp",
+      "https://example.com:port/mcp",
+      "https://example.com:/mcp",
+      "https://exa mple.com/mcp",
+      "https://example.com/mcp ",
+      "https://example.com/mcp\n",
+      "https://example.com/mcp\u0007",
+      "https://example.com/mcp\\path",
+      "https://example.com/mcp\u202e",
+      "https://example.com/mcp\u200b",
+      "https://-example.com/mcp",
+      "https://example..com/mcp",
+      "https://example.com./mcp",
+      "https://[2001:db8:::1]/mcp",
+      "https://[::1]:70000/mcp",
+    ]) {
+      expect(parseActionTarget({ kind: "plugins", add_url: bad }), bad).toBeNull();
+    }
+    const base = "https://example.com/";
+    expect(
+      parseActionTarget({
+        kind: "plugins",
+        add_url: `${base}${"a".repeat(513 - base.length)}`,
+      }),
+    ).toBeNull();
+    expect(
+      parseActionTarget({ kind: "plugins", add_url: `${base}${"😀".repeat(124)}` }),
+    ).toBeNull();
+
+    expect(parseActionTarget({ kind: "plugins", add_url: url, name: "" })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", add_url: url, name: "   " })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", add_url: url, name: "x".repeat(81) })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", add_url: url, name: "bad\u0000name" })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", add_url: url, name: "bad\u2065name" })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", add_url: url, name: 42 })).toBeNull();
+  });
 });
 
 describe("parseActionDsl", () => {
@@ -162,6 +269,7 @@ describe("parseActionDsl", () => {
     expect(parseActionDsl("settings:models:add")).toBeNull();
     expect(parseActionDsl("settings:computers:share")).toBeNull();
     expect(parseActionDsl("plugins:all")).toBeNull();
+    expect(parseActionDsl("plugins:add_url")).toBeNull();
     expect(parseActionDsl("plugin:")).toBeNull();
     expect(parseActionDsl("plugin:bad\u0000name")).toBeNull();
     expect(parseActionDsl("plugin:bad\u061cname")).toBeNull();

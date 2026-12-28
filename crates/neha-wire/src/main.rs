@@ -32,6 +32,7 @@ fn main() {
         neha::record::ApprovalReason,
         neha::record::ApprovalScope,
         neha::record::ApprovalRequested,
+        neha::record::PinnedMcpUrlApproval,
         neha::record::ApprovalExceptionAdded,
         neha::record::ApprovalExceptionRemoved,
         neha::record::ApprovalExceptionToggled,

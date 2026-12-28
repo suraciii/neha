@@ -528,6 +528,30 @@ impl McpServerAdded {
         })
     }
 
+    /// Whether the address may be offered for one-tap adding from a conversation.
+    ///
+    /// This is [`Self::valid_url`] narrowed to what an action Card may carry
+    /// and show: at most 512 bytes, with no query, fragment, userinfo, control
+    /// or bidi-spoofing character, or whitespace. The `@` of userinfo is
+    /// refused in the authority only, so a path may still name an `@org`. Any
+    /// display name is validated separately.
+    #[must_use]
+    pub fn valid_conversation_url(url: &str) -> bool {
+        url.len() <= 512
+            && !url.contains('?')
+            && Self::valid_url(url)
+            && !url.chars().any(|character| {
+                matches!(
+                    character,
+                    '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                        | '\u{061C}'
+                )
+            })
+    }
+
     /// Returns how this Space reaches the server, or why its data names no one
     /// transport.
     ///
@@ -938,6 +962,38 @@ mod tests {
             "https://example..com/mcp",
         ] {
             assert!(!McpServerAdded::valid_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_conversation_url_is_short_and_shows_no_query_fragment_or_credentials() {
+        let base = "https://example.com/";
+        let longest = format!("{base}{}", "a".repeat(512 - base.len()));
+        assert_eq!(longest.len(), 512);
+        assert!(McpServerAdded::valid_conversation_url(&longest));
+        let too_long = format!("{base}{}", "a".repeat(513 - base.len()));
+        assert_eq!(too_long.len(), 513);
+        assert!(!McpServerAdded::valid_conversation_url(&too_long));
+
+        for url in [
+            "",
+            "https://example.com/mcp?key=1",
+            "https://example.com/mcp#fragment",
+            "https://user:token@example.com/mcp",
+            "https://example.com/mcp\n",
+            "https://example.com/mcp\u{7}",
+            "https://example.com/mcp\u{202E}",
+            "https://example.com/mcp\u{200B}",
+            "http://example.com/mcp",
+        ] {
+            assert!(!McpServerAdded::valid_conversation_url(url), "{url}");
+        }
+        for url in [
+            "https://example.com/mcp",
+            "http://localhost:8080/mcp",
+            "https://example.com/@org/name/mcp",
+        ] {
+            assert!(McpServerAdded::valid_conversation_url(url), "{url}");
         }
     }
 

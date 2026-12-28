@@ -15,8 +15,8 @@ use ts_rs::TS;
 use crate::file::is_sha256;
 use crate::id::Id;
 use crate::record::{
-    EventDataError, MAX_TASK_TITLE_CHARS, SkillAdded, SkillLibrary, TaskState, valid_script_name,
-    validate_task_title,
+    EventDataError, MAX_TASK_TITLE_CHARS, McpServerAdded, SkillAdded, SkillLibrary, TaskState,
+    valid_script_name, validate_task_title,
 };
 use crate::template::{BotTemplateSummary, validate_template_file_reference};
 
@@ -702,8 +702,9 @@ impl GroupOpen {
 
 /// The typed navigation target of an action Card.
 ///
-/// Every variant is a closed route into the application. No target accepts a
-/// free-form URL, and using one never submits a write.
+/// Every variant is a closed route into the application. A target never
+/// submits a write: the Plugins manual-add target carries a validated remote
+/// MCP address for the app to preview, never an arbitrary destination to open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionTarget {
     /// Opens one Settings section, optionally starting the add-Computer flow.
@@ -727,6 +728,13 @@ pub enum ActionTarget {
     Plugin {
         /// The installed plugin name or id, or a built-in package name.
         plugin: String,
+    },
+    /// Opens the Plugins manual-add flow for one remote MCP address.
+    PluginAddUrl {
+        /// The remote Streamable HTTP MCP address to preview and add.
+        add_url: String,
+        /// An optional plugin name to use instead of the discovered one.
+        name: Option<String>,
     },
     /// Opens Automations.
     Automations,
@@ -768,7 +776,19 @@ impl ActionTarget {
                 }
                 Ok(())
             }
-            Self::Plugin { plugin } => check_plugin_name(plugin),
+            Self::Plugin { plugin } => check_plugin_name(plugin, "plugin"),
+            Self::PluginAddUrl { add_url, name } => {
+                if !McpServerAdded::valid_conversation_url(add_url) {
+                    return Err(EventDataError::Data(
+                        "an action target's add_url must be an https URL (or loopback http) of at most 512 bytes without query, fragment, or credentials"
+                            .to_owned(),
+                    ));
+                }
+                if let Some(name) = name {
+                    check_plugin_name(name, "name")?;
+                }
+                Ok(())
+            }
             Self::RemoteAccess | Self::PluginsTab { .. } | Self::Automations => Ok(()),
             Self::Board { .. } | Self::Group { .. } => Ok(()),
         }
@@ -809,6 +829,13 @@ impl ActionTarget {
             Self::Plugin { plugin } => {
                 object.insert("kind".to_owned(), Value::String("plugins".to_owned()));
                 object.insert("plugin".to_owned(), Value::String(plugin.clone()));
+            }
+            Self::PluginAddUrl { add_url, name } => {
+                object.insert("kind".to_owned(), Value::String("plugins".to_owned()));
+                object.insert("add_url".to_owned(), Value::String(add_url.clone()));
+                if let Some(name) = name {
+                    object.insert("name".to_owned(), Value::String(name.clone()));
+                }
             }
             Self::Automations => {
                 object.insert("kind".to_owned(), Value::String("automations".to_owned()));
@@ -891,19 +918,25 @@ impl ActionTarget {
                     tab: Option<String>,
                     #[serde(default)]
                     plugin: Option<String>,
+                    #[serde(default)]
+                    add_url: Option<String>,
+                    #[serde(default)]
+                    name: Option<String>,
                 }
                 let raw: Raw = serde_json::from_value(rest).map_err(|error| error.to_string())?;
-                match (raw.tab, raw.plugin) {
-                    (Some(tab), None) => {
+                match (raw.tab, raw.plugin, raw.add_url, raw.name) {
+                    (Some(tab), None, None, None) => {
                         let tab = PluginsTab::parse(&tab).ok_or_else(|| {
                             "an action target's plugins tab is discover or added".to_owned()
                         })?;
                         Self::PluginsTab { tab }
                     }
-                    (None, Some(plugin)) => Self::Plugin { plugin },
+                    (None, Some(plugin), None, None) => Self::Plugin { plugin },
+                    (None, None, Some(add_url), name) => Self::PluginAddUrl { add_url, name },
                     _ => {
                         return Err(
-                            "an action target names exactly one of plugins tab or plugin"
+                            "an action target names exactly one of plugins tab, plugin, \
+                                    or add_url; name belongs only to add_url"
                                 .to_owned(),
                         );
                     }
@@ -975,6 +1008,7 @@ impl ActionTarget {
             Self::RemoteAccess => "remote_access".to_owned(),
             Self::PluginsTab { tab } => format!("plugins:{}", tab.as_str()),
             Self::Plugin { plugin } => format!("plugin:{plugin}"),
+            Self::PluginAddUrl { .. } => "plugins:add_url".to_owned(),
             Self::Automations => "automations".to_owned(),
             Self::Board {
                 board_id,
@@ -1042,8 +1076,12 @@ impl ActionCardInput {
             .description
             .map(|description| description.trim().to_owned())
             .filter(|description| !description.is_empty());
-        if let ActionTarget::Plugin { plugin } = &mut self.target {
-            *plugin = plugin.trim().to_owned();
+        match &mut self.target {
+            ActionTarget::Plugin { plugin } => *plugin = plugin.trim().to_owned(),
+            ActionTarget::PluginAddUrl {
+                name: Some(name), ..
+            } => *name = name.trim().to_owned(),
+            _ => {}
         }
         self
     }
@@ -1195,14 +1233,14 @@ fn check_card_text(value: &str, max_chars: usize, what: &str) -> Result<(), Even
 /// Ordinary internal spaces are allowed, matching the client parser's
 /// `readablePluginTarget`; control characters and zero-width or bidi format
 /// characters are refused.
-fn check_plugin_name(plugin: &str) -> Result<(), EventDataError> {
+fn check_plugin_name(plugin: &str, what: &str) -> Result<(), EventDataError> {
     let trimmed = plugin.trim();
     if trimmed.is_empty()
         || trimmed.chars().count() > MAX_ACTION_PLUGIN_CHARS
         || trimmed.chars().any(is_unprintable_character)
     {
         return Err(EventDataError::Data(format!(
-            "an action target's plugin must be 1 to {MAX_ACTION_PLUGIN_CHARS} printable characters"
+            "an action target's {what} must be 1 to {MAX_ACTION_PLUGIN_CHARS} printable characters"
         )));
     }
     Ok(())
@@ -1370,6 +1408,8 @@ mod tests {
             serde_json::json!({"kind":"plugins","tab":"added"}),
             serde_json::json!({"kind":"plugins","plugin":"linear"}),
             serde_json::json!({"kind":"plugins","plugin":"my plugin"}),
+            serde_json::json!({"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp"}),
+            serde_json::json!({"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp","name":"AlphaPilot"}),
             serde_json::json!({"kind":"automations"}),
             serde_json::json!({"kind":"board","board_id": board}),
             serde_json::json!({"kind":"board","board_id": board, "open":"view"}),
@@ -1396,6 +1436,20 @@ mod tests {
             serde_json::json!({"kind":"plugins","plugin":"has\u{200B}space"}),
             serde_json::json!({"kind":"plugins","plugin":"has\u{202E}space"}),
             serde_json::json!({"kind":"plugins","plugin":"a".repeat(MAX_ACTION_PLUGIN_CHARS + 1)}),
+            serde_json::json!({"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp","tab":"discover"}),
+            serde_json::json!({"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp","plugin":"linear"}),
+            serde_json::json!({"kind":"plugins","name":"AlphaPilot"}),
+            serde_json::json!({"kind":"plugins","tab":"discover","name":"AlphaPilot"}),
+            serde_json::json!({"kind":"plugins","plugin":"linear","name":"AlphaPilot"}),
+            serde_json::json!({"kind":"plugins","add_url":""}),
+            serde_json::json!({"kind":"plugins","add_url":"http://api.alphapilot.tech/mcp"}),
+            serde_json::json!({"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp?key=1"}),
+            serde_json::json!({"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp#fragment"}),
+            serde_json::json!({"kind":"plugins","add_url":"https://user:token@api.alphapilot.tech/mcp"}),
+            serde_json::json!({"kind":"plugins","add_url":format!("https://example.com/{}", "a".repeat(513))}),
+            serde_json::json!({"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp","name":""}),
+            serde_json::json!({"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp","name":"has\nnewline"}),
+            serde_json::json!({"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp","name":"a".repeat(MAX_ACTION_PLUGIN_CHARS + 1)}),
             serde_json::json!({"kind":"automations","extra":true}),
             serde_json::json!({"kind":"board","board_id": board, "open":"share","url":"https://example.com"}),
             serde_json::json!({"kind":"board","board_id": "not-a-uuid"}),
@@ -1450,6 +1504,8 @@ mod tests {
             serde_json::json!({"target":{"kind":"plugins","tab":null},"label":"Open"}),
             serde_json::json!({"target":{"kind":"plugins","plugin":null},"label":"Open"}),
             serde_json::json!({"target":{"kind":"plugins","tab":null,"plugin":"linear"},"label":"Open"}),
+            serde_json::json!({"target":{"kind":"plugins","add_url":null},"label":"Open"}),
+            serde_json::json!({"target":{"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp","name":null},"label":"Open"}),
             serde_json::json!({"target":{"kind":"automations"},"label":null}),
         ] {
             assert!(ActionCardInput::from_json_value(&input).is_err(), "{input}");
@@ -1485,6 +1541,23 @@ mod tests {
                 _ => panic!("a plugin target"),
             },
             "my plugin"
+        );
+        let named = ActionCardInput::from_json_value(&serde_json::json!({
+            "target":{
+                "kind":"plugins",
+                "add_url":"https://api.alphapilot.tech/mcp",
+                "name":" AlphaPilot ",
+            },
+            "label":"Open",
+        }))
+        .unwrap()
+        .normalized();
+        assert_eq!(
+            named.target,
+            ActionTarget::PluginAddUrl {
+                add_url: "https://api.alphapilot.tech/mcp".to_owned(),
+                name: Some("AlphaPilot".to_owned()),
+            }
         );
         assert!(
             ActionCardInput::from_json_value(&serde_json::json!({
@@ -1529,6 +1602,20 @@ mod tests {
                 },
                 "plugin:linear",
             ),
+            (
+                ActionTarget::PluginAddUrl {
+                    add_url: "https://api.alphapilot.tech/mcp".to_owned(),
+                    name: None,
+                },
+                "plugins:add_url",
+            ),
+            (
+                ActionTarget::PluginAddUrl {
+                    add_url: "https://api.alphapilot.tech/mcp".to_owned(),
+                    name: Some("AlphaPilot".to_owned()),
+                },
+                "plugins:add_url",
+            ),
             (ActionTarget::Automations, "automations"),
             (
                 ActionTarget::Board {
@@ -1563,6 +1650,18 @@ mod tests {
                 assert_eq!(actual, expected);
             }
         }
+        let unnamed = ActionTarget::PluginAddUrl {
+            add_url: "https://api.alphapilot.tech/mcp".to_owned(),
+            name: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&unnamed).unwrap(),
+            serde_json::json!({
+                "kind": "plugins",
+                "add_url": "https://api.alphapilot.tech/mcp",
+            }),
+            "an action target without a name omits the key"
+        );
     }
 
     #[test]

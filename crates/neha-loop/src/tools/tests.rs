@@ -1963,12 +1963,12 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        97,
+        98,
         "the built-in vocabulary plus edit_file, space_list_members, space_create_invitation, \
          present_action, present_card, present_widget, library_search, task_plan, task_attach, \
          task_set_state, bot_template_inspect, space_update_computer, bot_template_stage, \
          skill_save, create_board, create_group, list_my_groups, create_task, \
-         and the three on-demand document tools leaves 97 built-in slots after \
+         space_install_mcp_url, and the three on-demand document tools leaves 98 built-in slots after \
          delete_credential is retired"
     );
     for name in super::SELF_CONTAINER_NAMES {

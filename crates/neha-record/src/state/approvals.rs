@@ -210,6 +210,7 @@ where
         ssh_settings: data.ssh_settings,
         transfer_from_settings: data.transfer_from_settings,
         ssh_host_key_fingerprint: data.ssh_host_key_fingerprint,
+        mcp_url_plan: data.mcp_url_plan,
         cautions: data.cautions,
         decided: None,
         expires_at: data.expires_at,

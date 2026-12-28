@@ -32,7 +32,8 @@ mod data {
         Caution, MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES,
         MAX_OUTGOING_DRAFT_SUBJECT_BYTES, MAX_OUTGOING_DRAFT_TO_BYTES, OUTGOING_DRAFT_FIELDS,
         OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind, OutgoingDraftSpec,
-        OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, apply_outgoing_draft_override,
+        OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, PinnedMcpUrlApproval,
+        apply_outgoing_draft_override,
     };
     pub use automation::{
         AutomationAdded, AutomationAutoPaused, AutomationDaily, AutomationFingerprint,
@@ -89,14 +90,15 @@ pub use data::{
     MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TASK_TITLE_CHARS,
     MIN_AUTOMATION_INTERVAL_SECONDS, OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding,
     OutgoingDraftKind, OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS,
-    PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision, QuestionExpired,
-    QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested,
-    RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
-    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
-    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
-    SubagentAnswered, TaskCreated, TaskState, TaskStateChanged, TaskUpdated, VaultAnswered,
-    VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated,
-    VaultUsed, apply_outgoing_draft_override, parse_automation_time, validate_task_title,
+    PinnedMcpUrlApproval, PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision,
+    QuestionExpired, QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput,
+    QuestionRequested, RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished,
+    RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus,
+    RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
+    ShellOutput, SkippedCall, SubagentAnswered, TaskCreated, TaskState, TaskStateChanged,
+    TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested,
+    VaultSaved, VaultUpdated, VaultUsed, apply_outgoing_draft_override, parse_automation_time,
+    validate_task_title,
 };
 
 #[path = "record/data/mcp.rs"]

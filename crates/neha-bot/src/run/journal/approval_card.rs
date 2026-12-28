@@ -12,7 +12,7 @@ use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::record::{
     ApprovalReason, ApprovalRequested, ApprovalScope, Caution, EventKind, OutgoingDraft,
-    SkippedCall,
+    PinnedMcpUrlApproval, SkippedCall,
 };
 use neha_loop::{LoopError, RecordedCall as LoopCall};
 use neha_record::state::{ApprovalView, SharedState};
@@ -23,6 +23,7 @@ use crate::run::auto_review::{self, ApprovalGate, ReviewDecision};
 use crate::run::redaction::{Scrubbed, sanitize_summary};
 
 use super::log::RunLog;
+use super::recorder::percent_decode_url;
 
 /// The object-safe asynchronous scrubber one Run applies to Provider reasoning.
 pub trait ReasoningRedactor: Send + Sync {
@@ -89,7 +90,8 @@ pub trait ReasoningRedactor: Send + Sync {
 ///
 /// Built-in `present_card` arguments are scrubbed fail-closed before `RunReply`
 /// or `ActionStarted` hits the record so no unredacted Vault secret or hidden
-/// Local Workspace path ever persists or streams to clients. On other built-in
+/// Local Workspace path ever persists or streams to clients. The two
+/// conversation MCP URL tools are scrubbed the same way. On other built-in
 /// tools only `summary` and `process_start.label` are touched. An MCP server
 /// owns its arguments, so they are returned unchanged.
 pub(super) async fn record_arguments<'a>(
@@ -126,6 +128,40 @@ pub(super) async fn record_arguments<'a>(
             None => json!({"redacted": true}),
         };
         return Cow::Owned(scrubbed);
+    }
+    // The reply records every call before approval, so the two tools that may
+    // name a conversation MCP URL scrub their argument copy here: a malformed
+    // call, a Vault match, or an unreadable Vault withholds the whole object
+    // instead of letting a secret into the record or naming another target.
+    if tool == neha_loop::tools::SPACE_INSTALL_MCP_URL
+        || (tool == neha_loop::tools::PRESENT_ACTION
+            && arguments.pointer("/target/add_url").is_some())
+    {
+        let paths = [
+            "/url",
+            "/name",
+            "/target/add_url",
+            "/target/name",
+            "/label",
+            "/description",
+        ];
+        let texts: Vec<String> = paths
+            .into_iter()
+            .filter_map(|path| arguments.pointer(path).and_then(Value::as_str))
+            .flat_map(|text| [text.to_owned(), percent_decode_url(text)])
+            .collect();
+        let Some(redactor) = redactor else {
+            return Cow::Owned(json!({"redacted": true}));
+        };
+        if neha_loop::tools::parse(tool, &arguments.to_string()).is_err()
+            || redactor
+                .review_texts(texts.clone())
+                .await
+                .is_none_or(|cleaned| cleaned != texts)
+        {
+            return Cow::Owned(json!({"redacted": true}));
+        }
+        return Cow::Borrowed(arguments);
     }
     let summary = neha_loop::tools::takes_summary(tool);
     let label = tool == neha_loop::tools::PROCESS_START;
@@ -247,6 +283,8 @@ pub(super) struct ApprovalCardDraft {
     /// The host key fingerprint a primary Bot probed for an SSH Computer it is
     /// about to create.
     pub(super) ssh_host_key_fingerprint: Option<String>,
+    /// The remote MCP URL install plan a Space management card pins.
+    pub(super) mcp_url_plan: Option<PinnedMcpUrlApproval>,
     /// The MCP server the action calls, when its tool belongs to one.
     pub(super) server: Option<Id>,
     /// The skill a `run_skill_script` action runs.
@@ -295,6 +333,7 @@ impl ApprovalCardDraft {
             ssh_settings: None,
             transfer_from_settings: None,
             ssh_host_key_fingerprint: None,
+            mcp_url_plan: None,
             server: None,
             skill: None,
             script: None,
@@ -473,6 +512,7 @@ pub(super) async fn record_approval_requested(
         ssh_settings: draft.ssh_settings,
         transfer_from_settings: draft.transfer_from_settings,
         ssh_host_key_fingerprint: draft.ssh_host_key_fingerprint,
+        mcp_url_plan: draft.mcp_url_plan,
         server: draft.server,
         skill: draft.skill,
         script: draft.script,
@@ -612,6 +652,7 @@ mod tests {
 
     struct FakeSummaryRedactor {
         answer: Option<String>,
+        secret: Option<&'static str>,
         seen: Mutex<Vec<(String, usize)>>,
     }
 
@@ -619,8 +660,14 @@ mod tests {
         fn new(answer: Option<&str>) -> Self {
             Self {
                 answer: answer.map(str::to_owned),
+                secret: None,
                 seen: Mutex::new(Vec::new()),
             }
+        }
+
+        fn with_secret(mut self, secret: &'static str) -> Self {
+            self.secret = Some(secret);
+            self
         }
 
         fn seen(&self) -> Vec<(String, usize)> {
@@ -649,10 +696,19 @@ mod tests {
 
         fn review_texts<'a>(
             &'a self,
-            _texts: Vec<String>,
+            texts: Vec<String>,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>>
         {
-            Box::pin(async { None })
+            let secret = self.secret;
+            Box::pin(async move {
+                let secret = secret?;
+                Some(
+                    texts
+                        .into_iter()
+                        .map(|text| text.replace(secret, "[redacted]"))
+                        .collect(),
+                )
+            })
         }
 
         fn scrub_summary<'a>(
@@ -693,6 +749,7 @@ mod tests {
             ssh_settings: None,
             transfer_from_settings: None,
             ssh_host_key_fingerprint: None,
+            mcp_url_plan: None,
             server: None,
             skill: None,
             script: None,
@@ -1020,6 +1077,57 @@ mod tests {
         let recorded = super::record_arguments(Some(&redactor), None, "shell", &malformed).await;
         assert_eq!(recorded.as_ref(), &malformed);
         assert!(redactor.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn mcp_url_arguments_withhold_secrets_and_malformed_calls() {
+        let redactor = FakeSummaryRedactor::new(Some("unused")).with_secret("vault-secret");
+        let install = neha_loop::tools::SPACE_INSTALL_MCP_URL;
+        let preview = neha_loop::tools::PRESENT_ACTION;
+        let add = "https://a.example/mcp";
+        let plugins = json!({"kind": "plugins", "add_url": add});
+        let named = json!({"kind": "plugins", "add_url": add, "name": "alpha"});
+        let redacted = json!({"redacted": true});
+        for (tool, arguments, withheld) in [
+            (install, json!({"url": add, "name": "alpha"}), false),
+            (install, json!({"url": add, "name": "vault-secret"}), true),
+            (
+                install,
+                json!({"url": "https://a.example/%76ault-secret"}),
+                true,
+            ),
+            (install, json!({"url": add, "headers": {"X": "none"}}), true),
+            (
+                preview,
+                json!({"target": named, "label": "Open Alpha"}),
+                false,
+            ),
+            (
+                preview,
+                json!({"target": plugins.clone(), "label": "Open vault-secret"}),
+                true,
+            ),
+            (
+                preview,
+                json!({"target": plugins.clone(), "label": "Open Alpha", "extra": "vault-secret"}),
+                true,
+            ),
+            (
+                preview,
+                json!({"target": {"kind": "plugins", "tab": "discover"}, "label": "vault-secret"}),
+                false,
+            ),
+        ] {
+            let recorded = super::record_arguments(Some(&redactor), None, tool, &arguments).await;
+            let expected = if withheld { &redacted } else { &arguments };
+            assert_eq!(recorded.as_ref(), expected, "{tool}: {arguments}");
+        }
+        let clean = json!({"url": add});
+        let unavailable = FakeSummaryRedactor::new(Some("unused"));
+        for redactor in [Some(&unavailable as &dyn ReasoningRedactor), None] {
+            let recorded = super::record_arguments(redactor, None, install, &clean).await;
+            assert_eq!(recorded.as_ref(), &json!({"redacted": true}));
+        }
     }
 
     #[tokio::test]

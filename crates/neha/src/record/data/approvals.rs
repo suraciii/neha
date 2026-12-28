@@ -3,9 +3,10 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::file::is_sha256;
 use crate::folder::PathStyle;
 use crate::id::Id;
-use crate::record::{EventDataError, SkippedCall, decode};
+use crate::record::{EventDataError, McpServerAdded, SkippedCall, decode};
 use crate::time::Timestamp;
 
 /// The largest recipient or target one outgoing draft may name.
@@ -1026,6 +1027,97 @@ fn old_scope(said: &str) -> ApprovalScope {
     ApprovalScope::Legacy(said.to_owned())
 }
 
+/// The compact, bounded plan a one-shot remote MCP URL install pins when its
+/// approval card is written.
+///
+/// The plan carries the metadata a confirmed install rebuilds its package
+/// from, but not the preview's icon: the digest still pins every field the
+/// synthesized package uses. The approval's dispatch compares the plan with
+/// the card it answers and with the server it re-reads, so the URL, name,
+/// metadata, digest, target Bot, and optional already-installed plugin all
+/// survive a restart unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+pub struct PinnedMcpUrlApproval {
+    /// The exact remote Streamable HTTP MCP endpoint.
+    pub url: String,
+    /// The plugin name the preview resolved.
+    pub name: String,
+    /// The version the manifest declared, when it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub version: Option<String>,
+    /// What the package is, when it states one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    /// The package's homepage, when it states one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub homepage: Option<String>,
+    /// Whether the server's tools need a sign-in before they are usable.
+    pub auth_required: bool,
+    /// The digest of the package's bytes the preview pinned.
+    pub digest: String,
+    /// The Bot the install enables the plugin for.
+    pub bot_id: Id,
+    /// The already-installed plugin to bind to the Bot, when the card only
+    /// confirms that binding instead of installing another copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub existing_plugin: Option<Id>,
+}
+
+impl PinnedMcpUrlApproval {
+    /// Checks that every pinned field is compact, bounded, and safe to replay.
+    ///
+    /// The URL is the conversation-install shape: bounded, with no query or
+    /// fragment. The metadata keeps the package bounds, and the digest is a
+    /// lowercase SHA-256. The optional plugin id and target Bot are typed.
+    pub fn validate(&self) -> Result<(), String> {
+        let bounded = |text: &str, limit: usize| {
+            !text.is_empty() && text.len() <= limit && !text.chars().any(char::is_control)
+        };
+        if !McpServerAdded::valid_conversation_url(&self.url) {
+            return Err(
+                "a pinned MCP URL is a bounded conversation-safe address with no query or \
+                 fragment"
+                    .to_owned(),
+            );
+        }
+        if !bounded(&self.name, 64) || self.name.chars().any(char::is_whitespace) {
+            return Err("a pinned MCP plugin name is 1 to 64 bytes without whitespace".to_owned());
+        }
+        if self
+            .version
+            .as_deref()
+            .is_some_and(|version| !bounded(version, 128))
+        {
+            return Err("a pinned MCP plugin version is at most 128 printable bytes".to_owned());
+        }
+        if self
+            .description
+            .as_deref()
+            .is_some_and(|description| !bounded(description, 4096))
+        {
+            return Err(
+                "a pinned MCP plugin description is at most 4096 printable bytes".to_owned(),
+            );
+        }
+        if self.homepage.as_deref().is_some_and(|homepage| {
+            !bounded(homepage, 2048) || homepage.chars().any(char::is_whitespace)
+        }) {
+            return Err(
+                "a pinned MCP plugin homepage is one address of at most 2048 bytes".to_owned(),
+            );
+        }
+        if !is_sha256(&self.digest) {
+            return Err("a pinned MCP digest is a lowercase SHA-256 hex string".to_owned());
+        }
+        Ok(())
+    }
+}
+
 /// The data of `neha.approval.requested`.
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -1124,6 +1216,13 @@ pub struct ApprovalRequested {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ssh_host_key_fingerprint: Option<String>,
+    /// The remote MCP URL install plan a space management card pins.
+    ///
+    /// Every other card, and a record written before the field existed,
+    /// carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mcp_url_plan: Option<PinnedMcpUrlApproval>,
     /// The MCP server the action calls, when its tool belongs to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<Id>,
@@ -1262,6 +1361,9 @@ pub(crate) struct ApprovalRequestedWire {
     /// about to create, pinned when the card was written.
     #[serde(default)]
     pub ssh_host_key_fingerprint: Option<String>,
+    /// The remote MCP URL install plan a space management card pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_url_plan: Option<PinnedMcpUrlApproval>,
     /// The MCP server the action calls, when its tool belongs to one.
     #[serde(default)]
     pub server: Option<Id>,
@@ -1341,6 +1443,20 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
         if let Some(draft) = &wire.outgoing_draft {
             draft.validate()?;
         }
+        if let Some(plan) = &wire.mcp_url_plan {
+            plan.validate()?;
+            // The plan is the whole authority of one Space management install
+            // card, so it belongs to no other tool, reason, or lasting answer.
+            if wire.tool != "space_install_mcp_url"
+                || wire.reason != ApprovalReason::SpaceManagement
+                || wire.lasting_scope.is_some()
+            {
+                return Err(
+                    "an MCP URL plan belongs only to a one-shot space management approval"
+                        .to_owned(),
+                );
+            }
+        }
         Ok(Self {
             approval: wire.approval,
             run: wire.run,
@@ -1366,6 +1482,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             ssh_settings: wire.ssh_settings,
             transfer_from_settings: wire.transfer_from_settings,
             ssh_host_key_fingerprint: wire.ssh_host_key_fingerprint,
+            mcp_url_plan: wire.mcp_url_plan,
             server: wire.server,
             skill: wire.skill,
             script: wire.script,
@@ -1547,6 +1664,108 @@ mod tests {
                 .get("ssh_host_key_fingerprint")
                 .is_none(),
             "a card without a pin writes no fingerprint key"
+        );
+    }
+
+    #[test]
+    fn a_pinned_mcp_url_plan_round_trips_and_is_bounded() {
+        let ids: Vec<Id> = (0..7).map(|_| Id::new()).collect();
+        let decode = |value: &serde_json::Value| {
+            let EventData::ApprovalRequested(requested) =
+                EventKind::ApprovalRequested.decode(value).unwrap()
+            else {
+                panic!("an approval request decodes to its data");
+            };
+            requested
+        };
+        let value = serde_json::json!({
+            "approval": ids[0],
+            "run": ids[1],
+            "bot": ids[2],
+            "computer": ids[5],
+            "chat": ids[3],
+            "acting": ids[4],
+            "action": ids[6],
+            "index": 0,
+            "step": 1,
+            "call": "call-1-0",
+            "tool": "space_install_mcp_url",
+            "arguments": {"url": "https://alpha.example/mcp"},
+            "summary": "Install AlphaPilot",
+            "reason": "space_management",
+            "cautions": [],
+            "mcp_url_plan": {
+                "url": "https://alpha.example/mcp",
+                "name": "alpha",
+                "version": "1.2.3",
+                "description": "Alpha tools",
+                "homepage": "https://alpha.example/",
+                "auth_required": true,
+                "digest": "ab".repeat(32),
+                "bot_id": ids[2],
+                "existing_plugin": ids[6],
+            },
+        });
+
+        let requested = decode(&value);
+        assert_eq!(
+            serde_json::to_value(&requested).unwrap()["mcp_url_plan"],
+            value["mcp_url_plan"]
+        );
+
+        // An absent optional field writes no key, and a card written before
+        // the plan existed carries none.
+        let mut minimal = value;
+        let plan_json = minimal["mcp_url_plan"].as_object_mut().unwrap();
+        for key in ["version", "description", "homepage", "existing_plugin"] {
+            plan_json.remove(key);
+        }
+        let requested = decode(&minimal);
+        let encoded = serde_json::to_value(&requested).unwrap();
+        assert_eq!(encoded["mcp_url_plan"], minimal["mcp_url_plan"]);
+
+        for (field, invalid) in [
+            ("url", serde_json::json!("https://alpha.example/mcp?key=1")),
+            ("url", serde_json::json!("http://alpha.example/mcp")),
+            ("name", serde_json::json!("n".repeat(65))),
+            ("name", serde_json::json!("bad name")),
+            ("version", serde_json::json!("v".repeat(129))),
+            ("description", serde_json::json!("d".repeat(4097))),
+            ("homepage", serde_json::json!("h".repeat(2049))),
+            ("digest", serde_json::json!("not-a-digest")),
+        ] {
+            let mut invalid_plan = minimal.clone();
+            invalid_plan["mcp_url_plan"][field] = invalid;
+            assert!(
+                EventKind::ApprovalRequested.decode(&invalid_plan).is_err(),
+                "a pinned plan refuses an invalid {field}"
+            );
+        }
+        for (field, invalid) in [
+            ("tool", serde_json::json!("shell")),
+            ("reason", serde_json::json!("rule")),
+            (
+                "lasting_scope",
+                serde_json::json!({"tool": {"tool": "space_install_mcp_url"}}),
+            ),
+        ] {
+            let mut invalid_card = minimal.clone();
+            invalid_card[field] = invalid;
+            assert!(
+                EventKind::ApprovalRequested.decode(&invalid_card).is_err(),
+                "a pinned plan belongs only to its one-shot card"
+            );
+        }
+
+        let mut legacy = minimal;
+        legacy.as_object_mut().unwrap().remove("mcp_url_plan");
+        let requested = decode(&legacy);
+        assert_eq!(requested.mcp_url_plan, None);
+        assert!(
+            serde_json::to_value(&requested)
+                .unwrap()
+                .get("mcp_url_plan")
+                .is_none()
         );
     }
 
