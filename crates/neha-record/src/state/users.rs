@@ -274,19 +274,27 @@ where
             .filter_map(|(id, run)| chats.contains(&run.chat).then_some(*id))
             .collect::<std::collections::BTreeSet<_>>(),
     };
+    let mut discarded_runs = removed_runs;
+    // Runs that finished earlier in this same batch already left Hot state for
+    // the cold terminal set; their pending steer writes go with the deletion.
+    discarded_runs.extend(
+        cold.terminal_runs()
+            .filter(|run| chats.contains(&run.chat))
+            .map(|run| run.id),
+    );
     if typed_runs {
-        let mut all_removed = removed_runs;
         let same_batch = state
             .runs_entries()
             .filter(|(_, run)| chats.contains(&run.chat))
             .map(|(run, _)| *run)
             .collect::<Vec<_>>();
-        all_removed.extend(same_batch);
-        state.discard_runs(&all_removed);
+        discarded_runs.extend(same_batch);
+        state.discard_runs(&discarded_runs);
     } else {
-        state.clear_discarded_run_state(&removed_runs);
-        state.retain_runs(|id, _| !removed_runs.contains(id));
+        state.clear_discarded_run_state(&discarded_runs);
+        state.retain_runs(|id, _| !discarded_runs.contains(id));
     }
+    cold.retire_run_steers(&discarded_runs);
     cold.retain_terminal_runs(|_, run| !chats.contains(&run.chat));
     for chat in chats {
         state.remove_chat_runs(&chat);

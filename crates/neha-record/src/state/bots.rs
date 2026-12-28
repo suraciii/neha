@@ -416,23 +416,31 @@ where
     // The ACL index names the Pages this Bot leaves no read-only archive for,
     // so deleting them never scans Page bodies a later batch may not load.
     super::pages::sync_bot_deleted_page_acls(cold, data.bot);
+    let mut discarded_runs = removed_runs;
+    // Runs that finished earlier in this same batch already left Hot state for
+    // the cold terminal set; their pending steer writes go with the deletion.
+    discarded_runs.extend(
+        cold.terminal_runs()
+            .filter(|run| run.bot == data.bot || chats.contains(&run.chat))
+            .map(|run| run.id),
+    );
     if typed_runs {
         // The projection named every Run this deletion removes; the Base State
         // may not carry those views, so each key is tombstoned by id. Also
         // include any Run inserted earlier in this same batch.
-        let mut all_removed = removed_runs;
         let same_batch = state
             .runs_entries()
             .filter(|(_, run)| run.bot == data.bot || chats.contains(&run.chat))
             .map(|(run, _)| *run)
             .collect::<Vec<_>>();
-        all_removed.extend(same_batch);
-        state.discard_runs(&all_removed);
+        discarded_runs.extend(same_batch);
+        state.discard_runs(&discarded_runs);
     } else {
         // A complete State still finds the Runs by walking its Run history.
-        state.clear_discarded_run_state(&removed_runs);
+        state.clear_discarded_run_state(&discarded_runs);
         state.retain_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
     }
+    cold.retire_run_steers(&discarded_runs);
     cold.retain_terminal_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
     cold.retain_approvals(|_, approval| approval.bot != data.bot);
     cold.retain_vault_requests(|_, request| request.bot != data.bot);

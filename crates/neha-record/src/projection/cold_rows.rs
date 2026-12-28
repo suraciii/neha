@@ -242,6 +242,9 @@ pub struct RunRow {
     #[serde(rename = "tainted")]
     pub taint_code: Option<i64>,
     pub finished_at: Option<i64>,
+    pub origin_automation_id: Option<String>,
+    pub queued_at: Option<i64>,
+    pub locale: Option<String>,
 }
 projection_row!(
     RunRow,
@@ -293,7 +296,10 @@ projection_row!(
         result,
         delivered,
         tainted as taint_code,
-        finished_at
+        finished_at,
+        origin_automation_id,
+        queued_at,
+        locale
     ]
 );
 
@@ -600,6 +606,8 @@ pub struct TaskRow {
     pub tags_json: String,
     pub needs_json: String,
     pub title: Option<String>,
+    pub external_taint: Option<i64>,
+    pub origin_message_id: Option<String>,
 }
 projection_row!(
     TaskRow,
@@ -619,7 +627,9 @@ projection_row!(
         changed_seq,
         tags_json,
         needs_json,
-        title
+        title,
+        external_taint,
+        origin_message_id
     ]
 );
 
@@ -920,3 +930,22 @@ impl VaultUseRow {
         }
     }
 }
+
+/// One durable `RunSteered` fact: the steering Message and the steering
+/// event's sequence.
+///
+/// The row outlives both the Run's Hot state (including `active_run_entries`)
+/// and the pruned event stream, so a stopped Run's input reads stay complete
+/// without the record events.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RunSteerRow {
+    pub run_id: String,
+    pub message_id: String,
+    pub seq: i64,
+}
+projection_row!(
+    RunSteerRow,
+    RunSteers,
+    RunSteerUpsert,
+    [run_id, message_id, seq]
+);

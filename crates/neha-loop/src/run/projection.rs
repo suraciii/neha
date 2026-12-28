@@ -328,6 +328,18 @@ pub fn context_threshold(context_window: u32, max_output: u32) -> Option<u32> {
     Some(threshold.clamp(1, ceiling))
 }
 
+/// Proactive background pre-compaction trigger: 78% of `context_threshold`.
+///
+/// Strictly below `context_threshold` on every valid window (~60%–65% of the
+/// input budget on 128k–1M models), leaving ~22% runway for normal follow-up
+/// turns while compaction finishes asynchronously in the background.
+#[must_use]
+pub fn soft_line_threshold(context_window: u32, max_output: u32) -> Option<u32> {
+    let threshold = context_threshold(context_window, max_output)?;
+    let soft = u32::try_from(u64::from(threshold) * 78 / 100).unwrap_or(threshold);
+    (soft > 0 && soft < threshold).then_some(soft)
+}
+
 /// Whether a run may compact at all in this window.
 ///
 /// An unknown window may still be too small for the request the Provider
@@ -1583,6 +1595,44 @@ mod tests {
         assert_eq!(super::retain_tokens(128_000, 8_000), Some(19_200));
         assert_eq!(super::retain_tokens(1_000_000, 384_000), Some(120_000));
         assert_eq!(super::retain_tokens(1, 1), None);
+    }
+
+    #[test]
+    fn the_soft_line_is_always_below_the_pressure_threshold() {
+        for (window, output) in [
+            (1u32, 0u32),
+            (2, 0),
+            (100, 200),
+            (4_000, 1_000),
+            (128_000, 8_000),
+            (200_000, 131_000),
+            (256_000, 256_000),
+            (1_000_000, 384_000),
+        ] {
+            match (
+                super::context_threshold(window, output),
+                super::soft_line_threshold(window, output),
+            ) {
+                (Some(threshold), Some(soft)) => {
+                    assert!(soft > 0, "{window}/{output}: {soft}");
+                    assert!(
+                        soft < threshold,
+                        "{window}/{output}: soft {soft} must stay below {threshold}"
+                    );
+                    assert_eq!(soft, threshold * 78 / 100);
+                }
+                (None, soft) => assert_eq!(
+                    soft, None,
+                    "{window}/{output}: a window with no pressure point has no soft line"
+                ),
+                (Some(threshold), None) => {
+                    assert!(
+                        threshold == 1,
+                        "{window}/{output}: threshold {threshold} has no 78% line"
+                    )
+                }
+            }
+        }
     }
 
     #[test]

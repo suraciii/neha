@@ -14251,3 +14251,300 @@ async fn unattended_wake_mid_run_compaction_and_group_thread_stopped_isolation()
         t2_ctx.failed_handoff
     );
 }
+
+#[tokio::test]
+async fn compacted_history_recall_reads_only_the_summary_span_and_attaches_to_the_last_user_turn() {
+    let (space, owner, bot, chat, initial_run) = vault_recorder_space().await;
+    space
+        .record(
+            Id::new(),
+            "recall-finish-initial",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": initial_run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let old_message = Id::new();
+    let old_text = "报价表最终定在 v2.3，按季度结算";
+    let old_events = space
+        .record_events(
+            Id::new(),
+            "recall-old-message",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": old_message, "chat": chat, "text": old_text}),
+            )],
+            json!({}),
+        )
+        .await;
+    let old_seq = old_events[0].seq;
+
+    let early_message = Id::new();
+    let file_id = Id::new();
+    let attachment_message = Id::new();
+    let (early_seq, boundary_seq) = {
+        let events = space
+            .record_events(
+                Id::new(),
+                "recall-early-and-attachment",
+                vec![
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({
+                            "message": early_message,
+                            "chat": chat,
+                            "text": "内部订单 99887766 已经归档",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::FileAdded,
+                        Author::User(owner),
+                        json!({
+                            "file": file_id,
+                            "chat": chat,
+                            "name": "报价表.xlsx",
+                            "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            "size": 128,
+                            "sha256": "a".repeat(64),
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({
+                            "message": attachment_message,
+                            "chat": chat,
+                            "text": "",
+                            "file": file_id,
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        (events[0].seq, events[2].seq)
+    };
+
+    let after_message = Id::new();
+    let after_events = space
+        .record_events(
+            Id::new(),
+            "recall-after-and-compact",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": after_message,
+                        "chat": chat,
+                        "text": "报价表 v2.3 后来又改了一次",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ChatCompacted,
+                    Author::Bot(bot),
+                    json!({
+                        "chat": chat,
+                        "bot": bot,
+                        "up_to_seq": boundary_seq,
+                        "summary": "Earlier messages are summarized.",
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let after_seq = after_events[0].seq;
+
+    let current_message = Id::new();
+    let new_run = Id::new();
+    space
+        .record(
+            Id::new(),
+            "recall-current-run",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": current_message,
+                        "chat": chat,
+                        "text": "上次那个报价表.xlsx v2.3 怎么定的？",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": new_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": current_message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": new_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": current_message,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let store = space.plane.store.as_ref();
+    let state = &space.plane.state;
+    let (snapshot, pending, history, system_before, memory_window) = {
+        let (snapshot, state_guard) = neha_bot::run::load_history_snapshot(store, state, new_run)
+            .await
+            .expect("the new Run snapshot loads");
+        let mut pending = pending(&state_guard, bot, chat, owner);
+        pending.run = new_run;
+        pending.message = current_message;
+        let memory_window = neha_bot::run::history_memory_window(&snapshot, Some(current_message));
+        assert_eq!(
+            memory_window.and_then(|window| window.summary_up_to_seq),
+            Some(boundary_seq),
+            "the active compaction supplies summary_up_to_seq"
+        );
+        let system_before = neha_bot::run::system_prompt(state, &pending);
+        let history = neha_bot::run::build_history_from_snapshot(
+            &snapshot,
+            &state_guard,
+            &pending,
+            &HashMap::new(),
+        );
+        (snapshot, pending, history, system_before, memory_window)
+    };
+    let mut history = history;
+    assert!(
+        history
+            .last()
+            .is_some_and(|message| message.role == neha_loop::model::Role::User),
+        "the current Message ends the pre-step history: {history:?}"
+    );
+    // The Run builder attaches metadata to the last User turn; recall must
+    // still extract terms only from the raw Message text, so this entity never
+    // becomes a search term.
+    neha_bot::run::append_task_context(&mut history, Some("[Task context] 关联内部订单 99887766"));
+
+    let window = memory_window.expect("the compacted Chat has a memory window");
+    let without_summary = neha_bot::run::HistoryMemoryWindow {
+        cutoff_seq: window.cutoff_seq,
+        summary_up_to_seq: None,
+        has_summary: false,
+    };
+    assert!(
+        neha_bot::run::recall::recall_history_hints(
+            store,
+            &pending,
+            &snapshot,
+            Some(without_summary),
+        )
+        .await
+        .is_none(),
+        "a window without summary_up_to_seq yields no hints"
+    );
+
+    let hints =
+        neha_bot::run::recall::recall_history_hints(store, &pending, &snapshot, Some(window))
+            .await
+            .expect("the compacted span yields recall hints");
+    assert!(
+        hints.contains(&format!("seq={}", old_seq.as_i64())),
+        "the old Message before the boundary is recalled: {hints}"
+    );
+    assert!(
+        hints.contains(&format!("seq={}", boundary_seq.as_i64())),
+        "the boundary attachment Message is recalled: {hints}"
+    );
+    assert!(
+        hints.contains("[matched attachment: 报价表.xlsx]"),
+        "an attachment-only Message names the attachment: {hints}"
+    );
+    assert!(
+        !hints.contains(&format!("seq={}", after_seq.as_i64())),
+        "a Message after summary_up_to_seq is not searched: {hints}"
+    );
+    assert!(
+        !hints.contains("后来"),
+        "a Message after summary_up_to_seq is not searched: {hints}"
+    );
+    assert!(
+        !hints.contains(&format!("seq={}", early_seq.as_i64())),
+        "metadata attached to history is not a recall term: {hints}"
+    );
+    assert!(
+        !hints.contains("99887766"),
+        "metadata attached to history is not a recall term: {hints}"
+    );
+
+    let history_before = history.clone();
+    let users_before = history
+        .iter()
+        .filter(|message| message.role == neha_loop::model::Role::User)
+        .count();
+    let last_user_before = history
+        .iter()
+        .rev()
+        .find(|message| message.role == neha_loop::model::Role::User)
+        .and_then(|message| message.content.clone())
+        .expect("the last User turn has text");
+    neha_bot::run::attach_recalled_history_hints(&mut history, &hints);
+    assert_eq!(
+        history.len(),
+        history_before.len(),
+        "recall never appends a new turn"
+    );
+    assert_eq!(
+        history
+            .iter()
+            .filter(|message| message.role == neha_loop::model::Role::User)
+            .count(),
+        users_before,
+        "recall never appends a new User turn"
+    );
+    assert_eq!(
+        &history[..history_before.len() - 1],
+        &history_before[..history_before.len() - 1],
+        "every earlier turn stays byte-identical"
+    );
+    let last_user = history
+        .iter()
+        .rev()
+        .find(|message| message.role == neha_loop::model::Role::User)
+        .and_then(|message| message.content.as_deref())
+        .expect("the last User turn stays present");
+    assert_eq!(last_user, format!("{last_user_before}\n\n{hints}"));
+    assert_eq!(
+        neha_bot::run::system_prompt(state, &pending),
+        system_before,
+        "the System Prompt is never modified"
+    );
+}

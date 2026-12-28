@@ -52,6 +52,7 @@ fn bot_view() -> BotView {
 
 fn run_view(access: Option<AccessView>) -> RunView {
     RunView {
+        queued_at: None,
         cwd_configured: false,
         result: None,
         delivered: false,

@@ -1,23 +1,34 @@
 //! The sentence splitter: the buffer that decides when a reply's streamed
 //! text is complete enough to speak.
 
-/// The shortest buffer a punctuation mark completes.
-const MIN_SENTENCE_CHARS: usize = 10;
+/// The shortest first sentence that any punctuation mark may complete.
+const MIN_FIRST_CHARS: usize = 8;
+
+/// The shortest later sentence a sentence-ending mark may complete.
+const MIN_SENTENCE_CHARS: usize = 32;
+
+/// The shortest later clause a clause break may complete.
+const MIN_CLAUSE_CHARS: usize = 60;
 
 /// The longest buffer kept without a punctuation mark.
 const MAX_SENTENCE_CHARS: usize = 120;
 
 /// The punctuation marks that end a sentence.
-const BREAKERS: [char; 14] = [
-    '。', '！', '？', '；', '，', '、', '.', '!', '?', ',', ';', ':', '：', '…',
-];
+const SENTENCE_ENDERS: [char; 7] = ['。', '！', '？', '.', '!', '?', '…'];
+
+/// The punctuation marks that end a clause.
+const CLAUSE_BREAKERS: [char; 7] = ['；', '，', '、', ',', ';', ':', '：'];
 
 /// The marks that belong to the punctuation before them.
 const CLOSERS: [char; 10] = ['”', '’', '」', '』', '）', ')', '】', ']', '》', '"'];
 
 /// Returns whether one character ends a sentence.
 fn is_breaker(character: char) -> bool {
-    BREAKERS.contains(&character)
+    SENTENCE_ENDERS.contains(&character) || CLAUSE_BREAKERS.contains(&character)
+}
+
+fn is_sentence_ender(character: char) -> bool {
+    SENTENCE_ENDERS.contains(&character)
 }
 
 /// Returns whether one character closes the punctuation before it.
@@ -32,7 +43,7 @@ fn is_closer(character: char) -> bool {
 /// after it are read. A buffer that outgrows [`MAX_SENTENCE_CHARS`] without
 /// any is cut at its last blank. Nothing here reads a Provider or keeps
 /// more than the unfinished sentence.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct SentenceSplitter {
     buffer: String,
     /// A punctuation mark ended the buffer; the next character decides
@@ -42,6 +53,20 @@ pub(crate) struct SentenceSplitter {
     armed: bool,
     /// The pending break was a line break, which never joins a sentence.
     pending_space: bool,
+    /// Whether the next completed sentence is the first of a reply burst.
+    first: bool,
+}
+
+impl Default for SentenceSplitter {
+    fn default() -> Self {
+        Self {
+            buffer: String::new(),
+            pending_break: false,
+            armed: false,
+            pending_space: false,
+            first: true,
+        }
+    }
 }
 
 impl SentenceSplitter {
@@ -59,15 +84,15 @@ impl SentenceSplitter {
                 '\n' => {
                     self.pending_break = true;
                     self.pending_space = true;
-                    if self.buffer.chars().count() >= MIN_SENTENCE_CHARS {
-                        self.armed = true;
-                    }
+                    self.arm(MIN_SENTENCE_CHARS);
                 }
                 character if is_breaker(character) => {
                     self.buffer.push(character);
                     self.pending_break = true;
-                    if self.buffer.chars().count() >= MIN_SENTENCE_CHARS {
-                        self.armed = true;
+                    if is_sentence_ender(character) {
+                        self.arm(MIN_SENTENCE_CHARS);
+                    } else {
+                        self.arm(MIN_CLAUSE_CHARS);
                     }
                 }
                 character if is_closer(character) => {
@@ -76,7 +101,7 @@ impl SentenceSplitter {
                 character => {
                     if self.pending_break {
                         if self.armed {
-                            sentences.extend(self.take());
+                            sentences.extend(self.take_sentence());
                         } else if self.pending_space {
                             self.buffer.push(' ');
                         }
@@ -96,11 +121,31 @@ impl SentenceSplitter {
 
     /// Returns the unfinished sentence, when one is left.
     pub(crate) fn finish(&mut self) -> Option<String> {
-        self.take()
+        let sentence = self.take_sentence();
+        self.first = true;
+        sentence
     }
 
     /// Forgets the unfinished sentence.
     pub(crate) fn reset(&mut self) {
+        self.clear();
+        self.first = true;
+    }
+
+    /// Arms the pending break for the current sentence size.
+    fn arm(&mut self, later_threshold: usize) {
+        let threshold = if self.first {
+            MIN_FIRST_CHARS
+        } else {
+            later_threshold
+        };
+        if self.buffer.chars().count() >= threshold {
+            self.armed = true;
+        }
+    }
+
+    /// Clears the unfinished sentence and its pending punctuation.
+    fn clear(&mut self) {
         self.buffer.clear();
         self.pending_break = false;
         self.armed = false;
@@ -108,10 +153,15 @@ impl SentenceSplitter {
     }
 
     /// Hands back the buffer as one sentence.
-    fn take(&mut self) -> Option<String> {
+    fn take_sentence(&mut self) -> Option<String> {
         let sentence = self.buffer.trim().to_owned();
-        self.reset();
-        (!sentence.is_empty()).then_some(sentence)
+        self.clear();
+        if sentence.is_empty() {
+            None
+        } else {
+            self.first = false;
+            Some(sentence)
+        }
     }
 
     /// Cuts an overlong buffer at its last blank, or at its end.
@@ -128,34 +178,75 @@ impl SentenceSplitter {
         self.pending_break = false;
         self.armed = false;
         self.pending_space = false;
-        (!sentence.trim().is_empty()).then(|| sentence.trim().to_owned())
+        let trimmed = sentence.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            self.first = false;
+            Some(trimmed.to_owned())
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_SENTENCE_CHARS, SentenceSplitter};
+    use super::{MAX_SENTENCE_CHARS, MIN_SENTENCE_CHARS, SentenceSplitter};
 
     #[test]
-    fn chinese_sentences_complete_at_punctuation_after_ten_characters() {
+    fn the_first_sentence_completes_early_and_later_ones_keep_their_threshold() {
         let mut splitter = SentenceSplitter::new();
         assert!(
             splitter.push("今天天气真的很").is_empty(),
             "too short to speak"
         );
         let sentences = splitter.push("不错，我们一起出去走走吧。然后");
-        assert_eq!(
-            sentences,
-            vec![
-                "今天天气真的很不错，".to_owned(),
-                "我们一起出去走走吧。".to_owned()
-            ],
-            "the comma completes the first sentence; the next long one completes before the tail"
-        );
+        assert_eq!(sentences, vec!["今天天气真的很不错，".to_owned()]);
         let sentences = splitter.push("再回来。");
-        assert!(sentences.is_empty(), "the short tail waits for the finish");
-        assert_eq!(splitter.finish().as_deref(), Some("然后再回来。"));
+        assert!(
+            sentences.is_empty(),
+            "a later sentence shorter than the threshold waits for its tail"
+        );
+        assert_eq!(
+            splitter.finish().as_deref(),
+            Some("我们一起出去走走吧。然后再回来。")
+        );
         assert_eq!(splitter.finish(), None, "nothing is left twice");
+    }
+
+    #[test]
+    fn later_sentences_need_longer_sentence_and_clause_breaks() {
+        let mut splitter = SentenceSplitter::new();
+        assert_eq!(
+            splitter.push("First clause, "),
+            vec!["First clause,".to_owned()],
+            "the first sentence completes at a comma"
+        );
+        assert!(
+            splitter.push("Short tail. ").is_empty(),
+            "a later short sentence end does not complete"
+        );
+        assert!(
+            splitter.push("A short clause, ").is_empty(),
+            "a later clause break needs sixty characters"
+        );
+        splitter.reset();
+        assert_eq!(
+            splitter.push("First clause, "),
+            vec!["First clause,".to_owned()]
+        );
+        let long = "A later sentence that is comfortably longer than thirty-two characters. ";
+        let sentences = splitter.push(long);
+        assert_eq!(sentences.len(), 1);
+        assert_eq!(sentences[0], long.trim());
+        assert!(sentences[0].chars().count() >= MIN_SENTENCE_CHARS);
+        assert!(splitter.finish().is_none());
+
+        splitter.reset();
+        assert_eq!(
+            splitter.push("Short again, "),
+            vec!["Short again,".to_owned()],
+            "reset makes the first sentence aggressive again"
+        );
     }
 
     #[test]

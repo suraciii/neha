@@ -326,9 +326,58 @@ pub(super) async fn read_automation_admissions_in_window(
     // 2. Plus in-flight / unfired quiet Watcher checks in the same window that
     //    have not yet written `AutomationFired` (reserves the slot until the
     //    check either stays quiet or transfers its slot on escalation).
-    //    First bound the `(since, until]` window to `[min_seq, max_seq]` via
-    //    `events_at` so `runs` scans only Runs from the last hour via
-    //    `runs_seq_desc` rather than every historical quiet Run.
+    //    `runs.queued_at` records the `RunQueued` instant in `(since, until]`.
+    let unfired_quiet = if event_facts_readable(exec).await? {
+        read_unfired_quiet_admissions_from_runs(exec, since_us, until_us, excluded).await?
+    } else {
+        read_unfired_quiet_admissions_from_events(exec, since_us, until_us, excluded).await?
+    };
+    Ok(u64::try_from(fired.saturating_add(unfired_quiet)).unwrap_or(0))
+}
+
+/// Counts quiet Automation checks queued in `(since_us, until_us]` from their
+/// projected `runs.queued_at` instant.
+async fn read_unfired_quiet_admissions_from_runs(
+    exec: &mut DbExec<'_>,
+    since_us: i64,
+    until_us: i64,
+    excluded: Option<Id>,
+) -> Result<i64, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT COUNT(*) FROM runs AS r")
+        .indexed_by("runs_queued_at")
+        .push(" WHERE ")
+        .where_space_of("r")
+        .push("r.queued_at > ")
+        .bind(since_us)
+        .push(" AND r.queued_at <= ")
+        .bind(until_us)
+        .push(
+            " AND r.quiet = 1 AND r.origin IN ('automation', 'standing_work') \
+              AND r.standing_work_id IS NOT NULL AND r.standing_scheduled_at IS NOT NULL",
+        );
+    if let Some(excluded) = excluded {
+        q.push(" AND r.run_id <> ").bind(excluded);
+    }
+    q.push(" AND NOT EXISTS (SELECT 1 FROM standing_firings AS f WHERE ")
+        .join_space("f", "r")
+        .push("f.work_id = r.standing_work_id AND f.scheduled_at = r.standing_scheduled_at)");
+    Ok(exec.fetch_i64(q).await?)
+}
+
+/// Counts quiet Automation checks queued in `(since_us, until_us]` from the
+/// `events` table.
+///
+/// Only the pre-schema-77 PostgreSQL mixed-version fallback uses this read.
+async fn read_unfired_quiet_admissions_from_events(
+    exec: &mut DbExec<'_>,
+    since_us: i64,
+    until_us: i64,
+    excluded: Option<Id>,
+) -> Result<i64, StoreError> {
+    // First bound the `(since, until]` window to `[min_seq, max_seq]` via
+    // `events_at` so `runs` scans only Runs from the last hour via
+    // `runs_seq_desc` rather than every historical quiet Run.
     let mut bounds_q = exec.sql();
     bounds_q
         .push("SELECT MIN(seq), MAX(seq) FROM events WHERE ")
@@ -340,7 +389,7 @@ pub(super) async fn read_automation_admissions_in_window(
     let bounds_row = exec.fetch_one(bounds_q).await?;
     let (Some(min_seq), Some(max_seq)) = (bounds_row.col_opt_i64(0)?, bounds_row.col_opt_i64(1)?)
     else {
-        return Ok(u64::try_from(fired).unwrap_or(0));
+        return Ok(0);
     };
 
     let mut quiet_q = exec.sql();
@@ -370,8 +419,7 @@ pub(super) async fn read_automation_admissions_in_window(
         .push(" AND NOT EXISTS (SELECT 1 FROM standing_firings AS f WHERE ")
         .join_space("f", "r")
         .push("f.work_id = r.standing_work_id AND f.scheduled_at = r.standing_scheduled_at)");
-    let unfired_quiet = exec.fetch_i64(quiet_q).await?;
-    Ok(u64::try_from(fired.saturating_add(unfired_quiet)).unwrap_or(0))
+    Ok(exec.fetch_i64(quiet_q).await?)
 }
 
 pub(super) async fn read_automation_baseline(

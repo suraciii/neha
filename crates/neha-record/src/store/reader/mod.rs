@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::record::{Event, EventKind};
 use neha::seq::Seq;
 
 use super::{
@@ -33,22 +32,11 @@ impl StoreReader {
         self.backend.total_file_bytes().await
     }
 
-    /// Returns the current prompt and its author for one Automation.
+    /// Returns the origin facts recorded for a Task.
     ///
-    /// The Hot projection keeps both, so Auto review reads them there. This is
-    /// the fallback for a record written before the projection kept the author:
-    /// one bounded query that returns the latest creation or prompt-edit event.
-    pub async fn automation_prompt_source(
-        &self,
-        work: Id,
-    ) -> Result<Option<(String, Id)>, StoreError> {
-        self.backend.automation_prompt_source(work).await
-    }
-
-    /// Returns the origin facts one `TaskCreated` event recorded for a Task.
-    ///
-    /// The projection keeps only the Task row, without an origin Message or a
-    /// taint mark, so this reads the creating event's JSON payload once.
+    /// The Task row's `external_taint` and `origin_message_id` columns are the
+    /// durable source. A Task row whose taint fact was never materialized
+    /// fails closed as tainted.
     pub async fn task_created_origin(
         &self,
         task: Id,
@@ -56,17 +44,26 @@ impl StoreReader {
         self.backend.task_created_origin(task).await
     }
 
-    /// Returns the UI locale recorded on the most recent `RunQueued` event for
-    /// `(chat, acting)`, if any.
-    ///
-    /// Terminal Runs leave Hot state and the `runs` projection keeps no locale
-    /// column, so this reads the durable `RunQueued` event payload once.
+    /// Returns the UI locale recorded on the most recent Run for `(chat, acting)`
+    /// that named one, if any.
     pub async fn last_run_locale(
         &self,
         chat: Id,
         acting: Id,
     ) -> Result<Option<String>, StoreError> {
         self.backend.last_run_locale(chat, acting).await
+    }
+
+    /// Returns the Schedule Automation lineage recorded on a Run's queuing fact.
+    pub async fn run_origin_automation(
+        &self,
+        run: Id,
+        queued_seq: Seq,
+    ) -> Result<Option<Id>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::RunOriginAutomation { run, queued_seq })
+            .await?
+            .run_origin_automation()
     }
 
     /// Reads only the projection rows needed to route one record page.
@@ -797,23 +794,6 @@ impl StoreReader {
             .projection_read(read::ReadRequest::PageLibrary { bot })
             .await?
             .page_library()
-    }
-
-    /// Reads only the named record-event kinds, in sequence order.
-    pub async fn plugin_events(
-        &self,
-        kinds: &[EventKind],
-        after: Seq,
-        limit: Option<usize>,
-    ) -> Result<Vec<Event>, StoreError> {
-        self.backend
-            .projection_read(read::ReadRequest::PluginEvents {
-                kinds: kinds.to_vec(),
-                after,
-                limit,
-            })
-            .await?
-            .plugin_events()
     }
 
     /// Searches Message projections inside the caller-authorized Conversations.

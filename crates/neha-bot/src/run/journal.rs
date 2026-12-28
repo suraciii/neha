@@ -50,12 +50,13 @@ pub use approval_card::ReasoningRedactor;
 #[cfg(any(test, feature = "test-support"))]
 pub use compaction::snapshot_bot_replied_since;
 pub use compaction::{
-    Compactor, FlushedNote, append_compacted_references, mid_run_cut, summary_message,
-    summary_up_to_at,
+    Compactor, FlushedNote, PreparedCompaction, append_compacted_references, mid_run_cut,
+    summary_message, summary_up_to_at,
 };
 pub use guards::{bound_ssh_decision_holds, draining_refusal, exceeded_budget};
 pub use handoff::{HANDOFF_NOTE, group_bot_members, resolve_handoff_target};
 pub use log::RunLog;
+pub(crate) use log::plan_flushed_note;
 pub use mcp::{
     COMPUTER_MCP_DISCOVERY_BUDGET, COMPUTER_MCP_STARTUP_BUDGET, ComputerMcpSource, ExposedMcpTool,
     LOAD_DEFINITIONS_MAX_BYTES, MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, McpCatalog,

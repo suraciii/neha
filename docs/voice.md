@@ -279,6 +279,32 @@ Opening or reconnecting the conversation while a card is already waiting shows
 that wait immediately and still sends no new spoken Message until the screen
 answers it.
 
+**Hands-free and upstream voice activity.** When the speech-to-text Model supports
+provider-side turn detection (OpenAI Realtime transcription, DashScope Qwen3-ASR
+Realtime), Hands-free streams continuously and the Provider decides when an
+utterance starts and ends, so a short pause does not cut a sentence off. The
+Space keeps one realtime transcription session open and starts a new utterance
+when the Provider hears speech. Speech it hears while the Bot is answering stops
+the Bot's speech; the task keeps running and what you say next steers it. On a
+browser without echo cancellation, Hands-free pauses sending audio while the Bot
+speaks, so use **Hold to talk** there. Push-to-talk, HTTP-only speech-to-text
+Models, and a failed realtime session keep the local gate and the existing
+start/finish frames; a failed realtime session falls back without ending the
+conversation.
+
+**Streaming speech synthesis.** For a CosyVoice Model, the Space opens one synthesis
+session when a spoken reply starts and keeps it for that reply: later sentences
+arrive on the same connection, and a step pause (for example while a tool runs)
+finishes the current synthesis task while keeping the connection for the next
+sentence. The first sentence can be split earlier, at a comma or other
+punctuation after a few characters; later sentences are merged more generously,
+so the reply starts sooner while subsequent sentences arrive together. If the
+synthesis session fails before producing audio for the current sentence, that
+sentence and the rest of the reply use the speech endpoint once; a failure after
+audio began ends that sentence without retrying it. Barge-in closes the
+synthesis session. Each accepted sentence still writes its own `speech` ledger
+row.
+
 **Echo and microphones.** Hands-free conversation asks the browser for echo
 cancellation and gates capture locally; on browsers that cannot provide a
 loopback echo reference the Dock still works, but echo from the Bot's own
@@ -315,8 +341,10 @@ through the API) before a conversation can use it; v1, v2, and v3
 system-voice Models work with their default voice. The conversation uses the
 speech-to-text and synthesis choices saved on this device and the Bot's
 **Voice**; the `/api/voice/session` query also accepts `stt_provider`,
-`stt_model`, `tts_provider`, `tts_model`, `voice`, `language`, and `locale`
-(the short spoken working and card notes use the `locale` language).
+`stt_model`, `tts_provider`, `tts_model`, `voice`, `language`, `locale`
+(the short spoken working and card notes use the `locale` language), and `vad`
+(`semantic_vad`, `server_vad`, or `off`; the API can pin server VAD when a
+realtime Model rejects the default semantic VAD).
 Live conversation is not part of spaces that do not advertise the capability.
 
 ## What is stored, and what is billed

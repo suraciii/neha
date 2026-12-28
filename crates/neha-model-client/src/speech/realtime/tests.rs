@@ -17,8 +17,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 use super::{
-    CosyVoiceRequest, RealtimeSttRequest, Resampler16To24, SttDialect, SttEvent, TtsEvent,
-    default_cosyvoice_voice, stt_endpoint, stt_frame, tts_endpoint,
+    CosyVoiceRequest, RealtimeSttRequest, Resampler16To24, SttDialect, SttEagerness, SttEvent,
+    SttTurnDetection, TtsEvent, default_cosyvoice_voice, stt_endpoint, stt_frame, tts_endpoint,
 };
 use crate::{ModelClient, ModelError, TransportKind};
 
@@ -177,6 +177,24 @@ fn provider_stream(error: ModelError) -> String {
     }
 }
 
+fn sentence_started(event: TtsEvent) -> (u32, String) {
+    match event {
+        TtsEvent::SentenceStarted { index, text } => (index, text),
+        other => panic!("expected a sentence start, got {other:?}"),
+    }
+}
+
+fn sentence_ended(event: TtsEvent) -> (u32, String, Option<u64>) {
+    match event {
+        TtsEvent::SentenceEnded {
+            index,
+            text,
+            characters,
+        } => (index, text, characters),
+        other => panic!("expected a sentence end, got {other:?}"),
+    }
+}
+
 fn stt_request<'a>(base_url: &'a str, dialect: SttDialect) -> RealtimeSttRequest<'a> {
     RealtimeSttRequest {
         base_url,
@@ -190,6 +208,7 @@ fn stt_request<'a>(base_url: &'a str, dialect: SttDialect) -> RealtimeSttRequest
         protocol: ProviderProtocol::ChatCompletions,
         dialect,
         language: Some("en"),
+        turn_detection: None,
     }
 }
 
@@ -244,6 +263,34 @@ fn i16_samples(bytes: &[u8]) -> Vec<i16> {
         .iter()
         .map(|pair| i16::from_le_bytes(*pair))
         .collect()
+}
+
+/// Answers the client's `run-task` with `task-started` and returns the task id.
+async fn start_task(socket: &mut Socket, seen: &Shared) -> String {
+    let run = next_json(socket, seen).await;
+    assert_eq!(run["header"]["action"], "run-task");
+    let task_id = run["header"]["task_id"].as_str().unwrap().to_owned();
+    send_json(
+        socket,
+        &json!({"header": {"event": "task-started", "task_id": task_id}}),
+    )
+    .await;
+    task_id
+}
+
+/// A `result-generated` event: the Provider's `kind` of sentence `index`,
+/// which read `text`; only some events report the task's usage.
+fn generated(task_id: &str, kind: &str, index: u64, text: &str, characters: Option<u64>) -> Value {
+    let mut payload = json!({
+        "output": {"type": kind, "sentence": {"index": index}, "original_text": text},
+    });
+    if let Some(characters) = characters {
+        payload["usage"] = json!({"characters": characters});
+    }
+    json!({
+        "header": {"event": "result-generated", "task_id": task_id},
+        "payload": payload,
+    })
 }
 
 #[tokio::test]
@@ -452,6 +499,277 @@ async fn a_session_without_a_language_leaves_the_field_off_the_wire() {
 }
 
 #[tokio::test]
+async fn a_vad_session_configures_the_providers_turn_detection() {
+    let cases = [
+        (SttDialect::OpenAi, None, json!(null)),
+        (
+            SttDialect::OpenAi,
+            Some(SttTurnDetection::SemanticVad {
+                eagerness: SttEagerness::Auto,
+            }),
+            json!({"type": "semantic_vad", "eagerness": "auto"}),
+        ),
+        (
+            SttDialect::OpenAi,
+            Some(SttTurnDetection::ServerVad),
+            json!({
+                "type": "server_vad",
+                "threshold": 0.5,
+                "prefix_padding_ms": 300,
+                "silence_duration_ms": 500,
+            }),
+        ),
+        (SttDialect::DashScopeQwen, None, json!(null)),
+        (
+            SttDialect::DashScopeQwen,
+            Some(SttTurnDetection::ServerVad),
+            json!({
+                "type": "server_vad",
+                "threshold": 0.2,
+                "silence_duration_ms": 400,
+            }),
+        ),
+        (
+            SttDialect::DashScopeQwen,
+            Some(SttTurnDetection::SemanticVad {
+                eagerness: SttEagerness::High,
+            }),
+            json!({
+                "type": "server_vad",
+                "threshold": 0.2,
+                "silence_duration_ms": 400,
+            }),
+        ),
+    ];
+    for (dialect, detection, expected) in cases {
+        let (base, task) = fake_socket(|mut socket, seen| async move {
+            next_json(&mut socket, &seen).await;
+            read_until_close(&mut socket, &seen).await;
+        })
+        .await;
+        let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+        let mut request = stt_request(&base, dialect);
+        request.turn_detection = detection;
+        let session = client.connect_realtime_stt(request).await.unwrap();
+        drop(session);
+        let seen = task.await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen.frames[0]["session"]["turn_detection"], expected,
+            "{dialect:?} {detection:?}"
+        );
+        assert!(seen.closed);
+    }
+}
+
+#[tokio::test]
+async fn a_vad_session_ends_turns_without_commits_and_reports_duration() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let config = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            config["session"]["turn_detection"],
+            json!({"type": "semantic_vad", "eagerness": "auto"})
+        );
+        let frame = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            frame["type"], "input_audio_buffer.append",
+            "only audio precedes speech_started"
+        );
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_started"}),
+        )
+        .await;
+        let frame = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            frame["type"], "input_audio_buffer.append",
+            "only audio precedes speech_stopped"
+        );
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_stopped"}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.delta",
+                "delta": "hel",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "hello",
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut request = stt_request(&base, SttDialect::OpenAi);
+    request.turn_detection = Some(SttTurnDetection::SemanticVad {
+        eagerness: SttEagerness::Auto,
+    });
+    let mut session = client.connect_realtime_stt(request).await.unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    session.send_pcm16(&ramp());
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStarted
+    ));
+    session.send_pcm16(&ramp());
+    session.send_pcm16(&ramp());
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStopped
+    ));
+    assert_eq!(partial(next_stt(session.events()).await), "hel");
+    assert_eq!(
+        final_(next_stt(session.events()).await),
+        ("hello".to_owned(), Some(200)),
+        "the duration is the audio between speech_started and the final"
+    );
+    session.finish();
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.frames
+            .iter()
+            .all(|frame| frame["type"] != "input_audio_buffer.commit"),
+        "VAD mode never commits: {:?}",
+        seen.frames
+    );
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn an_item_failure_is_nonfatal_in_vad_mode_and_fatal_manually() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let config = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            config["session"]["turn_detection"],
+            json!({"type": "semantic_vad", "eagerness": "auto"})
+        );
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_started"}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.failed",
+                "error": {"message": "this item did not transcribe"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_started"}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "recovered",
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut request = stt_request(&base, SttDialect::OpenAi);
+    request.turn_detection = Some(SttTurnDetection::SemanticVad {
+        eagerness: SttEagerness::Auto,
+    });
+    let mut session = client.connect_realtime_stt(request).await.unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStarted
+    ));
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::ItemFailed
+    ));
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStarted
+    ));
+    assert_eq!(
+        final_(next_stt(session.events()).await),
+        ("recovered".to_owned(), Some(0))
+    );
+    assert!(
+        !session.is_closed(),
+        "a failed item leaves the VAD session open"
+    );
+    session.finish();
+    drop(session);
+    {
+        let seen = task.await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.frames
+                .iter()
+                .all(|frame| frame["type"] != "input_audio_buffer.commit"),
+            "VAD mode never commits: {:?}",
+            seen.frames
+        );
+        assert!(seen.closed);
+    }
+
+    // Without turn detection an item failure keeps the old fatal fallback.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let config = next_json(&mut socket, &seen).await;
+        assert_eq!(config["session"]["turn_detection"], json!(null));
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_started"}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.failed",
+                "error": {"message": "this item did not transcribe"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client
+        .connect_realtime_stt(stt_request(&base, SttDialect::OpenAi))
+        .await
+        .unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStarted
+    ));
+    match next_stt(session.events()).await {
+        SttEvent::Error(error) => {
+            assert_eq!(provider_stream(error), "this item did not transcribe");
+        }
+        other => panic!("expected a provider error, got {other:?}"),
+    }
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Closed));
+    assert!(session.is_closed());
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen.closed);
+}
+
+#[tokio::test]
 async fn dropping_a_transcription_session_closes_its_socket() {
     let (base, task) = fake_socket(|mut socket, seen| async move {
         let frame = next_json(&mut socket, &seen).await;
@@ -526,6 +844,8 @@ async fn cosyvoice_task_runs_the_dashscope_run_task_protocol() {
             &json!({"header": {"event": "task-finished", "task_id": run["header"]["task_id"]}}),
         )
         .await;
+        // A finished task leaves the socket open; it closes when the
+        // session is dropped.
         read_until_close(&mut socket, &seen).await;
     })
     .await;
@@ -540,8 +860,10 @@ async fn cosyvoice_task_runs_the_dashscope_run_task_protocol() {
     assert_eq!(audio(next_tts(events).await), vec![1, 2, 3]);
     assert_eq!(audio(next_tts(events).await), vec![4, 5]);
     assert!(matches!(next_tts(events).await, TtsEvent::Finished));
-    assert!(matches!(next_tts(events).await, TtsEvent::Closed));
-    assert!(session.is_closed());
+    assert!(
+        !session.is_closed(),
+        "a finished task leaves the session open for the next one"
+    );
     drop(session);
 
     let seen = task.await.unwrap();
@@ -570,7 +892,7 @@ async fn cosyvoice_task_runs_the_dashscope_run_task_protocol() {
     assert_eq!(seen.frames[1]["payload"]["input"]["text"], "你好，世界");
     assert_eq!(seen.frames[1]["header"]["task_id"], task_id);
     assert_eq!(seen.frames[2]["header"]["action"], "finish-task");
-    assert!(seen.closed, "the finished task closes the socket");
+    assert!(seen.closed, "dropping the idle session closes the socket");
 }
 
 #[tokio::test]
@@ -646,10 +968,273 @@ async fn a_cosyvoice_task_withheld_before_task_started_receives_no_early_text() 
     session.finish();
     let events = session.events();
     assert!(matches!(next_tts(events).await, TtsEvent::Finished));
-    assert!(matches!(next_tts(events).await, TtsEvent::Closed));
+    assert!(
+        !session.is_closed(),
+        "a finished task keeps the session open"
+    );
     drop(session);
     let seen = task.await.unwrap();
     assert!(seen.lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn result_generated_events_reach_the_caller_in_provider_order() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let task_id = start_task(&mut socket, &seen).await;
+        let text = next_json(&mut socket, &seen).await;
+        assert_eq!(text["header"]["action"], "continue-task");
+        send_json(
+            &mut socket,
+            &generated(&task_id, "sentence-begin", 0, "你好，", None),
+        )
+        .await;
+        // `sentence-synthesis` announces the binary audio that follows it.
+        send_json(
+            &mut socket,
+            &generated(&task_id, "sentence-synthesis", 0, "", None),
+        )
+        .await;
+        socket.send(Message::binary(vec![1, 2])).await.unwrap();
+        send_json(
+            &mut socket,
+            &generated(&task_id, "sentence-end", 0, "你好，", Some(3)),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &generated(&task_id, "sentence-begin", 1, "世界。", None),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &generated(&task_id, "sentence-synthesis", 1, "", None),
+        )
+        .await;
+        socket.send(Message::binary(vec![3])).await.unwrap();
+        // The usage is cumulative for the task: the second end counts both.
+        send_json(
+            &mut socket,
+            &generated(&task_id, "sentence-end", 1, "世界。", Some(6)),
+        )
+        .await;
+        let finish = next_json(&mut socket, &seen).await;
+        assert_eq!(finish["header"]["action"], "finish-task");
+        send_json(
+            &mut socket,
+            &json!({"header": {"event": "task-finished", "task_id": task_id}}),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_cosyvoice_tts(tts_request(&base, None))
+        .await
+        .unwrap();
+    session.send_text("你好，世界。");
+    session.finish();
+    let events = session.events();
+    assert_eq!(
+        sentence_started(next_tts(events).await),
+        (0, "你好，".to_owned())
+    );
+    assert_eq!(audio(next_tts(events).await), vec![1, 2]);
+    assert_eq!(
+        sentence_ended(next_tts(events).await),
+        (0, "你好，".to_owned(), Some(3))
+    );
+    assert_eq!(
+        sentence_started(next_tts(events).await),
+        (1, "世界。".to_owned())
+    );
+    assert_eq!(audio(next_tts(events).await), vec![3]);
+    assert_eq!(
+        sentence_ended(next_tts(events).await),
+        (1, "世界。".to_owned(), Some(6)),
+        "the reported usage is the task's total, not this sentence's"
+    );
+    assert!(matches!(next_tts(events).await, TtsEvent::Finished));
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn the_next_text_after_a_finished_task_starts_a_new_task_on_the_same_socket() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let first = start_task(&mut socket, &seen).await;
+        let text = next_json(&mut socket, &seen).await;
+        assert_eq!(text["header"]["action"], "continue-task");
+        assert_eq!(text["header"]["task_id"], first);
+        let finish = next_json(&mut socket, &seen).await;
+        assert_eq!(finish["header"]["action"], "finish-task");
+        send_json(
+            &mut socket,
+            &json!({"header": {"event": "task-finished", "task_id": first}}),
+        )
+        .await;
+        // The idle socket takes the next task under a new id, and no text
+        // reaches the wire before the Provider started it.
+        let run = next_json(&mut socket, &seen).await;
+        assert_eq!(run["header"]["action"], "run-task");
+        let second = run["header"]["task_id"].as_str().unwrap().to_owned();
+        assert_ne!(second, first, "each task has its own id");
+        let early = tokio::time::timeout(Duration::from_millis(100), socket.next()).await;
+        assert!(
+            early.is_err(),
+            "a client frame arrived before the second task-started: {early:?}"
+        );
+        send_json(
+            &mut socket,
+            &json!({"header": {"event": "task-started", "task_id": second}}),
+        )
+        .await;
+        let text = next_json(&mut socket, &seen).await;
+        assert_eq!(text["header"]["action"], "continue-task");
+        assert_eq!(text["header"]["task_id"], second);
+        assert_eq!(text["payload"]["input"]["text"], "second");
+        socket.send(Message::binary(vec![9])).await.unwrap();
+        let finish = next_json(&mut socket, &seen).await;
+        assert_eq!(finish["header"]["action"], "finish-task");
+        assert_eq!(finish["header"]["task_id"], second);
+        send_json(
+            &mut socket,
+            &json!({"header": {"event": "task-finished", "task_id": second}}),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_cosyvoice_tts(tts_request(&base, None))
+        .await
+        .unwrap();
+    session.send_text("first");
+    session.finish();
+    assert!(matches!(
+        next_tts(session.events()).await,
+        TtsEvent::Finished
+    ));
+    assert!(
+        !session.is_closed(),
+        "a finished task keeps the session open"
+    );
+    // A finish with no task running sends nothing; the next text starts the
+    // next task on the same socket.
+    session.finish();
+    session.send_text("second");
+    assert_eq!(audio(next_tts(session.events()).await), vec![9]);
+    session.finish();
+    assert!(matches!(
+        next_tts(session.events()).await,
+        TtsEvent::Finished
+    ));
+    drop(session);
+
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    let actions: Vec<&str> = seen
+        .frames
+        .iter()
+        .map(|frame| frame["header"]["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "run-task",
+            "continue-task",
+            "finish-task",
+            "run-task",
+            "continue-task",
+            "finish-task",
+        ],
+        "an idle finish sends no frame"
+    );
+    assert_eq!(
+        seen.frames[3]["payload"], seen.frames[0]["payload"],
+        "every task of the session runs with the same parameters"
+    );
+    assert_eq!(seen.frames[3]["header"]["streaming"], "duplex");
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn a_cosyvoice_task_failed_after_it_started_is_an_error_and_closes() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let task_id = start_task(&mut socket, &seen).await;
+        let text = next_json(&mut socket, &seen).await;
+        assert_eq!(text["header"]["action"], "continue-task");
+        socket.send(Message::binary(vec![1])).await.unwrap();
+        send_json(
+            &mut socket,
+            &json!({
+                "header": {
+                    "event": "task-failed",
+                    "task_id": task_id,
+                    "error_code": "InternalError",
+                    "error_message": "synthesis broke for sk-test",
+                },
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_cosyvoice_tts(tts_request(&base, None))
+        .await
+        .unwrap();
+    session.send_text("hello");
+    let events = session.events();
+    assert_eq!(audio(next_tts(events).await), vec![1]);
+    match next_tts(events).await {
+        TtsEvent::Error(error) => {
+            assert_eq!(provider_stream(error), "synthesis broke for [redacted]");
+        }
+        other => panic!("expected a provider error, got {other:?}"),
+    }
+    assert!(matches!(next_tts(events).await, TtsEvent::Closed));
+    assert!(session.is_closed());
+    drop(session);
+    let seen = task.await.unwrap();
+    assert!(
+        seen.lock().unwrap().closed,
+        "a failed task closes the socket"
+    );
+}
+
+#[tokio::test]
+async fn a_provider_close_on_the_idle_socket_ends_the_session() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let task_id = start_task(&mut socket, &seen).await;
+        let finish = next_json(&mut socket, &seen).await;
+        assert_eq!(finish["header"]["action"], "finish-task");
+        send_json(
+            &mut socket,
+            &json!({"header": {"event": "task-finished", "task_id": task_id}}),
+        )
+        .await;
+        close_from_server(&mut socket).await;
+        seen.lock().unwrap().closed = true;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_cosyvoice_tts(tts_request(&base, None))
+        .await
+        .unwrap();
+    session.finish();
+    let events = session.events();
+    assert!(matches!(next_tts(events).await, TtsEvent::Finished));
+    assert!(
+        matches!(next_tts(events).await, TtsEvent::Closed),
+        "the Provider's close ends the idle session"
+    );
+    assert!(session.is_closed());
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
 }
 
 #[tokio::test]
@@ -927,6 +1512,7 @@ fn endpoints_derive_from_the_base_address_of_each_dialect() {
             protocol: ProviderProtocol::ChatCompletions,
             dialect,
             language: None,
+            turn_detection: None,
         }
     }
     let openai = stt_endpoint(&request("https://api.openai.com/v1", SttDialect::OpenAi)).unwrap();
@@ -1039,6 +1625,23 @@ fn transcription_frames_accept_the_documented_event_aliases() {
         Some(SttFrame::SpeechStarted)
     ));
     assert!(matches!(
+        stt_frame(
+            &json!({"type": "input_audio_buffer.speech_stopped"}),
+            &secrets
+        ),
+        Some(SttFrame::SpeechStopped)
+    ));
+    assert!(matches!(
+        stt_frame(
+            &json!({
+                "type": "conversation.item.input_audio_transcription.failed",
+                "error": {"message": "could not transcribe"},
+            }),
+            &secrets
+        ),
+        Some(SttFrame::ItemFailed(_))
+    ));
+    assert!(matches!(
         stt_frame(&json!({"type": "session.finished"}), &secrets),
         Some(SttFrame::Finished)
     ));
@@ -1048,10 +1651,110 @@ fn transcription_frames_accept_the_documented_event_aliases() {
         json!({"type": "session.updated"}),
         json!({"type": "conversation.item.created", "item": {"id": "item_1"}}),
         json!({"type": "conversation.item.input_audio_transcription.text", "text": "", "stash": ""}),
-        json!({"type": "input_audio_buffer.speech_stopped"}),
     ] {
         assert!(stt_frame(&ignored, &secrets).is_none(), "{ignored}");
     }
+}
+
+#[test]
+fn tts_frames_parse_the_lifecycle_and_sentence_events() {
+    use super::{TtsFrame, tts_frame};
+
+    let secrets = neha::redact::SecretSet::single("sk-test");
+    let generated = |output: Value, characters: Option<u64>| {
+        let mut payload = json!({"output": output});
+        if let Some(characters) = characters {
+            payload["usage"] = json!({"characters": characters});
+        }
+        json!({
+            "header": {"event": "result-generated", "task_id": "task"},
+            "payload": payload,
+        })
+    };
+
+    // A sentence begin carries its text next to the sentence object...
+    assert!(matches!(
+        tts_frame(
+            &generated(
+                json!({"type": "sentence-begin", "sentence": {"index": 0}, "original_text": "你好"}),
+                None,
+            ),
+            &secrets,
+        ),
+        Some(TtsFrame::SentenceStarted { index: 0, ref text }) if text == "你好"
+    ));
+    // ... and a sentence end reads the nested alias too; its usage is the
+    // task's total as reported, absent when the event reports none.
+    for (characters, expected) in [(Some(7), Some(7)), (None, None)] {
+        assert!(matches!(
+            tts_frame(
+                &generated(
+                    json!({"type": "sentence-end", "sentence": {"index": 4, "original_text": "世界"}}),
+                    characters,
+                ),
+                &secrets,
+            ),
+            Some(TtsFrame::SentenceEnded { index: 4, ref text, characters })
+                if text == "世界" && characters == expected
+        ));
+    }
+    // A sentence without a usable index cannot be placed, and a missing
+    // text reads as empty so the caller's mapping falls back on it.
+    assert!(
+        tts_frame(
+            &generated(json!({"type": "sentence-end", "original_text": "无"}), None),
+            &secrets,
+        )
+        .is_none()
+    );
+    assert!(
+        tts_frame(
+            &generated(
+                json!({"type": "sentence-end", "sentence": {"index": u64::MAX}}),
+                None
+            ),
+            &secrets,
+        )
+        .is_none()
+    );
+    assert!(matches!(
+        tts_frame(
+            &generated(json!({"type": "sentence-begin", "sentence": {"index": 1}}), None),
+            &secrets,
+        ),
+        Some(TtsFrame::SentenceStarted { index: 1, ref text }) if text.is_empty()
+    ));
+    // `sentence-synthesis` announces the binary frame that follows it, and
+    // an output type the caller does not know is no event either.
+    for output in [
+        json!({"type": "sentence-synthesis", "sentence": {"index": 0}}),
+        json!({"type": "word-begin", "sentence": {"index": 0}, "original_text": "你"}),
+    ] {
+        assert!(
+            tts_frame(&generated(output.clone(), Some(1)), &secrets).is_none(),
+            "{output}"
+        );
+    }
+
+    // The lifecycle events keep their meaning, and a failure is scrubbed.
+    assert!(matches!(
+        tts_frame(&json!({"header": {"event": "task-started"}}), &secrets),
+        Some(TtsFrame::Started)
+    ));
+    assert!(matches!(
+        tts_frame(&json!({"header": {"event": "task-finished"}}), &secrets),
+        Some(TtsFrame::Finished)
+    ));
+    match tts_frame(
+        &json!({"header": {"event": "task-failed", "error_message": "sk-test is not allowed"}}),
+        &secrets,
+    ) {
+        Some(TtsFrame::Failed(error)) => {
+            assert_eq!(provider_stream(error), "[redacted] is not allowed");
+        }
+        other => panic!("expected a failed task, got {other:?}"),
+    }
+    assert!(tts_frame(&json!({"header": {"event": "unknown"}}), &secrets).is_none());
 }
 
 #[test]

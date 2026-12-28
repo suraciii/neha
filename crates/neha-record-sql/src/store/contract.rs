@@ -7944,9 +7944,9 @@ async fn search_messages_and_files_respect_escapes_and_filters<F: ContractFixtur
 }
 
 /// Unified JSON-extracting projection reads (`Runs`, `Subagents`,
-/// `PushNotifications`, `AutomationBaseline`, and `automation_prompt_source`) behave
-/// identically across SQLite (`json_*`) and PostgreSQL (`jsonb*` / `json_array_elements_text`).
-async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture>() {
+/// `PushNotifications`, and `AutomationBaseline`) behave identically across
+/// SQLite (`json_*`) and PostgreSQL (`jsonb*` / `json_array_elements_text`).
+async fn runs_subagents_tasks_notifications_and_baseline<F: ContractFixture>() {
     let fixture = F::open().await;
     let owner = Id::new();
     let editor = Id::new();
@@ -8657,17 +8657,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
             .is_none()
     );
 
-    // 5. automation_prompt_source (`json_extract` vs `jsonb ->>`, skipping prompt-less updates).
-    assert_eq!(
-        reader.automation_prompt_source(work).await.unwrap(),
-        Some(("updated prompt".to_owned(), editor))
-    );
-    assert_eq!(
-        reader.automation_prompt_source(Id::new()).await.unwrap(),
-        None
-    );
-
-    // 6. Action summary SQL branches (failed shell + non-zero exit + UTF-8,
+    // 5. Action summary SQL branches (failed shell + non-zero exit + UTF-8,
     // non-string command, MCP-owned shell, run_skill_script) on SQLite & PG.
     let summary_run = Id::new();
     let summary_cmd = Id::new();
@@ -8940,7 +8930,6 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
     let file_id = Id::new();
     let task = Id::new();
     let page = Id::new();
-    let plugin_id = Id::new();
     let work = Id::new();
     let finished_run = Id::new();
     let img_action = Id::new();
@@ -9072,24 +9061,6 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
                         json!({"page": page, "version": 1, "media_type": "text/html", "size": 12, "sha256": sha}),
                     )
                     .acting(owner),
-                    EventDraft::new(
-                        EventKind::PluginInstalled,
-                        Author::User(owner),
-                        json!({
-                            "plugin": plugin_id,
-                            "name": "alpha-plugin",
-                            "version": "1.0.0",
-                            "digest": sha,
-                            "source": "https://example.invalid/alpha",
-                            "servers": [],
-                            "skills": [],
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::PluginRemoved,
-                        Author::User(owner),
-                        json!({"plugin": plugin_id}),
-                    ),
                     EventDraft::new(
                         EventKind::AutomationAdded,
                         Author::Bot(bot),
@@ -9387,46 +9358,6 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
         .unwrap();
     assert_eq!(action_img.run, finished_run);
     assert_eq!(action_img.digest.as_deref(), Some(image_sha));
-
-    let plugin_events = reader
-        .plugin_events(
-            &[EventKind::PluginInstalled, EventKind::PluginRemoved],
-            Seq::ZERO,
-            Some(10),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        plugin_events.iter().map(|e| e.kind).collect::<Vec<_>>(),
-        vec![EventKind::PluginInstalled, EventKind::PluginRemoved]
-    );
-    let plugin_events_limited = reader
-        .plugin_events(
-            &[EventKind::PluginInstalled, EventKind::PluginRemoved],
-            Seq::ZERO,
-            Some(1),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        plugin_events_limited
-            .iter()
-            .map(|e| e.kind)
-            .collect::<Vec<_>>(),
-        vec![EventKind::PluginInstalled],
-        "limited plugin_events must return earliest events in ascending seq order"
-    );
-    assert!(
-        reader
-            .plugin_events(
-                &[EventKind::PluginInstalled, EventKind::PluginRemoved],
-                Seq::ZERO,
-                Some(0),
-            )
-            .await
-            .unwrap()
-            .is_empty()
-    );
 
     assert!(
         reader
@@ -15628,7 +15559,7 @@ macro_rules! contract_tests {
 
             contract_case!(search_messages_and_files_respect_escapes_and_filters);
 
-            contract_case!(runs_subagents_tasks_notifications_and_prompt_source);
+            contract_case!(runs_subagents_tasks_notifications_and_baseline);
 
             contract_case!(finished_run_and_questions_move_cold_and_keep_canonical_rows);
             contract_case!(finished_run_preserves_decided_question_answer_app_context);

@@ -1273,6 +1273,7 @@ pub mod test_support {
     pub fn set_active_run_for_test(server: &SpaceServer) {
         let id = neha::id::Id::new();
         let run = neha_record::state::RunView {
+            queued_at: None,
             cwd_configured: false,
             result: None,
             delivered: false,
@@ -2306,6 +2307,7 @@ pub mod test_support {
                 .runs
                 .entry(run)
                 .or_insert_with(|| neha_record::state::RunView {
+                    queued_at: None,
                     cwd_configured: false,
                     id: run,
                     chat: neha::id::Id::new(),

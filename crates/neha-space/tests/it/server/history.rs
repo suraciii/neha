@@ -166,28 +166,43 @@ async fn a_compacted_chat_recalls_the_original_words_with_the_history_tools() {
     command(
         &mut socket,
         Id::new(),
-        // 13,600 tokens with a 100-token output prunes at 10,880, so the
-        // conversation compacts before the third run reads the history tools.
-        provider_add_limits(base, 13_600, 100),
+        // 20,000 tokens with a 100-token output prunes at 16,000 and has a
+        // 12,480-token soft line: the second seed's post-run history crosses
+        // the soft line, so its compaction runs in the background and commits
+        // before the third run reads the history tools.
+        provider_add_limits(base, 20_000, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
 
-    let first = long_text(&format!("note one: {detail} "), 5_000);
-    let second = long_text("note two: ", 5_000);
-    let third = long_text("note three: ", 5_000);
-    let mut recall_run = None;
-    for message in [&first, &second, &third] {
-        let result = send(&mut socket, chat, message).await;
-        assert_eq!(result["status"], "succeeded", "{result}");
-        recall_run = serde_json::from_value(result["run"].clone()).ok();
-    }
-    let recall_run = recall_run.expect("the compacting run is recorded");
+    // A wide CJK filler reaches the token budget in fewer characters than the
+    // history tool's per-Message clip, so the later `read_history` window is
+    // not truncated.
+    let first = format!("note one: {detail} {}", "密".repeat(3_000));
+    let second = format!("note two: {}", "密".repeat(3_000));
+    let third = format!("note three: {}", "三".repeat(500));
+    let mut events = socket.subscribe_events();
+    let first_result = send(&mut socket, chat, &first).await;
+    assert_eq!(first_result["status"], "succeeded", "{first_result}");
+    let second_result = send(&mut socket, chat, &second).await;
+    assert_eq!(second_result["status"], "succeeded", "{second_result}");
+    wait_for_test_signal(
+        &mut events,
+        wait_deadline(),
+        |event: &neha::record::Event| event.kind == neha::record::EventKind::ChatCompacted,
+        "the background compaction commits after the second seed",
+    )
+    .await;
+    let third_result = send(&mut socket, chat, &third).await;
+    assert_eq!(third_result["status"], "succeeded", "{third_result}");
+    let recall_run: Id =
+        serde_json::from_value(third_result["run"].clone()).expect("the recall run is recorded");
 
-    // The third run compacted the Chat before it asked the Model: the request
-    // reads a summary instead of the span that held the detail.
+    // The background compaction committed before the third run asked the
+    // Model: the request reads a summary instead of the span that held the
+    // detail.
     let requests = recorded.lock().unwrap().clone();
     let main = &requests[request_before_first_history_answer(&requests)];
     let history: Vec<String> = main["messages"]

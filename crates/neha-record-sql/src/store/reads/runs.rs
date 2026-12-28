@@ -6,17 +6,12 @@ use super::*;
 fn push_run_read_select(q: &mut Sql<'_>, detail: bool) {
     q.push("SELECT ")
         .push(if detail {
-            RUN_DETAIL_READ_COLUMNS
+            RUN_DETAIL_COLUMNS
         } else {
             RUN_SUMMARY_COLUMNS
         })
-        .push(", COALESCE(runs.finished_at, CASE WHEN runs.status IN (")
-        .push(TERMINAL_RUN_STATUSES)
-        .push(") THEN (SELECT at FROM events WHERE ")
-        .join_space("events", "runs")
         .push(
-            "seq = runs.usage_seq) END) AS finished_at, \
-             m.model_name, m.thinking_level, \
+            ", m.model_name, m.thinking_level, \
              CASE WHEN EXISTS(SELECT 1 FROM run_reasoning rr WHERE ",
         )
         .join_space("rr", "runs")
@@ -576,34 +571,86 @@ pub(super) async fn read_run_input_messages(
         }
     }
     if max_seq > min_seq {
-        for chunk in batch_chunks(exec.dialect(), &unique_runs) {
-            let run_ids = id_strings(chunk);
-            let mut q = exec.sql();
-            q.push("SELECT data FROM events WHERE ")
-                .where_space()
-                .push("kind = ")
-                .bind(EventKind::RunSteered.as_str())
-                .push(" AND seq > ")
-                .bind(min_seq.as_i64())
-                .push(" AND seq <= ")
-                .bind(max_seq.as_i64())
-                .push(" AND ")
-                .json_text_field("data", "run")
-                .push(" ")
-                .in_strings(&run_ids)
-                .push(" ORDER BY seq ASC");
-            for row in exec.fetch_all(q).await? {
-                let data = row.get_str("data")?;
-                if let Ok(steered) = serde_json::from_str::<neha::record::RunSteered>(&data) {
-                    let list = by_run.entry(steered.run).or_default();
-                    if !list.contains(&steered.message) {
-                        list.push(steered.message);
-                    }
+        if event_facts_readable(exec).await? {
+            read_run_steers(exec, &unique_runs, min_seq, max_seq, &mut by_run).await?;
+        } else {
+            read_run_steers_from_events(exec, &unique_runs, min_seq, max_seq, &mut by_run).await?;
+        }
+    }
+    Ok(by_run)
+}
+
+/// Reads each Run's steering Message IDs in `(min_seq, max_seq]` from the
+/// `run_steers` projection table, in ascending event `seq` order.
+async fn read_run_steers(
+    exec: &mut DbExec<'_>,
+    runs: &[Id],
+    min_seq: Seq,
+    max_seq: Seq,
+    by_run: &mut HashMap<Id, Vec<Id>>,
+) -> Result<(), StoreError> {
+    for chunk in batch_chunks(exec.dialect(), runs) {
+        let run_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT run_id, message_id FROM run_steers WHERE ")
+            .where_space()
+            .push("run_id ")
+            .in_strings(&run_ids)
+            .push(" AND seq > ")
+            .bind(min_seq.as_i64())
+            .push(" AND seq <= ")
+            .bind(max_seq.as_i64())
+            .push(" ORDER BY seq ASC");
+        for row in exec.fetch_all(q).await? {
+            let run_id = required_id(row.get_str("run_id")?)?;
+            let message_id = required_id(row.get_str("message_id")?)?;
+            let list = by_run.entry(run_id).or_default();
+            if !list.contains(&message_id) {
+                list.push(message_id);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads each Run's steering Message IDs in `(min_seq, max_seq]` from the
+/// `RunSteered` events.
+///
+/// Only the pre-schema-77 PostgreSQL mixed-version fallback uses this read.
+async fn read_run_steers_from_events(
+    exec: &mut DbExec<'_>,
+    runs: &[Id],
+    min_seq: Seq,
+    max_seq: Seq,
+    by_run: &mut HashMap<Id, Vec<Id>>,
+) -> Result<(), StoreError> {
+    for chunk in batch_chunks(exec.dialect(), runs) {
+        let run_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT data FROM events WHERE ")
+            .where_space()
+            .push("kind = ")
+            .bind(EventKind::RunSteered.as_str())
+            .push(" AND seq > ")
+            .bind(min_seq.as_i64())
+            .push(" AND seq <= ")
+            .bind(max_seq.as_i64())
+            .push(" AND ")
+            .json_text_field("data", "run")
+            .push(" ")
+            .in_strings(&run_ids)
+            .push(" ORDER BY seq ASC");
+        for row in exec.fetch_all(q).await? {
+            let data = row.get_str("data")?;
+            if let Ok(steered) = serde_json::from_str::<neha::record::RunSteered>(&data) {
+                let list = by_run.entry(steered.run).or_default();
+                if !list.contains(&steered.message) {
+                    list.push(steered.message);
                 }
             }
         }
     }
-    Ok(by_run)
+    Ok(())
 }
 
 pub(super) async fn read_subagents(

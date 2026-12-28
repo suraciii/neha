@@ -485,60 +485,6 @@ impl Fixture {
         }
     }
 
-    async fn plugin_query_plan(&self) -> String {
-        match self {
-            Self::Sqlite { home, .. } => {
-                let options = sqlx::sqlite::SqliteConnectOptions::new()
-                    .filename(home.db_path())
-                    .create_if_missing(false);
-                let mut connection = sqlx::SqliteConnection::connect_with(&options)
-                    .await
-                    .unwrap();
-                let rows = sqlx::query(
-                    "EXPLAIN QUERY PLAN SELECT seq FROM events \
-                     WHERE kind IN ('neha.plugin.installed', 'neha.plugin.updated', \
-                     'neha.plugin.removed') AND seq > 0 ORDER BY kind, seq",
-                )
-                .fetch_all(&mut connection)
-                .await
-                .unwrap();
-                rows.iter()
-                    .map(|row| row.get::<String, _>("detail"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }
-            #[cfg(feature = "postgres")]
-            Self::Postgres { _pool, space, .. } => {
-                let mut tx = neha_sql::db::ScopedPgTx::begin_read(_pool, *space)
-                    .await
-                    .unwrap();
-                // Tiny fixtures do not yield natural index plans. This setting
-                // proves index availability and key shape only; it is not a
-                // claim about the production planner's chosen access path.
-                sqlx::query("SET LOCAL enable_seqscan = off")
-                    .execute(tx.conn_mut())
-                    .await
-                    .unwrap();
-                let rows = sqlx::query(
-                    "EXPLAIN (FORMAT TEXT) SELECT seq FROM events \
-                     WHERE space_id = $1 AND kind IN ($2, $3, $4) AND seq > $5 ORDER BY kind, seq",
-                )
-                .bind(*space.as_uuid())
-                .bind(EventKind::PluginInstalled.as_str())
-                .bind(EventKind::PluginUpdated.as_str())
-                .bind(EventKind::PluginRemoved.as_str())
-                .bind(0_i64)
-                .fetch_all(tx.conn_mut())
-                .await
-                .unwrap();
-                rows.iter()
-                    .map(|row| row.get::<String, _>("QUERY PLAN"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }
-        }
-    }
-
     async fn run_query_plans(&self) -> (String, String, String, String, String, String, String) {
         match self {
             Self::Sqlite { home, .. } => {
@@ -783,60 +729,6 @@ impl Fixture {
                     subagent_parent,
                     file_sha256,
                 )
-            }
-        }
-    }
-
-    async fn assert_event_index_idempotent(&self) {
-        match self {
-            Self::Sqlite { home, .. } => {
-                let options = sqlx::sqlite::SqliteConnectOptions::new()
-                    .filename(home.db_path())
-                    .create_if_missing(false);
-                let mut connection = sqlx::SqliteConnection::connect_with(&options)
-                    .await
-                    .unwrap();
-                neha_record_sql::schema::migrate(&mut connection)
-                    .await
-                    .unwrap();
-                neha_record_sql::schema::migrate(&mut connection)
-                    .await
-                    .unwrap();
-                let count: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM sqlite_master \
-                     WHERE type = 'index' AND name = 'events_kind_seq'",
-                )
-                .fetch_one(&mut connection)
-                .await
-                .unwrap();
-                assert_eq!(count, 1);
-            }
-            #[cfg(feature = "postgres")]
-            Self::Postgres { schema, url, .. } => {
-                let mut connection = sqlx::postgres::PgConnection::connect(url).await.unwrap();
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "SET search_path TO {schema}, public"
-                )))
-                .execute(&mut connection)
-                .await
-                .unwrap();
-                for _ in 0..2 {
-                    sqlx::query(
-                        "CREATE INDEX IF NOT EXISTS events_kind_seq \
-                         ON events(space_id, kind, seq)",
-                    )
-                    .execute(&mut connection)
-                    .await
-                    .unwrap();
-                }
-                let count: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM pg_indexes \
-                     WHERE schemaname = current_schema() AND indexname = 'events_kind_seq'",
-                )
-                .fetch_one(&mut connection)
-                .await
-                .unwrap();
-                assert_eq!(count, 1);
             }
         }
     }
@@ -4739,7 +4631,7 @@ fn usage(uncached_input: u64) -> neha::usage::Usage {
     }
 }
 
-async fn usage_and_plugin_contract(fixture: &Fixture) {
+async fn usage_contract(fixture: &Fixture) {
     let base = base(fixture).await;
     let now = Timestamp::from_microseconds(NOW_MICROS).unwrap();
     let old = terminal_run(
@@ -5113,70 +5005,6 @@ async fn usage_and_plugin_contract(fixture: &Fixture) {
             .unwrap()
             .is_none()
     );
-
-    let plugin = Id::new();
-    let installed = fixture
-        .append(
-            vec![draft(
-                EventKind::PluginInstalled,
-                Author::User(base.owner.account.id),
-                json!({"plugin": plugin, "name": "reports", "version": "1.0.0",
-                       "digest": "a".repeat(64), "source": "https://example.com/reports",
-                       "servers": [], "skills": []}),
-            )],
-            None,
-        )
-        .await
-        .remove(0);
-    let updated = fixture
-        .append(
-            vec![draft(
-                EventKind::PluginUpdated,
-                Author::User(base.owner.account.id),
-                json!({"plugin": plugin, "name": "reports", "version": "2.0.0",
-                       "digest": "b".repeat(64), "source": "https://example.com/reports",
-                       "servers": [], "skills": []}),
-            )],
-            None,
-        )
-        .await
-        .remove(0);
-    let removed = fixture
-        .append(
-            vec![draft(
-                EventKind::PluginRemoved,
-                Author::User(base.owner.account.id),
-                json!({"plugin": plugin}),
-            )],
-            None,
-        )
-        .await
-        .remove(0);
-    let kinds = [
-        EventKind::PluginInstalled,
-        EventKind::PluginUpdated,
-        EventKind::PluginRemoved,
-    ];
-    let events = fixture
-        .reader()
-        .plugin_events(&kinds, Seq::ZERO, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        events.iter().map(|event| event.seq).collect::<Vec<_>>(),
-        vec![installed.seq, updated.seq, removed.seq]
-    );
-    assert!(events.iter().all(|event| kinds.contains(&event.kind)));
-    let page = fixture
-        .reader()
-        .plugin_events(&kinds, installed.seq, Some(1))
-        .await
-        .unwrap();
-    assert_eq!(page.len(), 1);
-    assert_eq!(page[0].seq, updated.seq);
-    let plan = fixture.plugin_query_plan().await;
-    assert!(plan.contains("events_kind_seq"), "plugin scan plan: {plan}");
-    fixture.assert_event_index_idempotent().await;
 }
 
 /// Schema 69 usage summaries maintained by the projection write path.
@@ -5362,19 +5190,19 @@ async fn postgres_projection_usage_summary_contract() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sqlite_projection_usage_and_plugin_contract() {
+async fn sqlite_projection_usage_contract() {
     let fixture = Fixture::sqlite().await;
-    usage_and_plugin_contract(&fixture).await;
+    usage_contract(&fixture).await;
     fixture.shutdown().await;
 }
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
-async fn postgres_projection_usage_and_plugin_contract() {
+async fn postgres_projection_usage_contract() {
     let Some(fixture) = Fixture::postgres_isolated().await else {
         return;
     };
-    usage_and_plugin_contract(&fixture).await;
+    usage_contract(&fixture).await;
     fixture.shutdown_and_drop_schema().await;
 }
 

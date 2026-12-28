@@ -1,9 +1,9 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha::schema::{
-    BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
-    MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
-    UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
+    BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION,
+    MEMORY_TOMBSTONES_SCHEMA_VERSION, MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION,
+    READ_WATERMARKS_SCHEMA_VERSION, UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
 };
 use neha_deployment::test_support::postgres::{
     HOST_SCHEMA_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_V39_TABLES, V37_TABLES,
@@ -211,6 +211,21 @@ impl Rollout {
             sqlx::query("DROP TABLE IF EXISTS memory_tombstones")
                 .execute(&admin)
                 .await?;
+        }
+        if space_version < EVENT_FACTS_SCHEMA_VERSION {
+            sqlx::query("DROP TABLE IF EXISTS run_steers")
+                .execute(&admin)
+                .await?;
+            for statement in [
+                "ALTER TABLE tasks DROP COLUMN IF EXISTS external_taint",
+                "ALTER TABLE tasks DROP COLUMN IF EXISTS origin_message_id",
+                "DROP INDEX IF EXISTS runs_queued_at",
+                "ALTER TABLE runs DROP COLUMN IF EXISTS origin_automation_id",
+                "ALTER TABLE runs DROP COLUMN IF EXISTS queued_at",
+                "ALTER TABLE runs DROP COLUMN IF EXISTS locale",
+            ] {
+                sqlx::query(statement).execute(&admin).await?;
+            }
         }
         if space_version < BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION {
             sqlx::query("ALTER TABLE background_processes DROP COLUMN IF EXISTS origin_run_id")
@@ -589,6 +604,11 @@ impl Rollout {
         Ok(neha_record_sql::postgres::v76_schema_present(&mut connection).await?)
     }
 
+    async fn v77_objects_present(&self) -> Result<bool> {
+        let mut connection = self.admin.acquire().await?;
+        Ok(neha_record_sql::postgres::v77_schema_present(&mut connection).await?)
+    }
+
     async fn host_v20_objects_present(&self) -> Result<bool> {
         let tables: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_catalog.pg_class c \
@@ -754,8 +774,12 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the old binary requires the schema 75 background process columns"
     );
     assert!(
-        !rollout.v76_objects_present().await?,
-        "the old binary predates the Memory tombstone projection"
+        rollout.v76_objects_present().await?,
+        "the old binary carries the schema 76 Memory tombstone projection"
+    );
+    assert!(
+        !rollout.v77_objects_present().await?,
+        "the old binary predates the schema 77 event-fact columns and run_steers table"
     );
     let old_host = rollout.old_host;
     assert_eq!(
@@ -868,6 +892,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "expand must install the Memory tombstone projection"
     );
     assert!(
+        rollout.v77_objects_present().await?,
+        "expand must install the schema 77 event-fact columns and run_steers table"
+    );
+    assert!(
         rollout.host_v20_objects_present().await?,
         "expand must install the Host 20 Account-credit objects"
     );
@@ -977,8 +1005,9 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     .bind([1_u8; 32].as_slice())
     .execute(&rollout.admin)
     .await?;
-    // The oldest online fixture has read watermarks but predates both the
-    // background process columns and the Memory tombstone projection.
+    // The oldest online fixture carries schema 75 background process columns
+    // but predates the schema 76 Memory tombstone projection and the schema 77
+    // event-fact columns and run_steers table.
     assert!(
         rollout.baseline_objects_present().await?,
         "the oldest supported baseline must keep every baseline object"
@@ -1032,11 +1061,18 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "the oldest online fixture must have read_watermarks before expand"
     );
     assert!(
-        !rollout.v75_objects_present().await?,
-        "the oldest supported fixture must not have the schema 75 background_processes.origin_run_id column before expand"
+        rollout.v75_objects_present().await?,
+        "the oldest supported fixture carries the schema 75 background_processes.origin_run_id column before expand"
     );
-    assert!(!rollout.v76_objects_present().await?);
-    // The pinned binary requires the background process columns.
+    assert!(
+        !rollout.v76_objects_present().await?,
+        "the oldest supported fixture predates the schema 76 Memory tombstone projection"
+    );
+    assert!(
+        !rollout.v77_objects_present().await?,
+        "the oldest supported fixture predates the schema 77 event-fact columns and run_steers table"
+    );
+    // The pinned binary requires the Memory tombstone projection.
     let old_before = rollout
         .start_space(&rollout.old_binary, "old-before-baseline-expand")
         .await;
@@ -1110,6 +1146,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "expand must install the schema 75 background_processes.origin_run_id column on the oldest supported baseline"
     );
     assert!(rollout.v76_objects_present().await?);
+    assert!(
+        rollout.v77_objects_present().await?,
+        "expand must install the schema 77 event-fact columns and run_steers table on the oldest supported baseline"
+    );
     assert_eq!(
         rollout.versions().await?,
         (
@@ -1285,6 +1325,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
     );
     assert!(rollout.v76_objects_present().await?);
     assert!(
+        rollout.v77_objects_present().await?,
+        "contract must keep the schema 77 event-fact columns and run_steers table"
+    );
+    assert!(
         rollout.host_v20_objects_present().await?,
         "contract must keep the Host 20 Account-credit objects"
     );
@@ -1369,7 +1413,8 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
-    // The unexpanded previous release lacks the Memory tombstone projection.
+    // The unexpanded previous release lacks the schema 77 event-fact columns
+    // and run_steers table.
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),

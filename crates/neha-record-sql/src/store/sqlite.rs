@@ -269,12 +269,6 @@ impl ReadBackend for SqliteReader {
         Box::pin(read_routing(&self.pool, ids))
     }
 
-    fn automation_prompt_source(
-        &self,
-        work: Id,
-    ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
-        Box::pin(read_automation_prompt_source(&self.pool, work))
-    }
     fn task_created_origin(
         &self,
         task: Id,
@@ -325,12 +319,6 @@ impl ReadBackend for SqliteStore {
         Box::pin(read_routing(&self.reader, ids))
     }
 
-    fn automation_prompt_source(
-        &self,
-        work: Id,
-    ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
-        Box::pin(read_automation_prompt_source(&self.reader, work))
-    }
     fn task_created_origin(
         &self,
         task: Id,
@@ -1637,16 +1625,6 @@ pub async fn verify_database(
         projection_metadata::verify_space_record(&mut DbExec::Sqlite(&mut transaction)).await?;
     transaction.commit().await?;
     Ok(report)
-}
-
-async fn read_automation_prompt_source(
-    pool: &SqlitePool,
-    work: Id,
-) -> Result<Option<(String, Id)>, StoreError> {
-    let mut read = DbRead::acquire_sqlite(pool).await.map_err(sql_error)?;
-    reads::read_automation_prompt_source(&mut read.exec(), work)
-        .await
-        .map_err(StoreError::from)
 }
 
 async fn read_task_created_origin(
@@ -5330,21 +5308,5 @@ mod sqlite_template_tests {
             .await
             .expect("INDEXED BY runs_standing_active succeeds after reopen");
         assert_eq!(active, vec![run]);
-
-        let prompt_source = reader
-            .automation_prompt_source(work)
-            .await
-            .expect("legacy neha.standing_work.added prompt source is found");
-        assert_eq!(
-            prompt_source,
-            Some(("Summarize overnight activity.".to_owned(), user))
-        );
-
-        let plugin_events = reader
-            .plugin_events(&[EventKind::AutomationAdded], Seq::ZERO, Some(10))
-            .await
-            .expect("plugin_events finds legacy standing_work kind");
-        assert_eq!(plugin_events.len(), 1);
-        assert_eq!(plugin_events[0].kind, EventKind::AutomationAdded);
     }
 }

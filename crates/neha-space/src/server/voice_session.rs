@@ -34,8 +34,9 @@ use neha::surface::{CommandCall, MessageSend, MessageSendResult};
 use neha::usage::Usage;
 use neha_model_client::speech::default_cosyvoice_voice;
 use neha_model_client::{
-    CosyVoiceRequest, ModelError, RealtimeSttRequest, RealtimeSttSession, SpeechAudioFormat,
-    SttDialect, SttEvent, SynthesizeRequest, TranscribeReply, TranscribeRequest, TtsEvent,
+    CosyVoiceRequest, CosyVoiceSession, ModelError, RealtimeSttRequest, RealtimeSttSession,
+    SpeechAudioFormat, SttDialect, SttEagerness, SttEvent, SttTurnDetection, SynthesizeRequest,
+    TranscribeReply, TranscribeRequest, TtsEvent,
 };
 use neha_record::billing::RunUsageMeter;
 use neha_space_api::voice::{VoiceClientFrame, VoiceServerFrame};
@@ -61,6 +62,7 @@ mod spoken_filter;
 mod state;
 mod stt;
 mod tts;
+mod tts_turn;
 
 // The parts the submodules share with each other.
 use self::conversation::Conversation;
@@ -73,6 +75,7 @@ use self::state::{
 };
 use self::stt::SttPlan;
 use self::tts::{Synthesis, TtsFailure, TtsPlan, TtsWire, retire_synthesis, spawn_synthesis};
+use self::tts_turn::{TtsTurn, TtsTurnConfig, spawn_tts_turn};
 use crate::commands::Outcome;
 use crate::commands::plane::{VoiceRegistration, VoiceSink};
 use crate::identity::{Account, Session as Credential};
@@ -97,6 +100,9 @@ const MAX_UTTERANCE_BYTES: usize = MAX_UTTERANCE_MS as usize * PCM16_BYTES_PER_M
 
 /// The shortest utterance worth a Provider's while: about 200 ms.
 const MIN_UTTERANCE_BYTES: usize = 200 * PCM16_BYTES_PER_MS;
+
+/// The audio kept before a speech start in continuous streaming: two seconds.
+const STT_PREBUFFER_BYTES: usize = 2 * 1000 * PCM16_BYTES_PER_MS;
 
 /// How long a committed realtime transcription may take to answer before the
 /// utterance goes to the recording endpoint instead.
@@ -178,6 +184,20 @@ pub(super) struct SessionQuery {
     voice: Option<String>,
     language: Option<String>,
     locale: Option<String>,
+    vad: Option<String>,
+}
+
+/// The voice-activity-detection preference of one session query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VadPreference {
+    /// The Provider's default: OpenAI semantic VAD, Qwen server VAD.
+    Auto,
+    /// Upstream semantic VAD, which Qwen resolves to server VAD.
+    Semantic,
+    /// Upstream silence-threshold server VAD.
+    Server,
+    /// No upstream VAD; the client's start/stop and commit protocol.
+    Off,
 }
 
 /// The validated speech preferences of one session.
@@ -192,6 +212,8 @@ struct SessionPreferences {
     language: Option<String>,
     /// The UI locale the Bot's own prompts speak.
     locale: Locale,
+    /// The upstream voice-activity-detection preference.
+    vad: VadPreference,
 }
 
 impl SessionPreferences {
@@ -215,12 +237,29 @@ impl SessionPreferences {
                 ));
             }
         };
+        let vad = match query
+            .vad
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            None => VadPreference::Auto,
+            Some("semantic_vad") => VadPreference::Semantic,
+            Some("server_vad") => VadPreference::Server,
+            Some("off") => VadPreference::Off,
+            Some(_) => {
+                return Err(ApiError::invalid_argument(
+                    "the voice activity detection must be semantic_vad, server_vad, or off",
+                ));
+            }
+        };
         Ok(Self {
             stt: pair(query.stt_provider, query.stt_model)?,
             tts: pair(query.tts_provider, query.tts_model)?,
             voice,
             language: parse_language_hint(query.language.as_deref())?,
             locale: session_locale(query.locale.as_deref()),
+            vad,
         })
     }
 }
@@ -362,11 +401,17 @@ async fn conversation_targets(
             } else {
                 Some(target.clone())
             };
+            let turn_detection = if streaming {
+                resolve_turn_detection(preferences.vad, &target.model_name)
+            } else {
+                None
+            };
             Some(SttPlan {
                 target,
                 streaming,
                 fallback,
                 language: preferences.language.clone(),
+                turn_detection,
             })
         }
         Err(error) if preferences.stt.is_none() && error.code() == ErrorCode::InvalidArgument => {
@@ -392,6 +437,38 @@ async fn conversation_targets(
         Err(error) => return Err(error),
     };
     Ok((stt, tts))
+}
+
+/// Resolves upstream voice-activity detection for one streaming transcription
+/// Model.
+///
+/// OpenAI's realtime transcription defaults to semantic VAD; Qwen's realtime
+/// protocol has only server VAD, so a semantic request resolves to it. The
+/// live-only OpenAI names that do not take `turn_detection` resolve to off
+/// automatically, and an explicit `off` turns it off for every Model.
+fn resolve_turn_detection(preference: VadPreference, model_name: &str) -> Option<SttTurnDetection> {
+    let kind = streaming_transcribe_kind(model_name)?;
+    let dialect = SttDialect::from(kind);
+    if preference == VadPreference::Off {
+        return None;
+    }
+    let lower = model_name.trim().to_ascii_lowercase();
+    if dialect == SttDialect::OpenAi
+        && (lower.contains("live-transcribe") || lower.contains("realtime-whisper"))
+    {
+        return None;
+    }
+    match dialect {
+        SttDialect::DashScopeQwen => Some(SttTurnDetection::ServerVad),
+        SttDialect::OpenAi => Some(match preference {
+            VadPreference::Server => SttTurnDetection::ServerVad,
+            VadPreference::Auto | VadPreference::Semantic | VadPreference::Off => {
+                SttTurnDetection::SemanticVad {
+                    eagerness: SttEagerness::Auto,
+                }
+            }
+        }),
+    }
 }
 
 /// The slot one conversation holds on its Chat; it leaves when this drops.
@@ -524,7 +601,14 @@ async fn serve(setup: SessionSetup) {
         synthesizing: 0,
         tts_tasks: HashMap::new(),
         aborted_tts: BTreeSet::new(),
+        tts_turn: None,
+        tts_turn_seqs: BTreeSet::new(),
+        tts_pause_pending: false,
+        tts_end_pending: false,
         stt_fallback: false,
+        stt_continuous: false,
+        stt_prebuffer: Vec::new(),
+        stt_pending_speech: false,
         stt_session: None,
         stt_task: None,
         stt_open_task: None,
@@ -611,6 +695,12 @@ async fn serve(setup: SessionSetup) {
                 .as_ref()
                 .map(|plan| plan.wire.as_str().to_owned()),
             mode: conversation.mode.to_owned(),
+            server_vad: Some(
+                conversation
+                    .stt
+                    .as_ref()
+                    .is_some_and(|plan| plan.turn_detection.is_some()),
+            ),
         });
         if out.send(frame).await.is_ok() {
             conversation.announce_hydrated_waits().await;
@@ -878,7 +968,51 @@ fn str_at(data: &Value, key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Locale, session_locale};
+    use super::{Locale, VadPreference, resolve_turn_detection, session_locale};
+    use neha_model_client::{SttEagerness, SttTurnDetection};
+
+    #[test]
+    fn turn_detection_resolves_by_provider_model_and_preference() {
+        let semantic = Some(SttTurnDetection::SemanticVad {
+            eagerness: SttEagerness::Auto,
+        });
+        assert_eq!(
+            resolve_turn_detection(VadPreference::Auto, "gpt-4o-transcribe"),
+            semantic
+        );
+        assert_eq!(
+            resolve_turn_detection(VadPreference::Semantic, "gpt-4o-transcribe"),
+            semantic
+        );
+        assert_eq!(
+            resolve_turn_detection(VadPreference::Server, "gpt-4o-transcribe"),
+            Some(SttTurnDetection::ServerVad)
+        );
+        assert_eq!(
+            resolve_turn_detection(VadPreference::Auto, "qwen3-asr-flash-realtime"),
+            Some(SttTurnDetection::ServerVad)
+        );
+        assert_eq!(
+            resolve_turn_detection(VadPreference::Semantic, "qwen3-asr-flash-realtime"),
+            Some(SttTurnDetection::ServerVad)
+        );
+        assert_eq!(
+            resolve_turn_detection(VadPreference::Off, "gpt-4o-transcribe"),
+            None
+        );
+        assert_eq!(
+            resolve_turn_detection(VadPreference::Auto, "gpt-live-transcribe"),
+            None
+        );
+        assert_eq!(
+            resolve_turn_detection(VadPreference::Server, "gpt-live-transcribe"),
+            None
+        );
+        assert_eq!(
+            resolve_turn_detection(VadPreference::Auto, "whisper-1"),
+            None
+        );
+    }
 
     #[test]
     fn the_session_locale_parses_tags_and_falls_back_to_english() {

@@ -2,11 +2,13 @@
 //!
 //! Two transcription dialects turn a live 16 kHz PCM stream into partial and
 //! final transcripts: OpenAI Realtime Transcription and DashScope Qwen3-ASR
-//! Realtime. DashScope CosyVoice turns one text into a stream of 24 kHz PCM.
-//! Each session owns one socket and a background task that speaks the wire
-//! protocol, so a caller only pushes audio or text and reads shared events.
-//! A session never retries: a failed connection or task comes back as an
-//! error, and the caller falls back to the batch endpoints.
+//! Realtime. DashScope CosyVoice turns text into a stream of 24 kHz PCM; a
+//! synthesis session keeps its socket across tasks, so text queued after one
+//! task finished starts the next on the same connection. Each session owns
+//! one socket and a background task that speaks the wire protocol, so a
+//! caller only pushes audio or text and reads shared events. A session never
+//! retries: a failed connection or task comes back as an error, and the
+//! caller falls back to the batch endpoints.
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -16,7 +18,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::{Sink, SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use neha::redact::SecretSet;
 use neha::surface::ProviderProtocol;
 use neha::usage::{ProviderScope, Usage};
@@ -69,6 +71,47 @@ impl From<neha::model::StreamingTranscribeKind> for SttDialect {
     }
 }
 
+/// How eagerly a Provider's semantic voice activity detection ends a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SttEagerness {
+    /// Wait longer before ending a turn.
+    Low,
+    /// End a turn with a balanced pause.
+    Medium,
+    /// End a turn promptly.
+    High,
+    /// Let the Provider choose its own threshold.
+    Auto,
+}
+
+impl SttEagerness {
+    /// The value the Provider's wire protocol names.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+/// Which upstream voice activity detection tells the session an utterance
+/// began and ended.
+///
+/// `None` on [`RealtimeSttRequest::turn_detection`] leaves turn detection off
+/// and keeps the client's explicit `commit` protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SttTurnDetection {
+    /// The Provider's semantic end-of-turn model (OpenAI Realtime).
+    SemanticVad {
+        /// How eagerly a turn ends.
+        eagerness: SttEagerness,
+    },
+    /// A silence-threshold server VAD.
+    ServerVad,
+}
+
 /// One realtime transcription session request to a Provider.
 pub struct RealtimeSttRequest<'a> {
     /// The Provider's base address, such as `https://api.openai.com/v1`.
@@ -89,6 +132,9 @@ pub struct RealtimeSttRequest<'a> {
     /// The language the speech is expected to be in; `None` lets the Provider
     /// detect it.
     pub language: Option<&'a str>,
+    /// Which upstream voice activity detection drives utterances; `None`
+    /// leaves turn detection off for the client's own `commit` protocol.
+    pub turn_detection: Option<SttTurnDetection>,
 }
 
 /// One event of a realtime transcription session, in the order the Provider
@@ -99,6 +145,9 @@ pub enum SttEvent {
     Ready,
     /// The Provider heard speech begin.
     SpeechStarted,
+    /// The Provider heard speech end; a final transcript follows when one
+    /// was produced.
+    SpeechStopped,
     /// The Provider's current text of the utterance in progress.
     Partial(String),
     /// The Provider finished an utterance. `duration_ms` is the length of the
@@ -107,6 +156,9 @@ pub enum SttEvent {
         text: String,
         duration_ms: Option<u64>,
     },
+    /// The transcription of one item failed; with turn detection the session
+    /// stays open for the next utterance.
+    ItemFailed,
     /// The Provider reported a failure, or the connection failed; the session
     /// ends right after.
     Error(ModelError),
@@ -219,12 +271,33 @@ pub fn default_cosyvoice_voice(model: &str) -> Option<&'static str> {
 }
 
 /// One event of a CosyVoice synthesis session, in the order the Provider
-/// produced it. `Closed` is always last.
+/// produced it. `Finished` ends one task and leaves the session open for the
+/// next text; `Closed` is always last.
 #[derive(Debug)]
 pub enum TtsEvent {
     /// The next bytes of mono PCM16 audio at the requested sample rate.
     Audio(Vec<u8>),
-    /// The Provider finished the text; the audio is complete.
+    /// The Provider began to synthesize one of the sentences it read the
+    /// task's text into.
+    SentenceStarted {
+        /// The sentence's position in the task, from 0.
+        index: u32,
+        /// The text the Provider synthesizes for this sentence.
+        text: String,
+    },
+    /// The Provider finished synthesizing one sentence.
+    SentenceEnded {
+        /// The sentence's position in the task, from 0.
+        index: u32,
+        /// The text the Provider synthesized for this sentence.
+        text: String,
+        /// The character usage of the whole task so far, when the Provider
+        /// reported it on this event; the caller reads it but never sums it
+        /// across events.
+        characters: Option<u64>,
+    },
+    /// The Provider finished the task's text; its audio is complete and the
+    /// session awaits the next text on the same socket.
     Finished,
     /// The Provider rejected or failed the task, or the connection failed.
     Error(ModelError),
@@ -232,7 +305,8 @@ pub enum TtsEvent {
     Closed,
 }
 
-/// One CosyVoice synthesis task over one WebSocket.
+/// A CosyVoice synthesis session over one WebSocket, which runs one task at a
+/// time and keeps the socket between them.
 ///
 /// The methods queue work for the session's own task and return at once.
 /// Dropping the session closes the socket.
@@ -243,20 +317,25 @@ pub struct CosyVoiceSession {
 }
 
 enum TtsCommand {
-    /// Text to append to the text already sent.
+    /// Text for the running task; with no task running, text starts the next.
     Text(String),
-    /// Finish the task once the text is synthesized.
+    /// Finish the running task once the text is synthesized; with no task
+    /// running, the request is ignored.
     Finish,
 }
 
 impl CosyVoiceSession {
-    /// Appends text for the Provider to synthesize after what it has.
+    /// Queues text for the Provider to synthesize after what it has.
+    ///
+    /// Once a task finished, the next text starts a new task on the same
+    /// socket before it is sent; queued texts keep their order.
     pub fn send_text(&self, text: &str) {
         self.queue(TtsCommand::Text(text.to_owned()));
     }
 
     /// Ends the task; the Provider answers with [`TtsEvent::Finished`] once
-    /// the audio is complete.
+    /// the audio is complete, and the session stays open for the next text.
+    /// With no task running, the request is ignored.
     pub fn finish(&self) {
         self.queue(TtsCommand::Finish);
     }
@@ -275,6 +354,43 @@ impl CosyVoiceSession {
         if self.commands.send(command).is_err() {
             self.closed.store(true, Ordering::SeqCst);
         }
+    }
+}
+
+/// The synthesis parameters every task of one CosyVoice session runs with.
+struct TtsParameters {
+    /// The Model's name at the Provider, such as `cosyvoice-v2`.
+    model: String,
+    /// The voice to read in.
+    voice: String,
+    /// The sample rate of the PCM audio to return, such as `24000`.
+    sample_rate: u32,
+}
+
+impl TtsParameters {
+    /// The `run-task` request that starts task `task_id` with these
+    /// parameters.
+    fn run_task(&self, task_id: &str) -> Value {
+        json!({
+            "header": {
+                "action": "run-task",
+                "task_id": task_id,
+                "streaming": "duplex",
+            },
+            "payload": {
+                "task_group": "audio",
+                "task": "tts",
+                "function": "SpeechSynthesizer",
+                "model": self.model,
+                "input": {},
+                "parameters": {
+                    "text_type": "PlainText",
+                    "voice": self.voice,
+                    "format": "pcm",
+                    "sample_rate": self.sample_rate,
+                },
+            },
+        })
     }
 }
 
@@ -307,6 +423,7 @@ impl ModelClient {
         let endpoint = stt_endpoint(&request)?;
         let secrets = scrub_set(request.api_key);
         let mut socket = self.open_socket(&endpoint, request.provider_scope).await?;
+        let turn_detection = turn_detection_settings(request.dialect, request.turn_detection);
         let session = match request.dialect {
             SttDialect::OpenAi => json!({
                 "type": "transcription_session.update",
@@ -316,7 +433,7 @@ impl ModelClient {
                         Some(request.model),
                         request.language,
                     ),
-                    "turn_detection": null,
+                    "turn_detection": turn_detection,
                 },
             }),
             SttDialect::DashScopeQwen => json!({
@@ -325,7 +442,7 @@ impl ModelClient {
                     "input_audio_format": "pcm",
                     "sample_rate": 16000,
                     "input_audio_transcription": transcription_settings(None, request.language),
-                    "turn_detection": null,
+                    "turn_detection": turn_detection,
                 },
             }),
         };
@@ -344,6 +461,7 @@ impl ModelClient {
         tokio::spawn(stt_task(
             socket,
             request.dialect,
+            request.turn_detection.is_some(),
             queued,
             events,
             Arc::clone(&closed),
@@ -357,14 +475,15 @@ impl ModelClient {
         })
     }
 
-    /// Opens one CosyVoice synthesis task.
+    /// Opens one CosyVoice synthesis session and starts its first task.
     ///
     /// The Provider's `task-started` event is awaited before the call
     /// returns, so text can be appended at once and no text or finish frame
     /// can reach the wire before the task runs. A refused handshake, a task
     /// the Provider fails before it starts, or a policy refusal is an error
     /// for the caller to fall back on; a task that fails after it started
-    /// arrives as a [`TtsEvent::Error`]. The connection is attempted once.
+    /// arrives as a [`TtsEvent::Error`]. The connection is attempted once,
+    /// and the session keeps it for every later task.
     pub async fn connect_cosyvoice_tts(
         &self,
         request: CosyVoiceRequest<'_>,
@@ -387,47 +506,30 @@ impl ModelClient {
                 ))
             })?,
         };
+        let parameters = TtsParameters {
+            model: request.model.to_owned(),
+            voice: voice.to_owned(),
+            sample_rate: request.sample_rate,
+        };
         let endpoint = tts_endpoint(&request)?;
         let secrets = scrub_set(request.api_key);
         let mut socket = self.open_socket(&endpoint, request.provider_scope).await?;
         let task_id = neha::id::Id::new().to_string();
-        send_json(
-            &mut socket,
-            &json!({
-                "header": {
-                    "action": "run-task",
-                    "task_id": task_id,
-                    "streaming": "duplex",
-                },
-                "payload": {
-                    "task_group": "audio",
-                    "task": "tts",
-                    "function": "SpeechSynthesizer",
-                    "model": request.model,
-                    "input": {},
-                    "parameters": {
-                        "text_type": "PlainText",
-                        "voice": voice,
-                        "format": "pcm",
-                        "sample_rate": request.sample_rate,
-                    },
-                },
-            }),
-        )
-        .await?;
+        send_json(&mut socket, &parameters.run_task(&task_id)).await?;
         await_task_started(&mut socket, &secrets).await?;
         tracing::debug!(
             target: "neha::model",
             event = "model.cosyvoice_task_started",
             provider = %request.provider,
             model = %request.model,
-            "the CosyVoice task is started"
+            "the first CosyVoice task is started"
         );
         let (commands, queued) = mpsc::unbounded_channel();
         let (events, received) = mpsc::unbounded_channel();
         let closed = Arc::new(AtomicBool::new(false));
         tokio::spawn(tts_task(
             socket,
+            parameters,
             task_id,
             queued,
             events,
@@ -636,6 +738,35 @@ fn transcription_settings(model: Option<&str>, language: Option<&str>) -> Value 
     Value::Object(settings)
 }
 
+/// The `turn_detection` object of a realtime session update.
+///
+/// `None` leaves turn detection off for the client's explicit commit
+/// protocol. DashScope's Qwen session has no semantic VAD mode, so a semantic
+/// request resolves to its server VAD settings.
+fn turn_detection_settings(dialect: SttDialect, detection: Option<SttTurnDetection>) -> Value {
+    match (dialect, detection) {
+        (_, None) => Value::Null,
+        (SttDialect::OpenAi, Some(SttTurnDetection::SemanticVad { eagerness })) => json!({
+            "type": "semantic_vad",
+            "eagerness": eagerness.as_str(),
+        }),
+        (SttDialect::OpenAi, Some(SttTurnDetection::ServerVad)) => json!({
+            "type": "server_vad",
+            "threshold": 0.5,
+            "prefix_padding_ms": 300,
+            "silence_duration_ms": 500,
+        }),
+        (
+            SttDialect::DashScopeQwen,
+            Some(SttTurnDetection::SemanticVad { .. } | SttTurnDetection::ServerVad),
+        ) => json!({
+            "type": "server_vad",
+            "threshold": 0.2,
+            "silence_duration_ms": 400,
+        }),
+    }
+}
+
 /// Adds the fresh `event_id` every DashScope Qwen client event carries.
 ///
 /// DashScope echoes the id on the events that answer a client event; OpenAI
@@ -652,6 +783,7 @@ fn with_event_id(dialect: SttDialect, mut frame: Value) -> Value {
 async fn stt_task(
     socket: Socket,
     dialect: SttDialect,
+    vad: bool,
     mut commands: mpsc::UnboundedReceiver<SttCommand>,
     events: mpsc::UnboundedSender<SttEvent>,
     closed: Arc<AtomicBool>,
@@ -664,6 +796,10 @@ async fn stt_task(
     let mut committed: VecDeque<u64> = VecDeque::new();
     let mut uncommitted_ms = 0_u64;
     let mut since_final_ms = 0_u64;
+    // In VAD mode, audio length is cumulative and speech starts queue their
+    // offsets, so overlapping utterances keep their own duration.
+    let mut vad_audio_ms = 0_u64;
+    let mut speech_starts: VecDeque<u64> = VecDeque::new();
     let mut close_after_final = false;
     let mut deadline: Option<tokio::time::Instant> = None;
     // The command that ended a run of queued audio while it was coalesced.
@@ -696,6 +832,9 @@ async fn stt_task(
                     let milliseconds = audio.len() as u64 / 32;
                     uncommitted_ms += milliseconds;
                     since_final_ms += milliseconds;
+                    if vad {
+                        vad_audio_ms += milliseconds;
+                    }
                     let payload = match dialect {
                         SttDialect::OpenAi => STANDARD.encode(resampler.push(&audio)),
                         SttDialect::DashScopeQwen => STANDARD.encode(&audio),
@@ -728,12 +867,15 @@ async fn stt_task(
                             )
                             .await
                         }
+                        // With turn detection the Provider ends utterances
+                        // itself: Finish must not commit audio it never asked
+                        // for, and no transcript is pending. Without it,
                         // OpenAI transcribes the buffer committed here, and the
                         // socket closes after that transcript. A session whose
                         // audio was already committed (including one whose final
                         // transcript arrived first) is not committed a second
                         // time: only audio after the last commit is sent again.
-                        SttDialect::OpenAi if sent == 0 => Ok(()),
+                        SttDialect::OpenAi if vad || sent == 0 => Ok(()),
                         SttDialect::OpenAi => {
                             committed.push_back(sent);
                             commit(&mut writer, dialect).await
@@ -754,17 +896,42 @@ async fn stt_task(
                     };
                     match stt_frame(&value, &secrets) {
                         Some(SttFrame::SpeechStarted) => {
+                            if vad {
+                                speech_starts.push_back(vad_audio_ms);
+                            }
                             let _ = events.send(SttEvent::SpeechStarted);
+                        }
+                        Some(SttFrame::SpeechStopped) => {
+                            let _ = events.send(SttEvent::SpeechStopped);
                         }
                         Some(SttFrame::Partial(text)) => {
                             let _ = events.send(SttEvent::Partial(text));
                         }
                         Some(SttFrame::Final(text)) => {
-                            let duration_ms = committed.pop_front().or(Some(since_final_ms));
-                            since_final_ms = 0;
+                            let duration_ms = if vad {
+                                let duration = speech_starts
+                                    .pop_front()
+                                    .map(|start| vad_audio_ms.saturating_sub(start))
+                                    .unwrap_or(0);
+                                Some(duration)
+                            } else {
+                                let duration = committed.pop_front().or(Some(since_final_ms));
+                                since_final_ms = 0;
+                                duration
+                            };
                             let _ = events.send(SttEvent::Final { text, duration_ms });
                             if close_after_final {
                                 break Ok(());
+                            }
+                        }
+                        Some(SttFrame::ItemFailed(error)) => {
+                            if vad {
+                                // One item failed; the session and its next
+                                // utterance continue, so no Error/Closed.
+                                speech_starts.pop_front();
+                                let _ = events.send(SttEvent::ItemFailed);
+                            } else {
+                                break Err(error);
                             }
                         }
                         Some(SttFrame::Finished) => break Ok(()),
@@ -802,12 +969,15 @@ where
 ///
 /// A `task-failed` event before the task starts is that error, scrubbed of
 /// the credential; a connection the Provider closes, or a task that never
-/// starts, is a transport failure. Other frames before `task-started` are
-/// ignored.
-async fn await_task_started(socket: &mut Socket, secrets: &SecretSet) -> Result<(), ModelError> {
+/// starts, is a transport failure. Other frames before `task-started`,
+/// sentence events included, are ignored.
+async fn await_task_started<R>(reader: &mut R, secrets: &SecretSet) -> Result<(), ModelError>
+where
+    R: Stream<Item = Result<Message, WsError>> + Unpin,
+{
     let started = async {
         loop {
-            match socket.next().await {
+            match reader.next().await {
                 None | Some(Ok(Message::Close(_))) => return Err(closed_error()),
                 Some(Ok(Message::Text(text))) => {
                     let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
@@ -816,7 +986,12 @@ async fn await_task_started(socket: &mut Socket, secrets: &SecretSet) -> Result<
                     match tts_frame(&value, secrets) {
                         Some(TtsFrame::Started) => return Ok(()),
                         Some(TtsFrame::Failed(error)) => return Err(error),
-                        Some(TtsFrame::Finished) | None => {}
+                        Some(
+                            TtsFrame::Finished
+                            | TtsFrame::SentenceStarted { .. }
+                            | TtsFrame::SentenceEnded { .. },
+                        )
+                        | None => {}
                     }
                 }
                 Some(Ok(
@@ -832,10 +1007,14 @@ async fn await_task_started(socket: &mut Socket, secrets: &SecretSet) -> Result<
     }
 }
 
-/// The CosyVoice task: writes the text, reads the audio, and maps the task's
-/// events onto the event channel until either side ends.
+/// The CosyVoice session task: writes the text, reads the audio, and maps
+/// each task's events onto the event channel until either side ends.
+///
+/// A `task-finished` event ends the task but not the socket: the next text
+/// starts a new task on it, and `finish` with no task running sends nothing.
 async fn tts_task(
     socket: Socket,
+    parameters: TtsParameters,
     task_id: String,
     mut commands: mpsc::UnboundedReceiver<TtsCommand>,
     events: mpsc::UnboundedSender<TtsEvent>,
@@ -843,6 +1022,8 @@ async fn tts_task(
     secrets: SecretSet,
 ) {
     let (mut writer, mut reader) = socket.split();
+    // The running task; `None` while the socket idles between tasks.
+    let mut task_id = Some(task_id);
     let mut deadline: Option<tokio::time::Instant> = None;
     let outcome = loop {
         tokio::select! {
@@ -850,8 +1031,24 @@ async fn tts_task(
             command = commands.recv() => match command {
                 None => break Ok(()),
                 Some(TtsCommand::Text(text)) => {
+                    let task = match task_id.clone() {
+                        Some(task) => task,
+                        None => {
+                            // The socket idles: start the next task, and
+                            // send no text before the Provider started it.
+                            let task = neha::id::Id::new().to_string();
+                            if let Err(error) = send_json(&mut writer, &parameters.run_task(&task)).await {
+                                break Err(error);
+                            }
+                            if let Err(error) = await_task_started(&mut reader, &secrets).await {
+                                break Err(error);
+                            }
+                            task_id = Some(task.clone());
+                            task
+                        }
+                    };
                     let frame = json!({
-                        "header": {"action": "continue-task", "task_id": task_id, "streaming": "duplex"},
+                        "header": {"action": "continue-task", "task_id": task, "streaming": "duplex"},
                         "payload": {"input": {"text": text}},
                     });
                     if let Err(error) = send_json(&mut writer, &frame).await {
@@ -859,14 +1056,17 @@ async fn tts_task(
                     }
                 }
                 Some(TtsCommand::Finish) => {
-                    let frame = json!({
-                        "header": {"action": "finish-task", "task_id": task_id, "streaming": "duplex"},
-                        "payload": {"input": {}},
-                    });
-                    if let Err(error) = send_json(&mut writer, &frame).await {
-                        break Err(error);
+                    // Only a running task can finish.
+                    if let Some(task) = task_id.clone() {
+                        let frame = json!({
+                            "header": {"action": "finish-task", "task_id": task, "streaming": "duplex"},
+                            "payload": {"input": {}},
+                        });
+                        if let Err(error) = send_json(&mut writer, &frame).await {
+                            break Err(error);
+                        }
+                        deadline = Some(tokio::time::Instant::now() + TTS_FINISH_WAIT);
                     }
-                    deadline = Some(tokio::time::Instant::now() + TTS_FINISH_WAIT);
                 }
             },
             frame = reader.next() => match frame {
@@ -881,10 +1081,18 @@ async fn tts_task(
                     match tts_frame(&value, &secrets) {
                         Some(TtsFrame::Finished) => {
                             let _ = events.send(TtsEvent::Finished);
-                            break Ok(());
+                            // The task ended; the socket stays for the next.
+                            task_id = None;
+                            deadline = None;
                         }
                         Some(TtsFrame::Failed(error)) => break Err(error),
                         Some(TtsFrame::Started) | None => {}
+                        Some(TtsFrame::SentenceStarted { index, text }) => {
+                            let _ = events.send(TtsEvent::SentenceStarted { index, text });
+                        }
+                        Some(TtsFrame::SentenceEnded { index, text, characters }) => {
+                            let _ = events.send(TtsEvent::SentenceEnded { index, text, characters });
+                        }
                     }
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
@@ -905,8 +1113,10 @@ async fn tts_task(
 #[derive(Debug)]
 enum SttFrame {
     SpeechStarted,
+    SpeechStopped,
     Partial(String),
     Final(String),
+    ItemFailed(ModelError),
     Finished,
     Failed(ModelError),
 }
@@ -918,11 +1128,18 @@ fn stt_frame(value: &Value, secrets: &SecretSet) -> Option<SttFrame> {
     if kind == "error" {
         return Some(SttFrame::Failed(stream_error(value, secrets)));
     }
+    if kind.ends_with(".failed") && (kind.contains("transcription") || kind.contains("transcript"))
+    {
+        return Some(SttFrame::ItemFailed(stream_error(value, secrets)));
+    }
     if kind == "session.finished" {
         return Some(SttFrame::Finished);
     }
     if kind.ends_with("speech_started") {
         return Some(SttFrame::SpeechStarted);
+    }
+    if kind.ends_with("speech_stopped") {
+        return Some(SttFrame::SpeechStopped);
     }
     if !kind.contains("transcription") && !kind.contains("transcript") {
         return None;
@@ -954,15 +1171,59 @@ fn stt_frame(value: &Value, secrets: &SecretSet) -> Option<SttFrame> {
 #[derive(Debug)]
 enum TtsFrame {
     Started,
+    SentenceStarted {
+        index: u32,
+        text: String,
+    },
+    SentenceEnded {
+        index: u32,
+        text: String,
+        characters: Option<u64>,
+    },
     Finished,
     Failed(ModelError),
 }
 
 fn tts_frame(value: &Value, secrets: &SecretSet) -> Option<TtsFrame> {
-    match value.pointer("/header/event").and_then(Value::as_str)? {
+    let event = value.pointer("/header/event").and_then(Value::as_str)?;
+    match event {
         "task-started" => Some(TtsFrame::Started),
         "task-finished" => Some(TtsFrame::Finished),
         "task-failed" => Some(TtsFrame::Failed(stream_error(value, secrets))),
+        // The Provider reports each sentence it synthesizes; the audio of a
+        // `sentence-synthesis` event is the binary frame that follows it.
+        "result-generated" => sentence_frame(value),
+        _ => None,
+    }
+}
+
+/// The `result-generated` event a caller has an event for: the begin and the
+/// end of a sentence, which the Provider numbers from 0.
+///
+/// A sentence's text sits next to its `sentence` object or inside it, and
+/// only its end may report the task's cumulative character usage.
+fn sentence_frame(value: &Value) -> Option<TtsFrame> {
+    let field = |pointer: &str| value.pointer(pointer);
+    let index = field("/payload/output/sentence/index")
+        .and_then(Value::as_u64)
+        .and_then(|index| u32::try_from(index).ok())?;
+    let text = || {
+        field("/payload/output/original_text")
+            .or_else(|| field("/payload/output/sentence/original_text"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    match field("/payload/output/type").and_then(Value::as_str)? {
+        "sentence-begin" => Some(TtsFrame::SentenceStarted {
+            index,
+            text: text(),
+        }),
+        "sentence-end" => Some(TtsFrame::SentenceEnded {
+            index,
+            text: text(),
+            characters: field("/payload/usage/characters").and_then(Value::as_u64),
+        }),
         _ => None,
     }
 }
