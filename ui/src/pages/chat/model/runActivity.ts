@@ -61,6 +61,8 @@ function withScreenIntent(
 }
 
 const MAX_ACTION_INTENTS = 256;
+const MAX_PROCESS_LABELS_PER_RUN = 128;
+const MAX_TRACKED_PROCESS_RUNS = 64;
 
 export function createRunActivity(deps: RunActivityDeps) {
   // The followed Run's tool activity, while it has any.
@@ -100,6 +102,15 @@ export function createRunActivity(deps: RunActivityDeps) {
   // the restored action prove it is running without trusting run_show alone.
   const actionIntents = new Map<string, ScreenIntent>();
   const actionIntentKey = (run: string, action: string) => `${run}\u0000${action}`;
+  // Pending `process_start` labels awaiting their `neha.action.finished` output
+  // (which names the spawned session). Storing `null` for an unlabeled start
+  // lets a reused session id clear a stale label, matching the Space's
+  // `ProcessLabels`.
+  const pendingProcessStarts = new Map<string, string | null>();
+  // Per-Run session-id -> process label maps from completed `process_start`
+  // calls, so live `process_read` / `process_write` / `process_stop` rows
+  // inherit the label before `run_show` answers.
+  const processLabelsByRun = new Map<string, Map<string, string>>();
   // When each live Run started, from the queued or started event's own time.
   // The quiet elapsed label and a card created later read the same clock.
   const startedAtByRun = new Map<string, string>();
@@ -277,11 +288,74 @@ export function createRunActivity(deps: RunActivityDeps) {
     actionIntents.delete(actionIntentKey(run, action));
   }
 
+  function rememberProcessStart(run: string, action: string, label: string | null) {
+    const key = actionIntentKey(run, action);
+    pendingProcessStarts.delete(key);
+    pendingProcessStarts.set(key, label);
+    while (pendingProcessStarts.size > MAX_ACTION_INTENTS) {
+      const oldest = pendingProcessStarts.keys().next().value;
+      if (oldest === undefined) break;
+      pendingProcessStarts.delete(oldest);
+    }
+  }
+
+  function takeProcessStart(run: string, action: string): string | null | undefined {
+    const key = actionIntentKey(run, action);
+    if (!pendingProcessStarts.has(key)) return undefined;
+    const label = pendingProcessStarts.get(key) ?? null;
+    pendingProcessStarts.delete(key);
+    return label;
+  }
+
+  function recordProcessLabel(run: string, session: string, label: string | null) {
+    const trimmedSession = session.trim();
+    if (trimmedSession === "") return;
+    if (label === null) {
+      const existing = processLabelsByRun.get(run);
+      if (!existing) return;
+      existing.delete(trimmedSession);
+      if (existing.size === 0) processLabelsByRun.delete(run);
+      return;
+    }
+    let map = processLabelsByRun.get(run);
+    if (!map) {
+      map = new Map<string, string>();
+    } else {
+      processLabelsByRun.delete(run);
+    }
+    processLabelsByRun.set(run, map);
+    map.delete(trimmedSession);
+    map.set(trimmedSession, label);
+    while (map.size > MAX_PROCESS_LABELS_PER_RUN) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+    while (processLabelsByRun.size > MAX_TRACKED_PROCESS_RUNS) {
+      const oldestRun = processLabelsByRun.keys().next().value;
+      if (oldestRun === undefined) break;
+      processLabelsByRun.delete(oldestRun);
+    }
+  }
+
+  function processLabelsOf(run: string): ReadonlyMap<string, string> | undefined {
+    return processLabelsByRun.get(run);
+  }
+
+  function forgetRunProcessLabels(run: string) {
+    processLabelsByRun.delete(run);
+    const prefix = `${run}\u0000`;
+    for (const key of pendingProcessStarts.keys()) {
+      if (key.startsWith(prefix)) pendingProcessStarts.delete(key);
+    }
+  }
+
   function forgetRunIntents(run: string) {
     const prefix = `${run}\u0000`;
     for (const key of actionIntents.keys()) {
       if (key.startsWith(prefix)) actionIntents.delete(key);
     }
+    forgetRunProcessLabels(run);
   }
 
   // The Run moved to a new step, so the card counts the newest one.
@@ -582,6 +656,8 @@ export function createRunActivity(deps: RunActivityDeps) {
 
   function reset() {
     actionIntents.clear();
+    pendingProcessStarts.clear();
+    processLabelsByRun.clear();
     startedAtByRun.clear();
     activeMsByRun.clear();
     waitingRuns.clear();
@@ -611,6 +687,11 @@ export function createRunActivity(deps: RunActivityDeps) {
     cachedActionIntent,
     forgetActionIntent,
     forgetRunIntents,
+    rememberProcessStart,
+    takeProcessStart,
+    recordProcessLabel,
+    processLabelsOf,
+    forgetRunProcessLabels,
     startAction,
     finishAction,
     finishStoppedAction,

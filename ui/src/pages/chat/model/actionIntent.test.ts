@@ -9,6 +9,7 @@ import {
   localizeResultHint,
   localizeScreenActFallback,
   normalizeFreeIntent,
+  processSessionFromOutput,
 } from "./actionIntent";
 
 function useLocale(locale: "en-US" | "zh-CN") {
@@ -110,6 +111,37 @@ describe("liveActionSummary for built-in tools", () => {
       liveActionSummary("process_start", null, { label: " \t ", command: "sleep 9" }),
     ).toBeNull();
     expect(liveActionSummary("process_start", null, { label: 7, command: "sleep 9" })).toBeNull();
+  });
+
+  it("extracts process session ids from complete JSON output and rejects invalid or overlong values", () => {
+    expect(processSessionFromOutput('{"session":"  sess-1  "}')).toBe("sess-1");
+    expect(processSessionFromOutput('{"session":"   "}')).toBeNull();
+    expect(processSessionFromOutput('{"session":42}')).toBeNull();
+    expect(processSessionFromOutput('{"session_id":"sess-1"}')).toBeNull();
+    expect(processSessionFromOutput("the action ran, but its output was withheld")).toBeNull();
+    expect(processSessionFromOutput("not json")).toBeNull();
+    expect(processSessionFromOutput("[]")).toBeNull();
+    expect(processSessionFromOutput(null)).toBeNull();
+    expect(processSessionFromOutput(undefined)).toBeNull();
+    expect(processSessionFromOutput(JSON.stringify({ session: "x".repeat(128) }))).toBe(
+      "x".repeat(128),
+    );
+    expect(processSessionFromOutput(JSON.stringify({ session: "x".repeat(129) }))).toBeNull();
+  });
+
+  it("propagates process_start labels to built-in process_read/write/stop without leaking session_id", () => {
+    const labels = new Map<string, string>([["sess-1", "运行测试"]]);
+    for (const tool of ["process_read", "process_write", "process_stop"]) {
+      expect(liveActionSummary(tool, null, { session_id: "sess-1" }, labels)).toBe("运行测试");
+      expect(liveActionSummary(tool, null, { session_id: "  sess-1  " }, labels)).toBe("运行测试");
+      expect(liveActionSummary(tool, null, { session_id: "sess-unknown" }, labels)).toBeNull();
+      expect(liveActionSummary(tool, null, { session_id: "  " }, labels)).toBeNull();
+      expect(liveActionSummary(tool, null, { session_id: "sess-1" })).toBeNull();
+    }
+    // MCP tools with the same name never read built-in process labels.
+    expect(liveActionSummary("process_read", "mcp-1", { session_id: "sess-1" }, labels)).toBe(
+      "process_read · sess-1",
+    );
   });
 
   it("summarizes file, transfer, skill, and secret-typing tools", () => {

@@ -51,7 +51,7 @@ import {
   quotaFailureOf,
 } from "@/shared/lib/errors";
 import { channelsEnabled } from "@/shared/lib/flags";
-import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
+import { dayLabel, escapeControls, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import {
   type AudioPlaybackController,
   createMediaQuery,
@@ -2535,7 +2535,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                       ? t("chat.screenContext.count", {
                                           count: parsed().contexts.length,
                                         })
-                                      : (parsed().contexts[0]?.header ?? "");
+                                      : escapeControls(parsed().contexts[0]?.header ?? "");
                                   return (
                                     <div class="chat__screen-context">
                                       <button
@@ -2559,19 +2559,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                             {(ctx) => (
                                               <div class="chat__screen-context-item">
                                                 <span class="chat__screen-context-header">
-                                                  {ctx.header}
+                                                  {escapeControls(ctx.header)}
                                                 </span>
                                                 <Show when={ctx.url}>
                                                   {(url) => (
                                                     <span class="chat__screen-context-url">
-                                                      {url()}
+                                                      {escapeControls(url())}
                                                     </span>
                                                   )}
                                                 </Show>
                                                 <Show when={ctx.textPreview}>
                                                   {(preview) => (
                                                     <p class="chat__screen-context-text">
-                                                      {preview()}
+                                                      {escapeControls(preview())}
                                                     </p>
                                                   )}
                                                 </Show>

@@ -164,13 +164,4 @@ export function approvalTargetText(card: ApprovalCard | null): string {
 
 // The session a `process_start` answer names. Only a whole JSON object names
 // one; a truncated or plain-text answer offers no conversation to open.
-export function processStartSession(output: string): string | null {
-  try {
-    const parsed: unknown = JSON.parse(output);
-    if (parsed === null || typeof parsed !== "object") return null;
-    const session = (parsed as { session?: unknown }).session;
-    return typeof session === "string" && session.trim() !== "" ? session.trim() : null;
-  } catch {
-    return null;
-  }
-}
+export { processSessionFromOutput as processStartSession } from "../model/actionIntent";
