@@ -189,22 +189,33 @@ async fn migrate_locked_with_pools(
             validate_resume_target(&mut preflight, source, catalog).await?;
         }
     } else if initialized {
-        verify_target_versions(&mut preflight).await?;
         postgres::verify_runtime_role(runtime).await?;
     }
     preflight.commit().await?;
 
     let target_versions = if !dry_run {
-        crate::postgres::initialize(owner).await?;
+        let init = crate::postgres::initialize_with_outcome(owner).await?;
         postgres::verify_runtime_role(runtime).await?;
-        let versions = verify_target_versions(&mut owner_connection).await?;
-        require_authenticator_target(source, Some(versions))?;
-        if existing_target.is_some_and(|existing| existing != versions) {
-            return Err(invalid(
-                "unsupported PostgreSQL target schema: initialize changed the target version matrix"
-                    .to_owned(),
-            ));
-        }
+        let versions = match existing_target {
+            Some(existing)
+                if !init.changed
+                    && existing.space_version == init.space_version
+                    && existing.host_version == init.host_version =>
+            {
+                existing
+            }
+            _ => {
+                let versions = verify_target_versions(&mut owner_connection).await?;
+                require_authenticator_target(source, Some(versions))?;
+                if existing_target.is_some_and(|existing| existing != versions) {
+                    return Err(invalid(
+                        "unsupported PostgreSQL target schema: initialize changed the target version matrix"
+                            .to_owned(),
+                    ));
+                }
+                versions
+            }
+        };
         Some(versions)
     } else {
         None
@@ -260,7 +271,9 @@ async fn migrate_locked_with_pools(
             )
             .ok();
         } else {
-            verify_target_versions(&mut transaction).await?;
+            if existing_target.is_none() {
+                verify_target_versions(&mut transaction).await?;
+            }
             let host_plans = if let Some(host) = &source.host {
                 build_host_plans(&mut transaction, &host.columns).await?
             } else {
@@ -3415,8 +3428,7 @@ mod tests {
         fresh.cleanup().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn untrusted_v38_sources_rebuild_projections_and_copy_auxiliary_rows() {
+    async fn assert_untrusted_v38_source_rebuilds(case: &str, marker: Option<&str>) {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL untrusted v38 test: NEHA_TEST_DATABASE_URL is not set");
             return;
@@ -3462,23 +3474,6 @@ mod tests {
             .execute(&mut source)
             .await
             .unwrap();
-            source.close().await.unwrap();
-        }
-        for (index, case) in ["missing", "stale", "ahead", "bad_manifest"]
-            .iter()
-            .enumerate()
-        {
-            if index > 0 {
-                target.reset().await;
-            }
-            let marker = match *case {
-                "missing" => None,
-                "stale" => Some("0"),
-                "ahead" => Some("99"),
-                "bad_manifest" => Some("1"),
-                _ => unreachable!(),
-            };
-            let mut source = open_sqlite_rw(&database).await;
             if let Some(marker) = marker {
                 sqlx::query(
                     "INSERT INTO meta (key, value) VALUES ('projection_seq', ?) \
@@ -3495,64 +3490,83 @@ mod tests {
                     .unwrap();
             }
             source.close().await.unwrap();
+        }
 
-            run_migration(&seed.root, &target, false, false)
+        run_migration(&seed.root, &target, false, false)
+            .await
+            .unwrap();
+        let sentinel_users: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_users WHERE space_id = $1 AND user_id = $2",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(sentinel.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(sentinel_users, 0, "{case} copied an untrusted user row");
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE space_id = $1")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+        assert_eq!(users, 1, "{case} did not rebuild the authoritative user");
+        let settings: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_settings WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
                 .await
                 .unwrap();
-            let sentinel_users: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_users WHERE space_id = $1 AND user_id = $2",
-            )
-            .bind(*seed.space.as_uuid())
-            .bind(sentinel.to_string())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-            assert_eq!(sentinel_users, 0, "{case} copied an untrusted user row");
-            let users: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE space_id = $1")
-                    .bind(*seed.space.as_uuid())
-                    .fetch_one(&target.admin)
-                    .await
-                    .unwrap();
-            assert_eq!(users, 1, "{case} did not rebuild the authoritative user");
-            let settings: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM space_settings WHERE space_id = $1")
-                    .bind(*seed.space.as_uuid())
-                    .fetch_one(&target.admin)
-                    .await
-                    .unwrap();
-            assert_eq!(settings, 1, "{case} did not rebuild space_settings");
-            let reasoning: String = sqlx::query_scalar(
-                "SELECT text FROM run_reasoning WHERE space_id = $1 AND run = $2 AND step = 1",
-            )
-            .bind(*seed.space.as_uuid())
-            .bind(run.to_string())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-            assert_eq!(
-                reasoning, "Kept reasoning",
-                "{case} lost auxiliary reasoning"
-            );
-            let model: String = sqlx::query_scalar(
-                "SELECT model_name FROM run_metadata WHERE space_id = $1 AND run = $2",
-            )
-            .bind(*seed.space.as_uuid())
-            .bind(run.to_string())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-            assert_eq!(model, "kept-model", "{case} lost Run metadata");
-            let marker: String = sqlx::query_scalar(
-                "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-            )
-            .bind(*seed.space.as_uuid())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-            assert_eq!(marker, "1", "{case}");
-        }
+        assert_eq!(settings, 1, "{case} did not rebuild space_settings");
+        let reasoning: String = sqlx::query_scalar(
+            "SELECT text FROM run_reasoning WHERE space_id = $1 AND run = $2 AND step = 1",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(run.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            reasoning, "Kept reasoning",
+            "{case} lost auxiliary reasoning"
+        );
+        let model: String = sqlx::query_scalar(
+            "SELECT model_name FROM run_metadata WHERE space_id = $1 AND run = $2",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(run.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(model, "kept-model", "{case} lost Run metadata");
+        let marker: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(marker, "1", "{case}");
         target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn untrusted_v38_source_with_missing_marker_rebuilds_projections() {
+        assert_untrusted_v38_source_rebuilds("missing", None).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn untrusted_v38_source_with_stale_marker_rebuilds_projections() {
+        assert_untrusted_v38_source_rebuilds("stale", Some("0")).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn untrusted_v38_source_with_ahead_marker_rebuilds_projections() {
+        assert_untrusted_v38_source_rebuilds("ahead", Some("99")).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn untrusted_v38_source_with_bad_manifest_rebuilds_projections() {
+        assert_untrusted_v38_source_rebuilds("bad_manifest", Some("1")).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3615,18 +3629,30 @@ mod tests {
                     .unwrap();
             assert_eq!(count, 0, "checksum mismatch left rows in {table}");
         }
+        target.cleanup().await;
+    }
 
-        // After removing the tamper trigger, a clean migration succeeds, while
-        // non-resume re-runs, active/stale leases, legacy `space_snapshots`,
-        // injected `--resume` errors, and post-migration tampering are all caught.
-        sqlx::query("DROP TRIGGER tamper_reasoning ON run_reasoning")
-            .execute(&target.admin)
-            .await
-            .unwrap();
-        sqlx::query("DROP FUNCTION tamper_reasoning()")
-            .execute(&target.admin)
-            .await
-            .unwrap();
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resume_migration_enforces_safety_gates_preserves_prior_rows_and_repairs_tampering() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL resume gate test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let target = TestTarget::initialized(&url).await;
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        let mut source = open_sqlite_rw(&database).await;
+        sqlx::query(
+            "INSERT INTO run_reasoning \
+             (run, step, text, preview, text_bytes, omitted_bytes, redacted) \
+             VALUES ('rollback-run', 1, 'reasoning', 'reasoning', 9, 0, 0)",
+        )
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
+
         run_migration(&seed.root, &target, false, false)
             .await
             .unwrap();
@@ -3855,149 +3881,145 @@ mod tests {
                     .unwrap();
             assert_eq!(count, 0, "chunked cleanup left leaked rows in {table}");
         }
-
-        // Also verify that a post-copy checksum failure after the usage
-        // totals have committed purges `bot_usage_totals` and
-        // `bot_usage_cost_totals`, allowing a clean fresh retry.
-        sqlx::query("DROP TRIGGER fail_second_chunk ON run_reasoning")
-            .execute(&target.admin)
-            .await
-            .unwrap();
-        sqlx::query("DROP FUNCTION fail_second_chunk()")
-            .execute(&target.admin)
-            .await
-            .unwrap();
-        target.reset().await;
-
-        let usage_dir = tempfile::tempdir().unwrap();
-        let usage_seed = seed_space(&usage_dir.path().join("home"), Id::new()).await;
-        let memory_removed_seq = append_rich_migration_corpus(&usage_seed).await;
-        materialize_sqlite_projections(&usage_seed.root, usage_seed.space).await;
-        {
-            let home = Home::open(&usage_seed.root).unwrap();
-            let store = Store::open_with_space(&home, Some(&usage_seed.space.to_string()))
-                .await
-                .unwrap();
-            let bot: Id = {
-                let mut db = open_sqlite_rw(&home.db_path()).await;
-                let raw: String = sqlx::query_scalar("SELECT bot_id FROM bots LIMIT 1")
-                    .fetch_one(&mut db)
-                    .await
-                    .unwrap();
-                db.close().await.unwrap();
-                raw.parse().unwrap()
-            };
-            store
-                .record_usage(&UsageRecordRow {
-                    id: Id::new(),
-                    idempotency_key: "chunked-cleanup:usage".to_owned(),
-                    created_at: 1,
-                    month_key: "2026-12".to_owned(),
-                    day_key: "2026-12-01".to_owned(),
-                    acting_user_id: usage_seed.account,
-                    bot_id: Some(bot),
-                    bot_name: Some("Scout".to_owned()),
-                    run_id: None,
-                    call_kind: UsageCallKind::Chat,
-                    provider_scope: ProviderScope::Space,
-                    provider_id: Id::new(),
-                    provider_name: "Provider".to_owned(),
-                    model_name: "model".to_owned(),
-                    usage: Usage::default(),
-                    cost_micro_usd: 600_000_000,
-                    cache_savings_micro_usd: 5,
-                    pricing_status: PricingStatus::Priced,
-                    deployment_synced: true,
-                })
-                .await
-                .unwrap();
-            store.close().await.unwrap();
-            let mut db = open_sqlite_rw(&home.db_path()).await;
-            for statement in [
-                "DROP TABLE memory_tombstones",
-                "ALTER TABLE background_processes DROP COLUMN origin_run_id",
-                "ALTER TABLE background_processes DROP COLUMN externally_tainted",
-                "PRAGMA user_version = 74",
-                "UPDATE meta SET value = '74' WHERE key = 'min_reader_version'",
-            ] {
-                sqlx::query(statement).execute(&mut db).await.unwrap();
-            }
-            db.close().await.unwrap();
-
-            sqlx::query(
-                "CREATE OR REPLACE FUNCTION corrupt_space_user() RETURNS trigger AS $$ \
-                 BEGIN \
-                   NEW.display_name := NEW.display_name || ' (tampered)'; \
-                   RETURN NEW; \
-                 END $$ LANGUAGE plpgsql",
-            )
-            .execute(&target.admin)
-            .await
-            .unwrap();
-            sqlx::query(
-                "CREATE TRIGGER corrupt_space_user_trigger BEFORE INSERT ON space_users \
-                 FOR EACH ROW EXECUTE FUNCTION corrupt_space_user()",
-            )
-            .execute(&target.admin)
-            .await
-            .unwrap();
-
-            assert!(
-                run_migration(&usage_seed.root, &target, false, false)
-                    .await
-                    .is_err(),
-                "tampered target row must fail verification"
-            );
-            for table in ["bot_usage_totals", "bot_usage_cost_totals"] {
-                let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                    "SELECT count(*) FROM {table} WHERE space_id = $1"
-                )))
-                .bind(*usage_seed.space.as_uuid())
-                .fetch_one(&target.admin)
-                .await
-                .unwrap();
-                assert_eq!(
-                    left, 0,
-                    "a failed chunked migration must purge backfilled {table} rows"
-                );
-            }
-
-            sqlx::query("DROP TRIGGER corrupt_space_user_trigger ON space_users")
-                .execute(&target.admin)
-                .await
-                .unwrap();
-            sqlx::query("DROP FUNCTION corrupt_space_user()")
-                .execute(&target.admin)
-                .await
-                .unwrap();
-            run_migration(&usage_seed.root, &target, false, false)
-                .await
-                .unwrap();
-            let total: (i64, i64) = sqlx::query_as(
-                "SELECT uncached_input_lo, cache_read_lo FROM bot_usage_totals \
-                 WHERE space_id = $1 AND bot_id = $2",
-            )
-            .bind(*usage_seed.space.as_uuid())
-            .bind(bot.to_string())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-            assert_eq!(total, (3, 4), "a clean retry copies the exact totals");
-            assert_backfilled_memory_tombstone(
-                &target,
-                usage_seed.space,
-                usage_seed.account,
-                bot,
-                memory_removed_seq,
-                BACKFILLED_MEMORY_TEXT,
-            )
-            .await;
-        }
         target.cleanup().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn migration_derives_wakeups_from_automation_and_archive_ledger() {
+    async fn chunked_migration_purges_backfilled_usage_totals_on_verify_error() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL chunked totals cleanup test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let target = TestTarget::initialized(&url).await;
+        let usage_dir = tempfile::tempdir().unwrap();
+        let usage_seed = seed_space(&usage_dir.path().join("home"), Id::new()).await;
+        let memory_removed_seq = append_rich_migration_corpus(&usage_seed).await;
+        materialize_sqlite_projections(&usage_seed.root, usage_seed.space).await;
+        let home = Home::open(&usage_seed.root).unwrap();
+        let store = Store::open_with_space(&home, Some(&usage_seed.space.to_string()))
+            .await
+            .unwrap();
+        let bot: Id = {
+            let mut db = open_sqlite_rw(&home.db_path()).await;
+            let raw: String = sqlx::query_scalar("SELECT bot_id FROM bots LIMIT 1")
+                .fetch_one(&mut db)
+                .await
+                .unwrap();
+            db.close().await.unwrap();
+            raw.parse().unwrap()
+        };
+        store
+            .record_usage(&UsageRecordRow {
+                id: Id::new(),
+                idempotency_key: "chunked-cleanup:usage".to_owned(),
+                created_at: 1,
+                month_key: "2026-12".to_owned(),
+                day_key: "2026-12-01".to_owned(),
+                acting_user_id: usage_seed.account,
+                bot_id: Some(bot),
+                bot_name: Some("Scout".to_owned()),
+                run_id: None,
+                call_kind: UsageCallKind::Chat,
+                provider_scope: ProviderScope::Space,
+                provider_id: Id::new(),
+                provider_name: "Provider".to_owned(),
+                model_name: "model".to_owned(),
+                usage: Usage::default(),
+                cost_micro_usd: 600_000_000,
+                cache_savings_micro_usd: 5,
+                pricing_status: PricingStatus::Priced,
+                deployment_synced: true,
+            })
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+        let mut db = open_sqlite_rw(&home.db_path()).await;
+        for statement in [
+            "DROP TABLE memory_tombstones",
+            "ALTER TABLE background_processes DROP COLUMN origin_run_id",
+            "ALTER TABLE background_processes DROP COLUMN externally_tainted",
+            "PRAGMA user_version = 74",
+            "UPDATE meta SET value = '74' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(statement).execute(&mut db).await.unwrap();
+        }
+        db.close().await.unwrap();
+
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION corrupt_space_user() RETURNS trigger AS $$ \
+             BEGIN \
+               NEW.display_name := NEW.display_name || ' (tampered)'; \
+               RETURN NEW; \
+             END $$ LANGUAGE plpgsql",
+        )
+        .execute(&target.admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER corrupt_space_user_trigger BEFORE INSERT ON space_users \
+             FOR EACH ROW EXECUTE FUNCTION corrupt_space_user()",
+        )
+        .execute(&target.admin)
+        .await
+        .unwrap();
+
+        assert!(
+            run_migration(&usage_seed.root, &target, false, false)
+                .await
+                .is_err(),
+            "tampered target row must fail verification"
+        );
+        for table in ["bot_usage_totals", "bot_usage_cost_totals"] {
+            let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM {table} WHERE space_id = $1"
+            )))
+            .bind(*usage_seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+            assert_eq!(
+                left, 0,
+                "a failed chunked migration must purge backfilled {table} rows"
+            );
+        }
+
+        sqlx::query("DROP TRIGGER corrupt_space_user_trigger ON space_users")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION corrupt_space_user()")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        run_migration(&usage_seed.root, &target, false, false)
+            .await
+            .unwrap();
+        let total: (i64, i64) = sqlx::query_as(
+            "SELECT uncached_input_lo, cache_read_lo FROM bot_usage_totals \
+             WHERE space_id = $1 AND bot_id = $2",
+        )
+        .bind(*usage_seed.space.as_uuid())
+        .bind(bot.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(total, (3, 4), "a clean retry copies the exact totals");
+        assert_backfilled_memory_tombstone(
+            &target,
+            usage_seed.space,
+            usage_seed.account,
+            bot,
+            memory_removed_seq,
+            BACKFILLED_MEMORY_TEXT,
+        )
+        .await;
+        target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn migration_derives_future_automation_wakeup() {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL wakeup migration test: NEHA_TEST_DATABASE_URL is not set"
@@ -4026,8 +4048,18 @@ mod tests {
         run_migration(&seed.root, &target, true, false)
             .await
             .unwrap();
-        target.reset().await;
+        target.cleanup().await;
+    }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn migration_derives_overdue_automation_wakeup_for_scanner() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL overdue wakeup migration test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let target = TestTarget::initialized(&url).await;
         let directory = tempfile::tempdir().unwrap();
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
         let pg_now: i64 =
@@ -4070,8 +4102,18 @@ mod tests {
         let due = due_wakeups_in(&mut scanner, &[seed.space]).await.unwrap();
         assert_eq!(due, vec![seed.space]);
         drop(scanner);
-        target.reset().await;
+        target.cleanup().await;
+    }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn migration_anchors_inflight_archive_resume_deadline() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL archive wakeup migration test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let target = TestTarget::initialized(&url).await;
         let directory = tempfile::tempdir().unwrap();
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
         let computer = Id::new();
@@ -4130,10 +4172,20 @@ mod tests {
             ("archiving".to_owned(), Some(key.to_owned())),
             "the pending object key migrates with the in-flight row"
         );
+        target.cleanup().await;
+    }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pruned_space_migration_preserves_overdue_wakeup_and_verifies_retained_events() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL pruned space migration test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
         // Partially and fully pruned Spaces verify retained-event checksums and
         // preserve overdue Automation wakeups without seq0 replay.
-        target.reset().await;
+        let target = TestTarget::initialized(&url).await;
         let pruned_dir = tempfile::tempdir().unwrap();
         let pruned_root = pruned_dir.path().join("pruned-home");
         let pruned_space = Id::new();
@@ -4311,16 +4363,8 @@ mod tests {
         store.close().await.unwrap();
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn master_keys_are_copied_rotated_or_sealed_and_load_through_secrets() {
-        let Some(url) = neha_record_sql::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL master key test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let seed = seed_space(&directory.path().join("copy"), Id::new()).await;
-        let source_kek = [0x11_u8; 32];
-        let target_kek = [0x22_u8; 32];
+    async fn seed_kek_sealed_space(root: &Path, source_kek: [u8; 32]) -> (Seed, Vec<u8>) {
+        let seed = seed_space(root, Id::new()).await;
         let source_master_key: [u8; 32] = seed.master_key.as_slice().try_into().unwrap();
         let source_ciphertext = neha_crypto::kek::seal_master_key(
             &source_kek,
@@ -4328,22 +4372,32 @@ mod tests {
             &source_master_key,
         )
         .unwrap();
-        {
-            let mut source =
-                open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE)).await;
-            sqlx::query(
-                "INSERT INTO space_master_keys (space_id, ciphertext, created_at, kek_version) \
-                 VALUES (?, ?, 1, 1)",
-            )
-            .bind(seed.space.to_string())
-            .bind(&source_ciphertext)
-            .execute(&mut source)
-            .await
-            .unwrap();
-            source.close().await.unwrap();
-        }
+        let mut source =
+            open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE)).await;
+        sqlx::query(
+            "INSERT INTO space_master_keys (space_id, ciphertext, created_at, kek_version) \
+             VALUES (?, ?, 1, 1)",
+        )
+        .bind(seed.space.to_string())
+        .bind(&source_ciphertext)
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
         fs::remove_file(seed.root.join("secrets").join("master.key")).unwrap();
+        (seed, source_ciphertext)
+    }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn master_key_kek_envelope_copies_ciphertext_with_same_kek() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL master key test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let source_kek = [0x11_u8; 32];
+        let (seed, source_ciphertext) =
+            seed_kek_sealed_space(&directory.path().join("copy"), source_kek).await;
         let target = TestTarget::fresh(&url).await;
         run_migration_with_keys(
             &seed.root,
@@ -4361,8 +4415,21 @@ mod tests {
             .unwrap();
         assert_eq!(copied, source_ciphertext);
         assert_target_secrets_open(&seed, &target, Some(source_kek)).await;
+        target.cleanup().await;
+    }
 
-        target.reset().await;
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn master_key_kek_envelope_reseals_for_target_kek() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL master key test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let source_kek = [0x11_u8; 32];
+        let target_kek = [0x22_u8; 32];
+        let (seed, source_ciphertext) =
+            seed_kek_sealed_space(&directory.path().join("reseal"), source_kek).await;
+        let target = TestTarget::fresh(&url).await;
         run_migration_with_keys(
             &seed.root,
             &target,
@@ -4379,8 +4446,19 @@ mod tests {
             .unwrap();
         assert_ne!(resealed, source_ciphertext);
         assert_target_secrets_open(&seed, &target, Some(target_kek)).await;
+        target.cleanup().await;
+    }
 
-        target.reset().await;
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn master_key_kek_envelope_extracts_to_mode_600_file() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL master key test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let source_kek = [0x11_u8; 32];
+        let (seed, _) = seed_kek_sealed_space(&directory.path().join("extract"), source_kek).await;
+        let target = TestTarget::fresh(&url).await;
         run_migration_with_keys(&seed.root, &target, false, false, Some(source_kek), None)
             .await
             .unwrap();
@@ -4400,8 +4478,15 @@ mod tests {
             );
         }
         assert_target_secrets_open(&seed, &target, None).await;
+        target.cleanup().await;
+    }
 
-        target.reset().await;
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn master_key_file_seals_to_target_kek_and_tightens_permissions() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL master key test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
         let sealed_directory = tempfile::tempdir().unwrap();
         let sealed_seed = seed_space(&sealed_directory.path().join("sealed"), Id::new()).await;
         let key_path = sealed_seed.root.join("secrets").join("master.key");
@@ -4411,6 +4496,7 @@ mod tests {
             fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644)).unwrap();
         }
         let sealed_kek = [0x33_u8; 32];
+        let target = TestTarget::fresh(&url).await;
         run_migration_with_keys(
             &sealed_seed.root,
             &target,
@@ -4439,7 +4525,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn archive_enabled_migration_preserves_deadlines_and_archived_only_expanded_target() {
+    async fn archive_enabled_migration_preserves_active_archive_deadline() {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL archive migration test: NEHA_TEST_DATABASE_URL is not set"
@@ -4507,9 +4593,22 @@ mod tests {
             copied,
             ("active".to_owned(), archive_due - 7 * day, None, 0)
         );
+        target.cleanup().await;
+    }
 
-        target.reset().await;
-
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn archive_enabled_migration_of_archived_only_source_on_expanded_target() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL archive migration test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let policy = WorkspaceArchivePolicy {
+            idle_days: 7,
+            enabled: true,
+        };
+        let target = TestTarget::initialized(&url).await;
         let directory = tempfile::tempdir().unwrap();
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
         let archived_computer = Id::new();
@@ -4587,6 +4686,24 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(wakeups, 0, "an archived-only source schedules no wakeup");
+        target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn archive_enabled_migration_of_inflight_states_on_expanded_target() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL archive migration test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let policy = WorkspaceArchivePolicy {
+            idle_days: 7,
+            enabled: true,
+        };
+        let day = 86_400_000_000_i64;
+        let expanded_space = SCHEMA_VERSION - 1;
+        let target = TestTarget::initialized(&url).await;
 
         // In-flight archive states (`active`, `archiving`, `restoring`) on an
         // expanded target keep active deadlines or anchor resume deadlines to
@@ -4619,8 +4736,10 @@ mod tests {
             .unwrap();
             source.close().await.unwrap();
         }
-        for state in ["active", "archiving", "restoring"] {
-            target.reset().await;
+        for (index, state) in ["active", "archiving", "restoring"].into_iter().enumerate() {
+            if index > 0 {
+                target.reset().await;
+            }
             let mut source = open_sqlite_rw(
                 &inflight_seed
                     .root

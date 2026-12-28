@@ -13,16 +13,16 @@ use super::catalog::{
     unique_index_valid,
 };
 use super::ddl::{
-    BASELINE_SPACE_DDL, FRESH_BASELINE_INDEX_NAMES, FRESH_BASELINE_SQL,
-    OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V68_SCHEMA,
-    V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA,
-    V75_SCHEMA, V76_SCHEMA,
+    BASELINE_SPACE_DDL_SQL, BASELINE_SPACE_INDEXES_SQL, FRESH_BASELINE_INDEX_NAMES,
+    FRESH_BASELINE_SQL, OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA,
+    V66_SCHEMA, V68_SCHEMA, V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA,
+    V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA,
 };
 use super::indexes::{
-    BASELINE_SPACE_INDEXES, CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX,
-    all_concurrent_space_indexes_valid, clean_space_indexes_valid,
-    ensure_concurrent_space_indexes_locked, ensure_search_extensions_in_tx,
-    search_extensions_available, search_extensions_ready, trgm_index_ddl,
+    CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX, all_concurrent_space_indexes_valid,
+    clean_space_indexes_valid, ensure_concurrent_space_indexes_locked,
+    ensure_search_extensions_in_tx, search_extensions_available, search_extensions_ready,
+    trgm_index_ddl,
 };
 use super::security::{
     configured_runtime_role, enable_space_security, ensure_cross_space_scan,
@@ -223,14 +223,10 @@ pub async fn expand_space_in_tx_for(
 /// Converges all Space-side tables, indexes, version metadata, and RLS policies
 /// inside an existing owner transaction.
 pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    for group in BASELINE_SPACE_DDL {
-        for statement in *group {
-            sqlx::query(*statement)
-                .execute(&mut *connection)
-                .await
-                .map_err(crate::schema::schema_database)?;
-        }
-    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(BASELINE_SPACE_DDL_SQL.as_str()))
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     ensure_v62_schema(connection).await?;
     ensure_v63_schema(connection).await?;
     ensure_v64_schema(connection).await?;
@@ -245,12 +241,10 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v74_schema(connection).await?;
     ensure_v75_schema(connection).await?;
     ensure_v76_schema(connection).await?;
-    for statement in BASELINE_SPACE_INDEXES {
-        sqlx::query(statement)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(BASELINE_SPACE_INDEXES_SQL.as_str()))
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     let ext = ensure_search_extensions_in_tx(connection).await?;
     if let Some(ext) = ext {
         for (index_name, table, col) in CLEAN_TABLE_TRGM_INDEXES {
@@ -315,6 +309,14 @@ pub(crate) async fn initialize_connection(
         }
         if space < SCHEMA_VERSION {
             verify_existing_space_objects_in_tx(&mut transaction, space).await?;
+            let role = configured_runtime_role()?;
+            if current_space_schema_converged_in_tx(&mut transaction, role.as_deref()).await? {
+                transaction
+                    .commit()
+                    .await
+                    .map_err(crate::schema::schema_database)?;
+                return Ok(());
+            }
             // Existing baselines keep their physical version and minimum reader
             // versions. The presence gates above prevent startup from installing
             // missing rollout tables or columns.
@@ -349,11 +351,11 @@ pub(crate) async fn initialize_connection(
     Ok(())
 }
 
-/// Read-only verification that an already-at-`SCHEMA_VERSION` Space schema has
-/// every table, additive column, valid index (including concurrent and trigram
-/// indexes when search extensions are installed), cluster metadata column, RLS
-/// policy, guard function, cross-Space function, and role grant already
-/// converged.
+/// Read-only verification that a Space schema (at `SCHEMA_VERSION` or an
+/// already-expanded pre-current baseline) has every table, additive column,
+/// valid index (including concurrent and trigram indexes when search extensions
+/// are installed), cluster metadata column, RLS policy, guard function,
+/// cross-Space function, and role grant already converged.
 ///
 /// Returning `Ok(false)` on any discrepancy lets the caller fall through to
 /// full convergence + concurrent index repair so production self-healing stays

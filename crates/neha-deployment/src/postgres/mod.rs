@@ -22,7 +22,9 @@ pub(crate) use schema::{
     host_v17_schema_present, host_v18_schema_present, host_v19_schema_present,
     host_v20_schema_present, host_v21_schema_present, host_v22_schema_present,
 };
-pub(crate) use schema::{backfill_account_credits_from_spaces_pg, host_rollout_objects_present};
+pub(crate) use schema::{
+    backfill_account_credits_from_spaces_pg, host_rollout_objects_present, initialize_with_outcome,
+};
 pub use schema::{initialize, initialize_connection};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -309,7 +311,8 @@ impl IsolatedTestDatabase {
 #[cfg(test)]
 mod tests {
     use super::{
-        initialize, test_admin_pool, test_database_url, test_pool, verify_schema_versions,
+        initialize_with_outcome, test_admin_pool, test_database_url, test_pool,
+        verify_schema_versions,
     };
     use neha_record_sql::postgres::drop_test_schema;
 
@@ -351,7 +354,35 @@ mod tests {
             .execute(&admin)
             .await
             .unwrap();
-        initialize(&admin).await.unwrap();
+        let fast = initialize_with_outcome(&admin).await.unwrap();
+        assert!(
+            !fast.changed,
+            "an already-converged expanded baseline should take the read-only fast path"
+        );
+        assert_eq!(
+            fast.space_version,
+            neha_record_sql::schema::SCHEMA_VERSION - 1
+        );
+        assert_eq!(fast.host_version, neha_host::HOST_SCHEMA_VERSION);
+        sqlx::query("DROP INDEX host_spaces_custom_host")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let healed = initialize_with_outcome(&admin).await.unwrap();
+        assert!(
+            healed.changed,
+            "a damaged expanded baseline must fall through and self-heal"
+        );
+        assert_eq!(
+            healed.space_version,
+            neha_record_sql::schema::SCHEMA_VERSION - 1
+        );
+        assert_eq!(healed.host_version, neha_host::HOST_SCHEMA_VERSION);
+        let fast_again = initialize_with_outcome(&admin).await.unwrap();
+        assert!(
+            !fast_again.changed,
+            "the self-healed expanded baseline returns to the read-only fast path"
+        );
         let expanded: (i64, i64) =
             sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
                 .fetch_one(&admin)
