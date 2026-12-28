@@ -9,7 +9,16 @@ import { api, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import { space } from "@/test/fakeSpace";
-import { element, openChat, record, renderApp, rosterRow, useView, type View } from "@/test/view";
+import {
+  button,
+  element,
+  openChat,
+  record,
+  renderApp,
+  rosterRow,
+  useView,
+  type View,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -288,6 +297,31 @@ describe("action Card navigation", () => {
     } finally {
       delete space.refuse.plugin_browse;
     }
+  });
+
+  it("carries the Chat Bot into Plugins from an action Card, auto-enables in a multi-Bot Space, and returns to Chat", async () => {
+    space.chats = [space.chat, space.otherChat];
+    const view = await openActionInChat({ kind: "plugins", plugin: "context7" }, "Open Context7");
+    clickAction(view);
+    await waitFor(() =>
+      expect(document.querySelector('[data-package-detail="preview"]')).toBeTruthy(),
+    );
+    // Built-in preview installs in 1 click (no ConfirmDialog) and auto-enables
+    // for Scout even though the user owns two Bots.
+    flush(() => fireEvent.click(button(view, "Install")));
+    await waitFor(() => expect(document.querySelector("[data-package-installed]")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Enabled for Scout"));
+    const installed = space.packages.find((pkg) => pkg.name === "context7");
+    const server = space.servers.find((known) => known.plugin === installed?.plugin);
+    expect(space.bot.mcps).toContain(server?.server);
+    expect(space.otherBot.mcps).not.toContain(server?.server);
+
+    const returnBtn = await waitFor(() => button(view, "Return to chat with Scout"));
+    flush(() => fireEvent.click(returnBtn));
+    await waitFor(() => expect(document.querySelector("[data-package-detail]")).toBeNull());
+    // Returning to Chat leaves the composer untouched without injecting a draft prompt.
+    const composer = view.getByRole("textbox") as HTMLTextAreaElement;
+    expect(composer.value).toBe("");
   });
 
   it("drops a held Board read when a newer destination opens first", async () => {

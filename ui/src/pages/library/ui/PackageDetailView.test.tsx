@@ -702,4 +702,43 @@ describe("PackageDetailView", () => {
     const pendingSetup = setupPage({ onTryWithBot });
     expect(pendingSetup.view.container.querySelector("[data-try-with-bot]")).toBeNull();
   });
+
+  it("offers Return to chat with {Bot} when opened from Chat and uses a tailored GitHub starter otherwise", () => {
+    const onTryWithBot = vi.fn();
+    const onReturnToChat = vi.fn();
+    const enabledBot = ownedBot("b1", ["s2", "s3"], ["k1"]);
+    const githubPackage: PluginView = {
+      ...page,
+      name: "github",
+      source: "builtin://official",
+    };
+
+    const fromChat = renderPage({
+      package: githubPackage,
+      servers: [connectedServer, { ...stdioServer, connected: true }],
+      bots: [enabledBot],
+      returnToChatBotId: "b1",
+      onReturnToChat,
+      onTryWithBot,
+    });
+    const returnBtn = fromChat.view.getByRole("button", { name: "Return to chat with b1" });
+    expect(fromChat.view.queryByRole("button", { name: "Try with b1" })).toBeNull();
+    flush(() => fireEvent.click(returnBtn));
+    expect(onReturnToChat).toHaveBeenCalledWith(enabledBot);
+    expect(onTryWithBot).not.toHaveBeenCalled();
+    fromChat.view.unmount();
+
+    const direct = renderPage({
+      package: githubPackage,
+      servers: [connectedServer, { ...stdioServer, connected: true }],
+      bots: [enabledBot],
+      onTryWithBot,
+    });
+    const tryBtn = direct.view.getByRole("button", { name: "Try with b1" });
+    flush(() => fireEvent.click(tryBtn));
+    expect(onTryWithBot).toHaveBeenCalledWith(
+      enabledBot,
+      "Check my recent GitHub pull requests and issues that need attention.",
+    );
+  });
 });

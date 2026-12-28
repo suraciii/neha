@@ -65,6 +65,10 @@ export interface LibraryPageProps {
   onTryWithBot?: (bot: Bot, prompt: string) => void;
   /** Optional Bot chosen before opening Plugins (for example from Bot settings). */
   targetBotId?: Accessor<string | null>;
+  /** Originating 1:1 Chat Bot when Plugins was opened from an in-chat action. */
+  returnToChatBotId?: Accessor<string | null>;
+  /** Close Plugins back to the originating Bot's Chat without injecting a prompt. */
+  onReturnToChat?: (bot: Bot) => void;
   /** Owned Computers, used to route pasted local commands to Computer MCP. */
   computers?: Accessor<Computer[]>;
   /** Whether Hosted Computers in this Space run in worker containers with a daemon. */
@@ -142,7 +146,9 @@ export default function LibraryPage(props: LibraryPageProps) {
   const [botsOpen, setBotsOpen] = createSignal(false);
   const [installConfirm, setInstallConfirm] = createSignal<InstallTarget | null>(null);
   const [installing, setInstalling] = createSignal(false);
+  const [installingEntry, setInstallingEntry] = createSignal<string | null>(null);
   const [installError, setInstallError] = createSignal<string | null>(null);
+  const [retryBrowseInstall, setRetryBrowseInstall] = createSignal<(() => void) | null>(null);
   const [removeConfirm, setRemoveConfirm] = createSignal<RemoveTarget | null>(null);
   const [removing, setRemoving] = createSignal(false);
   const [removeError, setRemoveError] = createSignal<string | null>(null);
@@ -304,6 +310,7 @@ export default function LibraryPage(props: LibraryPageProps) {
       setRemoveConfirm(null);
       setInstallError(null);
       setRemoveError(null);
+      setRetryBrowseInstall(null);
     },
   );
 
@@ -346,6 +353,13 @@ export default function LibraryPage(props: LibraryPageProps) {
       setInstallConfirm(null);
       setRemoveConfirm(null);
       setDetailOrigin(null);
+      setRetryBrowseInstall(null);
+    },
+  );
+  createEffect(
+    () => library.browseError(),
+    (error) => {
+      if (error === null) setRetryBrowseInstall(null);
     },
   );
   createEffect(
@@ -376,6 +390,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     setBotsOpen(false);
     setInstallConfirm(null);
     setRemoveConfirm(null);
+    setRetryBrowseInstall(null);
     focusStack.length = 0;
     actions.selectTab(next);
     scrollMemory.delete(`list:${next}`);
@@ -507,6 +522,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     setDetailOrigin(null);
     setPreviewOrigin("manual");
     setBotsOpen(false);
+    setRetryBrowseInstall(null);
     setManualOpen(true);
     focusHeaderBack();
   }
@@ -529,6 +545,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   }
 
   async function openEntry(entry: IndexEntryView) {
+    setRetryBrowseInstall(null);
     const selector = `[data-browse-open="${attribute(entry.name)}"]`;
     const installed = library.packages().find((pkg) => pkg.name === entry.name);
     if (installed !== undefined) {
@@ -544,18 +561,88 @@ export default function LibraryPage(props: LibraryPageProps) {
     if (library.browsePreview() !== null) focusHeaderBack();
   }
 
+  function finishInstalled(installed: PluginView, kind: InstallTarget["kind"]) {
+    if (kind === "browsePreview") actions.closeBrowsePreview();
+    else if (kind === "sourcePreview") actions.closeSourcePreview();
+    else if (kind === "urlPreview") actions.closeUrlPreview();
+    setManualOpen(false);
+    setPreviewOrigin("catalog");
+    setBotsOpen(false);
+    setRetryBrowseInstall(null);
+    const origin: DetailOrigin = props.tab() === "added" ? "added" : "discover";
+    setDetailOrigin(origin);
+    actions.showPackageDetail(installed);
+    session.actions.startInstalled(installed);
+    resetFocus(null);
+    focusHeaderBack();
+  }
+
+  async function installBuiltinInline(
+    target:
+      | { kind: "directory"; entry: IndexEntryView; name: string }
+      | { kind: "browsePreview"; name: string },
+  ) {
+    if (installSubmitting) return;
+    const token = navigationGeneration;
+    const surfaces = surfaceOrigin();
+    const detail = library.packageDetail();
+    installSubmitting = true;
+    setInstalling(true);
+    setRetryBrowseInstall(null);
+    if (target.kind === "directory") {
+      setInstallingEntry(`${target.entry.index}:${target.entry.name}`);
+    }
+    let installed: PluginView | null = null;
+    try {
+      const result =
+        target.kind === "directory"
+          ? await actions.installDirectoryEntry(target.entry, {
+              surface: "browse",
+              displayName: target.name,
+            })
+          : library.browsePreview() !== null
+            ? await actions.installBrowsePreview({ surface: "browse", displayName: target.name })
+            : { plugin: null, error: null };
+      installed = result.plugin;
+    } finally {
+      installSubmitting = false;
+      setInstalling(false);
+      setInstallingEntry(null);
+    }
+    if (
+      disposed ||
+      token !== navigationGeneration ||
+      !surfaceStill(surfaces) ||
+      library.packageDetail() !== detail
+    ) {
+      return;
+    }
+    if (installed === null) {
+      if (target.kind === "directory") {
+        setRetryBrowseInstall(() => () => void installBuiltinInline(target));
+      }
+      return;
+    }
+    finishInstalled(installed, target.kind);
+  }
+
   async function installDirectoryEntry(entry: IndexEntryView) {
+    if (isBuiltinBrowseEntry(entry, library.browseView())) {
+      await installBuiltinInline({
+        kind: "directory",
+        entry,
+        name: packageName(entry.name),
+      });
+      return;
+    }
     const index = library.browseView()?.indexes[entry.index];
-    const trusted =
-      index !== undefined && (index.url === "builtin://official" || index.trusted === true);
+    const trusted = index !== undefined && index.trusted === true;
     if (trusted) {
       setInstallError(null);
       setInstallConfirm({
         kind: "directory",
         entry,
-        name: isBuiltinBrowseEntry(entry, library.browseView())
-          ? packageName(entry.name)
-          : entry.name,
+        name: entry.name,
       });
       return;
     }
@@ -563,6 +650,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     remember(`[data-browse-open="${attribute(entry.name)}"]`);
     setPreviewOrigin("catalog");
     setDetailOrigin("discover");
+    setRetryBrowseInstall(null);
     saveScroll();
     await actions.openBrowsePreview(entry);
     if (library.browsePreview() !== null) focusHeaderBack();
@@ -572,6 +660,13 @@ export default function LibraryPage(props: LibraryPageProps) {
     kind: "browsePreview" | "sourcePreview" | "urlPreview",
     name: string,
   ) {
+    if (kind === "browsePreview") {
+      const browse = library.browsePreview();
+      if (browse !== null && isBuiltinBrowseEntry(browse.entry, library.browseView())) {
+        void installBuiltinInline({ kind: "browsePreview", name });
+        return;
+      }
+    }
     setInstallError(null);
     setInstallConfirm({ kind, name });
   }
@@ -585,17 +680,24 @@ export default function LibraryPage(props: LibraryPageProps) {
     installSubmitting = true;
     setInstalling(true);
     setInstallError(null);
-    let installed: PluginView | null = null;
+    let result: { plugin: PluginView | null; error: string | null } = {
+      plugin: null,
+      error: null,
+    };
     try {
+      const options = { surface: "dialog" as const, displayName: target.name };
       if (target.kind === "directory") {
-        const preview = await actions.previewEntry(target.entry);
-        if (preview !== null) installed = await actions.installEntry(target.entry, preview);
+        result = await actions.installDirectoryEntry(target.entry, options);
       } else if (target.kind === "browsePreview") {
-        if (library.browsePreview() !== null) installed = await actions.installBrowsePreview();
+        if (library.browsePreview() !== null) {
+          result = await actions.installBrowsePreview(options);
+        }
       } else if (target.kind === "sourcePreview") {
-        if (library.sourcePreview() !== null) installed = await actions.installSourcePreview();
+        if (library.sourcePreview() !== null) {
+          result = await actions.installSourcePreview(options);
+        }
       } else if (library.urlPreview() !== null) {
-        installed = await actions.installUrlPreview();
+        result = await actions.installUrlPreview(options);
       }
     } finally {
       installSubmitting = false;
@@ -612,23 +714,12 @@ export default function LibraryPage(props: LibraryPageProps) {
     ) {
       return;
     }
-    if (installed === null) {
-      setInstallError(library.browseError() ?? library.libraryError() ?? t("error.generic"));
+    if (result.plugin === null) {
+      setInstallError(result.error ?? t("plugins.install.failed", { name: target.name }));
       return;
     }
     setInstallConfirm(null);
-    if (target.kind === "browsePreview") actions.closeBrowsePreview();
-    else if (target.kind === "sourcePreview") actions.closeSourcePreview();
-    else if (target.kind === "urlPreview") actions.closeUrlPreview();
-    setManualOpen(false);
-    setPreviewOrigin("catalog");
-    setBotsOpen(false);
-    const origin: DetailOrigin = props.tab() === "added" ? "added" : "discover";
-    setDetailOrigin(origin);
-    actions.showPackageDetail(installed);
-    session.actions.startInstalled(installed);
-    resetFocus(null);
-    focusHeaderBack();
+    finishInstalled(result.plugin, target.kind);
   }
 
   function cancelInstall() {
@@ -750,6 +841,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   // An Admin previews as a Space package; a Member previews via `mcp_preview_url`
   // so they can inspect the server and add it personally when deployment policy allows.
   async function previewDirectoryEntry(entry: DirectoryEntryView): Promise<boolean> {
+    setRetryBrowseInstall(null);
     const selector = `[data-directory-open="${attribute(entry.mcp_url)}"]`;
     const directoryQuery = library.directorySearch()?.query.trim() ?? "";
     if (!isAdmin()) {
@@ -842,6 +934,8 @@ export default function LibraryPage(props: LibraryPageProps) {
         onStartBotPrompt={props.onStartBotPrompt}
         onTryWithBot={props.onTryWithBot}
         preferredBotId={session.automaticBot() ?? props.targetBotId?.() ?? null}
+        returnToChatBotId={props.returnToChatBotId?.() ?? null}
+        onReturnToChat={props.onReturnToChat}
       />
     );
   }
@@ -906,7 +1000,7 @@ export default function LibraryPage(props: LibraryPageProps) {
             ? () => openPreviewInstall(source ? "sourcePreview" : "browsePreview", name())
             : undefined
         }
-        installBusy={library.libraryBusy()}
+        installBusy={installing() || library.libraryBusy()}
         installNote={installNote()}
         serverTools={{}}
         skillDetails={{}}
@@ -960,7 +1054,7 @@ export default function LibraryPage(props: LibraryPageProps) {
             ? () => openPreviewInstall("urlPreview", name())
             : undefined
         }
-        installBusy={library.libraryBusy()}
+        installBusy={installing() || library.libraryBusy()}
         installNote={installNote()}
         urlTools={urlTools()}
         signInRequired={view().plugin.auth_required}
@@ -1372,7 +1466,9 @@ export default function LibraryPage(props: LibraryPageProps) {
                   data={library.browseView()}
                   loading={library.browseLoading()}
                   busy={library.libraryBusy()}
+                  installingEntry={installingEntry()}
                   error={library.browseError()}
+                  onRetryError={retryBrowseInstall() ?? undefined}
                   isAdmin={isAdmin()}
                   packagesLoaded={library.packagesLoaded()}
                   installed={library.packages()}
@@ -1386,6 +1482,7 @@ export default function LibraryPage(props: LibraryPageProps) {
                   onDetails={openEntry}
                   onInstall={installDirectoryEntry}
                   onUpdate={async (entry) => {
+                    setRetryBrowseInstall(null);
                     await actions.updateEntry(entry);
                   }}
                   directory={library.directorySearch()}
@@ -1408,8 +1505,17 @@ export default function LibraryPage(props: LibraryPageProps) {
       <Show when={installConfirm()}>
         {(target) => (
           <ConfirmDialog
-            title={t("plugins.install.confirmTitle", { name: target().name })}
-            message={t("plugins.install.confirmMessage")}
+            title={t(
+              props.soloLocal === true
+                ? "plugins.install.confirmTitleSolo"
+                : "plugins.install.confirmTitle",
+              { name: target().name },
+            )}
+            message={t(
+              props.soloLocal === true
+                ? "plugins.install.confirmMessageSolo"
+                : "plugins.install.confirmMessage",
+            )}
             confirmLabel={installing() ? t("plugin.installing") : t("plugin.install.confirm")}
             cancelLabel={t("common.cancel")}
             busy={installing()}

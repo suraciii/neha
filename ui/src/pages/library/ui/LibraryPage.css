@@ -322,6 +322,27 @@
     min-width: 0;
   }
 
+  .plugin-connections__token-guide {
+    flex: 1 0 100%;
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+  }
+
+  .plugin-connections__token-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .plugin-connections__token-link:hover {
+    color: var(--ink-2);
+  }
+
   /* The Admin's OAuth client sits in one quiet surface under its server. The
    sign-in button above stays the only call to action for everyone else. */
 

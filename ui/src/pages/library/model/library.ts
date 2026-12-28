@@ -43,6 +43,23 @@ export type ServerOAuthInfo = CommandResultMap["mcp_oauth_info"];
 // How a Space-configured OAuth client authenticates at the token endpoint.
 export type OAuthAuthMethod = NonNullable<CommandArgs<"mcp_oauth_client_set">["auth_method"]>;
 
+export interface InstallOptions {
+  /**
+   * Who displays an install refusal:
+   * - `"browse"` (default): writes `browseError` for inline 1-click installs.
+   * - `"dialog"`: returns the error to the dialog caller without touching
+   *   `browseError` or `libraryError`, preventing duplicate banners.
+   */
+  surface?: "browse" | "dialog";
+  /** Display name used when formatting a generic install failure fallback. */
+  displayName?: string;
+}
+
+export interface InstallResult {
+  plugin: PluginView | null;
+  error: string | null;
+}
+
 function skillDocument(name: string, description: string, body: string): string {
   const instructions = body.trim();
   const suffix = instructions === "" ? "" : `\n${instructions}\n`;
@@ -691,11 +708,11 @@ export function createLibrary(deps: LibraryDeps) {
     return false;
   }
 
-  async function readPackage(plugin: string): Promise<PluginView | null> {
+  async function readPackage(plugin: string, silentError = false): Promise<PluginView | null> {
     try {
       return await commands.command("plugin_detail", { plugin });
     } catch (reason) {
-      setLibraryError(messageFor(reason));
+      if (!silentError) setLibraryError(messageFor(reason));
       return null;
     }
   }
@@ -799,7 +816,7 @@ export function createLibrary(deps: LibraryDeps) {
     setBrowseError(null);
   }
 
-  function installRefusal(reason: unknown): string {
+  function installRefusal(reason: unknown, displayName?: string): string {
     if (
       reason instanceof ProtocolError &&
       reason.code === "invalid_argument" &&
@@ -807,7 +824,11 @@ export function createLibrary(deps: LibraryDeps) {
     ) {
       return t("plugin.install.changed");
     }
-    return messageFor(reason);
+    const message = messageFor(reason);
+    if (displayName && message === t("error.generic")) {
+      return t("plugins.install.failed", { name: displayName });
+    }
+    return message;
   }
 
   function updateRefusal(reason: unknown): string {
@@ -837,83 +858,158 @@ export function createLibrary(deps: LibraryDeps) {
     });
   }
 
-  // Installs exactly the digest and source the preview stated. A lost answer is
-  // reconciled against the package list: a different digest that was already
-  // installed before the command is not proof that this install finished.
-  async function installEntry(
+  // Executes the pinned index install inside a caller-owned `beginLibraryWork`
+  // scope and `installSubmitInFlight` guard so preview + install never split
+  // across a `libraryBusy()` window.
+  async function runIndexInstall(
     entry: IndexEntryView,
     preview: PluginView,
-  ): Promise<PluginView | null> {
-    if (!isAdmin() || libraryBusy()) return null;
-    if (!loaded.packages || entry.installed) {
-      setLibraryError(t("plugins.install.unconfirmed"));
-      return null;
-    }
-    if (packages().some((known) => known.name === entry.name)) return null;
-    const base = browseBase(entry, browseView());
-    if (base === null) return null;
-    if (installSubmitInFlight) return null;
-    installSubmitInFlight = true;
+    base: string,
+    options: InstallOptions = {},
+  ): Promise<InstallResult> {
+    const surface = options.surface ?? "browse";
     const before = packages().find((known) => known.name === entry.name) ?? null;
-    beginLibraryWork();
-    setBrowseError(null);
+    let failure: unknown = null;
+    let installed: { plugin: string } | null = null;
     try {
-      let failure: unknown = null;
-      let installed: { plugin: string } | null = null;
+      installed = await commands.command(
+        "plugin_install_index",
+        {
+          index: base,
+          name: entry.name,
+          expected_digest: preview.digest,
+          expected_source: preview.source,
+        },
+        INDEX_PACKAGE_TIMEOUT_MS,
+      );
+    } catch (reason) {
+      failure = reason;
+    }
+    if (failure === null && installed !== null) {
+      const warning = cleanupWarning(installed);
+      if (warning !== null) setLibraryError(warning);
+      invalidateCapabilities();
+      await refreshLibraries();
+      const detail = await readPackage(installed.plugin, true);
+      if (detail === null) {
+        const message = options.displayName
+          ? t("plugins.install.failed", { name: options.displayName })
+          : t("error.generic");
+        if (surface !== "dialog") setBrowseError(message);
+        return { plugin: null, error: message };
+      }
+      return { plugin: detail, error: null };
+    }
+    const uncertain = failure instanceof ProtocolError && failure.certain === false;
+    if (!uncertain) {
+      const message = installRefusal(failure, options.displayName);
+      if (surface !== "dialog") setBrowseError(message);
+      return { plugin: null, error: message };
+    }
+    await refreshLibraries();
+    const known = packages().find(
+      (candidate) =>
+        candidate.name === entry.name &&
+        candidate.digest === preview.digest &&
+        candidate.source === preview.source,
+    );
+    if (
+      known !== undefined &&
+      (before === null || before.digest !== preview.digest || before.source !== preview.source)
+    ) {
+      invalidateCapabilities();
+      const detail = await readPackage(known.plugin, true);
+      if (detail !== null) return { plugin: detail, error: null };
+    }
+    const message = installRefusal(failure, options.displayName);
+    if (surface !== "dialog") setBrowseError(message);
+    return { plugin: null, error: message };
+  }
+
+  // Previews and installs one directory entry inside a single contiguous
+  // `beginLibraryWork()` scope so a concurrent Space event refresh between
+  // preview and install cannot cause the install step to bail out silently.
+  async function installDirectoryEntry(
+    entry: IndexEntryView,
+    options: InstallOptions = {},
+  ): Promise<InstallResult> {
+    const surface = options.surface ?? "browse";
+    if (!isAdmin() || libraryBusy() || installSubmitInFlight) {
+      return { plugin: null, error: null };
+    }
+    if (!loaded.packages || entry.installed) {
+      const message = t("plugins.install.unconfirmed");
+      if (surface !== "dialog") setLibraryError(message);
+      return { plugin: null, error: message };
+    }
+    if (packages().some((known) => known.name === entry.name)) {
+      return { plugin: null, error: null };
+    }
+    const base = browseBase(entry, browseView());
+    if (base === null) return { plugin: null, error: null };
+    installSubmitInFlight = true;
+    beginLibraryWork();
+    if (surface !== "dialog") setBrowseError(null);
+    try {
+      let preview: PluginView;
       try {
-        installed = await commands.command(
-          "plugin_install_index",
-          {
-            index: base,
-            name: entry.name,
-            expected_digest: preview.digest,
-            expected_source: preview.source,
-          },
+        preview = await commands.command(
+          "plugin_preview_index",
+          { index: base, name: entry.name },
           INDEX_PACKAGE_TIMEOUT_MS,
         );
       } catch (reason) {
-        failure = reason;
+        const message = installRefusal(reason, options.displayName);
+        if (surface !== "dialog") setBrowseError(message);
+        return { plugin: null, error: message };
       }
-      if (failure === null && installed !== null) {
-        const warning = cleanupWarning(installed);
-        if (warning !== null) setLibraryError(warning);
-        invalidateCapabilities();
-        await refreshLibraries();
-        return await readPackage(installed.plugin);
-      }
-      const uncertain = failure instanceof ProtocolError && failure.certain === false;
-      if (!uncertain) {
-        setBrowseError(installRefusal(failure));
-        return null;
-      }
-      await refreshLibraries();
-      const known = packages().find(
-        (candidate) =>
-          candidate.name === entry.name &&
-          candidate.digest === preview.digest &&
-          candidate.source === preview.source,
-      );
-      if (
-        known !== undefined &&
-        (before === null || before.digest !== preview.digest || before.source !== preview.source)
-      ) {
-        invalidateCapabilities();
-        return await readPackage(known.plugin);
-      }
-      setBrowseError(messageFor(failure));
-      return null;
+      return await runIndexInstall(entry, preview, base, options);
     } finally {
       installSubmitInFlight = false;
       endLibraryWork();
     }
   }
 
-  async function installBrowsePreview(): Promise<PluginView | null> {
+  // Installs exactly the digest and source the preview stated. A lost answer is
+  // reconciled against the package list: a different digest that was already
+  // installed before the command is not proof that this install finished.
+  async function installEntry(
+    entry: IndexEntryView,
+    preview: PluginView,
+    options: InstallOptions = {},
+  ): Promise<InstallResult> {
+    const surface = options.surface ?? "browse";
+    if (!isAdmin() || libraryBusy() || installSubmitInFlight) {
+      return { plugin: null, error: null };
+    }
+    if (!loaded.packages || entry.installed) {
+      const message = t("plugins.install.unconfirmed");
+      if (surface !== "dialog") setLibraryError(message);
+      return { plugin: null, error: message };
+    }
+    if (packages().some((known) => known.name === entry.name)) {
+      return { plugin: null, error: null };
+    }
+    const base = browseBase(entry, browseView());
+    if (base === null) return { plugin: null, error: null };
+    installSubmitInFlight = true;
+    beginLibraryWork();
+    if (surface !== "dialog") setBrowseError(null);
+    try {
+      return await runIndexInstall(entry, preview, base, options);
+    } finally {
+      installSubmitInFlight = false;
+      endLibraryWork();
+    }
+  }
+
+  async function installBrowsePreview(options: InstallOptions = {}): Promise<InstallResult> {
     const preview = browsePreview();
-    if (preview === null || !isAdmin()) return null;
-    if (packages().some((known) => known.name === preview.entry.name)) return null;
-    const installed = await installEntry(preview.entry, preview.view);
-    return installed;
+    if (preview === null || !isAdmin()) return { plugin: null, error: null };
+    if (packages().some((known) => known.name === preview.entry.name)) {
+      return { plugin: null, error: null };
+    }
+    return installEntry(preview.entry, preview.view, options);
   }
 
   // Installing a same-name package updates it losslessly. The directory entry
@@ -1024,18 +1120,23 @@ export function createLibrary(deps: LibraryDeps) {
     setBrowseError(null);
   }
 
-  async function installSourcePreview(): Promise<PluginView | null> {
+  async function installSourcePreview(options: InstallOptions = {}): Promise<InstallResult> {
+    const surface = options.surface ?? "browse";
     const preview = sourcePreview();
-    if (preview === null || !isAdmin() || libraryBusy()) return null;
-    if (!loaded.packages) {
-      setLibraryError(t("plugins.install.unconfirmed"));
-      return null;
+    if (preview === null || !isAdmin() || libraryBusy() || installSubmitInFlight) {
+      return { plugin: null, error: null };
     }
-    if (packages().some((known) => known.name === preview.view.name)) return null;
-    if (installSubmitInFlight) return null;
+    if (!loaded.packages) {
+      const message = t("plugins.install.unconfirmed");
+      if (surface !== "dialog") setLibraryError(message);
+      return { plugin: null, error: message };
+    }
+    if (packages().some((known) => known.name === preview.view.name)) {
+      return { plugin: null, error: null };
+    }
     installSubmitInFlight = true;
     beginLibraryWork();
-    setBrowseError(null);
+    if (surface !== "dialog") setBrowseError(null);
     try {
       let failure: unknown = null;
       let installed: { plugin: string } | null = null;
@@ -1053,10 +1154,19 @@ export function createLibrary(deps: LibraryDeps) {
         if (warning !== null) setLibraryError(warning);
         invalidateCapabilities();
         await refreshLibraries();
-        return await readPackage(installed.plugin);
+        const detail = await readPackage(installed.plugin, true);
+        if (detail === null) {
+          const message = options.displayName
+            ? t("plugins.install.failed", { name: options.displayName })
+            : t("error.generic");
+          if (surface !== "dialog") setBrowseError(message);
+          return { plugin: null, error: message };
+        }
+        return { plugin: detail, error: null };
       }
-      setBrowseError(installRefusal(failure));
-      return null;
+      const message = installRefusal(failure, options.displayName);
+      if (surface !== "dialog") setBrowseError(message);
+      return { plugin: null, error: message };
     } finally {
       installSubmitInFlight = false;
       endLibraryWork();
@@ -1153,18 +1263,23 @@ export function createLibrary(deps: LibraryDeps) {
   // Installs exactly the confirmation page's synthesized inputs and digest. A
   // URL whose metadata changed between preview and install answers another
   // digest and is refused by the Space.
-  async function installUrlPreview(): Promise<PluginView | null> {
+  async function installUrlPreview(options: InstallOptions = {}): Promise<InstallResult> {
+    const surface = options.surface ?? "browse";
     const preview = urlPreview();
-    if (preview === null || !isAdmin() || libraryBusy()) return null;
-    if (!loaded.packages) {
-      setLibraryError(t("plugins.install.unconfirmed"));
-      return null;
+    if (preview === null || !isAdmin() || libraryBusy() || installSubmitInFlight) {
+      return { plugin: null, error: null };
     }
-    if (packages().some((known) => known.name === preview.view.package.name)) return null;
-    if (installSubmitInFlight) return null;
+    if (!loaded.packages) {
+      const message = t("plugins.install.unconfirmed");
+      if (surface !== "dialog") setLibraryError(message);
+      return { plugin: null, error: message };
+    }
+    if (packages().some((known) => known.name === preview.view.package.name)) {
+      return { plugin: null, error: null };
+    }
     installSubmitInFlight = true;
     beginLibraryWork();
-    setBrowseError(null);
+    if (surface !== "dialog") setBrowseError(null);
     try {
       let failure: unknown = null;
       let installed: { plugin: string } | null = null;
@@ -1185,10 +1300,19 @@ export function createLibrary(deps: LibraryDeps) {
         if (warning !== null) setLibraryError(warning);
         invalidateCapabilities();
         await refreshLibraries();
-        return await readPackage(installed.plugin);
+        const detail = await readPackage(installed.plugin, true);
+        if (detail === null) {
+          const message = options.displayName
+            ? t("plugins.install.failed", { name: options.displayName })
+            : t("error.generic");
+          if (surface !== "dialog") setBrowseError(message);
+          return { plugin: null, error: message };
+        }
+        return { plugin: detail, error: null };
       }
-      setBrowseError(installRefusal(failure));
-      return null;
+      const message = installRefusal(failure, options.displayName);
+      if (surface !== "dialog") setBrowseError(message);
+      return { plugin: null, error: message };
     } finally {
       installSubmitInFlight = false;
       endLibraryWork();
@@ -1442,6 +1566,7 @@ export function createLibrary(deps: LibraryDeps) {
       openBrowsePreview,
       closeBrowsePreview,
       previewEntry,
+      installDirectoryEntry,
       installEntry,
       updateEntry,
       installBrowsePreview,
@@ -1466,6 +1591,7 @@ export function createLibrary(deps: LibraryDeps) {
       startSignIn,
       startServerSignIn,
       clearError: () => setLibraryError(null),
+      clearBrowseError: () => setBrowseError(null),
       reloadLibraries: () => refreshLibraries(true),
     },
   };

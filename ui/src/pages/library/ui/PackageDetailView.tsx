@@ -97,6 +97,10 @@ export interface PackageDetailViewProps {
   onTryWithBot?: (bot: Bot, prompt: string) => void;
   /** Preferred owned Bot (for example the auto-enabled or originating Bot). */
   preferredBotId?: string | null;
+  /** Originating 1:1 Chat Bot when Plugins was opened from an in-chat action. */
+  returnToChatBotId?: string | null;
+  /** Close Plugins back to the originating Bot's Chat without injecting a prompt. */
+  onReturnToChat?: (bot: Bot) => void;
 }
 
 function webAddress(address: string | null | undefined): string | null {
@@ -210,6 +214,14 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
     return t("plugins.bots.some", { count: current.count });
   };
   const shownName = () => displayPackageName(view().name, view().source);
+  const returnBot = (): Bot | undefined => {
+    if (props.onReturnToChat === undefined) return undefined;
+    const originId = props.returnToChatBotId;
+    if (originId == null) return undefined;
+    if (enabled() === false) return undefined;
+    if (setup() !== undefined && !setupReady()) return undefined;
+    return access().enabled.find((bot) => bot.id === originId);
+  };
   const tryBot = (): Bot | undefined => {
     if (props.onTryWithBot === undefined) return undefined;
     if (enabled() === false) return undefined;
@@ -223,6 +235,10 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
       enabledOwned[0]
     );
   };
+  const tryPrompt = () =>
+    view().source === "builtin://official" && view().name === "github"
+      ? t("plugins.tryWithBot.prompt.github")
+      : t("plugins.tryWithBot.prompt", { name: shownName() });
   const subtitle = () => {
     const page = view();
     const parts =
@@ -523,6 +539,8 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             isAdmin={props.isAdmin}
             members={props.members}
             soloLocal={props.soloLocal}
+            packageName={view().name}
+            packageSource={view().source}
             busy={props.busy}
             scope={props.scope}
             onScopeChange={props.onScopeChange}
@@ -634,22 +652,37 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
               </div>
             )}
           </Show>
-          <Show when={tryBot()}>
+          <Show
+            when={returnBot()}
+            fallback={
+              <Show when={tryBot()}>
+                {(bot) => (
+                  <div class="package-detail__try">
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      data-try-with-bot=""
+                      disabled={props.busy}
+                      onClick={() => props.onTryWithBot?.(bot(), tryPrompt())}
+                    >
+                      {t("plugins.tryWithBot.action", {
+                        bot: botDisplayName(bot(), props.bots, []),
+                      })}
+                    </Button>
+                  </div>
+                )}
+              </Show>
+            }
+          >
             {(bot) => (
               <div class="package-detail__try">
                 <Button
-                  variant="quiet"
+                  variant="primary"
                   size="sm"
-                  data-try-with-bot=""
-                  disabled={props.busy}
-                  onClick={() =>
-                    props.onTryWithBot?.(
-                      bot(),
-                      t("plugins.tryWithBot.prompt", { name: shownName() }),
-                    )
-                  }
+                  data-return-to-chat=""
+                  onClick={() => props.onReturnToChat?.(bot())}
                 >
-                  {t("plugins.tryWithBot.action", {
+                  {t("plugins.returnToChat.action", {
                     bot: botDisplayName(bot(), props.bots, []),
                   })}
                 </Button>

@@ -33,6 +33,11 @@ Read the smallest useful slice first: open issues and pull requests updated rece
 
 For each item give the repository, number, title, reason for the priority, and the next action. Keep one line per item.
 
+## Presenting results
+
+- When presenting a multi-item triage list (3+ pull requests or issues) or a daily digest, use `present_card` (View Card) so the User can scan priorities, status, and next actions at a glance without scrolling prose bullets.
+- For full code-review summaries, multi-PR comparisons, or weekly reports, save a durable `Page` (`neha page save`) and summarize the key takeaways briefly in Chat.
+
 ## Review and feedback
 
 Summarize a review into concrete requested changes, conflicts, and open questions. Do not edit code to address it yourself: hand the feedback to the `coding` Skill so a coding agent can fix it, then verify the result through the coding agent. Draft any reply as text and show it to the User before posting. For a failing check, read the summary here; to inspect full job logs or reproduce and fix it, use the `coding` Skill and `gh run view --log-failed` on the Computer.

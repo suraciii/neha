@@ -1,10 +1,11 @@
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { McpServer } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import CopyableValue from "@/shared/ui/CopyableValue";
 import { Field, Input } from "@/shared/ui/Field";
+import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -20,6 +21,9 @@ export interface PluginConnectionProps {
   // A one-person Local Deployment has no Space to share a credential with, so
   // its connections always use the reader's own credentials.
   soloLocal?: boolean;
+  /** Package identifier and source when rendered inside a plugin detail page. */
+  packageName?: string;
+  packageSource?: string;
   busy: boolean;
   scope: "space" | "user";
   onScopeChange: (scope: "space" | "user") => void;
@@ -52,6 +56,16 @@ function authMethodLabel(method: OAuthAuthMethod): string {
   return t("plugins.connection.oauth.method.basic");
 }
 
+const BUILTIN_TOKEN_GUIDANCE: Readonly<
+  Record<string, { hintKey: MessageKey; linkLabelKey: MessageKey; url: string }>
+> = {
+  github: {
+    hintKey: "plugins.connection.tokenGuide.github",
+    linkLabelKey: "plugins.connection.tokenGuide.githubLink",
+    url: "https://github.com/settings/personal-access-tokens/new",
+  },
+};
+
 // A package's MCP connections. Every signed-in member may attach their own
 // credential; only an Admin in a multi-member Space chooses Space access, and a
 // one-person Local Deployment never offers that choice. The OAuth client an
@@ -79,6 +93,8 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const [probedOAuth, setProbedOAuth] = createSignal<Record<string, ServerOAuthInfo>>({});
   const lastProbedKey = new Map<string, string>();
   const probeSeq = new Map<string, number>();
+  const manuallyClosed = new Set<string>();
+  let focusTokenInput = false;
   let oauthLoadSeq = 0;
   let disposed = false;
   onCleanup(() => {
@@ -105,6 +121,10 @@ export default function PluginConnection(props: PluginConnectionProps) {
     const info = probedOAuth()[server.server];
     return info !== undefined && !info.sign_in_ready && info.reason === "client_required";
   };
+  const tokenGuide = () =>
+    props.packageSource === "builtin://official" && props.packageName !== undefined
+      ? (BUILTIN_TOKEN_GUIDANCE[props.packageName] ?? null)
+      : null;
   // A sign-in can only start when discovery registers the client, an Admin
   // configured one, or the server accepts a Client ID Metadata Document on a
   // public HTTPS origin. Until the settings are read the hint stays away.
@@ -129,6 +149,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
   createEffect(
     () => [props.servers, props.isAdmin, props.accountId] as const,
     ([servers]) => {
+      manuallyClosed.clear();
       setConnecting(null);
       setToken("");
       untrack(() => {
@@ -164,10 +185,35 @@ export default function PluginConnection(props: PluginConnectionProps) {
     },
   );
 
+  // When browser OAuth requires a preconfigured client, open the access token
+  // input immediately so the user lands directly on the token field with zero
+  // extra clicks, while respecting an explicit collapse.
+  createEffect(
+    () => {
+      if (connecting() !== null) return null;
+      const preferred = props.servers.find(
+        (server) =>
+          connectable(server) && tokenPreferred(server) && !manuallyClosed.has(server.server),
+      );
+      return preferred?.server ?? null;
+    },
+    (preferredServer) => {
+      if (preferredServer !== null) setConnecting(preferredServer);
+    },
+  );
+
   function toggle(server: string) {
     if (props.busy) return;
     setToken("");
-    setConnecting((current) => (current === server ? null : server));
+    setConnecting((current) => {
+      if (current === server) {
+        manuallyClosed.add(server);
+        return null;
+      }
+      manuallyClosed.delete(server);
+      focusTokenInput = true;
+      return server;
+    });
   }
 
   async function connect(event: SubmitEvent, server: McpServer) {
@@ -178,6 +224,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
     try {
       await props.onConnect(server.server, credential, connectionScope(server));
     } finally {
+      manuallyClosed.delete(server.server);
       setConnecting(null);
     }
   }
@@ -354,7 +401,12 @@ export default function PluginConnection(props: PluginConnectionProps) {
                   >
                     <Field label={t("integrations.token")}>
                       <PasswordInput
-                        ref={(input) => queueMicrotask(() => input.focus())}
+                        ref={(input) => {
+                          if (focusTokenInput) {
+                            focusTokenInput = false;
+                            queueMicrotask(() => input.focus());
+                          }
+                        }}
                         name={`connection_token_${server.server}`}
                         autocomplete="off"
                         value={token()}
@@ -363,18 +415,41 @@ export default function PluginConnection(props: PluginConnectionProps) {
                         hideLabel={t("common.hideSecret")}
                       />
                     </Field>
-                    <Button variant="quiet" type="submit" disabled={props.busy || token() === ""}>
+                    <Button
+                      variant={tokenPreferred(server) ? "primary" : "quiet"}
+                      type="submit"
+                      disabled={props.busy || token() === ""}
+                    >
                       {personal(server)
                         ? t("integrations.replaceCredential")
                         : t("integrations.connect")}
                     </Button>
+                    <Show when={tokenGuide()}>
+                      {(guide) => (
+                        <p
+                          class="plugin-connections__token-guide"
+                          data-token-guide={props.packageName}
+                        >
+                          <span>{t(guide().hintKey)}</span>{" "}
+                          <a
+                            class="plugin-connections__token-link"
+                            href={guide().url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {t(guide().linkLabelKey)}
+                            <Icon name="external" size="sm" />
+                          </a>
+                        </p>
+                      )}
+                    </Show>
                   </form>
                 </Show>
               </div>
               <div class="library__actions">
                 <Show when={connectable(server) && http(server) && tokenPreferred(server)}>
                   <Button
-                    variant="primary"
+                    variant={connecting() === server.server ? "soft" : "primary"}
                     size="sm"
                     data-token-preferred=""
                     ariaExpanded={connecting() === server.server}
@@ -390,6 +465,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                   when={
                     connectable(server) &&
                     http(server) &&
+                    !tokenPreferred(server) &&
                     (!server.connected ||
                       (server.scope === "space" && !personal(server) && !props.isAdmin))
                   }

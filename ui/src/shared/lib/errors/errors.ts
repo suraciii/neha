@@ -137,6 +137,12 @@ export function messageFor(reason: unknown): string {
     if (reason.code === "not_found") return t("error.record");
     if (reason.code === "invalid_argument") return t("error.invalid");
     if (reason.code === "quota") return t("error.quota");
+    if (reason.code === "rate_limited") return t("error.rateLimited");
+    if (reason.code === "unavailable") return t("error.unavailable");
+    if (reason.code === "conflict" || reason.code === "idempotency_conflict") {
+      return t("error.conflict");
+    }
+    if (reason.code === "unsupported_version") return t("error.unsupportedVersion");
     if (
       reason.code === "closed" ||
       reason.code === "network" ||
@@ -157,6 +163,11 @@ export function messageFor(reason: unknown): string {
     if (reason.code === "not_found") return t("error.record");
     if (reason.code === "rate_limited") return t("error.rate");
     if (reason.code === "quota") return t("error.quota");
+    if (reason.code === "unavailable") return t("error.unavailable");
+    if (reason.code === "conflict" || reason.code === "idempotency_conflict") {
+      return t("error.conflict");
+    }
+    if (reason.code === "unsupported_version") return t("error.unsupportedVersion");
     if (reason.code === "invalid_email_code") return t("auth.verification.invalid");
     if (reason.code === "invalid_argument") return t("error.invalid");
     if (reason.code === "password_login_disabled") return t("error.passwordLoginDisabled");

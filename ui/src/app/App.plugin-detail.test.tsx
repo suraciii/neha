@@ -130,7 +130,9 @@ describe("installed package details", () => {
     const personalBtn = Array.from(scopeGroup.querySelectorAll<HTMLButtonElement>("button"))[1];
     flush(() => fireEvent.click(personalBtn as HTMLButtonElement));
 
-    click(button(view, "Use access token"));
+    if (view.baseElement.querySelector('input[name="connection_token_s2"]') === null) {
+      click(button(view, "Use access token"));
+    }
     type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "admin-token");
     flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
 
@@ -919,6 +921,8 @@ describe("OAuth client settings", () => {
     expect(saved.textContent).toContain("This Space");
     expect(saved.textContent).toContain("Saved");
     expect(saved.textContent).not.toContain("Browser sign-in needs an OAuth client");
+    // Once OAuth client configuration makes browser sign-in ready, Sign in reappears.
+    await waitFor(() => expect(maybeButton(view, "Sign in")).toBeTruthy());
 
     // Clearing takes two presses, then the server is unconfigured again and
     // the hint returns.
@@ -941,7 +945,10 @@ describe("OAuth client settings", () => {
     );
     const cleared = element(view, '[data-oauth-settings="s2"]');
     expect(cleared.textContent).toContain("Browser sign-in needs an OAuth client");
-    expect(button(view, "Sign in")).toBeTruthy();
+    // Once the OAuth client is cleared and sign-in requires a client again,
+    // Sign in stays hidden and the Access Token form is ready.
+    expect(maybeButton(view, "Sign in")).toBeNull();
+    expect(view.baseElement.querySelector('input[name="connection_token_s2"]')).toBeTruthy();
   });
 
   it("hides the settings from a Member and keeps the sign-in button", async () => {

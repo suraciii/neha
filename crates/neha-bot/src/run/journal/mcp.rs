@@ -40,7 +40,7 @@ const DESCRIPTION_SUMMARY_MAX_CHARS: usize = 80;
 pub const NEHA_GROUP: &str = "neha";
 
 /// The single summary line that stands for the built-in `neha` group.
-pub const NEHA_GROUP_SUMMARY: &str = "Primary Bot tools for Space info, Bots, Computers, Groups, Boards, and Invitations (search by domain term or exact name)";
+pub const NEHA_GROUP_SUMMARY: &str = "Primary Bot tools for Space info, Bots, Computers, Groups, Boards, Invitations, and Plugins (search by domain term or exact name)";
 
 /// The name of the built-in Automation tool group.
 pub const AUTOMATION_GROUP: &str = "automation";
@@ -1301,7 +1301,7 @@ impl McpCatalog {
         let mut groups: Vec<&str> = Vec::new();
         if self.groups.iter().any(|group| group.name == NEHA_GROUP) {
             groups.push(
-                "for the built-in `neha` group: \"computer\", \"bot\", \"group\", \"board\", or \"invitation\"",
+                "for the built-in `neha` group: \"computer\", \"bot\", \"group\", \"board\", \"invitation\", or \"plugin\"",
             );
         }
         if self.has_automation_group() {
@@ -3457,5 +3457,33 @@ mod tests {
             .with_template_group();
         assert!(with_neha.has_skill_group() && with_neha.has_template_group());
         assert!(with_neha.resolve(neha_loop::tools::SPACE_INFO).is_some());
+    }
+
+    #[test]
+    fn neha_group_plugin_query_finds_capability_binding_and_action_tools() {
+        let catalog = McpCatalog::default().with_neha_group();
+        assert!(catalog.truncation_hint(20).contains("\"plugin\""));
+        let searched = catalog.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("plugin".to_owned()),
+        });
+        let answer: serde_json::Value = serde_json::from_str(&searched.text).unwrap();
+        let names: Vec<&str> = answer["matches"]
+            .as_array()
+            .expect("matches array")
+            .iter()
+            .filter_map(|entry| entry["name"].as_str())
+            .collect();
+        for expected in [
+            neha_loop::tools::SPACE_LIST_CAPABILITIES,
+            neha_loop::tools::SPACE_UPDATE_BOT,
+            neha_loop::tools::SPACE_CREATE_BOT,
+            neha_loop::tools::PRESENT_ACTION,
+        ] {
+            assert!(
+                names.contains(&expected),
+                "query \"plugin\" must surface {expected}; got {names:?}"
+            );
+        }
     }
 }

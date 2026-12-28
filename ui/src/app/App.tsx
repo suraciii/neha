@@ -352,6 +352,7 @@ export default function App() {
     view,
     pluginsTab,
     pluginsTargetBot,
+    pluginsReturnBot,
     setView,
     settingsOpen,
     searchOpen,
@@ -2438,6 +2439,16 @@ export default function App() {
                                 onStartBotPrompt={(prompt) => void startBotPrompt(prompt)}
                                 onTryWithBot={(bot, prompt) => void startBotPrompt(prompt, bot)}
                                 targetBotId={pluginsTargetBot}
+                                returnToChatBotId={pluginsReturnBot}
+                                onReturnToChat={(bot) => {
+                                  selectView("chats");
+                                  if (
+                                    chatState.activeChat?.bot !== bot.id ||
+                                    chatState.activeGroup !== null
+                                  ) {
+                                    void openBotChat(bot);
+                                  }
+                                }}
                                 computers={() => chatState.computers}
                                 computeSupported={() =>
                                   computerComputeSupported(settingsState.computersCapability)
