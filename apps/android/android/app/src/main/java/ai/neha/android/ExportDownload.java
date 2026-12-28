@@ -76,10 +76,11 @@ final class ExportDownload {
      */
     static Export message(String filename, String mimeType, String base64, long timestamp) {
         if (filename == null || mimeType == null || base64 == null) throw invalid();
-        if (!isAllowedMimeType(mimeType)) throw invalid();
+        String normalizedMime = mimeType.trim().toLowerCase(Locale.ROOT);
+        if (!isAllowedMimeType(normalizedMime)) throw invalid();
         if (base64.length() > MAX_ENCODED_CHARS) throw invalid();
         byte[] bytes = decodeBase64(base64, 0, base64.length(), MAX_DECODED_BYTES);
-        return new Export(fileNameFor(filename, mimeType, timestamp), mimeType, bytes);
+        return new Export(fileNameFor(filename, normalizedMime, timestamp), normalizedMime, bytes);
     }
 
     /**

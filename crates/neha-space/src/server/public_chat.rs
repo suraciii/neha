@@ -1913,6 +1913,24 @@ mod tests {
         assert!(!html.contains("SecretOwnerName"));
         assert!(!html.contains("PRIVATE_NOTE_SHOULD_NOT_LEAK"));
 
+        // Verify the English locale renders its own title cleanly as well.
+        let en_req = with_peer(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/c/{token}"))
+                .header(HOST, PUBLIC_HOST)
+                .header(ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+                .body(Body::empty())
+                .unwrap(),
+        );
+        let en_resp = app.clone().oneshot(en_req).await.unwrap();
+        assert_eq!(en_resp.status(), StatusCode::OK);
+        let en_html = body_string(en_resp).await;
+        assert!(
+            en_html.contains("Guide &lt;Bot&gt; — Temporary chat — Neha"),
+            "{en_html}"
+        );
+
         // 2. Cross-origin POST is rejected with 403.
         let cross_origin_req = with_peer(
             Request::builder()

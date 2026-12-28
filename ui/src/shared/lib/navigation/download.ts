@@ -32,8 +32,9 @@ export class ClientDownloadTooLarge extends Error {
 export async function downloadClientFile(
   blob: Blob,
   filename: string,
-  mimeType = blob.type.split(";")[0] || "application/octet-stream",
+  mimeType = blob.type,
 ): Promise<void> {
+  const normalizedMime = mimeType.split(";")[0]?.trim().toLowerCase() || "application/octet-stream";
   const channel = window.nehaExportDownload;
   const native = typeof channel?.postMessage === "function";
   if (!native && (!isAndroidWebView(navigator.userAgent) || isDesktopShell())) {
@@ -52,8 +53,11 @@ export async function downloadClientFile(
     reader.readAsDataURL(blob);
   });
   if (native) {
-    channel.postMessage(JSON.stringify({ filename, mimeType, base64 }));
+    channel.postMessage(JSON.stringify({ filename, mimeType: normalizedMime, base64 }));
   } else {
-    saveLink(`data:${mimeType};name=${encodeURIComponent(filename)};base64,${base64}`, filename);
+    saveLink(
+      `data:${normalizedMime};name=${encodeURIComponent(filename)};base64,${base64}`,
+      filename,
+    );
   }
 }

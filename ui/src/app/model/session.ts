@@ -189,6 +189,7 @@ export function createSession(deps: SessionDeps) {
     // that just ended; the next visit reads the signed-out fallback instead.
     void clearPwaShellCache();
     forgetShortcutLayers();
+    clearWidgetAssetCache();
     deps.chatRuntime.resetSession();
     workspaceEntryDone = false;
     setChat(() => emptyChatState());

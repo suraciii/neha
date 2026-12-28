@@ -101,17 +101,32 @@ def schema_at(rev: str) -> int:
     raise BaselineError(f"cannot read SCHEMA_VERSION from {paths}")
 
 
+def host_schema_from(text: str, path: Path | str) -> int:
+    match = HOST_RE.search(text)
+    if match is None:
+        raise BaselineError(f"no HOST_SCHEMA_VERSION in {path}")
+    return int(match.group(1))
+
+
+def current_host_schema() -> int:
+    candidate = ROOT / HOST_PATH
+    try:
+        text = candidate.read_text(encoding="utf-8")
+    except OSError as error:
+        raise BaselineError(f"cannot read {HOST_PATH}: {error}") from error
+    return host_schema_from(text, HOST_PATH)
+
+
 def host_schema_at(rev: str) -> int:
     # schema_at has already fetched the baseline on shallow checkouts.
-    match = HOST_RE.search(git("show", f"{rev}:{HOST_PATH.as_posix()}"))
-    if match is None:
-        raise BaselineError(f"no HOST_SCHEMA_VERSION in {rev}:{HOST_PATH}")
-    return int(match.group(1))
+    return host_schema_from(
+        git("show", f"{rev}:{HOST_PATH.as_posix()}"), f"{rev}:{HOST_PATH}"
+    )
 
 
 def supported_host_schema(rev: str) -> int:
     host = host_schema_at(rev)
-    current = host_schema_at("HEAD")
+    current = current_host_schema()
     # Match OLDEST_SUPPORTED_HOST_VERSION in neha-deployment.
     if not current - 2 <= host <= current:
         raise BaselineError(

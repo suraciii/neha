@@ -3522,6 +3522,17 @@ mod tests {
             .execute(tx.conn_mut())
             .await
             .unwrap();
+            sqlx::query(
+                "INSERT INTO memory_tombstones \
+                 (space_id, bot_id, scope, scope_id, acting_user_id, match_hash, text, removed_seq) \
+                 VALUES ($1, $2, 'owner', '', $3, 'post-contract-sentinel', 'Keep post-contract tombstone', 25)",
+            )
+            .bind(*space.as_uuid())
+            .bind(live_bot.to_string())
+            .bind(Id::new().to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
             tx.commit().await.unwrap();
         }
 
@@ -3592,6 +3603,20 @@ mod tests {
             assert_eq!(
                 sentinel, 777,
                 "Host-only contract with the Space already current must not overwrite usage totals"
+            );
+            let tombstone_sentinel: Option<String> = sqlx::query_scalar(
+                "SELECT text FROM memory_tombstones \
+                 WHERE space_id = $1 AND bot_id = $2 AND match_hash = 'post-contract-sentinel'",
+            )
+            .bind(*space.as_uuid())
+            .bind(live_bot.to_string())
+            .fetch_optional(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(
+                tombstone_sentinel.as_deref(),
+                Some("Keep post-contract tombstone"),
+                "post-contract expand and Host-only contract must never wipe schema 76 memory_tombstones"
             );
             tx.commit().await.unwrap();
         }

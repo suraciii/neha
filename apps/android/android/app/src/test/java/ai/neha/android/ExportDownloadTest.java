@@ -54,7 +54,11 @@ public class ExportDownloadTest {
         }
         assertEquals(
             "REPORT.HTML",
-            ExportDownload.message("REPORT.HTML", "text/html", base64(PAYLOAD), 1L).fileName
+            ExportDownload.message("REPORT.HTML", " TEXT/HTML ", base64(PAYLOAD), 1L).fileName
+        );
+        assertEquals(
+            "text/html",
+            ExportDownload.message("REPORT.HTML", " TEXT/HTML ", base64(PAYLOAD), 1L).mimeType
         );
         assertEquals(
             "bot-template.neha-bot",
