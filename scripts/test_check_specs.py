@@ -640,9 +640,29 @@ def test_docs_avoid_terms_enforced() -> None:
         root = Path(directory)
         clean_fixture(root)
         write(root, "docs/guide.md", "# Guide\n\nRun Hosted Computers in worker containers.\n")
+        write(root, "README.en.md", "# Neha\n\nUse Deployment credits for hosted Models.\n")
+        write(
+            root,
+            "llms.txt",
+            "# Neha\n\n> Summary.\n\n- Run each Bot in a worker container.\n",
+        )
+        write(root, "README.md", "# Neha\n\n支持屏幕接管与子代理，使用部署额度。\n")
+        write(root, "docs/install.md", "# Install\n\nRun `neha serve`.\n")
+        write(
+            root,
+            "docs/zh-CN/install.md",
+            "# 安装指南\n\n未翻译的 worker containers 与子代理。\n",
+        )
         bad = run(root, "--strict", "--all")
         assert bad.returncode == 1, bad.stdout
         assert "docs/guide.md:3: avoided term 'worker container' (use Worker)" in bad.stdout
+        assert "README.en.md:3: avoided term 'deployment credit' (use Credit)" in bad.stdout
+        assert "llms.txt:5: avoided term 'worker container' (use Worker)" in bad.stdout
+        assert "README.md:3: avoided term '屏幕接管' (use 屏幕控制)" in bad.stdout
+        assert "README.md:3: avoided term '子代理' (use 子智能体)" in bad.stdout
+        assert "README.md:3: avoided term '部署额度' (use 账号积分)" in bad.stdout
+        assert "docs/zh-CN/install.md:3: avoided term '子代理' (use 子智能体)" in bad.stdout
+        assert "docs/zh-CN/install.md:3: avoided term 'worker container'" not in bad.stdout
 
         write(
             root,
@@ -662,6 +682,14 @@ def test_docs_avoid_terms_enforced() -> None:
             root,
             "docs/guide.md",
             "# Guide\n\nRun each Hosted Computer in a Worker and check the Tailscale admin console.\n",
+        )
+        write(root, "README.en.md", "# Neha\n\nUse Account Credits for hosted Models.\n")
+        write(root, "llms.txt", "# Neha\n\n> Summary.\n\n- Run each Bot in a Worker.\n")
+        write(root, "README.md", "# Neha\n\n支持屏幕控制与子智能体，使用账号积分。\n")
+        write(
+            root,
+            "docs/zh-CN/install.md",
+            "# 安装指南\n\n在 Bot 或其子智能体工作期间。\n",
         )
         ok = run(root, "--strict", "--all")
         assert ok.returncode == 0, ok.stdout + ok.stderr

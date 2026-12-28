@@ -11,6 +11,7 @@ pub mod router;
 pub mod runtime;
 
 pub use memory::MemoryPushRelay;
+pub use neha::routing::normalize_custom_relay_url;
 pub use protocol::*;
 pub use router::{BackendFuture, PushRelayApp, PushRelayBackend, router};
 pub use runtime::{

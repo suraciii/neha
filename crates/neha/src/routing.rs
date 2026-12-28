@@ -115,6 +115,40 @@ pub fn is_push_relay_channel_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
+/// Normalizes an operator-supplied custom Push Relay base URL.
+///
+/// Accepts an HTTPS origin or an HTTPS URL whose path is `/api/push-relay`
+/// (with optional trailing slash), returning the base ending in
+/// `/api/push-relay`. Returns `None` for anything else.
+#[must_use]
+pub fn normalize_custom_relay_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return None;
+    }
+    let url = url::Url::parse(trimmed).ok()?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let path = url.path().trim_end_matches('/');
+    if !path.is_empty() && path != PUSH_RELAY_PATH {
+        return None;
+    }
+    let host = url.host_str()?;
+    let port = url.port().filter(|port| *port != 443);
+    let authority = match port {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    Some(format!("https://{authority}{PUSH_RELAY_PATH}"))
+}
+
 /// Returns whether `path` targets a Space protocol path outside `/api`.
 ///
 /// The OAuth Client ID Metadata Document (`/.well-known/neha-oauth-client/*`)
@@ -540,7 +574,8 @@ mod tests {
         classify_public_snapshot_path, classify_request, classify_single_origin_path,
         is_client_downloads_path, is_console_path, is_host_api_path, is_internal_path,
         is_ip_authority, is_probe_path, is_push_relay_channel_id, is_push_relay_path,
-        is_space_api_path, is_space_well_known_path, normalize_domain, valid_subdomain_label,
+        is_space_api_path, is_space_well_known_path, normalize_custom_relay_url, normalize_domain,
+        valid_subdomain_label,
     };
     use crate::id::Id;
 
@@ -1297,5 +1332,39 @@ mod tests {
                 "expected invalid custom host to be refused: {invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn custom_relay_url_accepts_an_origin_or_the_push_relay_path() {
+        assert_eq!(
+            normalize_custom_relay_url("https://relay.example.com"),
+            Some("https://relay.example.com/api/push-relay".to_owned())
+        );
+        assert_eq!(
+            normalize_custom_relay_url("https://relay.example.com/"),
+            Some("https://relay.example.com/api/push-relay".to_owned())
+        );
+        assert_eq!(
+            normalize_custom_relay_url("https://relay.example.com/api/push-relay/"),
+            Some("https://relay.example.com/api/push-relay".to_owned())
+        );
+        assert_eq!(
+            normalize_custom_relay_url("https://relay.example.com:8443"),
+            Some("https://relay.example.com:8443/api/push-relay".to_owned())
+        );
+        assert_eq!(
+            normalize_custom_relay_url("https://relay.example.com:443/api/push-relay"),
+            Some("https://relay.example.com/api/push-relay".to_owned())
+        );
+        assert_eq!(normalize_custom_relay_url("http://relay.example.com"), None);
+        assert_eq!(
+            normalize_custom_relay_url("https://relay.example.com/other"),
+            None
+        );
+        assert_eq!(normalize_custom_relay_url(""), None);
+        assert_eq!(
+            normalize_custom_relay_url("https://user:pass@relay.example.com"),
+            None
+        );
     }
 }

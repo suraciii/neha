@@ -507,7 +507,7 @@ impl ControlPlane {
     ) -> Result<AccountBillingOverview, HostingError> {
         if self.single_origin() {
             return Err(HostingError::NotFound(
-                "Deployment credit billing is unavailable on a single-Space Deployment",
+                "Credit billing is unavailable on a single-Space Deployment",
             ));
         }
         let config = self.store.deployment_config().await?;

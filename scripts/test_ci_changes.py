@@ -79,17 +79,11 @@ def test_shared_cross_runtime_fixtures_enable_all_consumers() -> None:
 
 
 def test_non_cluster_rust_skips_chaos_and_ui() -> None:
-    for path in (
-        "crates/neha-space/src/commands/bots.rs",
-        "crates/neha-record/src/store/postgres.rs",
-        "crates/neha-record/src/entities/dto.rs",
-        "crates/neha-record/src/projection/mutate.rs",
-    ):
-        assert active(classify_paths([path])) == {
-            "docs",
-            "rust",
-            "platform",
-        }, path
+    assert active(classify_paths(["crates/neha-space/src/commands/bots.rs"])) == {
+        "docs",
+        "rust",
+        "platform",
+    }
     assert active(classify_paths(["crates/neha-computer/src/local.rs"])) == {
         "docs",
         "rust",
@@ -113,6 +107,8 @@ def test_non_cluster_rust_skips_chaos_and_ui() -> None:
 
 def test_cluster_rust_enables_chaos() -> None:
     for path in (
+        "crates/neha-record/src/entities/dto.rs",
+        "crates/neha-record/src/projection/mutate.rs",
         "crates/neha-record-sql/src/schema.rs",
         "crates/neha-record-sql/src/postgres/lease.rs",
         "crates/neha-record-sql/src/store/postgres.rs",
@@ -133,6 +129,8 @@ def test_cluster_rust_enables_chaos() -> None:
         assert active(classify_paths([path])) == {"docs", "rust", "chaos", "platform"}, path
     for path in (
         "crates/neha-app/tests/chaos/mod.rs",
+        "crates/neha/src/record.rs",
+        "crates/neha/src/record/data/run.rs",
         "crates/neha/src/schema.rs",
     ):
         assert active(classify_paths([path])) == {
@@ -210,12 +208,13 @@ def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
     assert active(classify_paths(["apps/desktop/src/main.js"])) == {"docs", "desktop"}
     assert active(classify_paths(["apps/android/www/chooser.js"])) == {"docs", "android"}
     assert active(classify_paths(["scripts/android_release.py"])) == {"docs", "android"}
-    assert active(classify_paths(["crates/neha-p2p-ffi/src/lib.rs"])) == {
-        "docs",
-        "rust",
-        "platform",
-        "android",
-    }
+    for crate in ("neha-p2p-ffi", "neha-p2p", "neha-net"):
+        assert active(classify_paths([f"crates/{crate}/src/lib.rs"])) == {
+            "docs",
+            "rust",
+            "platform",
+            "android",
+        }, crate
     assert active(classify_paths(["eng/chaos-baseline.lock"])) == {
         "docs",
         "rust",
@@ -295,12 +294,11 @@ def test_pinned_helper_distributions_run_desktop_checks() -> None:
         "eng/dsh-cua/install.sh",
         "eng/dsh-cua/manifest-v0.4.0-alpha.1.json",
         "eng/office-engine/manifest-v1.json",
-        "eng/office-runtime/manifest-v1.json",
     ):
-        expected = {"docs", "desktop"}
-        if path.startswith("eng/office-runtime/"):
-            expected.add("rust")
-        assert active(classify_paths([path])) == expected, path
+        assert active(classify_paths([path])) == {"docs", "desktop"}, path
+    assert active(classify_paths(["eng/office-runtime/manifest-v1.json"])) == {
+        "docs", "desktop", "rust", "deploy", "platform", "platform_runtime",
+    }
 
 
 def test_ci_infrastructure_and_unknown_paths_fail_closed() -> None:

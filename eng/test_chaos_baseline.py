@@ -139,6 +139,9 @@ class MovedSchemaPathTest(unittest.TestCase):
         (self.root / "eng").mkdir()
         shutil.copy(SCRIPT, self.root / "eng" / "chaos_baseline.py")
 
+        self.host = self.root / "crates/neha-host/src/lib.rs"
+        self.host.parent.mkdir(parents=True)
+        self._write_host(22)
         self._write_old(37)
         self._commit("schema 37")
         self.older = self._sha("HEAD")
@@ -174,6 +177,9 @@ class MovedSchemaPathTest(unittest.TestCase):
     def _git(self, *args: str) -> None:
         subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
 
+    def _write_host(self, version: int) -> None:
+        self.host.write_text(f"pub const HOST_SCHEMA_VERSION: i64 = {version};\n", encoding="utf-8")
+
     def _write_old(self, version: int) -> None:
         (self.root / self.OLD).write_text(
             f"pub const SCHEMA_VERSION: i64 = {version};\n", encoding="utf-8"
@@ -203,9 +209,25 @@ class MovedSchemaPathTest(unittest.TestCase):
         self.assertEqual(self.module.schema_at(self.older), 37)
         self.assertEqual(self.module.schema_at(self.baseline), 38)
 
-    def test_validate_accepts_a_lock_on_the_move_commit(self) -> None:
-        self.module.write_lock(38, self.baseline)
-        self.assertEqual(self.module.validate(), (38, self.baseline, 39))
+    def test_host_only_bumps_keep_the_actual_host_of_the_space_baseline(self) -> None:
+        self.module.update()
+        for version in (22, 23, 24):
+            if version != 22:
+                self._write_host(version)
+                self._commit(f"Host schema {version}")
+            self.assertEqual(self.module.validate(), (38, 22, self.baseline))
+        self.module.write_lock(38, 23, self.baseline)
+        with self.assertRaisesRegex(self.module.BaselineError, "has Host schema 22"):
+            self.module.validate()
+
+    def test_check_and_update_refuse_an_incompatible_host(self) -> None:
+        self.module.update()
+        for version in (21, 25):
+            self._write_host(version)
+            self._commit(f"Host schema {version}")
+            for command in (self.module.validate, self.module.update):
+                with self.assertRaisesRegex(self.module.BaselineError, "outside the supported range"):
+                    command()
 
 
 class DomainSchemaFallbackTest(unittest.TestCase):

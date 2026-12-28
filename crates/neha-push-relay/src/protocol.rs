@@ -8,7 +8,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use rand::RngExt as _;
 use sha2::{Digest as _, Sha256};
-use url::Url;
 
 /// The largest number of active channels one owner (Account or invite token)
 /// may hold.
@@ -308,40 +307,6 @@ pub fn push_url(relay_url: &str, channel_id: &str) -> String {
     )
 }
 
-/// Normalizes an operator-supplied custom Push Relay base URL.
-///
-/// Accepts an HTTPS origin or an HTTPS URL whose path is `/api/push-relay`
-/// (with optional trailing slash), returning the base ending in
-/// `/api/push-relay`. Returns `None` for anything else.
-#[must_use]
-pub fn normalize_custom_relay_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 512 {
-        return None;
-    }
-    let url = Url::parse(trimmed).ok()?;
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return None;
-    }
-    let path = url.path().trim_end_matches('/');
-    if !path.is_empty() && path != "/api/push-relay" {
-        return None;
-    }
-    let host = url.host_str()?;
-    let port = url.port().filter(|port| *port != 443);
-    let authority = match port {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_owned(),
-    };
-    Some(format!("https://{authority}{PUSH_RELAY_PATH}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,40 +353,6 @@ mod tests {
         assert!(
             parse_channel_credentials(Some(br#"{"channels":[]}"#), None,).is_err(),
             "an empty channel list is refused"
-        );
-    }
-
-    #[test]
-    fn custom_relay_url_accepts_an_origin_or_the_push_relay_path() {
-        assert_eq!(
-            normalize_custom_relay_url("https://relay.example.com"),
-            Some("https://relay.example.com/api/push-relay".to_owned())
-        );
-        assert_eq!(
-            normalize_custom_relay_url("https://relay.example.com/"),
-            Some("https://relay.example.com/api/push-relay".to_owned())
-        );
-        assert_eq!(
-            normalize_custom_relay_url("https://relay.example.com/api/push-relay/"),
-            Some("https://relay.example.com/api/push-relay".to_owned())
-        );
-        assert_eq!(
-            normalize_custom_relay_url("https://relay.example.com:8443"),
-            Some("https://relay.example.com:8443/api/push-relay".to_owned())
-        );
-        assert_eq!(
-            normalize_custom_relay_url("https://relay.example.com:443/api/push-relay"),
-            Some("https://relay.example.com/api/push-relay".to_owned())
-        );
-        assert_eq!(normalize_custom_relay_url("http://relay.example.com"), None);
-        assert_eq!(
-            normalize_custom_relay_url("https://relay.example.com/other"),
-            None
-        );
-        assert_eq!(normalize_custom_relay_url(""), None);
-        assert_eq!(
-            normalize_custom_relay_url("https://user:pass@relay.example.com"),
-            None
         );
     }
 }

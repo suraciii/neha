@@ -115,6 +115,8 @@ CHAOS_CRATE_PREFIXES = (
     "crates/neha-gateway/",
     "crates/neha-host/",
     "crates/neha-app/tests/chaos/",
+    "crates/neha-record/",
+    "crates/neha/src/record/",
     "crates/neha-record-sql/",
     "crates/neha-space/src/postgres/",
     "crates/neha-space/src/space_backend/",
@@ -135,6 +137,7 @@ CHAOS_CRATE_FILES = {
     "crates/neha-space/src/workers.rs",
     "crates/neha-space/src/workers/archive.rs",
     "crates/neha-space/src/workers/reset.rs",
+    "crates/neha/src/record.rs",
     "crates/neha/src/schema.rs",
 }
 
@@ -239,7 +242,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         if path.startswith("crates/"):
             domains["rust"] = True
             domains["platform"] = True
-            if path.startswith("crates/neha-p2p-ffi/"):
+            if path.startswith(("crates/neha-p2p-ffi/", "crates/neha-p2p/", "crates/neha-net/")):
                 domains["android"] = True
             if path.startswith(PLATFORM_RUNTIME_CRATE_PREFIXES):
                 domains["platform_runtime"] = True
@@ -322,10 +325,12 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             continue
 
         if path.startswith("eng/office-runtime/"):
-            # The CLI embeds the manifest and sitecustomize through
-            # include_bytes!/include_str!, so a change here must run Rust too.
+            # Embedded by the CLI and copied into the Space image.
             domains["desktop"] = True
             domains["rust"] = True
+            domains["platform"] = True
+            domains["platform_runtime"] = True
+            domains["deploy"] = True
             continue
 
         if path in ARCH_SCRIPTS:

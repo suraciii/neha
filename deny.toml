@@ -52,6 +52,10 @@ deny = [
   { crate = "yamux", wrappers = ["neha-relay"], reason = "Yamux multiplexing belongs only to the relay tunnel crate" },
   { crate = "iroh", wrappers = ["neha-p2p"], reason = "iroh QUIC transport belongs only to neha-p2p" },
   { crate = "iroh-relay", wrappers = ["neha-p2p", "iroh"], reason = "iroh-relay is wrapped by iroh and neha-p2p; Neha code only in neha-p2p" },
+  { crate = "argon2", wrappers = ["crypto-glue", "neha-host", "ssh-key"], reason = "Password and key hashing belongs only to crypto-glue, neha-host, and ssh-key" },
+  { crate = "k8s-openapi", wrappers = ["kube", "kube-client", "kube-core", "kube-runtime", "neha-supervisor-k8s"], reason = "Kubernetes API types belong only to kube and neha-supervisor-k8s" },
+  { crate = "prometheus", wrappers = ["neha-telemetry", "opentelemetry-prometheus"], reason = "Prometheus metrics must stay behind the telemetry wrapper and its exporter" },
+  { crate = "uniffi", wrappers = ["neha-p2p-ffi"], reason = "UniFFI bindings belong only to neha-p2p-ffi" },
 ]
 
 [sources]

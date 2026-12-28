@@ -101,7 +101,7 @@ neha group canvas read "$GROUP_ID"
 neha group canvas write "$GROUP_ID" --file plan.md
 ```
 
-除非显式传入 `--expected-revision`，`neha group canvas write` 会先读取当前版本号。群组中的 Bot 可以按需读取画布，也能在同样的版本并发保护下编辑它；子代理（Subagent）可以读取画布，但绝不能编辑。
+除非显式传入 `--expected-revision`，`neha group canvas write` 会先读取当前版本号。群组中的 Bot 可以按需读取画布，也能在同样的版本并发保护下编辑它；子智能体（Subagent）可以读取画布，但绝不能编辑。
 
 群组顶栏展示的状态标记与聊天一致：等待优先于运行中，运行中优先于未读，未读优先于空闲。**等你回应**仅向需要处理请求的那位用户显示，其他成员则会看到群组正在等待谁。
 

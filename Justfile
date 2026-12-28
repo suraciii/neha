@@ -386,7 +386,7 @@ test:
     export NEHA_CREDENTIAL="$xdg/neha/credential.json"
     export RUST_MIN_STACK=8388608
     cargo nextest run --locked --workspace --all-features
-    # Only pay the rustdoc --test pass across 29 crates when at least one
+    # Only pay the rustdoc --test pass across 32 crates when at least one
     # runnable Rust doc test may exist (fail-closed on block/attr/indented docs).
     if python3 -c 'import pathlib, re, sys
     skip = {"text","plain","json","toml","yaml","yml","sh","bash","zsh","sql","console","ignore","mermaid","html","css","js","ts","tsx","markdown","md","diff","xml","http","ini","dockerfile"}

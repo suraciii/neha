@@ -36,7 +36,7 @@ pub(super) enum UsageCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Show Space-provided usage, Deployment credits, and per-Member spend (Admins only).
+    /// Show Space-provided usage, Credits, and per-Member spend (Admins only).
     Space {
         /// Time window: today, 7d, month, 30d, or all.
         #[arg(long, default_value = "month", value_parser = parse_period)]
