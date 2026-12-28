@@ -3856,10 +3856,10 @@ mod tests {
             let mut db = open_sqlite_rw(&home.db_path()).await;
             for statement in [
                 "DROP TABLE read_watermarks",
-                "ALTER TABLE tasks DROP COLUMN title",
-                "ALTER TABLE groups DROP COLUMN archived",
-                "PRAGMA user_version = 72",
-                "UPDATE meta SET value = '72' WHERE key = 'min_reader_version'",
+                "ALTER TABLE background_processes DROP COLUMN origin_run_id",
+                "ALTER TABLE background_processes DROP COLUMN externally_tainted",
+                "PRAGMA user_version = 73",
+                "UPDATE meta SET value = '73' WHERE key = 'min_reader_version'",
             ] {
                 sqlx::query(statement).execute(&mut db).await.unwrap();
             }
@@ -4681,16 +4681,16 @@ mod tests {
             (bot, started_at.expect("started Run records started_at"))
         };
 
-        // Rewind the certified SQLite source cleanly to schema 72 (without the
-        // additive schema 73 task title / group archived columns or schema 74
-        // read_watermarks table) while keeping its trust markers certified and
-        // seeding auxiliary rows so migration copies everything directly
-        // without rebuilding projections.
+        // Rewind the certified SQLite source cleanly to schema 73 (without the
+        // additive schema 74 read_watermarks table or schema 75
+        // background_processes columns) while keeping its trust markers
+        // certified and seeding auxiliary rows so migration copies everything
+        // directly without rebuilding projections.
         let mut source = open_sqlite_rw(&database).await;
         for statement in [
             "DROP TABLE read_watermarks",
-            "ALTER TABLE tasks DROP COLUMN title",
-            "ALTER TABLE groups DROP COLUMN archived",
+            "ALTER TABLE background_processes DROP COLUMN origin_run_id",
+            "ALTER TABLE background_processes DROP COLUMN externally_tainted",
         ] {
             sqlx::query(statement).execute(&mut source).await.unwrap();
         }
@@ -4723,11 +4723,11 @@ mod tests {
             .await
             .unwrap();
         assert!(source_bots > 0, "the seed corpus carries a Bot row");
-        sqlx::query("PRAGMA user_version = 72")
+        sqlx::query("PRAGMA user_version = 73")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("UPDATE meta SET value = '72' WHERE key = 'min_reader_version'")
+        sqlx::query("UPDATE meta SET value = '73' WHERE key = 'min_reader_version'")
             .execute(&mut source)
             .await
             .unwrap();

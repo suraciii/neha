@@ -1561,8 +1561,8 @@ mod tests {
                     "DROP INDEX runs_started_at",
                 ),
                 (
-                    "dropped Space v71 column",
-                    "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
+                    "dropped Space v75 column",
+                    "ALTER TABLE background_processes DROP COLUMN externally_tainted",
                 ),
                 (
                     "dropped event-delete guard",

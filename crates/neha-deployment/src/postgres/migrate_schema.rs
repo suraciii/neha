@@ -3173,10 +3173,10 @@ mod tests {
             "Phase 3 concurrent index repair must create runs_started_at"
         );
 
-        // 2. While `min_reader_version == 72`, `--contract` advances to the
+        // 2. While `min_reader_version == 73`, `--contract` advances to the
         //    current schema and keeps the authoritative schema 70 reservation
         //    table rows untouched.
-        sqlx::query("UPDATE neha_schema SET version = 72, min_reader_version = 72")
+        sqlx::query("UPDATE neha_schema SET version = 73, min_reader_version = 73")
             .execute(&mut *conn)
             .await
             .unwrap();
