@@ -150,6 +150,10 @@ public class PushStreamService extends Service {
         synchronized (lock) {
             if (destroyed) return START_NOT_STICKY;
             List<PushRelayProtocol.StreamGroup> groups = BuiltInPushManager.streamGroups(this);
+            if (groups == null) {
+                PushPollWorker.scheduleOneTime(this);
+                return START_STICKY;
+            }
             if (groups.isEmpty()) {
                 stopSelf();
                 return START_NOT_STICKY;
@@ -252,9 +256,13 @@ public class PushStreamService extends Service {
     private void reconnectAll() {
         synchronized (lock) {
             if (destroyed || !foregroundStarted) return;
+            List<PushRelayProtocol.StreamGroup> groups = BuiltInPushManager.streamGroups(appContext);
+            if (groups == null) {
+                PushPollWorker.scheduleOneTime(appContext);
+                return;
+            }
             for (StreamLoop loop : loops.values()) loop.stop();
             loops.clear();
-            List<PushRelayProtocol.StreamGroup> groups = BuiltInPushManager.streamGroups(appContext);
             if (groups.isEmpty()) {
                 stopSelf();
                 return;
@@ -370,6 +378,10 @@ public class PushStreamService extends Service {
                 if (destroyed) return;
                 List<PushRelayProtocol.StreamGroup> current =
                     BuiltInPushManager.streamGroups(appContext);
+                if (current == null) {
+                    PushPollWorker.scheduleOneTime(appContext);
+                    return;
+                }
                 if (current.isEmpty()) {
                     stopSelf();
                 } else {

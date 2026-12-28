@@ -762,7 +762,10 @@ public class NehaSpacePlugin extends Plugin {
                     );
                     return;
                 }
-                BuiltInPushManager.setCustomRelay(getContext(), url, token);
+                if (!BuiltInPushManager.setCustomRelay(getContext(), url, token)) {
+                    call.reject(getContext().getString(R.string.error_push_unavailable));
+                    return;
+                }
                 call.resolve(buildPushState());
             }
         );
@@ -774,7 +777,10 @@ public class NehaSpacePlugin extends Plugin {
             call,
             R.string.error_push_bundled_only,
             () -> {
-                BuiltInPushManager.clearCustomRelay(getContext());
+                if (!BuiltInPushManager.clearCustomRelay(getContext())) {
+                    call.reject(getContext().getString(R.string.error_push_unavailable));
+                    return;
+                }
                 call.resolve(buildPushState());
             }
         );

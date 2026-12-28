@@ -176,6 +176,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   let awaitingRunId = false;
   let pendingRunEvents: RecordEvent[] = [];
   let activeSend: { stopped: boolean } | null = null;
+  const inFlightSends = new Map<string, { stopped: boolean }>();
   // A fresh identity per signed-in session keeps receipts from a send started
   // before sign-out from acting in the next session.
   let sessionToken = {};
@@ -354,176 +355,191 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     const send = { stopped: false };
     const sendSession = sessionToken;
     activeSend = send;
+    inFlightSends.set(command.requestId, send);
     const abandoned = () => activeSend !== send || send.stopped;
-    const bot = deps.chatState.bots.find((known) => known.id === command.botId);
-    if (!bot) {
-      setReply({
-        requestId: command.requestId,
-        botId: command.botId,
-        chatId: null,
-        messageId: null,
-        status: "error",
-        text: "",
-        activity: null,
-        pendingKind: null,
-        error: "That Bot is no longer available in this Space.",
-      });
-      return;
-    }
-    const chat = await ensureChatForBot(bot.id);
-    if (abandoned()) return;
-    if (!chat) {
-      setReply({
-        requestId: command.requestId,
-        botId: bot.id,
-        chatId: null,
-        messageId: null,
-        status: "error",
-        text: "",
-        activity: null,
-        pendingKind: null,
-        error: "Unable to open this Bot's conversation.",
-      });
-      return;
-    }
-
-    const prior = reply();
-    if (
-      prior &&
-      prior.status === "done" &&
-      prior.botId === bot.id &&
-      prior.requestId &&
-      prior.text.trim() !== ""
-    ) {
-      const archived: CompanionHistoryTurn = {
-        requestId: prior.requestId,
-        botId: bot.id,
-        prompt: lastPromptSummary,
-        replyText: prior.text,
-      };
-      setHistory((prev) => {
-        const sameBot = prev.filter(
-          (item) => item.botId === bot.id && item.requestId !== archived.requestId,
-        );
-        return [...sameBot, archived].slice(-MAX_COMPANION_HISTORY);
-      });
-    } else if (prior && prior.botId !== bot.id) {
-      setHistory([]);
-    }
-
-    const chipSummary =
-      (command.contexts?.length ?? 0) > 0
-        ? command.contexts?.[0]?.label || command.contexts?.[0]?.appName || "Screen selection"
-        : "";
-    lastPromptSummary = command.text.trim() || chipSummary;
-
-    trackedChatId = chat.id;
-    trackedBotId = bot.id;
-    trackedRunId = null;
-    awaitingRunId = true;
-    pendingRunEvents = [];
-    setReply({
-      requestId: command.requestId,
-      botId: bot.id,
-      chatId: chat.id,
-      messageId: null,
-      status: "sending",
-      text: "",
-      activity: null,
-      pendingKind: null,
-      error: null,
-    });
-
     try {
-      const uploadedIds: string[] = [];
-      for (const chip of command.contexts ?? []) {
-        if (!chip.image) continue;
-        const file = decodeBase64File(chip.image);
-        if (!file) continue;
-        const uploaded = await api.uploadFile(chat.id, file, file.name, file.type);
-        if (abandoned()) return;
-        uploadedIds.push(uploaded.id);
-      }
-      if (command.attachment) {
-        const file = decodeBase64File(command.attachment);
-        if (file) {
-          const uploaded = await api.uploadFile(chat.id, file, file.name, file.type);
-          if (abandoned()) return;
-          uploadedIds.push(uploaded.id);
-        }
-      }
-      if (abandoned()) return;
-      const text = formatCompanionContextsPrompt(command.text, command.contexts);
-      const result = await deps.commands.command("message_send", {
-        chat: chat.id,
-        text,
-        ...(uploadedIds.length > 0 ? { file: uploadedIds[0], files: uploadedIds } : {}),
-        in_flight_mode: deps.inFlightMode(),
-        locale: locale(),
-      });
-      if (sendSession !== sessionToken) return;
-      const run = result.targets[0]?.run;
-      // A late receipt still owns its stop, even when a newer send owns the bar.
-      if (send.stopped) {
-        if (run) void deps.commands.command("run_stop", { run }).catch(() => {});
+      const bot = deps.chatState.bots.find((known) => known.id === command.botId);
+      if (!bot) {
+        setReply({
+          requestId: command.requestId,
+          botId: command.botId,
+          chatId: null,
+          messageId: null,
+          status: "error",
+          text: "",
+          activity: null,
+          pendingKind: null,
+          error: "That Bot is no longer available in this Space.",
+        });
         return;
       }
-      if (activeSend !== send) return;
-      if (run) trackedRunId = run;
-      setReply((current) => {
-        if (!current || current.requestId !== command.requestId) return current;
-        return {
-          ...current,
-          status: current.text ? "streaming" : "working",
-          messageId: result.message ?? current.messageId,
-        };
-      });
-      const buffered = pendingRunEvents;
-      pendingRunEvents = [];
-      awaitingRunId = false;
-      for (const queued of buffered) {
-        applyRecordEvent(queued);
+      const chat = await ensureChatForBot(bot.id);
+      if (abandoned()) return;
+      if (!chat) {
+        setReply({
+          requestId: command.requestId,
+          botId: bot.id,
+          chatId: null,
+          messageId: null,
+          status: "error",
+          text: "",
+          activity: null,
+          pendingKind: null,
+          error: "Unable to open this Bot's conversation.",
+        });
+        return;
       }
-    } catch (reason) {
-      if (activeSend !== send || send.stopped) return;
+
+      const prior = reply();
+      if (
+        prior &&
+        prior.status === "done" &&
+        prior.botId === bot.id &&
+        prior.requestId &&
+        prior.text.trim() !== ""
+      ) {
+        const archived: CompanionHistoryTurn = {
+          requestId: prior.requestId,
+          botId: bot.id,
+          prompt: lastPromptSummary,
+          replyText: prior.text,
+        };
+        setHistory((prev) => {
+          const sameBot = prev.filter(
+            (item) => item.botId === bot.id && item.requestId !== archived.requestId,
+          );
+          return [...sameBot, archived].slice(-MAX_COMPANION_HISTORY);
+        });
+      } else if (prior && prior.botId !== bot.id) {
+        setHistory([]);
+      }
+
+      const chipSummary =
+        (command.contexts?.length ?? 0) > 0
+          ? command.contexts?.[0]?.label || command.contexts?.[0]?.appName || "Screen selection"
+          : "";
+      lastPromptSummary = command.text.trim() || chipSummary;
+
+      trackedChatId = chat.id;
+      trackedBotId = bot.id;
+      trackedRunId = null;
+      awaitingRunId = true;
+      pendingRunEvents = [];
       setReply({
         requestId: command.requestId,
         botId: bot.id,
         chatId: chat.id,
         messageId: null,
-        status: "error",
+        status: "sending",
         text: "",
         activity: null,
         pendingKind: null,
-        error: reason instanceof Error ? reason.message : "Could not send message.",
+        error: null,
       });
-    } finally {
-      if (activeSend === send) {
-        // Stop can arrive before the pending "sending" reply becomes visible.
-        if (send.stopped) {
-          setReply((current) => (current?.requestId === command.requestId ? null : current));
+
+      try {
+        const uploadedIds: string[] = [];
+        for (const chip of command.contexts ?? []) {
+          if (!chip.image) continue;
+          const file = decodeBase64File(chip.image);
+          if (!file) continue;
+          const uploaded = await api.uploadFile(chat.id, file, file.name, file.type);
+          if (abandoned()) return;
+          uploadedIds.push(uploaded.id);
         }
-        awaitingRunId = false;
+        if (command.attachment) {
+          const file = decodeBase64File(command.attachment);
+          if (file) {
+            const uploaded = await api.uploadFile(chat.id, file, file.name, file.type);
+            if (abandoned()) return;
+            uploadedIds.push(uploaded.id);
+          }
+        }
+        if (abandoned()) return;
+        const text = formatCompanionContextsPrompt(command.text, command.contexts);
+        const result = await deps.commands.command("message_send", {
+          chat: chat.id,
+          text,
+          ...(uploadedIds.length > 0 ? { file: uploadedIds[0], files: uploadedIds } : {}),
+          in_flight_mode: deps.inFlightMode(),
+          locale: locale(),
+        });
+        if (sendSession !== sessionToken) return;
+        const run = result.targets[0]?.run;
+        // A late receipt still owns its stop, even when a newer send owns the bar.
+        if (send.stopped) {
+          if (run) void deps.commands.command("run_stop", { run }).catch(() => {});
+          return;
+        }
+        if (activeSend !== send) return;
+        if (run) trackedRunId = run;
+        setReply((current) => {
+          if (!current || current.requestId !== command.requestId) return current;
+          return {
+            ...current,
+            status: current.text ? "streaming" : "working",
+            messageId: result.message ?? current.messageId,
+          };
+        });
+        const buffered = pendingRunEvents;
         pendingRunEvents = [];
+        awaitingRunId = false;
+        for (const queued of buffered) {
+          applyRecordEvent(queued);
+        }
+      } catch (reason) {
+        if (activeSend !== send || send.stopped) return;
+        setReply({
+          requestId: command.requestId,
+          botId: bot.id,
+          chatId: chat.id,
+          messageId: null,
+          status: "error",
+          text: "",
+          activity: null,
+          pendingKind: null,
+          error: reason instanceof Error ? reason.message : "Could not send message.",
+        });
+      } finally {
+        if (activeSend === send) {
+          // Stop can arrive before the pending "sending" reply becomes visible.
+          if (send.stopped) {
+            setReply((current) => (current?.requestId === command.requestId ? null : current));
+          }
+          awaitingRunId = false;
+          pendingRunEvents = [];
+        }
+      }
+    } finally {
+      if (inFlightSends.get(command.requestId) === send) {
+        inFlightSends.delete(command.requestId);
       }
     }
   }
 
   function handleStopRun(command: Extract<CompanionCommand, { type: "stopRun" }>): void {
     const current = reply();
-    if (command.requestId && current?.requestId && current.requestId !== command.requestId) {
-      return;
+    const requestId = command.requestId ?? null;
+    if (requestId) {
+      const targetSend = inFlightSends.get(requestId);
+      if (targetSend) targetSend.stopped = true;
+      if (current?.requestId !== requestId) {
+        return;
+      }
+    } else {
+      for (const send of inFlightSends.values()) {
+        send.stopped = true;
+      }
     }
-    if (activeSend) activeSend.stopped = true;
     const run = trackedRunId;
     if (run) {
-      const requestId = current ? current.requestId : (command.requestId ?? null);
+      const runRequestId = current ? current.requestId : requestId;
       void deps.commands.command("run_stop", { run }).catch((reason) => {
         if (trackedRunId !== run) return;
         setReply((latest) => {
           if (
             !latest ||
-            latest.requestId !== requestId ||
+            latest.requestId !== runRequestId ||
             latest.status === "done" ||
             latest.status === "error"
           ) {
@@ -755,6 +771,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       if (!signedOut) return;
       sessionToken = {};
       activeSend = null;
+      inFlightSends.clear();
       trackedRunId = null;
       trackedChatId = null;
       trackedBotId = null;
