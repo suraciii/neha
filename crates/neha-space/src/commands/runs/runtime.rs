@@ -113,6 +113,15 @@ fn secret_pairs_from_plain(pairs: &[(String, String)]) -> Vec<(String, SecretStr
         .collect()
 }
 
+/// The same Model and credential as the conversation, even if settings change
+/// between offering a tool and executing it. Quiet checks have no Model.
+pub(crate) struct RunModelSearchContext {
+    pub(super) provider: neha_record::state::ProviderView,
+    pub(super) model: neha_record::state::ModelView,
+    pub(super) api_key: SecretString,
+    pub(super) meter: Arc<neha_record::billing::RunUsageMeter>,
+}
+
 /// Wraps a run's runtime so the run token never reaches the Model or the
 /// record, even when a shell command prints its environment.
 ///
@@ -157,6 +166,7 @@ pub(crate) struct RedactingRuntime<'a> {
     pub(crate) screens: &'a crate::screens::Screens,
     /// The command authority shared with the server.
     pub(crate) plane: Option<&'a CommandPlane>,
+    pub(crate) search_model: Option<RunModelSearchContext>,
     /// Why a served call wants the run to wait, once.
     pub(crate) standing_aside: Mutex<Option<Yield>>,
     /// Every other Computer this Run bound, by identifier.

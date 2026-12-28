@@ -1,10 +1,12 @@
 //! Single-active web tool routing for one Model step.
 //!
-//! Every Model step is offered exactly one search supply: either the current
-//! Model's vendor-native search, or the Space's own `web_search` tool backed by
-//! a dedicated search API. The two never appear together. `web_fetch` is
-//! orthogonal: it is kept whenever the active supply cannot read a URL itself,
-//! and turned off only in explicit offline mode.
+//! Every Model step is offered exactly one search supply: the current Model's
+//! vendor-native search inside the request, an auxiliary native search call on
+//! the Run's active DeepSeek Model Provider through the built-in `web_search`
+//! tool, or the Space's own `web_search` tool backed by a dedicated search API.
+//! These never appear together. `web_fetch` is orthogonal: it is kept whenever
+//! the active supply cannot read a URL itself, and turned off only in explicit
+//! offline mode.
 
 use std::sync::Arc;
 
@@ -49,6 +51,12 @@ pub(crate) enum ClientSearchSource {
     Deployment {
         /// The backend the hosted supply serves.
         provider: WebSearchProviderKind,
+    },
+    /// Auxiliary native search call executed on the Run's active DeepSeek Model
+    /// Provider (never mixed into the main conversation's `tools` array).
+    ModelNativeAux {
+        /// The Provider scope of the Run's active Model Provider.
+        scope: ProviderScope,
     },
 }
 
@@ -801,20 +809,34 @@ pub(crate) fn can_user_configure_search(state: &State, acting: Id, solo: bool) -
 
 /// Whether a capability can be activated as vendor-native search.
 ///
-/// A separate-API Provider (Kimi) is never injected into the Model loop: it
-/// would need a recursive tool call or an unverified endpoint.
+/// A separate-API Provider is never injected into the Model loop as a server
+/// tool: it either runs as an auxiliary call (DeepSeek) or stays unsupported
+/// (Kimi).
 fn native_usable(capability: NativeSearchCapability, blocked: bool) -> bool {
     !blocked
         && capability.supports_search
         && capability.strategy != NativeSearchStrategy::SeparateApi
 }
 
+/// Whether a capability can run an auxiliary native search through the built-in
+/// `web_search` tool.
+///
+/// Only a free separate-API Provider (DeepSeek) qualifies. The auxiliary call
+/// never mixes into the main conversation's `tools` array, while a paid
+/// separate-API Provider (Kimi) stays unsupported.
+fn native_aux_usable(capability: NativeSearchCapability, blocked: bool) -> bool {
+    !blocked
+        && capability.supports_search
+        && capability.per_call_cost == NativeSearchCost::Free
+        && capability.strategy == NativeSearchStrategy::SeparateApi
+}
+
 /// Whether a resolved configuration names a local provider itself.
 ///
 /// Only a Space or Personal configuration that names a dedicated backend is a
 /// local privacy and cost choice that outweighs the Model's own `$0` native
-/// search. A backend inherited from the Deployment is a hosted fallback and
-/// never suppresses the Model's free native search.
+/// or auxiliary search. A backend inherited from the Deployment is a hosted
+/// fallback and never suppresses the Model's free native search.
 fn explicit_local_provider(config: &StoredWebSearchConfig, scope: WebSearchScope) -> bool {
     config.names_provider() && matches!(scope, WebSearchScope::Personal | WebSearchScope::Space)
 }
@@ -822,15 +844,19 @@ fn explicit_local_provider(config: &StoredWebSearchConfig, scope: WebSearchScope
 /// Decides one Model step's web tools from the effective configuration.
 ///
 /// `client_search` is the dedicated search supply this container may use, or
-/// `None` when no key or hosted backend resolved. `can_configure` says whether
-/// the acting User can open Settings -> Models themselves. `scope` says where
-/// the effective configuration came from: a Deployment backend inherited by a
-/// Space does not override the Model's own free native search.
+/// `None` when no key or hosted backend resolved. `model_scope` is the Provider
+/// scope of the Run's active Model Provider, which pays for an auxiliary native
+/// call. `native_blocked` covers both a remembered native refusal and an
+/// auxiliary call in its cooldown window. `can_configure` says whether the
+/// acting User can open Settings -> Models themselves. `scope` says where the
+/// effective configuration came from: a Deployment backend inherited by a
+/// Space does not override the Model's own free native or auxiliary search.
 #[must_use]
 pub(crate) fn plan_step_web_tools(
     config: &StoredWebSearchConfig,
     scope: WebSearchScope,
     capability: NativeSearchCapability,
+    model_scope: ProviderScope,
     client_search: Option<ClientSearchSource>,
     native_blocked: bool,
     can_configure: bool,
@@ -839,31 +865,17 @@ pub(crate) fn plan_step_web_tools(
         return WebToolPlan::default();
     }
     let native = native_usable(capability, native_blocked);
-    let client_available = client_search.is_some();
+    let aux = native_aux_usable(capability, native_blocked);
     let explicit_provider = explicit_local_provider(config, scope);
+    // PreferNative always tries the Model first. Automatic prefers it when the
+    // User named no explicit local backend and the Model's search is free or
+    // no client supply exists: a cheap client backend still beats paid native
+    // search.
+    let prefer_model = config.mode == WebSearchMode::PreferNative
+        || (!explicit_provider
+            && (capability.per_call_cost == NativeSearchCost::Free || client_search.is_none()));
 
-    let use_native = match config.mode {
-        WebSearchMode::Off => false,
-        WebSearchMode::PreferNative => native,
-        WebSearchMode::Auto => {
-            if explicit_provider {
-                // An explicit search backend is a privacy and cost choice the
-                // User made: never bypass it with the Model's own search.
-                false
-            } else if native && capability.per_call_cost == NativeSearchCost::Free {
-                // Free vendor-native search (DeepSeek) costs nothing per call.
-                true
-            } else if client_available {
-                // A cheap dedicated backend beats a paid native search, and is
-                // the only supply when the Model has no native search.
-                false
-            } else {
-                native
-            }
-        }
-    };
-
-    if use_native {
+    if prefer_model && native {
         let spec = NativeWebSearchSpec {
             enable_search: true,
             enable_fetch: capability.supports_fetch,
@@ -878,28 +890,39 @@ pub(crate) fn plan_step_web_tools(
             client_search: None,
             unavailable: None,
         }
-    } else if let Some(source) = client_search {
-        WebToolPlan {
-            native_web_search: None,
-            offer_web_search: true,
-            offer_web_fetch: true,
-            client_search: Some(source),
-            unavailable: None,
-        }
     } else {
-        // No search supply at all: keep the free built-in page reader and pass
-        // the structured gap so the prompt builder renders role- and
-        // capability-scoped guidance.
-        WebToolPlan {
-            native_web_search: None,
-            offer_web_search: false,
-            offer_web_fetch: true,
-            client_search: None,
-            unavailable: Some(WebSearchUnavailable {
-                missing_provider: (scope != WebSearchScope::Deployment && config.names_provider())
+        // The built-in `web_search` tool routes to an auxiliary native call on
+        // the Run's active DeepSeek Model Provider; the main request keeps
+        // every client tool and adds no server-side search entries.
+        let client_search = if prefer_model && aux {
+            Some(ClientSearchSource::ModelNativeAux { scope: model_scope })
+        } else {
+            client_search
+        };
+        if let Some(source) = client_search {
+            WebToolPlan {
+                native_web_search: None,
+                offer_web_search: true,
+                offer_web_fetch: true,
+                client_search: Some(source),
+                unavailable: None,
+            }
+        } else {
+            // No search supply at all: keep the free built-in page reader and
+            // pass the structured gap so the prompt builder renders role- and
+            // capability-scoped guidance.
+            WebToolPlan {
+                native_web_search: None,
+                offer_web_search: false,
+                offer_web_fetch: true,
+                client_search: None,
+                unavailable: Some(WebSearchUnavailable {
+                    missing_provider: (scope != WebSearchScope::Deployment
+                        && config.names_provider())
                     .then_some(config.provider),
-                can_configure,
-            }),
+                    can_configure,
+                }),
+            }
         }
     }
 }
@@ -934,9 +957,9 @@ mod tests {
     fn deepseek() -> NativeSearchCapability {
         capability(
             true,
-            true,
+            false,
             NativeSearchCost::Free,
-            NativeSearchStrategy::ServerTools,
+            NativeSearchStrategy::SeparateApi,
         )
     }
 
@@ -963,6 +986,7 @@ mod tests {
             &config(WebSearchMode::Off, WebSearchProviderKind::Auto),
             WebSearchScope::Default,
             deepseek(),
+            ProviderScope::Space,
             Some(dedicated(
                 WebSearchProviderKind::DeepSeek,
                 ProviderScope::Space,
@@ -975,11 +999,12 @@ mod tests {
     }
 
     #[test]
-    fn free_native_search_wins_in_automatic_mode() {
+    fn deepseek_auxiliary_search_wins_in_automatic_mode() {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
             WebSearchScope::Default,
             deepseek(),
+            ProviderScope::Personal,
             Some(dedicated(
                 WebSearchProviderKind::DeepSeek,
                 ProviderScope::Space,
@@ -987,10 +1012,14 @@ mod tests {
             false,
             true,
         );
-        let spec = plan.native_web_search.expect("native search");
-        assert!(spec.enable_search && spec.enable_fetch);
-        assert!(!plan.offer_web_search, "never two search supplies");
-        assert!(!plan.offer_web_fetch, "DeepSeek reads URLs natively");
+        assert!(plan.native_web_search.is_none());
+        assert!(plan.offer_web_search && plan.offer_web_fetch);
+        assert_eq!(
+            plan.client_search,
+            Some(ClientSearchSource::ModelNativeAux {
+                scope: ProviderScope::Personal,
+            })
+        );
         assert!(plan.unavailable.is_none());
     }
 
@@ -1000,6 +1029,7 @@ mod tests {
             &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
             WebSearchScope::Default,
             openai(),
+            ProviderScope::Space,
             Some(deployment(WebSearchProviderKind::DeepSeek)),
             false,
             true,
@@ -1018,6 +1048,7 @@ mod tests {
             &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
             WebSearchScope::Default,
             openai(),
+            ProviderScope::Space,
             None,
             false,
             true,
@@ -1035,6 +1066,7 @@ mod tests {
             &config(WebSearchMode::Auto, WebSearchProviderKind::DeepSeek),
             WebSearchScope::Space,
             deepseek(),
+            ProviderScope::Space,
             Some(dedicated(
                 WebSearchProviderKind::DeepSeek,
                 ProviderScope::Space,
@@ -1044,6 +1076,13 @@ mod tests {
         );
         assert!(plan.native_web_search.is_none());
         assert!(plan.offer_web_search && plan.offer_web_fetch);
+        assert_eq!(
+            plan.client_search,
+            Some(dedicated(
+                WebSearchProviderKind::DeepSeek,
+                ProviderScope::Space,
+            ))
+        );
     }
 
     #[test]
@@ -1059,6 +1098,7 @@ mod tests {
                 &config(WebSearchMode::Auto, provider),
                 WebSearchScope::Space,
                 deepseek(),
+                ProviderScope::Space,
                 Some(source.clone()),
                 false,
                 true,
@@ -1084,6 +1124,7 @@ mod tests {
                 &config(WebSearchMode::Auto, provider),
                 WebSearchScope::Space,
                 deepseek(),
+                ProviderScope::Space,
                 None,
                 false,
                 true,
@@ -1102,7 +1143,7 @@ mod tests {
     }
 
     #[test]
-    fn an_inherited_deployment_provider_never_suppresses_free_native_search() {
+    fn an_inherited_deployment_provider_never_suppresses_free_auxiliary_search() {
         for provider in [
             WebSearchProviderKind::Tavily,
             WebSearchProviderKind::Brave,
@@ -1113,15 +1154,22 @@ mod tests {
                 &config(WebSearchMode::Auto, provider),
                 WebSearchScope::Deployment,
                 deepseek(),
+                ProviderScope::Space,
                 Some(deployment(provider)),
                 false,
                 true,
             );
-            let spec = plan.native_web_search.expect("free native search wins");
-            assert!(spec.enable_search && spec.enable_fetch, "{provider:?}");
+            assert!(plan.native_web_search.is_none(), "{provider:?}");
             assert!(
-                !plan.offer_web_search,
-                "never two search supplies: {provider:?}"
+                plan.offer_web_search && plan.offer_web_fetch,
+                "{provider:?}"
+            );
+            assert_eq!(
+                plan.client_search,
+                Some(ClientSearchSource::ModelNativeAux {
+                    scope: ProviderScope::Space,
+                }),
+                "the Model's free auxiliary search wins: {provider:?}"
             );
         }
     }
@@ -1132,6 +1180,7 @@ mod tests {
             &config(WebSearchMode::Auto, WebSearchProviderKind::Searxng),
             WebSearchScope::Deployment,
             openai(),
+            ProviderScope::Space,
             None,
             false,
             true,
@@ -1148,6 +1197,7 @@ mod tests {
             &config(WebSearchMode::Auto, WebSearchProviderKind::Tavily),
             WebSearchScope::Deployment,
             NativeSearchCapability::default(),
+            ProviderScope::Space,
             None,
             false,
             false,
@@ -1164,16 +1214,15 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_local_provider_still_suppresses_free_native_search() {
+    fn an_explicit_local_provider_still_suppresses_free_auxiliary_search() {
         for scope in [WebSearchScope::Space, WebSearchScope::Personal] {
+            let source = dedicated(WebSearchProviderKind::Searxng, ProviderScope::Space);
             let plan = plan_step_web_tools(
                 &config(WebSearchMode::Auto, WebSearchProviderKind::Searxng),
                 scope,
                 deepseek(),
-                Some(dedicated(
-                    WebSearchProviderKind::Searxng,
-                    ProviderScope::Space,
-                )),
+                ProviderScope::Space,
+                Some(source.clone()),
                 false,
                 true,
             );
@@ -1182,6 +1231,7 @@ mod tests {
                 "an explicit local backend is respected: {scope:?}"
             );
             assert!(plan.offer_web_search && plan.offer_web_fetch);
+            assert_eq!(plan.client_search, Some(source), "{scope:?}");
         }
     }
 
@@ -1263,6 +1313,7 @@ mod tests {
             &config(WebSearchMode::Auto, WebSearchProviderKind::DeepSeek),
             WebSearchScope::Space,
             deepseek(),
+            ProviderScope::Space,
             None,
             false,
             true,
@@ -1290,6 +1341,7 @@ mod tests {
                 NativeSearchCost::Free,
                 NativeSearchStrategy::Unsupported,
             ),
+            ProviderScope::Space,
             None,
             false,
             false,
@@ -1309,6 +1361,7 @@ mod tests {
             &config(WebSearchMode::PreferNative, WebSearchProviderKind::Auto),
             WebSearchScope::Default,
             openai(),
+            ProviderScope::Space,
             Some(dedicated(
                 WebSearchProviderKind::DeepSeek,
                 ProviderScope::Personal,
@@ -1321,6 +1374,7 @@ mod tests {
             &config(WebSearchMode::PreferNative, WebSearchProviderKind::Auto),
             WebSearchScope::Default,
             openai(),
+            ProviderScope::Space,
             Some(dedicated(
                 WebSearchProviderKind::DeepSeek,
                 ProviderScope::Personal,
@@ -1333,11 +1387,37 @@ mod tests {
     }
 
     #[test]
+    fn prefer_native_uses_free_auxiliary_search() {
+        let plan = plan_step_web_tools(
+            &config(WebSearchMode::PreferNative, WebSearchProviderKind::Auto),
+            WebSearchScope::Default,
+            deepseek(),
+            ProviderScope::Space,
+            Some(dedicated(
+                WebSearchProviderKind::DeepSeek,
+                ProviderScope::Space,
+            )),
+            false,
+            true,
+        );
+        assert!(plan.native_web_search.is_none());
+        assert!(plan.offer_web_search && plan.offer_web_fetch);
+        assert_eq!(
+            plan.client_search,
+            Some(ClientSearchSource::ModelNativeAux {
+                scope: ProviderScope::Space,
+            })
+        );
+        assert!(plan.unavailable.is_none());
+    }
+
+    #[test]
     fn prefer_native_without_any_search_source_keeps_fetch_and_explains_the_gap() {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::PreferNative, WebSearchProviderKind::Auto),
             WebSearchScope::Default,
             NativeSearchCapability::default(),
+            ProviderScope::Space,
             None,
             false,
             false,
@@ -1365,6 +1445,7 @@ mod tests {
                 NativeSearchCost::Paid,
                 NativeSearchStrategy::SeparateApi,
             ),
+            ProviderScope::Space,
             None,
             false,
             true,
@@ -1380,6 +1461,7 @@ mod tests {
             &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
             WebSearchScope::Default,
             deepseek(),
+            ProviderScope::Space,
             None,
             true,
             true,
@@ -1387,6 +1469,20 @@ mod tests {
         assert!(plan.native_web_search.is_none());
         assert!(!plan.offer_web_search);
         assert!(plan.offer_web_fetch);
+
+        let source = dedicated(WebSearchProviderKind::DeepSeek, ProviderScope::Space);
+        let fallback = plan_step_web_tools(
+            &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
+            WebSearchScope::Default,
+            deepseek(),
+            ProviderScope::Space,
+            Some(source.clone()),
+            true,
+            true,
+        );
+        assert!(fallback.native_web_search.is_none());
+        assert!(fallback.offer_web_search && fallback.offer_web_fetch);
+        assert_eq!(fallback.client_search, Some(source));
     }
 
     #[test]

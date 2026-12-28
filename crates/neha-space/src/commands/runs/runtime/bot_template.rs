@@ -646,6 +646,7 @@ mod tests {
             ));
             RedactingRuntime {
                 inner,
+                search_model: None,
                 secret: None,
                 system_env: Vec::new(),
                 computer: self.computer,

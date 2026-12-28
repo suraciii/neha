@@ -708,5 +708,11 @@ impl ReportedUsage {
     }
 }
 
+/// Normalizes one Chat Completions `usage` object.
+pub(super) fn reported_usage(value: &Value) -> Option<Usage> {
+    let reported: ReportedUsage = serde_json::from_value(value.get("usage")?.clone()).ok()?;
+    Some(reported.normalize())
+}
+
 #[cfg(test)]
 mod tests;

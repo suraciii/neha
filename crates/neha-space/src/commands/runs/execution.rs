@@ -43,7 +43,7 @@ use neha_bot::run::{
 use neha_record::state::RunStatus;
 use neha_record_sql::store::ProjectedStore;
 
-use super::runtime::{RedactingRuntime, VaultReasoningRedactor};
+use super::runtime::{RedactingRuntime, RunModelSearchContext, VaultReasoningRedactor};
 
 /// Builds the lazy Computer authority for one Run.
 ///
@@ -382,6 +382,7 @@ pub(crate) async fn finish_quiet_run(
     .with_plane(plane);
     let runtime = RedactingRuntime {
         inner: Arc::new(inner),
+        search_model: None,
         secret,
         system_env,
         computer: pending.computer,
@@ -1381,8 +1382,15 @@ pub(crate) async fn finish_run_with(
         pending.run,
     )
     .with_plane(plane);
+    let meter = meter.unwrap_or_else(|| build_run_usage_meter(plane, &pending));
     let runtime = RedactingRuntime {
         inner: Arc::new(runtime),
+        search_model: Some(RunModelSearchContext {
+            provider: pending.provider.clone(),
+            model: pending.model.clone(),
+            api_key: pending.api_key.as_str().into(),
+            meter: Arc::clone(&meter),
+        }),
         secret,
         system_env,
         computer,
@@ -1407,7 +1415,6 @@ pub(crate) async fn finish_run_with(
         mcp_file_reservations: Mutex::new(Vec::new()),
         plane: Some(plane),
     };
-    let meter = meter.unwrap_or_else(|| build_run_usage_meter(plane, &pending));
     let result = Box::pin(execute_run(RunExecution {
         store,
         state,

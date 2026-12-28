@@ -38,7 +38,7 @@ use neha_bot::run::ssh_plan::{SshCreatePlan, SshCreateTarget};
 use neha_model_client::{ChatMessage, ChatRequest, ChatRole, ModelClient, SpaceModel};
 use neha_record::state::{
     AutomationView, BotView, ModelView, ProviderView, SharedState, State, StateAccess as _,
-    StateCollections as _, StateRef,
+    StateRef,
 };
 use neha_record_sql::store::{ProjectedStore, RecordBackend};
 
@@ -1665,13 +1665,134 @@ fn with_voice_style(mut request: neha_loop::ModelRequest) -> neha_loop::ModelReq
     request
 }
 
+/// The tool offer and the matching standalone supply, if one was selected.
+pub(super) struct RunWebTools {
+    pub plan: crate::model::web_search::WebToolPlan,
+    pub dedicated: Option<crate::model::web_search::ResolvedClientSearch>,
+    pub shared_audience: bool,
+}
+
+impl CommandPlane {
+    /// Both the per-step tool offer and execution recheck settings and cooldowns
+    /// against the Model bound to this Run, not the Bot's current default.
+    pub(super) async fn resolve_run_web_tools(
+        &self,
+        state: StateRef<'_>,
+        provider: &ProviderView,
+        model: &ModelView,
+        chat: Id,
+        acting: Id,
+    ) -> Result<RunWebTools, &'static str> {
+        use crate::model::web_search::{
+            ClientSearchScope, can_user_configure_search, effective_web_search,
+            plan_step_web_tools, resolve_client_search,
+        };
+        use neha_model_client::web::{
+            NativeSearchStrategy, SearchBackend, is_cooling_down, native_search_capability,
+            native_search_is_blocked,
+        };
+
+        // A local setting takes precedence over the Deployment. Keep the
+        // Control Plane catalog read out of that path and out of state locks.
+        let delegated_for_search = self.delegated_models();
+        let (subject, deployment) = match delegated_for_search {
+            Some((space_id, delegated)) => {
+                let subject = self.identity.delegated_subject(acting).await.map_err(|error| {
+                    tracing::warn!(
+                        target: "neha::billing",
+                        event = "billing.subject_lookup_failed",
+                        %space_id,
+                        user_id = %acting,
+                        error = %error,
+                        "cannot resolve delegated subject for web search"
+                    );
+                    "web_search failed: cannot verify Account identity right now; try again shortly"
+                })?;
+                let needs_deployment = {
+                    let guard = state.read().map_err(|_| "the Space state is locked")?;
+                    let solo = guard.is_solo_owner_container(chat, acting);
+                    effective_web_search(&guard, acting, solo, None).1
+                        == crate::model::web_search::WebSearchScope::Default
+                };
+                let deployment = if needs_deployment {
+                    delegated
+                        .catalog(space_id, subject.clone())
+                        .await
+                        .ok()
+                        .map(|catalog| catalog.web_search)
+                } else {
+                    None
+                };
+                (subject, deployment)
+            }
+            None => (None, None),
+        };
+        let (solo, effective, scope, can_configure, search_scope) = {
+            let guard = state.read().map_err(|_| "the Space state is locked")?;
+            let solo = guard.is_solo_owner_container(chat, acting);
+            let (effective, scope) =
+                effective_web_search(&guard, acting, solo, deployment.as_ref());
+            let can_configure = can_user_configure_search(&guard, acting, solo);
+            let search_scope =
+                ClientSearchScope::for_effective(&guard, acting, solo, scope, &effective);
+            (solo, effective, scope, can_configure, search_scope)
+        };
+        let capability = match neha_bot::run::provider_protocol(provider) {
+            Ok(protocol) => native_search_capability(
+                protocol,
+                provider.vendor.as_deref(),
+                provider.metadata_vendor.as_deref(),
+                &provider.base_url,
+                &model.name,
+            ),
+            Err(_) => Default::default(),
+        };
+        let blocked =
+            native_search_is_blocked(&provider.id.to_string(), &provider.base_url, &model.name)
+                || (capability.strategy == NativeSearchStrategy::SeparateApi
+                    && is_cooling_down(SearchBackend::DeepSeekNativeAux, &provider.base_url));
+        let decide = |source| {
+            plan_step_web_tools(
+                &effective,
+                scope,
+                capability,
+                provider.scope,
+                source,
+                blocked,
+                can_configure,
+            )
+        };
+        // An auxiliary call already has its key and never needs to open a
+        // second key slot or ask the Control Plane for paid search admission.
+        let plan = decide(None);
+        if effective.mode == neha::surface::WebSearchMode::Off || plan.client_search.is_some() {
+            return Ok(RunWebTools {
+                plan,
+                dedicated: None,
+                shared_audience: !solo,
+            });
+        }
+        let dedicated = resolve_client_search(
+            &search_scope,
+            &self.secrets,
+            delegated_for_search,
+            subject,
+            acting,
+            solo,
+            scope,
+            &effective,
+        )
+        .await;
+        let plan = decide(dedicated.as_ref().map(|search| search.source()));
+        Ok(RunWebTools {
+            plan,
+            dedicated,
+            shared_audience: !solo,
+        })
+    }
+}
+
 impl PlaneModel {
-    /// Plans the web tools and instruction note one Run receives.
-    ///
-    /// The decision is made once at Run start from the effective configuration,
-    /// the container's scope, the Model's vendor-native capability, and the
-    /// dedicated search key this container may use. Private calls (compaction,
-    /// review, assistance) never call this and pass `native_web_search: None`.
     async fn plan_run_web_search(
         &self,
         state: StateRef<'_>,
@@ -1680,113 +1801,13 @@ impl PlaneModel {
         chat: Id,
         acting: Id,
     ) -> RunWebSearchPlan {
-        use crate::model::web_search::{
-            ClientSearchScope, can_user_configure_search, effective_web_search,
-            plan_step_web_tools, resolve_client_search,
-        };
-        use neha_model_client::web::{native_search_capability, native_search_is_blocked};
-
-        // The Deployment's hosted backend matters only when no Personal or
-        // Space configuration decided the routing; every step now re-reads
-        // this plan, so a local Space skips the Control Plane catalog read.
-        let needs_deployment = {
-            let Ok(guard) = state.read() else {
-                return RunWebSearchPlan::default();
-            };
-            let solo = guard.is_solo_owner_container(chat, acting);
-            let personal = solo
-                && guard.allow_personal_providers()
-                && guard.user_web_search(&acting).is_some();
-            !personal && guard.space_web_search().is_none()
-        };
-        let (delegated_for_search, subject, deployment) = match self.plane.delegated_models() {
-            Some((space_id, delegated)) => {
-                match self.plane.identity.delegated_subject(acting).await {
-                    Ok(subject) => {
-                        let deployment = if needs_deployment {
-                            delegated
-                                .catalog(space_id, subject.clone())
-                                .await
-                                .ok()
-                                .map(|catalog| catalog.web_search)
-                        } else {
-                            None
-                        };
-                        (Some((space_id, delegated)), subject, deployment)
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            target: "neha::billing",
-                            event = "billing.subject_lookup_failed",
-                            %space_id,
-                            user_id = %acting,
-                            error = %error,
-                            "cannot resolve delegated subject for web search plan; withholding Deployment web search"
-                        );
-                        if needs_deployment {
-                            return RunWebSearchPlan::default();
-                        }
-                        (None, None, None)
-                    }
-                }
-            }
-            None => (None, None, None),
-        };
-        let (solo, effective, scope, can_configure, capability, native_blocked, search_scope) = {
-            let Ok(guard) = state.read() else {
-                return RunWebSearchPlan::default();
-            };
-            let solo = guard.is_solo_owner_container(chat, acting);
-            let (effective, scope) =
-                effective_web_search(&guard, acting, solo, deployment.as_ref());
-            let can_configure = can_user_configure_search(&guard, acting, solo);
-            let capability = match neha_bot::run::provider_protocol(provider) {
-                Ok(protocol) => native_search_capability(
-                    protocol,
-                    provider.vendor.as_deref(),
-                    provider.metadata_vendor.as_deref(),
-                    &provider.base_url,
-                    &model.name,
-                ),
-                Err(_) => Default::default(),
-            };
-            let native_blocked =
-                native_search_is_blocked(&provider.id.to_string(), &provider.base_url, &model.name);
-            let search_scope =
-                ClientSearchScope::for_effective(&guard, acting, solo, scope, &effective);
-            (
-                solo,
-                effective,
-                scope,
-                can_configure,
-                capability,
-                native_blocked,
-                search_scope,
-            )
-        };
-        let client_search = if effective.mode == neha::surface::WebSearchMode::Off {
-            None
-        } else {
-            resolve_client_search(
-                &search_scope,
-                &self.plane.secrets,
-                delegated_for_search,
-                subject,
-                acting,
-                solo,
-                scope,
-                &effective,
-            )
+        let Ok(RunWebTools { plan, .. }) = self
+            .plane
+            .resolve_run_web_tools(state, provider, model, chat, acting)
             .await
+        else {
+            return RunWebSearchPlan::default();
         };
-        let plan = plan_step_web_tools(
-            &effective,
-            scope,
-            capability,
-            client_search.as_ref().map(|search| search.source()),
-            native_blocked,
-            can_configure,
-        );
         RunWebSearchPlan {
             native_web_search: plan.native_web_search,
             offer_web_search: plan.offer_web_search,

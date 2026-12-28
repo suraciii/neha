@@ -1,8 +1,8 @@
 //! The Space-served `web_search` and `web_fetch` calls.
 //!
 //! Both run without touching a Computer. `web_search` sends the query to the
-//! Run's active dedicated search supply (a DeepSeek key or the Deployment's
-//! hosted backend) and bills the successful requests to the Run's usage ledger.
+//! Run's active Model in isolation or to a standalone search service, and
+//! records the corresponding Model tokens or search fees in the usage ledger.
 //! `web_fetch` reads one public page through the safe fetcher under the
 //! dedicated SSRF policy, refuses a URL that carries a Vault secret, and hands
 //! the Run's taint and grounded hosts to the fetcher so a tainted Run cannot
@@ -10,22 +10,23 @@
 
 use std::sync::Arc;
 
-use neha::billing::{CallEstimate, UsageMeter as _};
+use neha::billing::{CallEstimate, DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE, UsageMeter as _};
 use neha::computer::{ActionResult, ToolOutput};
 use neha::model::WebSource;
 use neha::surface::WebSearchMode;
-use neha::usage::{ModelPricing, Usage, UsageCallKind};
+use neha::usage::{ModelPricing, ProviderScope, Usage, UsageCallKind};
 use neha_bot::run::auto_review::{grounded_web_hosts, grounded_web_hosts_for_log, run_taint};
-use neha_model_client::web::WebSearchResultItem;
 use neha_model_client::web::fetch::WebFetchOptions;
+use neha_model_client::web::{
+    self, DeepSeekAuxRequest, WebError, WebSearchResult, WebSearchResultItem,
+};
 use neha_record::billing::RunUsageMeter;
 use neha_record::state::StateAccess as _;
 use serde_json::json;
 
 use super::RedactingRuntime;
 use crate::model::web_search::{
-    ClientSearchScope, ResolvedClientSearch, effective_web_search, resolve_client_search,
-    search_backend,
+    ClientSearchSource, ResolvedClientSearch, effective_web_search, search_backend,
 };
 
 /// The most results one `web_search` output lists.
@@ -99,72 +100,66 @@ impl RedactingRuntime<'_> {
 
     /// Executes one `web_search` call through the Run's active search supply.
     pub(crate) async fn web_search_call(&self, query: &str) -> ActionResult {
-        let Some(plane) = self.plane else {
+        let (Some(plane), Some(context)) = (self.plane, &self.search_model) else {
             return ActionResult::failed("the Space's web search runtime is gone".to_owned());
         };
-        let Some(secrets) = self.secrets else {
-            return ActionResult::failed("the Space cannot open its sealed search key".to_owned());
-        };
-        let (subject, deployment) = match plane.delegated_models() {
-            Some((space_id, delegated)) => {
-                let subject = match plane.identity.delegated_subject(self.acting).await {
-                    Ok(subject) => subject,
-                    Err(error) => {
-                        tracing::warn!(
-                            target: "neha::billing",
-                            event = "billing.subject_lookup_failed",
-                            %space_id,
-                            user_id = %self.acting,
-                            error = %error,
-                            "failing closed because delegated subject could not be resolved for web_search"
-                        );
-                        return ActionResult::failed(
-                            "web_search failed: cannot verify Account identity right now; try again shortly"
-                                .to_owned(),
-                        );
-                    }
-                };
-                let deployment = delegated
-                    .catalog(space_id, subject.clone())
-                    .await
-                    .ok()
-                    .map(|catalog| catalog.web_search);
-                (subject, deployment)
-            }
-            None => (None, None),
-        };
-        let (solo, effective, scope, search_scope) = {
+        let chat = {
             let Ok(state) = self.state.read() else {
                 return ActionResult::failed("the Space state is locked".to_owned());
             };
             let Some(run) = state.runs.get(&self.run) else {
                 return ActionResult::failed("the run is gone".to_owned());
             };
-            let solo = state.is_solo_owner_container(run.chat, self.acting);
-            let (effective, scope) =
-                effective_web_search(&state, self.acting, solo, deployment.as_ref());
-            let search_scope =
-                ClientSearchScope::for_effective(&state, self.acting, solo, scope, &effective);
-            (solo, effective, scope, search_scope)
+            run.chat
         };
-        if effective.mode == WebSearchMode::Off {
-            return ActionResult::failed("web search is turned off for this Space".to_owned());
-        }
-        let resolved = resolve_client_search(
-            &search_scope,
-            secrets,
-            plane.delegated_models(),
-            subject,
-            self.acting,
-            solo,
-            scope,
-            &effective,
-        )
-        .await;
-        let Some(resolved) = resolved else {
+        let tools = match plane
+            .resolve_run_web_tools(
+                self.state,
+                &context.provider,
+                &context.model,
+                chat,
+                self.acting,
+            )
+            .await
+        {
+            Ok(tools) => tools,
+            Err(error) => return ActionResult::failed(error),
+        };
+        let Some(source) = tools.plan.client_search else {
+            if !tools.plan.offer_web_fetch && tools.plan.native_web_search.is_none() {
+                return ActionResult::failed("web search is turned off for this Space");
+            }
             return ActionResult::failed(
-                "no web search source is connected for this Run; enable web search in Settings -> Models".to_owned(),
+                "no web search source is connected for this Run; enable web search in Settings -> Models",
             );
+        };
+        if let ClientSearchSource::ModelNativeAux { scope } = source {
+            let Ok(protocol) = neha_bot::run::provider_protocol(&context.provider) else {
+                return ActionResult::failed("unsupported Model Provider protocol");
+            };
+            let request = DeepSeekAuxRequest {
+                provider: &context.provider.id.to_string(),
+                scope,
+                protocol,
+                base_url: &context.provider.base_url,
+                model: &context.model.name,
+                api_key: context.api_key.as_str(),
+                query,
+            };
+            return metered_search(
+                &context.meter.for_web_search(tools.shared_audience),
+                CallEstimate {
+                    estimated_input_tokens: (query.len() as u64).div_ceil(4) + 256,
+                    max_output_tokens: web::MAX_AUX_OUTPUT_TOKENS,
+                    ..CallEstimate::default()
+                },
+                context.api_key.as_str(),
+                web::deepseek_aux_search(&plane.model, request),
+            )
+            .await;
+        }
+        let Some(resolved) = tools.dedicated else {
+            return ActionResult::failed("the selected web search service is unavailable");
         };
         // A provider in its cooldown window is not called again: an explicit
         // backend is never silently replaced, so the call fails clearly and
@@ -176,50 +171,25 @@ impl RedactingRuntime<'_> {
                 resolved.provider_name
             ));
         }
-        let meter = self.web_search_meter(plane, &resolved, !solo).await;
-        let guard = match meter
-            .begin_attempt(CallEstimate {
+        let meter = self
+            .web_search_meter(plane, &resolved, tools.shared_audience)
+            .await;
+        metered_search(
+            &meter,
+            CallEstimate {
                 web_search_requests: 1,
                 ..CallEstimate::default()
-            })
-            .await
-        {
-            Ok(guard) => guard,
-            Err(refusal) => return ActionResult::failed(refusal),
-        };
-        let result = neha_model_client::web::search(
-            &plane.model,
-            backend,
-            &resolved.base_url,
+            },
             &resolved.api_key,
-            query,
+            web::search(
+                &plane.model,
+                backend,
+                &resolved.base_url,
+                &resolved.api_key,
+                query,
+            ),
         )
-        .await;
-        match result {
-            Ok(found) => {
-                let tool_usage = Usage {
-                    web_search_requests: found.billable_requests,
-                    ..Usage::default()
-                };
-                if found.billable_requests > 0 {
-                    meter.record_attempt(1, tool_usage, None).await;
-                }
-                drop(guard);
-                let secrets = neha::redact::SecretSet::single(&resolved.api_key);
-                let text = web_search_payload(&found.results, |value| secrets.scrub_text(value));
-                if secrets.contains_unredacted_in_text(&text) {
-                    ActionResult::failed(
-                        "web_search refused: the Provider response exposed its API key".to_owned(),
-                    )
-                } else {
-                    ActionResult::succeeded(neha::computer::truncate(text)).with_usage(tool_usage)
-                }
-            }
-            Err(error) => {
-                drop(guard);
-                ActionResult::failed(format!("web_search failed: {error}"))
-            }
-        }
+        .await
     }
 
     /// Executes one `web_fetch` call through the safe page fetcher.
@@ -343,6 +313,57 @@ impl RedactingRuntime<'_> {
             Err(error) => ActionResult::failed(format!("web_fetch failed: {error}")),
         }
     }
+}
+
+/// Reserve before polling the HTTP future and settle exactly the usage that
+/// the loop will add to the Step, even when a Model returned no source block.
+async fn metered_search(
+    meter: &RunUsageMeter,
+    estimate: CallEstimate,
+    api_key: &str,
+    search: impl Future<Output = Result<WebSearchResult, WebError>>,
+) -> ActionResult {
+    let _guard = match meter.begin_attempt(estimate).await {
+        Ok(guard) => guard,
+        Err(refusal) => return ActionResult::failed(refusal),
+    };
+    let (result, usage) = match search.await {
+        Ok(found) => {
+            let usage = found.auxiliary_usage.unwrap_or(Usage {
+                web_search_requests: found.billable_requests,
+                ..Usage::default()
+            });
+            let secrets = neha::redact::SecretSet::single(api_key);
+            let text = web_search_payload(&found.results, |value| secrets.scrub_text(value));
+            let result = if secrets.contains_unredacted_in_text(&text) {
+                ActionResult::failed(
+                    "web_search refused: the Provider response exposed its API key",
+                )
+            } else {
+                ActionResult::succeeded(neha::computer::truncate(text))
+            };
+            (result, usage)
+        }
+        Err(error) => {
+            let usage = match &error {
+                WebError::NoSearchResults(usage) => *usage,
+                _ => Usage::default(),
+            };
+            let detail = if meter.scope() == ProviderScope::Deployment {
+                DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE.to_owned()
+            } else {
+                error.to_string()
+            };
+            (
+                ActionResult::failed(format!("web_search failed: {detail}")),
+                usage,
+            )
+        }
+    };
+    if !usage.is_empty() {
+        meter.record_attempt(1, usage, None).await;
+    }
+    result.with_usage(usage)
 }
 
 /// Builds the fetcher controls, carrying the Run's taint gate for redirects.

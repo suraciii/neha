@@ -36,6 +36,7 @@ fn key(backend: SearchBackend, base_url: &str) -> Key {
             deepseek::deepseek_tools_url(base_url, deepseek::DeepSeekTool::Search)
                 .unwrap_or_else(|_| base_url.trim().to_owned())
         }
+        SearchBackend::DeepSeekNativeAux => base_url.trim().to_owned(),
         SearchBackend::Tavily => tavily::SEARCH_URL.to_owned(),
         SearchBackend::Brave => brave::SEARCH_URL.to_owned(),
         SearchBackend::Searxng => base_url.trim().to_owned(),
@@ -56,7 +57,9 @@ fn key(backend: SearchBackend, base_url: &str) -> Key {
 /// Returns whether this backend/base recently failed transiently.
 ///
 /// The key is the backend plus its normalized endpoint, so fixed vendors share
-/// one cool down and DeepSeek's equivalent `/v1` spellings do not fork it.
+/// one cool down, DeepSeek's equivalent `/v1` spellings do not fork it, and
+/// DeepSeek's standalone Tools API and auxiliary native search keep independent
+/// cool down slots.
 #[must_use]
 pub fn is_cooling_down(backend: SearchBackend, base_url: &str) -> bool {
     let key = key(backend, base_url);
@@ -382,6 +385,7 @@ mod tests {
             failure(404),
             WebError::Policy,
             WebError::Protocol,
+            WebError::NoSearchResults(neha::usage::Usage::default()),
             WebError::BodyTooLarge,
             WebError::Empty,
         ] {
@@ -455,6 +459,34 @@ mod tests {
         assert_eq!(
             key(SearchBackend::DeepSeek, "https://api.deepseek.com/v1/"),
             key(SearchBackend::DeepSeek, "https://api.deepseek.com")
+        );
+        assert_eq!(
+            key(
+                SearchBackend::DeepSeekNativeAux,
+                "https://api.deepseek.com/v1/?source=run#fragment"
+            ),
+            key(
+                SearchBackend::DeepSeekNativeAux,
+                "https://api.deepseek.com/v1/"
+            )
+        );
+        assert_ne!(
+            key(
+                SearchBackend::DeepSeekNativeAux,
+                "https://api.deepseek.com/v1/"
+            ),
+            key(SearchBackend::DeepSeek, "https://api.deepseek.com/v1/")
+        );
+        assert_ne!(
+            key(
+                SearchBackend::DeepSeekNativeAux,
+                "https://api.deepseek.com/v1/"
+            ),
+            key(
+                SearchBackend::DeepSeekNativeAux,
+                "https://api.deepseek.com/"
+            ),
+            "auxiliary search keeps the configured Provider path"
         );
         assert_eq!(
             key(SearchBackend::Tavily, ""),

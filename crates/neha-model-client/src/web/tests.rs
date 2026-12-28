@@ -10,7 +10,7 @@ use crate::{ChatRequest, ModelError, tests::request};
 
 fn native_request(
     vendor: &'static str,
-    base_url: &'static str,
+    base_url: &str,
     protocol: ProviderProtocol,
     model: &'static str,
 ) -> ChatRequest<'static> {
@@ -18,13 +18,65 @@ fn native_request(
     request.vendor = Some(vendor);
     request.protocol = protocol;
     request.model = model;
-    request.provider = Box::leak(vendor.to_owned().into_boxed_str());
+    request.provider = vendor;
     request.native_web_search = Some(NativeWebSearchSpec {
         enable_search: true,
         enable_fetch: true,
         max_uses: 6,
     });
     request
+}
+
+#[tokio::test]
+async fn deepseek_only_sends_client_tools_in_the_conversation_even_with_a_native_spec() {
+    use crate::test_support::{
+        ScriptedModelServer, anthropic_text_sse, chat_completions_text_sse, responses_text_sse,
+    };
+    let client = ModelClient::fast_retry().unwrap();
+    for (protocol, reply) in [
+        (
+            ProviderProtocol::ChatCompletions,
+            chat_completions_text_sse("ok"),
+        ),
+        (ProviderProtocol::OpenAiResponses, responses_text_sse("ok")),
+        (
+            ProviderProtocol::AnthropicMessages,
+            anthropic_text_sse("ok"),
+        ),
+    ] {
+        let server = ScriptedModelServer::start_sse(vec![reply]).await;
+        let _guard = allow_loopback_native_for_test(server.base_url());
+        let mut request = native_request("deepseek", server.base_url(), protocol, "deepseek-flash");
+        request.tools = ["shell", "load_tools", "web_search", "web_fetch"]
+            .map(|name| crate::ChatTool {
+                name: name.to_owned(),
+                description: name.to_owned(),
+                parameters: json!({"type":"object"}),
+            })
+            .into();
+        client.chat(request).await.unwrap();
+        let bodies = server.bodies();
+        assert_eq!(bodies.len(), 1);
+        let tools = bodies[0]["tools"].as_array().unwrap();
+        let names = tools
+            .iter()
+            .map(|tool| tool.get("function").unwrap_or(tool)["name"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                Some("shell"),
+                Some("load_tools"),
+                Some("web_search"),
+                Some("web_fetch")
+            ]
+        );
+        assert!(
+            tools
+                .iter()
+                .all(|tool| tool["type"].is_null() || tool["type"] == "function")
+        );
+    }
 }
 
 #[test]
@@ -36,10 +88,32 @@ fn native_capability_matrix_supports_official_and_custom_https_hosts() {
             "deepseek-flash",
             ProviderProtocol::ChatCompletions,
             true,
-            true,
+            false,
             false,
             NativeSearchCost::Free,
-            NativeSearchStrategy::ServerTools,
+            NativeSearchStrategy::SeparateApi,
+        ),
+        (
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            "deepseek-flash",
+            ProviderProtocol::OpenAiResponses,
+            true,
+            false,
+            false,
+            NativeSearchCost::Free,
+            NativeSearchStrategy::SeparateApi,
+        ),
+        (
+            "deepseek",
+            "https://api.deepseek.com/anthropic/v1",
+            "deepseek-flash",
+            ProviderProtocol::AnthropicMessages,
+            true,
+            false,
+            false,
+            NativeSearchCost::Free,
+            NativeSearchStrategy::SeparateApi,
         ),
         (
             "openai",
@@ -85,17 +159,6 @@ fn native_capability_matrix_supports_official_and_custom_https_hosts() {
             NativeSearchCost::Paid,
             NativeSearchStrategy::ServerTools,
         ),
-        (
-            "moonshotai",
-            "https://api.moonshot.cn/v1",
-            "kimi-k2",
-            ProviderProtocol::ChatCompletions,
-            true,
-            false,
-            false,
-            NativeSearchCost::Paid,
-            NativeSearchStrategy::SeparateApi,
-        ),
     ];
     for (vendor, base, model, protocol, search, official_fetch, proxy_fetch, cost, strategy) in
         cases
@@ -113,15 +176,23 @@ fn native_capability_matrix_supports_official_and_custom_https_hosts() {
             "https://llm.us.surac.cloud:8443/v1",
             model,
         );
-        if strategy == NativeSearchStrategy::SeparateApi {
-            assert_eq!(proxied, NativeSearchCapability::default(), "{vendor}");
-        } else {
-            assert_eq!(proxied.supports_search, search, "{vendor} proxy");
-            assert_eq!(proxied.supports_fetch, proxy_fetch, "{vendor} proxy");
-            assert_eq!(proxied.per_call_cost, cost, "{vendor} proxy");
-            assert_eq!(proxied.strategy, strategy, "{vendor} proxy");
-        }
+        assert_eq!(proxied.supports_search, search, "{vendor} proxy");
+        assert_eq!(proxied.supports_fetch, proxy_fetch, "{vendor} proxy");
+        assert_eq!(proxied.per_call_cost, cost, "{vendor} proxy");
+        assert_eq!(proxied.strategy, strategy, "{vendor} proxy");
     }
+
+    assert_eq!(
+        native_search_capability(
+            ProviderProtocol::ChatCompletions,
+            Some("moonshotai"),
+            None,
+            "https://llm.us.surac.cloud:8443/v1",
+            "kimi-k2",
+        ),
+        NativeSearchCapability::default(),
+        "Kimi's separate search API stays restricted to official hosts"
+    );
 
     // Both official and custom HTTPS proxies honor `metadata_vendor` fallback.
     for base in ["https://api.openai.com/v1", "https://llm.us.surac.cloud"] {
@@ -171,18 +242,6 @@ fn native_capability_matrix_supports_official_and_custom_https_hosts() {
         NativeSearchCapability::default(),
         "an anonymous endpoint without vendor or metadata_vendor gets no vendor search"
     );
-    assert_eq!(
-        native_search_capability(
-            ProviderProtocol::AnthropicMessages,
-            Some("deepseek"),
-            None,
-            "https://api.deepseek.com/anthropic/v1",
-            "deepseek-flash",
-        ),
-        NativeSearchCapability::default(),
-        "the Anthropic-shaped DeepSeek endpoint is not ratified yet"
-    );
-
     let kimi = native_request(
         "moonshotai",
         "https://api.moonshot.cn/v1",
@@ -249,12 +308,6 @@ fn max_tool_calls_refusal_is_isolated_from_native_search_refusal() {
 fn native_fields_are_never_offered_when_tools_are_disabled() {
     for (vendor, base, protocol, model) in [
         (
-            "deepseek",
-            "https://api.deepseek.com/v1",
-            ProviderProtocol::ChatCompletions,
-            "deepseek-flash",
-        ),
-        (
             "openai",
             "https://api.openai.com/v1",
             ProviderProtocol::OpenAiResponses,
@@ -290,18 +343,18 @@ fn native_fields_are_never_offered_when_tools_are_disabled() {
 #[test]
 fn a_native_refusal_is_remembered_per_provider_base_and_model() {
     let request = native_request(
-        "deepseek",
-        "https://api.deepseek.com/v1",
+        "zhipuai",
+        "https://open.bigmodel.cn/api/paas/v4",
         ProviderProtocol::ChatCompletions,
-        "deepseek-flash",
+        "glm-4.7",
     );
     let error = ModelError::Request {
         status: 400,
-        detail: "other tools cannot be used together with deepseek_web_search".to_owned(),
+        detail: "other tools cannot be used together with web_search".to_owned(),
         body: json!({
             "error": {
                 "code": "invalid_request_error",
-                "message": "other tools cannot be used together with deepseek_web_search, deepseek_read_url yet"
+                "message": "other tools cannot be used together with web_search"
             }
         })
         .to_string(),
@@ -309,10 +362,10 @@ fn a_native_refusal_is_remembered_per_provider_base_and_model() {
     assert!(rejects_native_fields(&error, &request));
     assert!(!rejects_native_fields(&error, &{
         let mut unrelated = native_request(
-            "deepseek",
-            "https://api.deepseek.com/v1",
+            "zhipuai",
+            "https://open.bigmodel.cn/api/paas/v4",
             ProviderProtocol::ChatCompletions,
-            "deepseek-flash",
+            "glm-4.7",
         );
         unrelated.native_web_search = None;
         unrelated
@@ -320,22 +373,22 @@ fn a_native_refusal_is_remembered_per_provider_base_and_model() {
 
     remember_native_refusal(&request);
     assert!(native_search_is_blocked(
-        "deepseek",
-        "https://api.deepseek.com/v1/",
-        "deepseek-flash"
+        "zhipuai",
+        "https://open.bigmodel.cn/api/paas/v4/",
+        "glm-4.7"
     ));
     assert!(!native_fields_enabled(&request));
     assert!(!native_search_is_blocked(
-        "deepseek",
-        "https://api.deepseek.com/v1",
-        "deepseek-chat"
+        "zhipuai",
+        "https://open.bigmodel.cn/api/paas/v4",
+        "glm-4"
     ));
     assert!(!native_search_is_blocked(
         "another-provider",
-        "https://api.deepseek.com/v1",
-        "deepseek-flash"
+        "https://open.bigmodel.cn/api/paas/v4",
+        "glm-4.7"
     ));
-    clear_native_search_block("deepseek", "https://api.deepseek.com/v1", "deepseek-flash");
+    clear_native_search_block("zhipuai", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7");
     assert!(native_fields_enabled(&request));
 
     block_native_search(
@@ -381,10 +434,10 @@ fn deepseek_tools_urls_normalize_a_single_v1_suffix() {
 #[test]
 fn serde_enum_refusals_strip_native_tools_and_are_remembered() {
     let request = native_request(
-        "deepseek",
-        "https://api.deepseek.com/v1",
+        "zhipuai",
+        "https://open.bigmodel.cn/api/paas/v4",
         ProviderProtocol::ChatCompletions,
-        "deepseek-flash",
+        "glm-4.7",
     );
     let request = ChatRequest {
         provider: "serde-enum-provider",
@@ -392,10 +445,10 @@ fn serde_enum_refusals_strip_native_tools_and_are_remembered() {
     };
     clear_native_search_block(
         "serde-enum-provider",
-        "https://api.deepseek.com/v1",
-        "deepseek-flash",
+        "https://open.bigmodel.cn/api/paas/v4",
+        "glm-4.7",
     );
-    let body = "tools[1]: unknown variant 'deepseek_web_search', expected 'function'";
+    let body = "tools[1]: unknown variant 'web_search', expected 'function'";
     let error = ModelError::Request {
         status: 400,
         detail: body.to_owned(),
@@ -413,14 +466,14 @@ fn serde_enum_refusals_strip_native_tools_and_are_remembered() {
     remember_native_refusal(&request);
     assert!(native_search_is_blocked(
         "serde-enum-provider",
-        "https://api.deepseek.com/v1",
-        "deepseek-flash"
+        "https://open.bigmodel.cn/api/paas/v4",
+        "glm-4.7"
     ));
     assert!(native_tools(&request).is_empty());
     clear_native_search_block(
         "serde-enum-provider",
-        "https://api.deepseek.com/v1",
-        "deepseek-flash",
+        "https://open.bigmodel.cn/api/paas/v4",
+        "glm-4.7",
     );
 }
 

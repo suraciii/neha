@@ -279,7 +279,22 @@ impl RunUsageMeter {
     /// Clones this meter with `UsageCallKind::Compaction` for silent compaction calls.
     #[must_use]
     pub fn for_compaction(&self) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(self.for_model_call(UsageCallKind::Compaction))
+    }
+
+    /// Auxiliary searches use this Run's Model tokens, not a per-search fee.
+    #[must_use]
+    pub fn for_web_search(&self, shared_audience: bool) -> Self {
+        let mut meter = self.for_model_call(UsageCallKind::WebSearch);
+        meter.shared_audience |= shared_audience;
+        if let Some(rates) = &mut meter.pricing {
+            rates.web_search_per_1k = Some(0);
+        }
+        meter
+    }
+
+    fn for_model_call(&self, call_kind: UsageCallKind) -> Self {
+        Self {
             store: Arc::clone(&self.store),
             clock: Arc::clone(&self.clock),
             delegated_models: self.delegated_models.clone(),
@@ -291,7 +306,7 @@ impl RunUsageMeter {
             bot_id: self.bot_id,
             bot_name: self.bot_name.clone(),
             run_id: self.run_id,
-            call_kind: UsageCallKind::Compaction,
+            call_kind,
             scope: self.scope,
             provider_id: self.provider_id,
             provider_name: self.provider_name.clone(),
@@ -301,7 +316,7 @@ impl RunUsageMeter {
             skip_when_low_budget: self.skip_when_low_budget,
             shared_audience: self.shared_audience,
             sequence: Arc::clone(&self.sequence),
-        })
+        }
     }
 
     /// Builds a meter for one lightweight audio transcription call outside a Run.

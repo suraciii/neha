@@ -1098,9 +1098,9 @@ async fn a_sink_hears_the_text_deltas_and_nothing_else() {
 fn chat_request_mixes_function_and_native_tools_but_disable_tools_suppresses_native() {
     use neha::model::NativeWebSearchSpec;
 
-    let mut native = request("https://api.deepseek.com/v1", "sk-test");
-    native.vendor = Some("deepseek");
-    native.model = "deepseek-flash";
+    let mut native = request("https://open.bigmodel.cn/api/paas/v4", "sk-test");
+    native.vendor = Some("zhipuai");
+    native.model = "glm-4.7";
     native.tools = vec![tool("read_file")];
     native.native_web_search = Some(NativeWebSearchSpec {
         enable_search: true,
@@ -1117,10 +1117,11 @@ fn chat_request_mixes_function_and_native_tools_but_disable_tools_suppresses_nat
     ))
     .unwrap();
     let tools = body["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 3);
+    assert_eq!(tools.len(), 2);
     assert_eq!(tools[0]["type"], "function");
-    assert_eq!(tools[1]["type"], "deepseek_web_search");
-    assert_eq!(tools[2]["type"], "deepseek_read_url");
+    assert_eq!(tools[1]["type"], "web_search");
+    assert_eq!(tools[1]["web_search"]["enable"], true);
+    assert_eq!(tools[1]["web_search"]["search_result"], true);
 
     native.disable_tools = true;
     let include_native = crate::web::native_fields_enabled(&native);
@@ -1159,27 +1160,6 @@ fn chat_request_mixes_function_and_native_tools_but_disable_tools_suppresses_nat
     .unwrap();
     assert_eq!(body["enable_search"], true);
     assert!(body.get("tools").is_none());
-
-    let mut glm = request("https://open.bigmodel.cn/api/paas/v4", "sk-test");
-    glm.vendor = Some("zhipuai");
-    glm.model = "glm-4.7";
-    glm.native_web_search = Some(NativeWebSearchSpec {
-        enable_search: true,
-        enable_fetch: false,
-        max_uses: 6,
-    });
-    let body = serde_json::to_value(super::request_body(
-        &glm,
-        &crate::Reasoning::None,
-        Vec::new(),
-        false,
-        false,
-        true,
-    ))
-    .unwrap();
-    assert_eq!(body["tools"][0]["type"], "web_search");
-    assert_eq!(body["tools"][0]["web_search"]["enable"], true);
-    assert_eq!(body["tools"][0]["web_search"]["search_result"], true);
 }
 
 #[tokio::test]

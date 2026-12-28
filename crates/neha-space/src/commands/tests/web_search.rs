@@ -19,8 +19,8 @@ use super::super::{Outcome, execute};
 use super::test_support::*;
 use crate::identity::{Account, Session};
 use crate::model::web_search::{
-    ClientSearchScope, WebSearchScope, effective_web_search, resolve_client_search,
-    resolve_client_search_for_test,
+    ClientSearchScope, ClientSearchSource, WebSearchScope, effective_web_search,
+    resolve_client_search, resolve_client_search_for_test,
 };
 use crate::seam::{BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime};
 
@@ -1257,7 +1257,7 @@ async fn an_unavailable_hosted_search_leaves_paid_native_search_available() {
 }
 
 #[tokio::test]
-async fn an_inherited_hosted_backend_does_not_suppress_free_native_search() {
+async fn an_inherited_hosted_backend_does_not_suppress_free_deepseek_auxiliary_search() {
     let hosted_url = "https://hosted-inherited.example";
     let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
         runtime: Some(hosted_runtime(
@@ -1282,19 +1282,23 @@ async fn an_inherited_hosted_backend_does_not_suppress_free_native_search() {
         .store_provider_key(provider.id, "sk-deepseek-space")
         .await
         .unwrap();
-    let plan = space
-        .deps()
-        .model
-        .refresh_run_web_search(&space.plane.state, &provider, &model, Id::new(), Id::new())
+    let tools = space
+        .plane
+        .resolve_run_web_tools(&space.plane.state, &provider, &model, Id::new(), Id::new())
         .await
         .expect("the Space plans a step");
-    let native = plan
-        .native_web_search
-        .expect("free DeepSeek native search still wins");
-    assert!(native.enable_search && native.enable_fetch);
+    assert_eq!(
+        tools.plan.client_search,
+        Some(ClientSearchSource::ModelNativeAux {
+            scope: ProviderScope::Space,
+        }),
+        "the inherited Deployment Tavily backend does not replace free DeepSeek auxiliary search"
+    );
+    assert!(tools.plan.native_web_search.is_none());
+    assert!(tools.plan.offer_web_search && tools.plan.offer_web_fetch);
     assert!(
-        !plan.offer_web_search,
-        "the inherited Deployment Tavily backend does not replace free native search"
+        tools.dedicated.is_none(),
+        "an auxiliary call never opens a standalone search supply"
     );
 }
 
@@ -1593,9 +1597,22 @@ fn model_and_provider_names(tools: &[ToolSpec]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_blocked_native_search_switches_the_next_step_to_the_built_in_tools() {
+async fn a_refused_auxiliary_search_switches_the_next_step_to_fetch_only() {
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
-    let provider = deepseek_provider(ProviderScope::Space, None);
+    let provider = ProviderView {
+        id: Id::new(),
+        protocol: "chat_completions".to_owned(),
+        // A custom HTTPS proxy is not eligible for standalone DeepSeek key
+        // reuse, so only the auxiliary call can supply web search.
+        base_url: "https://deepseek-proxy.example/v1".to_owned(),
+        vendor: Some("deepseek".to_owned()),
+        metadata_vendor: None,
+        discovery_mode: None,
+        owner: None,
+        scope: ProviderScope::Space,
+        name: None,
+        enabled: None,
+    };
     let model = deepseek_model(&provider);
     {
         let mut state = space.plane.state.write().unwrap();
@@ -1619,10 +1636,10 @@ async fn a_blocked_native_search_switches_the_next_step_to_the_built_in_tools() 
         .await
         .expect("the Run Model resolves");
     assert!(
-        resolved.web_search.native_web_search.is_some(),
-        "the Run starts on free native DeepSeek search"
+        resolved.web_search.offer_web_search && resolved.web_search.offer_web_fetch,
+        "the Run starts on free DeepSeek auxiliary search through the built-in tool"
     );
-    assert!(!resolved.web_search.offer_web_search);
+    assert!(resolved.web_search.native_web_search.is_none());
     let seed = (
         provider.id.to_string(),
         provider.base_url.clone(),
@@ -1649,21 +1666,21 @@ async fn a_blocked_native_search_switches_the_next_step_to_the_built_in_tools() 
     {
         let requests = loop_model.requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(requests[0].native_web_search.is_some());
-        assert!(
-            requests[0]
-                .tools
-                .iter()
-                .all(|tool| tool.name != neha::tool::WEB_SEARCH),
-            "the first step offers native search, not the built-in tool"
-        );
+        assert!(requests[0].native_web_search.is_none());
+        let names: Vec<&str> = requests[0]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert!(names.contains(&neha::tool::WEB_SEARCH), "{names:?}");
+        assert!(names.contains(&neha::tool::WEB_FETCH), "{names:?}");
         assert!(requests[1].native_web_search.is_none());
         let names: Vec<&str> = requests[1]
             .tools
             .iter()
             .map(|tool| tool.name.as_str())
             .collect();
-        assert!(names.contains(&neha::tool::WEB_SEARCH), "{names:?}");
+        assert!(!names.contains(&neha::tool::WEB_SEARCH), "{names:?}");
         assert!(names.contains(&neha::tool::WEB_FETCH), "{names:?}");
         assert_eq!(
             model_and_provider_names(&requests[0].tools),

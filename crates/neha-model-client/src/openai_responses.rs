@@ -314,6 +314,15 @@ impl ResponsesUsage {
     }
 }
 
+/// Normalizes one Responses `usage` object at either wire location.
+pub(super) fn reported_usage(value: &Value) -> Option<Usage> {
+    let reported = value
+        .get("usage")
+        .or_else(|| value.pointer("/response/usage"))?;
+    let reported: ResponsesUsage = serde_json::from_value(reported.clone()).ok()?;
+    Some(reported.normalize())
+}
+
 /// Builds the body of one OpenAI Responses call.
 fn responses_body<'a>(
     request: &'a ChatRequest<'_>,

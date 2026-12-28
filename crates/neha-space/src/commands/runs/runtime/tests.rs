@@ -28,6 +28,7 @@ use neha_ssh::{SshRuntime, SshTarget};
 
 mod screen;
 mod view_card;
+mod web_search;
 mod widget_card;
 
 #[tokio::test]
@@ -151,6 +152,7 @@ async fn web_search_without_a_supply_refuses_and_its_meter_records_one_billable_
     ));
     let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
     runtime.plane = Some(space.plane.as_ref());
+    runtime.search_model = Some(web_search::non_native_context(&space, owner, bot, run));
 
     let refused = runtime.web_search_call("current events").await;
     assert_eq!(refused.status, neha_computer::ActionStatus::Failed);
@@ -259,6 +261,7 @@ async fn web_search_refuses_a_cooling_explicit_provider_before_any_network_call(
     ));
     let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
     runtime.plane = Some(space.plane.as_ref());
+    runtime.search_model = Some(web_search::non_native_context(&space, owner, bot, run));
 
     let refused = runtime.web_search_call("current events").await;
     neha_model_client::web::cooldown::clear(
@@ -932,6 +935,7 @@ fn redacting<'a>(panel: &'a Pending, inner: RunRuntime) -> RedactingRuntime<'a> 
     };
     RedactingRuntime {
         inner: Arc::new(inner),
+        search_model: None,
         secret: None,
         system_env: Vec::new(),
         computer: panel.home,
@@ -1269,6 +1273,7 @@ fn runtime<'a>(
     };
     RedactingRuntime {
         inner,
+        search_model: None,
         secret: None,
         system_env: Vec::new(),
         computer,

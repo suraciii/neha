@@ -13,17 +13,23 @@ pub(crate) mod activity;
 mod brave;
 pub mod cooldown;
 pub mod deepseek;
+mod deepseek_aux;
 pub mod fetch;
 mod searxng;
 mod tavily;
 
 pub use cooldown::is_cooling_down;
+pub use deepseek_aux::{DeepSeekAuxRequest, MAX_AUX_OUTPUT_TOKENS, deepseek_aux_search};
 
-/// Backend selector for the unified standalone search call.
+/// Backend selector for standalone searches and the auxiliary native search
+/// cool down slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SearchBackend {
     /// DeepSeek's independent Tools API.
     DeepSeek,
+    /// DeepSeek's native search executed as a separate auxiliary Model call on
+    /// the Run's active Provider. It is never a standalone search backend.
+    DeepSeekNativeAux,
     /// Tavily's fixed official Search API.
     Tavily,
     /// Brave's fixed official Web Search API.
@@ -32,7 +38,10 @@ pub enum SearchBackend {
     Searxng,
 }
 
-/// Runs one search on the named backend. `api_key` is ignored for SearXNG.
+/// Runs one standalone search on the named backend. `api_key` is ignored for
+/// SearXNG. `SearchBackend::DeepSeekNativeAux` belongs to the auxiliary call
+/// made from inside a Run and is rejected here without contacting either
+/// DeepSeek endpoint or recording cool down.
 ///
 /// A successful Tavily, Brave, or SearXNG call counts one request even when it
 /// returns no results. DeepSeek retains its non-empty-result billing behavior.
@@ -47,10 +56,24 @@ pub async fn search(
 ) -> Result<WebSearchResult, WebError> {
     let result = match backend {
         SearchBackend::DeepSeek => deepseek::search(client, base_url, api_key, query).await,
+        SearchBackend::DeepSeekNativeAux => {
+            return Err(WebError::InvalidUrl(
+                "DeepSeek native auxiliary search is only available inside a Run".to_owned(),
+            ));
+        }
         SearchBackend::Tavily => tavily::search(client, api_key, query).await,
         SearchBackend::Brave => brave::search(client, api_key, query).await,
         SearchBackend::Searxng => searxng::search(client, base_url, query).await,
     };
+    finish_search(backend, base_url, api_key, result)
+}
+
+fn finish_search(
+    backend: SearchBackend,
+    base_url: &str,
+    api_key: &str,
+    result: Result<WebSearchResult, WebError>,
+) -> Result<WebSearchResult, WebError> {
     match result {
         Ok(result) => {
             cooldown::clear(backend, base_url);
@@ -123,10 +146,11 @@ impl Default for NativeSearchCapability {
 /// `metadata_vendor`) and matching protocol. Plain HTTP endpoints, URLs with
 /// embedded credentials/queries/fragments, non-chat Models, and anonymous
 /// endpoints remain unsupported. On a custom HTTPS host, adapters degrade
-/// gracefully and cache refusals if the proxy rejects the native fields;
-/// DeepSeek's native page reader (`deepseek_read_url`) stays restricted to the
-/// official `api.deepseek.com` host so custom proxies keep the built-in
-/// `web_fetch` tool.
+/// gracefully and cache refusals if the proxy rejects the native fields.
+/// DeepSeek's native search is a separate auxiliary Model call on the active
+/// Provider (through the configured protocol and host), so it never adds
+/// vendor tools beside the main request's client tools and has no native
+/// page reader.
 #[must_use]
 pub fn native_search_capability(
     protocol: ProviderProtocol,
@@ -151,20 +175,11 @@ pub fn native_search_capability(
         strategy,
     };
     match vendor.as_str() {
-        "deepseek" => {
-            if matches!(
-                protocol,
-                ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses
-            ) {
-                capability(
-                    is_official,
-                    NativeSearchCost::Free,
-                    NativeSearchStrategy::ServerTools,
-                )
-            } else {
-                NativeSearchCapability::default()
-            }
-        }
+        "deepseek" => capability(
+            false,
+            NativeSearchCost::Free,
+            NativeSearchStrategy::SeparateApi,
+        ),
         "openai" => {
             if protocol == ProviderProtocol::OpenAiResponses {
                 capability(
@@ -279,13 +294,13 @@ pub(super) fn is_official_host(request: &super::ChatRequest<'_>) -> bool {
     parse_native_url(request.base_url).is_some_and(|url| is_official_vendor_host(&vendor, &url))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn test_loopback_native_hosts() -> &'static Mutex<std::collections::HashSet<String>> {
     static HOSTS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
     HOSTS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn test_loopback_native_allowed(base_url: &str, url: &reqwest::Url) -> bool {
     if url.scheme() != "http" {
         return false;
@@ -304,7 +319,7 @@ fn test_loopback_native_allowed(base_url: &str, url: &reqwest::Url) -> bool {
         .contains(key)
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn test_loopback_native_allowed(_base_url: &str, _url: &reqwest::Url) -> bool {
     false
 }
@@ -312,12 +327,12 @@ fn test_loopback_native_allowed(_base_url: &str, _url: &reqwest::Url) -> bool {
 /// Scoped guard allowing one ephemeral loopback mock URL to exercise live
 /// adapter native-search HTTP retries without weakening `https://` in tests
 /// that do not opt in.
-#[cfg(test)]
-pub(crate) struct TestLoopbackNativeGuard {
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestLoopbackNativeGuard {
     key: String,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for TestLoopbackNativeGuard {
     fn drop(&mut self) {
         test_loopback_native_hosts()
@@ -327,8 +342,11 @@ impl Drop for TestLoopbackNativeGuard {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn allow_loopback_native_for_test(base_url: &str) -> TestLoopbackNativeGuard {
+/// Allows one loopback mock URL to look like an eligible native-search host
+/// until the returned guard is dropped. Only builds with `test-support` or
+/// unit tests compile this scoped opt-in; normal HTTPS validation is unchanged.
+#[cfg(any(test, feature = "test-support"))]
+pub fn allow_loopback_native_for_test(base_url: &str) -> TestLoopbackNativeGuard {
     let key = base_url.trim_end_matches('/').to_owned();
     test_loopback_native_hosts()
         .lock()
@@ -484,7 +502,6 @@ pub(super) fn native_tools(request: &super::ChatRequest<'_>) -> Vec<Value> {
         NativeSearchStrategy::ServerTools => {
             if capability.supports_search && spec.enable_search {
                 match resolved_vendor(request.vendor, None).as_str() {
-                    "deepseek" => tools.push(serde_json::json!({"type": "deepseek_web_search"})),
                     "openai" => tools.push(serde_json::json!({"type": "web_search"})),
                     "anthropic" => tools.push(serde_json::json!({
                         "type": "web_search_20250305",
@@ -497,9 +514,6 @@ pub(super) fn native_tools(request: &super::ChatRequest<'_>) -> Vec<Value> {
                     })),
                     _ => {}
                 }
-            }
-            if capability.supports_fetch && spec.enable_fetch {
-                tools.push(serde_json::json!({"type": "deepseek_read_url"}));
             }
         }
         NativeSearchStrategy::TopLevel
@@ -655,8 +669,8 @@ pub enum WebError {
     /// The response is binary or PDF rather than readable text.
     #[error("web_fetch cannot read binary or PDF content; use the Computer browser tool instead")]
     UnsupportedContent,
-    /// The complete operation exceeded 15 seconds.
-    #[error("the web request timed out after 15 seconds")]
+    /// The operation exceeded its request timeout.
+    #[error("the web request timed out")]
     Timeout,
     /// The HTTP request failed.
     #[error("the web request failed: {0}")]
@@ -674,6 +688,10 @@ pub enum WebError {
     /// The Provider response did not fit the expected API.
     #[error("the web Provider returned an invalid response")]
     Protocol,
+    /// An auxiliary native search call completed without any structured
+    /// search-result block, carrying the token usage it still consumed.
+    #[error("the web Provider returned no structured search results")]
+    NoSearchResults(neha::usage::Usage),
     /// The operation completed without usable content.
     #[error("the web Provider returned no usable content")]
     Empty,
@@ -716,6 +734,10 @@ pub struct WebSearchResult {
     pub billable_requests: u64,
     /// Model-facing results, including long summaries when the Provider gave one.
     pub results: Vec<WebSearchResultItem>,
+    /// Token usage of the auxiliary native Model call when the search ran as a
+    /// separate Model call inside the same Run. Dedicated standalone search
+    /// backends leave this `None`.
+    pub auxiliary_usage: Option<neha::usage::Usage>,
 }
 
 /// One model-facing search result, keeping the long summary beside the UI
@@ -781,6 +803,7 @@ pub(super) fn dedicated_search_result(
         activity: neha::model::WebActivityRecord::search(vec![query.to_owned()], sources),
         billable_requests: 1,
         results,
+        auxiliary_usage: None,
     }
 }
 
@@ -802,6 +825,11 @@ pub(super) async fn successful_json(
     response: reqwest::Response,
     api_key: &str,
 ) -> Result<Value, WebError> {
+    let bytes = successful_body(response, api_key).await?;
+    serde_json::from_slice(&bytes).map_err(|_| WebError::Protocol)
+}
+
+async fn successful_body(response: reqwest::Response, api_key: &str) -> Result<Vec<u8>, WebError> {
     let status = response.status();
     if !status.is_success() {
         let retry_after = if status.as_u16() == 429 || status.is_server_error() {
@@ -813,8 +841,7 @@ pub(super) async fn successful_json(
         let body = String::from_utf8_lossy(&bytes).into_owned();
         return Err(http_error(status, &body, api_key, retry_after));
     }
-    let bytes = fetch::read_body_limit(response).await?;
-    serde_json::from_slice(&bytes).map_err(|_| WebError::Protocol)
+    fetch::read_body_limit(response).await
 }
 
 pub(super) fn http_error(

@@ -312,6 +312,7 @@ pub(super) fn vault_runtime<'a>(
     static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
     let groups = GROUPS.get_or_init(super::super::GroupLocks::default);
     super::super::RedactingRuntime {
+        search_model: None,
         inner: std::sync::Arc::new(super::super::RunRuntime::Managed(
             neha_computer::LocalRuntime::new(workspace).unwrap(),
         )),

@@ -95,6 +95,7 @@ pub async fn search(
         activity: WebActivityRecord::search(vec![query.to_owned()], sources),
         billable_requests,
         results,
+        auxiliary_usage: None,
     })
 }
 

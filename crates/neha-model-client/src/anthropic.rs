@@ -19,7 +19,7 @@ use super::{
 };
 
 /// The Anthropic API version this adapter speaks.
-const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub(super) const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 pub(super) async fn anthropic_messages(
     client: &ModelClient,
@@ -358,6 +358,15 @@ impl AnthropicUsage {
             usage.web_search_requests = count.web_search_requests;
         }
     }
+}
+
+/// Normalizes one Anthropic `usage` object without its reported cost.
+pub(super) fn reported_usage(value: &Value) -> Option<Usage> {
+    let reported: AnthropicUsage = serde_json::from_value(value.get("usage")?.clone()).ok()?;
+    let mut usage = Usage::default();
+    let mut reported_cost_micro_usd = None;
+    reported.apply(&mut usage, &mut reported_cost_micro_usd);
+    Some(usage)
 }
 
 /// One content block of an Anthropic Messages reply, as it streams.
