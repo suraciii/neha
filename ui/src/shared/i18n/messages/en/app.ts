@@ -634,6 +634,18 @@ const app = {
   "bot.share.personalModelNoteWhere":
     "This Bot uses a Personal Model. It cannot run in a shared Group or Board; switch it to a Space or Deployment Model in the Bot's model settings to keep it working here.",
   "bot.share.switchModel": "Switch model",
+  "bot.share.useDefaultModel": "Switch to {model}",
+  "bot.share.switchingModel": "Switching model…",
+  "bot.share.switchModelFailed": "Could not switch the model. Try choosing one in Bot settings.",
+  "bot.share.personalModelNoShared":
+    "No Space or Deployment model is configured yet. Use Send a copy instead, or ask an Admin to add a Space model.",
+  "bot.share.preferCopyForComputer":
+    "To share what it knows without sharing your computer, use Send a copy instead.",
+  "bot.share.inviteOutside": "Copy Space invitation link",
+  "bot.share.inviteNote":
+    "Invite someone outside this Space. When they join, they land straight in a Chat with {name}.",
+  "bot.share.inviteNonAdminNote":
+    "Not in this Space yet? Ask an Admin to invite them, or switch to Send a copy.",
   "bot.share.action": "Share",
   "bot.share.action.aria": "Share {name}",
   "bot.share.allFutureNote": "Includes people who join the Space later.",
@@ -667,6 +679,7 @@ const app = {
   "bot.sendCopy.loading": "Reading the copy…",
   "bot.sendCopy.noDraft": "No copy is ready yet.",
   "bot.sendCopy.prepare": "Ask {name} to prepare one",
+  "bot.sendCopy.polish": "Ask {name} to add setup notes and starter prompts",
   "bot.sendCopy.private": "No chats, files, or accounts.",
   "bot.sendCopy.save": "Save copy file",
   "bot.sendCopy.saved": "Saved {name}",
@@ -1224,6 +1237,8 @@ const app = {
   "chat.invitation.title.boardUntitled": "Invite to collaborate on a Board",
   "chat.invitation.title.group": "Invite to collaborate in the Group “{title}”",
   "chat.invitation.title.groupUntitled": "Invite to collaborate in a Group",
+  "chat.invitation.title.bot": "Invite to use Bot “{title}”",
+  "chat.invitation.title.botUntitled": "Invite to use a Bot",
   "chat.invitation.title.space": "Join the Space",
   "chat.invitation.title.spaceLabel": "Join the Space · {label}",
   "chat.invitation.unavailable": "This invitation is no longer available.",
@@ -1342,6 +1357,10 @@ const app = {
   "chat.createdBot.setInstructionsFor": "Set working instructions for {name}",
   "chat.hint": "Enter to send · Shift+Enter for a new line",
   "chat.empty.greeting": "What would you like me to help with today?",
+  "chat.empty.sharedBy": "Shared by {owner} · Your conversation is private to you.",
+  "chat.empty.sharedPrivate": "Your conversation is private to you.",
+  "chat.empty.skippedPlugins":
+    "This template also recommends {plugins}. Ask a Space Admin to enable them if needed.",
   "chat.empty.title": "Hi, I'm {name}",
   "chat.computerOffline": "This computer cannot be reached.",
   "chat.computerOfflineReason": "This computer is offline.",

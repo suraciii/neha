@@ -77,17 +77,20 @@ pub(super) enum SpaceCommand {
     Invite {
         /// Land the new Member on this Board, which you manage;
         /// `neha board list` prints identifiers.
-        #[arg(long, value_name = "ID", conflicts_with_all = ["group", "to"])]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["group", "bot", "to"])]
         board: Option<Id>,
         /// Land the new Member on this Group, which you manage.
-        #[arg(long, value_name = "ID", conflicts_with = "to")]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["bot", "to"])]
         group: Option<Id>,
+        /// Land the new Member on this Bot, which you own.
+        #[arg(long, value_name = "ID", conflicts_with = "to")]
+        bot: Option<Id>,
         /// A short label naming who the invitation is for, shown by
         /// `neha invitation list`.
         #[arg(long, visible_alias = "for")]
         label: Option<String>,
         /// Send a one-Account invitation to this email address (Hosted deployments only).
-        #[arg(long, value_name = "EMAIL", conflicts_with_all = ["board", "group", "max_uses"])]
+        #[arg(long, value_name = "EMAIL", conflicts_with_all = ["board", "group", "bot", "max_uses"])]
         to: Option<String>,
         /// Maximum Accounts this link may admit (`0` for unlimited, up to 10000).
         /// A direct invitation admits one Account, so it takes no `--max-uses`.
@@ -208,6 +211,7 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
         SpaceCommand::Invite {
             board,
             group,
+            bot,
             label,
             to,
             max_uses,
@@ -218,6 +222,7 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
                 to.as_deref(),
                 board,
                 group,
+                bot,
                 max_uses,
                 json,
             )
@@ -1211,6 +1216,7 @@ mod tests {
                     SpaceCommand::Invite {
                         board,
                         group,
+                        bot,
                         label,
                         to,
                         max_uses,
@@ -1220,27 +1226,40 @@ mod tests {
             else {
                 panic!("`neha space invite` is the Invite command");
             };
-            (board, group, label, to, max_uses, json)
+            (board, group, bot, label, to, max_uses, json)
         };
         let board: neha::id::Id = BOARD.parse().unwrap();
         let group: neha::id::Id = GROUP.parse().unwrap();
         // Bare, the link admits one Account and lands on nothing.
-        assert_eq!(invite(&[]), (None, None, None, None, 1, false));
+        assert_eq!(invite(&[]), (None, None, None, None, None, 1, false));
         assert_eq!(
             invite(&["--board", BOARD]),
-            (Some(board), None, None, None, 1, false)
+            (Some(board), None, None, None, None, 1, false)
+        );
+        assert_eq!(
+            invite(&["--bot", BOARD]),
+            (None, None, Some(board), None, None, 1, false)
         );
         assert_eq!(
             invite(&["--group", GROUP, "--max-uses", "10", "--label", " Ada "]),
-            (None, Some(group), Some(" Ada ".to_owned()), None, 10, false)
+            (
+                None,
+                Some(group),
+                None,
+                Some(" Ada ".to_owned()),
+                None,
+                10,
+                false
+            )
         );
         assert_eq!(
             invite(&["--max-uses", "0"]),
-            (None, None, None, None, 0, false)
+            (None, None, None, None, None, 0, false)
         );
         assert_eq!(
             invite(&["--to", "ada@example.com", "--json"]),
             (
+                None,
                 None,
                 None,
                 None,
@@ -1251,6 +1270,9 @@ mod tests {
         );
         for refused in [
             vec!["--board", BOARD, "--group", GROUP],
+            vec!["--board", BOARD, "--bot", GROUP],
+            vec!["--group", GROUP, "--bot", BOARD],
+            vec!["--bot", BOARD, "--to", "ada@example.com"],
             vec!["--board", BOARD, "--to", "ada@example.com"],
             vec!["--board", "not-an-id"],
             vec!["--board", "01890A5D-AC96-774B-BCCE-B302099A805D"],

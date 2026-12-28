@@ -86,14 +86,17 @@ pub(super) enum InvitationCommand {
         #[arg(long = "for", visible_alias = "label")]
         r#for: Option<String>,
         /// Send a one-Account invitation to this email address (Hosted deployments only).
-        #[arg(long, value_name = "EMAIL", conflicts_with_all = ["board", "group"])]
+        #[arg(long, value_name = "EMAIL", conflicts_with_all = ["board", "group", "bot"])]
         to: Option<String>,
         /// Land the new Member on this Board, which you manage.
-        #[arg(long, value_name = "ID", conflicts_with = "group")]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["group", "bot"])]
         board: Option<Id>,
         /// Land the new Member on this Group, which you manage.
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", conflicts_with = "bot")]
         group: Option<Id>,
+        /// Land the new Member on this Bot, which you own.
+        #[arg(long, value_name = "ID")]
+        bot: Option<Id>,
         /// Maximum Accounts this link may admit (`0` for unlimited, up to 10000).
         /// A direct invitation admits one Account, so it takes no `--max-uses`.
         #[arg(long, default_value_t = 1, conflicts_with = "to")]
@@ -1966,6 +1969,7 @@ pub(super) async fn create_space_invitation_cmd(
     to: Option<&str>,
     board: Option<Id>,
     group: Option<Id>,
+    bot: Option<Id>,
     max_uses: u32,
     json: bool,
 ) -> Result<()> {
@@ -1982,6 +1986,10 @@ pub(super) async fn create_space_invitation_cmd(
         })
         .or(group.map(|id| InvitationLanding {
             kind: InvitationLandingKind::Group,
+            id,
+        }))
+        .or(bot.map(|id| InvitationLanding {
+            kind: InvitationLandingKind::Bot,
             id,
         }));
     let label = label.map(str::trim).filter(|label| !label.is_empty());
@@ -2014,6 +2022,7 @@ pub(super) async fn create_space_invitation_cmd(
         let kind = match landing.kind {
             InvitationLandingKind::Board => "Board",
             InvitationLandingKind::Group => "Group",
+            InvitationLandingKind::Bot => "Bot",
         };
         println!("Landing: {kind} {}", landing.id);
     }
@@ -2021,6 +2030,7 @@ pub(super) async fn create_space_invitation_cmd(
     let lands = match landing.map(|landing| landing.kind) {
         Some(InvitationLandingKind::Board) => " and lands on that Board",
         Some(InvitationLandingKind::Group) => " and lands on that Group",
+        Some(InvitationLandingKind::Bot) => " and opens a Chat with that Bot",
         None => "",
     };
     if to.is_some() {
@@ -2048,6 +2058,7 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
             to,
             board,
             group,
+            bot,
             max_uses,
             json,
         } => {
@@ -2056,6 +2067,7 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
                 to.as_deref(),
                 board,
                 group,
+                bot,
                 max_uses,
                 json,
             )
@@ -2252,11 +2264,13 @@ fn create_invitation_refusal(error: anyhow::Error, has_landing: bool) -> anyhow:
         match refusal.status() {
             reqwest::StatusCode::NOT_FOUND => {
                 return error.context(
-                    "the Space answers not found when --board or --group names nothing you can read here, when your Account is not this Space's Owner or Admin, or when this Space has no invitation directory (run `neha whoami` for your role and `neha board list` or `neha group list` for identifiers)",
+                    "the Space answers not found when --board, --group, or --bot names nothing you can read here, when your Account is not this Space's Owner or Admin, or when this Space has no invitation directory (run `neha whoami` for your role and `neha board list`, `neha group list`, or `neha bot list` for identifiers)",
                 );
             }
             reqwest::StatusCode::FORBIDDEN => {
-                return error.context("the Board or Group must be one you manage in this Space");
+                return error.context(
+                    "the Board or Group must be one you manage, or the Bot must be a shareable Bot you own in this Space",
+                );
             }
             _ => {}
         }

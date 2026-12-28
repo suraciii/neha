@@ -982,6 +982,7 @@ impl SpaceBackend for PgSpaceBackend {
             let (table, id_column, archived_filter) = match kind.as_str() {
                 "board" => ("boards", "board_id", " AND archived = 0"),
                 "group" => ("groups", "group_id", " AND archived = 0"),
+                "bot" => ("bots", "bot_id", ""),
                 _ => return Ok(None),
             };
             let mut tx = ScopedPgTx::begin_read(&pool, space_id)

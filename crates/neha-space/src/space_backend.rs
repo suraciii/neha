@@ -522,6 +522,7 @@ impl SpaceBackend for SqliteSpaceBackend {
             let sql = match kind.as_str() {
                 "board" => "SELECT name FROM boards WHERE board_id = ? AND archived = 0",
                 "group" => "SELECT name FROM groups WHERE group_id = ? AND archived = 0",
+                "bot" => "SELECT name FROM bots WHERE bot_id = ?",
                 _ => return Ok(None),
             };
             let mut connection = match Self::open_read_only_db(&path).await {
@@ -1414,6 +1415,11 @@ mod tests {
         let board = Id::new();
         let archived_board = Id::new();
         let group = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let bot_chat = Id::new();
+        let deleted_bot = Id::new();
+        let deleted_chat = Id::new();
         projected
             .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
@@ -1458,6 +1464,44 @@ mod tests {
                         Author::User(owner),
                         json!({"group": group, "owner": owner, "name": "Research"}),
                     ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "sharing": "shared",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Physics Tutor",
+                            "computer": computer,
+                            "chat": bot_chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": deleted_bot,
+                            "owner": owner,
+                            "name": "Old Helper",
+                            "computer": computer,
+                            "chat": deleted_chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotDeleted,
+                        Author::User(owner),
+                        json!({"bot": deleted_bot, "deleted_by": owner, "groups": []}),
+                    ),
                 ],
             ))
             .await
@@ -1487,6 +1531,18 @@ mod tests {
                 .await
                 .unwrap(),
             Some("Research".to_owned())
+        );
+        assert_eq!(
+            backend.landing_title(space_id, "bot", bot).await.unwrap(),
+            Some("Physics Tutor".to_owned())
+        );
+        assert_eq!(
+            backend
+                .landing_title(space_id, "bot", deleted_bot)
+                .await
+                .unwrap(),
+            None,
+            "a deleted Bot is not a readable landing target"
         );
         assert_eq!(
             backend

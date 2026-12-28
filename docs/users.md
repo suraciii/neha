@@ -34,11 +34,12 @@ A direct invitation admits exactly one existing Account and has no link or QR co
 
 On a Hosted Deployment that sends email or offers external sign-in, the Console's **Invitations** page lists received invitations above the link form on a multi-Space Deployment, and lists received invitations only on a single-Space Deployment. The Console navigation and the Account menu in a Space show how many invitations are waiting. An Account whose email is not verified is asked to verify it in **Account & security** before any invitation appears; nothing is shown or accepted until then. A Hosted Deployment without email delivery or external sign-in offers link invitations only and shows no received-invitation inbox or verification prompt.
 
-You can also create the Space invitation from the CLI, with an optional note and, for a link, an optional `--max-uses` (`0` means unlimited):
+You can also create the Space invitation from the CLI, with an optional note, an optional landing target (`--board`, `--group`, or `--bot`), and, for a link, an optional `--max-uses` (`0` means unlimited):
 
 ```bash
 neha invitation create --for "Alice"
 neha invitation create --for "Engineering" --max-uses 20
+neha invitation create --bot "$BOT_ID" --for "Alice"
 neha invitation create --to alice@example.com --for "Alice"
 ```
 
@@ -100,6 +101,8 @@ Open **Bot settings → Share** on a Bot you own. **Use together** lets other Me
 
 Choose **Use together**. Select a Member's picture or use **Find** to search for a name, then confirm your selection. Picking every current Member by name does not include future Members. To include people who join later, choose **Find → Everyone in the Space** and confirm. To make the Bot private again, clear the selection and confirm. Closing without saving leaves access unchanged.
 
+If the person is not in this Space yet, a Space Owner or Admin who owns the Bot can choose **Copy Space invitation link** inside **Use together** (or run `neha invitation create --bot "$BOT_ID"`). When the invited person joins the Space, they receive access to that Bot and land straight in their Chat with it.
+
 If the Space refuses the change, the sheet keeps your selection for another try and shows who still has access, along with the reason when available. A private Bot reads **Only you** to its owner and **Only the owner** to a reader. If your Primary Bot still has an earlier share setting, choose **Make it private** in its settings.
 
 Only the owner can change access. Other Users see **Who can use it** without editing controls. **Group response mode** on the settings home changes how the Bot replies in Groups and saves separately.
@@ -119,7 +122,7 @@ A Bot on a Local Computer or an SSH Computer is no exception: when you share one
 
 ### Send a copy
 
-Choose **Send a copy** to review the latest draft. If there isn't one, ask the Bot to prepare it in your Chat. Check the instructions, Guidelines, Skills, and scripts before saving the `.neha-bot` file. Remove anything you don't want to share. The Space checks the edited copy again and blocks credentials it recognizes.
+Choose **Send a copy** to review the latest draft, or an immediate sanitized snapshot of the Bot's current instructions, Guidelines, Skills, and recommended Plugins when no draft exists yet. You can also ask the Bot to add setup notes and starter prompts before sharing. Check the contents before saving the `.neha-bot` file or publishing a link, and remove anything you don't want to share. The Space checks the edited copy again and blocks credentials it recognizes.
 
 Send the file to the recipient. They open **New Bot → From template**, choose the file, review its contents and recommended Plugins, and create their own Bot. Importing runs no scripts and grants no access to your Chats, Computers, or credentials. Changing the original Bot or removing a Member's access does not change a copy they already have.
 

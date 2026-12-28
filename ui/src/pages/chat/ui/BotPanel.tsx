@@ -1225,8 +1225,8 @@ export default function BotPanel(props: BotPanelProps) {
   // the nearest one it offers to what the panel holds, or the Space's default
   // when the Bot follows it. Choosing a Model never names a level the Bot did
   // not choose.
-  async function pickModel(model: string) {
-    if (props.busy) return;
+  async function pickModel(model: string): Promise<boolean> {
+    if (props.busy) return false;
     const next = accepted(inUse(props.models, model));
     const held = draft().thinking;
     const thinking = held === "" ? "" : (nearestLevel(next, held) ?? "");
@@ -1240,6 +1240,7 @@ export default function BotPanel(props: BotPanelProps) {
       thinking === "" ? null : thinking,
     );
     if (!saved) patch({ model: props.bot?.model ?? "", thinking: props.bot?.thinking ?? "" });
+    return saved;
   }
 
   // A level is a choice of its own, saved without touching the Model the Bot
@@ -2858,6 +2859,7 @@ export default function BotPanel(props: BotPanelProps) {
             onPrepareCopy={() => props.onShareAsTemplate?.(shown())}
             onOpenMemory={openMemoryFromShare}
             onSwitchModel={switchModelFromShare}
+            onUseDefaultModel={() => pickModel("")}
             publicPagesEnabled={props.publicPagesEnabled}
             templateLink={props.templateLink}
             onTemplateLinkChanged={props.onTemplateLinkChanged}

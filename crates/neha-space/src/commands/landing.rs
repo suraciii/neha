@@ -7,7 +7,7 @@
 
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::record::{GroupMemberRef, GroupRole};
+use neha::record::{BotAccess, GroupMemberRef, GroupRole};
 
 use crate::commands::CommandEnvelope;
 use crate::commands::plane::CommandPlane;
@@ -20,6 +20,8 @@ use neha_record::state::{HasGrants, State};
 pub(crate) const LANDING_KIND_BOARD: &str = "board";
 /// The landing kind of a Group target.
 pub(crate) const LANDING_KIND_GROUP: &str = "group";
+/// The landing kind of a Bot target.
+pub(crate) const LANDING_KIND_BOT: &str = "bot";
 
 /// Checks that a landing target exists, is not archived, and the acting User
 /// manages it; returns the target's readable title.
@@ -65,8 +67,22 @@ pub(crate) fn validate_landing_target(
             }
             Ok(group.name.clone())
         }
+        LANDING_KIND_BOT => {
+            let Some(bot) = state.owned_bot(id, acting) else {
+                return Err(ApiError::not_found("no such Bot"));
+            };
+            if state.primary_bot(acting) == Some(id) || state.manages_space(id, acting) {
+                return Err(ApiError::forbidden("Primary Bot cannot be shared"));
+            }
+            if crate::model::personal::uses(state, bot) {
+                return Err(ApiError::invalid_argument(
+                    "this Bot uses a Personal Model and cannot be shared; switch it to a Space or Deployment Model first",
+                ));
+            }
+            Ok(bot.name.clone())
+        }
         _ => Err(ApiError::invalid_argument(
-            "an invitation landing kind is board or group",
+            "an invitation landing kind is board, group, or bot",
         )),
     }
 }
@@ -77,6 +93,7 @@ pub(crate) fn validate_landing_target(
 enum LandingGrant {
     Board,
     Group,
+    Bot,
 }
 
 /// Decides whether an accepted invitation owes a minimal Post Grant on `id`.
@@ -131,6 +148,21 @@ fn decide_landing_grant(
             }
             Some(LandingGrant::Group)
         }
+        LANDING_KIND_BOT => {
+            let bot = state.owned_bot(id, inviter)?;
+            if inviter == invitee
+                || state.primary_bot(inviter) == Some(id)
+                || state.manages_space(id, inviter)
+                || crate::model::personal::uses(state, bot)
+            {
+                return None;
+            }
+            match &bot.access {
+                BotAccess::Everyone => None,
+                BotAccess::Named { users } if users.contains(&invitee) => None,
+                BotAccess::Named { .. } | BotAccess::OwnerOnly => Some(LandingGrant::Bot),
+            }
+        }
         _ => None,
     }
 }
@@ -149,7 +181,7 @@ pub(crate) async fn apply_invitation_landing(
     kind: &str,
     id: Id,
 ) -> Result<(), ApiError> {
-    if kind != LANDING_KIND_BOARD && kind != LANDING_KIND_GROUP {
+    if kind != LANDING_KIND_BOARD && kind != LANDING_KIND_GROUP && kind != LANDING_KIND_BOT {
         return Ok(());
     }
     let Some(inviter) = plane
@@ -171,6 +203,56 @@ pub(crate) async fn apply_invitation_landing(
     if !plane.delegated_member_active(inviter.id).await? {
         return Ok(());
     }
+    let command = Id::from_deterministic(
+        0,
+        &[
+            b"invitation-landing",
+            plane.space_id.as_bytes(),
+            invitation_id.as_uuid().as_bytes(),
+            kind.as_bytes(),
+            id.as_uuid().as_bytes(),
+            invitee.id.as_uuid().as_bytes(),
+        ],
+    );
+    let fingerprint = format!(
+        "invitation-landing:{invitation_id}:{kind}:{id}:{}",
+        invitee.id
+    );
+    // Bot access mutations acquire `roles` first in the global lock order
+    // (`roles` -> `management` -> `approvals`), so dispatch directly into
+    // `bot_grant_landing` without holding `management`.
+    if kind == LANDING_KIND_BOT {
+        let should_grant = {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            decide_landing_grant(&state, inviter.id, invitee.id, kind, id).is_some()
+        };
+        if !should_grant {
+            return Ok(());
+        }
+        let account: Account = match plane.acting_account(inviter.id) {
+            Ok(account) => account,
+            Err(error) if error.code() == ErrorCode::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let context = plane.context(command);
+        let result = crate::commands::bots::bot_grant_landing(
+            &context,
+            &account,
+            command,
+            fingerprint,
+            id,
+            invitee.id,
+        )
+        .await
+        .map(|_| ());
+        return match result {
+            Ok(()) => Ok(()),
+            Err(error) => skip_conflict(error),
+        };
+    }
     // Serialize the snapshot and the Grant with other management writes so a
     // concurrent change cannot slip between the check and the handler.
     let _management = plane.locks.management().await;
@@ -190,21 +272,6 @@ pub(crate) async fn apply_invitation_landing(
         Err(error) if error.code() == ErrorCode::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    let command = Id::from_deterministic(
-        0,
-        &[
-            b"invitation-landing",
-            plane.space_id.as_bytes(),
-            invitation_id.as_uuid().as_bytes(),
-            kind.as_bytes(),
-            id.as_uuid().as_bytes(),
-            invitee.id.as_uuid().as_bytes(),
-        ],
-    );
-    let fingerprint = format!(
-        "invitation-landing:{invitation_id}:{kind}:{id}:{}",
-        invitee.id
-    );
     let mut context = plane.context(command);
     context.management_held = true;
     let result = match grant {
@@ -230,6 +297,7 @@ pub(crate) async fn apply_invitation_landing(
         )
         .await
         .map(|_| ()),
+        LandingGrant::Bot => unreachable!("bot landing is handled above"),
     };
     match result {
         Ok(()) => Ok(()),

@@ -105,7 +105,10 @@ export function createBotActions(deps: BotActionsDeps) {
     else deps.setView("chats");
   }
 
-  async function importBotTemplate(args: BotTemplateImportArgs): Promise<string | null> {
+  async function importBotTemplate(
+    args: BotTemplateImportArgs,
+    onImported?: (result: BotTemplateImportResult) => void,
+  ): Promise<string | null> {
     deps.updateShell({ busy: true, error: null });
     let result: BotTemplateImportResult;
     try {
@@ -115,6 +118,7 @@ export function createBotActions(deps: BotActionsDeps) {
       deps.updateShell({ busy: false, error: said });
       return said;
     }
+    onImported?.(result);
     await openImportedBot(result);
     deps.updateShell({ busy: false });
     return null;

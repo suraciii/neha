@@ -24,6 +24,7 @@ import {
   type TemplateSecretHit,
   templateErrorText,
   templateLinkIsActive,
+  unavailableTemplatePluginNames,
 } from "../model/botTemplate";
 import { newBotComputerAvailable, newBotComputers } from "../model/computer";
 import BotTemplateDraftReview from "./BotTemplateDraftReview";
@@ -55,6 +56,7 @@ export interface BotTemplateDrawerProps {
   onPublished?: () => Promise<void> | void;
   onClose: () => void;
   onImported?: (result: BotTemplateImportResult) => void;
+  onSkippedPlugins?: (botId: string, plugins: readonly string[]) => void;
 }
 
 interface LoadedDraft {
@@ -211,6 +213,8 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
       });
       if (attempt !== generation) return;
       setWorking(false);
+      const skipped = unavailableTemplatePluginNames(checked, result.skipped_plugins);
+      if (skipped.length > 0) props.onSkippedPlugins?.(result.bot, skipped);
       onImported?.(result);
       onClose();
     } catch (reason) {

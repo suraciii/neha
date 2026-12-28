@@ -56,6 +56,7 @@ export {
   templateLinkIsActive,
   templateLinkIsRevoked,
   templateLinkKind,
+  unavailableTemplatePluginNames,
   uploadBotTemplateBytes,
 } from "./model/botTemplate";
 export { DEFAULT_CARD_CSP, MAX_CARD_BYTES } from "./model/cards";

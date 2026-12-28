@@ -156,6 +156,12 @@ export default function InvitationCard(props: InvitationCardProps) {
         ? t("chat.invitation.title.groupUntitled")
         : t("chat.invitation.title.group", { title });
     }
+    if (ref.landing_kind === "bot") {
+      const title = ref.landing_title?.trim() ?? "";
+      return title === ""
+        ? t("chat.invitation.title.botUntitled")
+        : t("chat.invitation.title.bot", { title });
+    }
     const label = ref.label?.trim() ?? "";
     return label === ""
       ? t("chat.invitation.title.space")

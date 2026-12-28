@@ -425,15 +425,26 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
     }
   }
 
-  // The container this invitation lands the new Member in, when the Space
-  // reports one. A deleted target omits the landing fields entirely.
+  // The container or Bot this invitation lands the new Member on, when the
+  // Space reports one. A deleted target omits the landing fields entirely.
   function landingLabel(value: SpaceInvitationLookup): string | null {
-    if (value.landing_kind !== "board" && value.landing_kind !== "group") return null;
+    if (
+      value.landing_kind !== "board" &&
+      value.landing_kind !== "group" &&
+      value.landing_kind !== "bot"
+    ) {
+      return null;
+    }
     const title = value.landing_title?.trim() ?? "";
     if (value.landing_kind === "board") {
       return title === ""
         ? t("auth.spaceInvite.landing.boardUntitled")
         : t("auth.spaceInvite.landing.board", { title });
+    }
+    if (value.landing_kind === "bot") {
+      return title === ""
+        ? t("auth.spaceInvite.landing.botUntitled")
+        : t("auth.spaceInvite.landing.bot", { title });
     }
     return title === ""
       ? t("auth.spaceInvite.landing.groupUntitled")

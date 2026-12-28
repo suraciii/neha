@@ -422,12 +422,18 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
   }
 
   async function openLandingTarget(landing: {
-    kind: "board" | "group";
+    kind: "board" | "group" | "bot";
     id: string;
   }): Promise<boolean> {
     if (landing.kind === "board") {
       await openBoardTarget(landing.id, { quiet: true });
       return route.view() === "board";
+    }
+    if (landing.kind === "bot") {
+      const bot = chatState.bots.find((known) => known.id === landing.id);
+      if (!bot) return false;
+      await chatRuntime.openBotChat(bot);
+      return chatState.activeChat !== null && chatState.activeChat.bot === landing.id;
     }
     const group = chatState.groups.find((known) => known.id === landing.id);
     if (!group) return false;

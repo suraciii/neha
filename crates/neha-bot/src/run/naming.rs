@@ -174,6 +174,10 @@ fn invite_summary_name(
             managed_group(state, group, acting).map(|view| view.name.clone()),
             None,
         ),
+        (Some("bot"), Some(bot)) => (
+            state.owned_bot(bot, acting).map(|view| view.name.clone()),
+            None,
+        ),
         _ => (None, None),
     }
 }

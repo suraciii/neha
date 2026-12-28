@@ -58,7 +58,7 @@ pub(super) use self::create::{
 pub(crate) use self::delete::{background_cleanup, bot_delete, bot_delete_inner};
 pub(crate) use self::move_bot::bot_move;
 pub(super) use self::update::bot_update_with_capabilities;
-pub(crate) use self::update::{bot_sharing, bot_update};
+pub(crate) use self::update::{bot_grant_landing, bot_sharing, bot_update};
 pub(crate) use self::view::{bot_list, bot_show};
 
 // The parts the submodules share with each other.

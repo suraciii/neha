@@ -3772,19 +3772,21 @@ pub async fn create_space_invitation(
 /// Where a Space invitation lands the Account it admits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvitationLanding {
-    /// Whether the target is a Board or a Group.
+    /// Whether the target is a Board, a Group, or a Bot.
     pub kind: InvitationLandingKind,
-    /// The Board or Group in the selected Space.
+    /// The Board, Group, or Bot in the selected Space.
     pub id: Id,
 }
 
-/// The container a Space invitation can land on.
+/// The target a Space invitation can land on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvitationLandingKind {
     /// A Board.
     Board,
     /// A Group.
     Group,
+    /// A Bot.
+    Bot,
 }
 
 impl InvitationLandingKind {
@@ -3793,6 +3795,7 @@ impl InvitationLandingKind {
         match self {
             Self::Board => "board",
             Self::Group => "group",
+            Self::Bot => "bot",
         }
     }
 }

@@ -656,3 +656,333 @@ async fn landing_group_posts_to_everyone_readers_without_an_explicit_member() {
         );
     }
 }
+
+#[tokio::test]
+async fn bot_invitation_landing_validates_and_grants_additively() {
+    let space = TestSpace::open().await;
+    let (inviter, invitee, bystander) = delegated_people(&space).await;
+    let computer = Id::new();
+    let primary = Id::new();
+    let primary_chat = Id::new();
+    let shared_bot = Id::new();
+    let shared_chat = Id::new();
+    let personal_bot = Id::new();
+    let personal_chat = Id::new();
+    let personal_provider = Id::new();
+    let personal_model = Id::new();
+    let everyone_bot = Id::new();
+    let everyone_chat = Id::new();
+
+    space
+        .record(
+            Id::new(),
+            "bot-landing-seed",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(inviter),
+                    json!({
+                        "computer": computer,
+                        "owner": inviter,
+                        "kind": "hosted",
+                        "sharing": "shared",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(inviter),
+                    json!({
+                        "bot": primary,
+                        "owner": inviter,
+                        "name": "Neha",
+                        "computer": computer,
+                        "chat": primary_chat,
+                        "manage_bots": true,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(inviter),
+                    json!({"chat": primary_chat, "owner": inviter, "bot": primary}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(inviter),
+                    json!({
+                        "bot": shared_bot,
+                        "owner": inviter,
+                        "name": "Physics Tutor",
+                        "computer": computer,
+                        "chat": shared_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(inviter),
+                    json!({"chat": shared_chat, "owner": inviter, "bot": shared_bot}),
+                ),
+                EventDraft::new(
+                    EventKind::ProviderAdded,
+                    Author::User(inviter),
+                    json!({
+                        "provider": personal_provider,
+                        "protocol": "chat_completions",
+                        "base_url": "https://api.example.test/v1",
+                        "owner": inviter,
+                        "models": [{
+                            "id": personal_model,
+                            "name": "personal-fast",
+                            "context_limit": 1000,
+                            "max_output": 100,
+                            "reads_images": false,
+                            "thinks": false,
+                            "thinking_levels": [],
+                        }],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(inviter),
+                    json!({
+                        "bot": personal_bot,
+                        "owner": inviter,
+                        "name": "Private Helper",
+                        "computer": computer,
+                        "chat": personal_chat,
+                        "model": personal_model,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(inviter),
+                    json!({"chat": personal_chat, "owner": inviter, "bot": personal_bot}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(inviter),
+                    json!({
+                        "bot": everyone_bot,
+                        "owner": inviter,
+                        "name": "Team Helper",
+                        "computer": computer,
+                        "chat": everyone_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(inviter),
+                    json!({"chat": everyone_chat, "owner": inviter, "bot": everyone_bot}),
+                ),
+                EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(inviter),
+                    json!({"bot": everyone_bot, "access": {"kind": "everyone"}}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // Validation checks: owned specialist Bot passes; non-owner, Primary Bot,
+    // and Personal Model Bots fail closed.
+    {
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(
+            validate_landing_target(&state, inviter, "bot", shared_bot).unwrap(),
+            "Physics Tutor"
+        );
+        assert_eq!(
+            validate_landing_target(&state, invitee, "bot", shared_bot)
+                .unwrap_err()
+                .code(),
+            neha::error::ErrorCode::NotFound
+        );
+        assert_eq!(
+            validate_landing_target(&state, inviter, "bot", primary)
+                .unwrap_err()
+                .code(),
+            neha::error::ErrorCode::Forbidden
+        );
+        assert_eq!(
+            validate_landing_target(&state, inviter, "bot", personal_bot)
+                .unwrap_err()
+                .code(),
+            neha::error::ErrorCode::InvalidArgument
+        );
+    }
+
+    // OwnerOnly -> Named { [bystander] }, then additive landing for invitee
+    // keeps bystander intact and replays idempotently.
+    space
+        .record(
+            Id::new(),
+            "seed-named-bystander",
+            vec![EventDraft::new(
+                EventKind::BotAccessChanged,
+                Author::User(inviter),
+                json!({"bot": shared_bot, "access": {"kind": "named", "users": [bystander]}}),
+            )],
+            json!({}),
+        )
+        .await;
+    let invitation = Id::new();
+    apply_invitation_landing(
+        &space.plane,
+        invitation,
+        "subject-inviter",
+        "subject-invitee",
+        "bot",
+        shared_bot,
+    )
+    .await
+    .unwrap();
+    apply_invitation_landing(
+        &space.plane,
+        invitation,
+        "subject-inviter",
+        "subject-invitee",
+        "bot",
+        shared_bot,
+    )
+    .await
+    .unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        let access = &state.bots.get(&shared_bot).unwrap().access;
+        match access {
+            neha::record::BotAccess::Named { users } => {
+                assert!(users.contains(&bystander), "existing named user kept");
+                assert!(users.contains(&invitee), "invited user added");
+                assert_eq!(users.len(), 2);
+            }
+            other => panic!("expected Named access, got {other:?}"),
+        }
+    }
+
+    // Everyone access stays Everyone and is never narrowed to Named.
+    apply_invitation_landing(
+        &space.plane,
+        Id::new(),
+        "subject-inviter",
+        "subject-invitee",
+        "bot",
+        everyone_bot,
+    )
+    .await
+    .unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(
+            state.bots.get(&everyone_bot).unwrap().access,
+            neha::record::BotAccess::Everyone
+        );
+    }
+
+    // Personal Model, Primary Bot, and deleted Bot fail closed as safe no-ops at accept time.
+    for target in [personal_bot, primary, Id::new()] {
+        apply_invitation_landing(
+            &space.plane,
+            Id::new(),
+            "subject-inviter",
+            "subject-invitee",
+            "bot",
+            target,
+        )
+        .await
+        .unwrap();
+        if let Some(bot) = space.plane.state.read().unwrap().bots.get(&target) {
+            assert_eq!(bot.access, neha::record::BotAccess::OwnerOnly);
+        }
+    }
+
+    // OwnerOnly -> Named([invitee]), then owner revokes back to OwnerOnly;
+    // replaying the same invitation never re-grants revoked access.
+    let solo_bot = Id::new();
+    let solo_chat = Id::new();
+    space
+        .record(
+            Id::new(),
+            "seed-solo-bot",
+            vec![
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(inviter),
+                    json!({
+                        "bot": solo_bot,
+                        "owner": inviter,
+                        "name": "Solo Helper",
+                        "computer": computer,
+                        "chat": solo_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(inviter),
+                    json!({"chat": solo_chat, "owner": inviter, "bot": solo_bot}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let solo_invite = Id::new();
+    apply_invitation_landing(
+        &space.plane,
+        solo_invite,
+        "subject-inviter",
+        "subject-invitee",
+        "bot",
+        solo_bot,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .bots
+            .get(&solo_bot)
+            .unwrap()
+            .access,
+        neha::record::BotAccess::Named {
+            users: vec![invitee]
+        }
+    );
+    space
+        .record(
+            Id::new(),
+            "revoke-solo-bot",
+            vec![EventDraft::new(
+                EventKind::BotAccessChanged,
+                Author::User(inviter),
+                json!({"bot": solo_bot, "access": {"kind": "owner_only"}}),
+            )],
+            json!({}),
+        )
+        .await;
+    apply_invitation_landing(
+        &space.plane,
+        solo_invite,
+        "subject-inviter",
+        "subject-invitee",
+        "bot",
+        solo_bot,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .bots
+            .get(&solo_bot)
+            .unwrap()
+            .access,
+        neha::record::BotAccess::OwnerOnly,
+        "replaying an already-applied invitation must not restore revoked Bot access"
+    );
+}

@@ -121,6 +121,8 @@ const core = {
   "auth.spaceInvite.landing.boardUntitled": "Board",
   "auth.spaceInvite.landing.group": "Group “{title}”",
   "auth.spaceInvite.landing.groupUntitled": "Group",
+  "auth.spaceInvite.landing.bot": "Bot “{title}”",
+  "auth.spaceInvite.landing.botUntitled": "Bot",
   "auth.spaceInvite.lookupFailed": "The invitation could not be read. Try again.",
   "auth.spaceInvite.lookupLoading": "Reading invitation…",
   "auth.spaceInvite.nameTaken":

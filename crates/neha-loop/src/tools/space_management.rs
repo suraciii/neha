@@ -1644,20 +1644,20 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_CREATE_INVITATION.to_owned(),
-            description: "Create a restricted Space invitation link in a Hosted Space, optionally landing the invited member in a Board or Group you manage. The link is never returned here; the User copies it from the invitation card. This always asks once and can never be covered by a lasting allow."
+            description: "Create a restricted Space invitation link in a Hosted Space, optionally landing the invited member in a Board or Group you manage or on a Bot you own. The link is never returned here; the User copies it from the invitation card. This always asks once and can never be covered by a lasting allow."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "landing_kind": {
                         "type": "string",
-                        "enum": ["board", "group"],
-                        "description": "The kind of container the invitation lands its recipient in; name landing_id with it."
+                        "enum": ["board", "group", "bot"],
+                        "description": "The kind of target the invitation lands its recipient on; name landing_id with it."
                     },
                     "landing_id": {
                         "type": "string",
                         "format": "uuid",
-                        "description": "The Board or Group the invitation lands its recipient in; name landing_kind with it."
+                        "description": "The Board, Group, or Bot the invitation lands its recipient on; name landing_kind with it."
                     },
                     "label": {
                         "type": "string",
@@ -2047,8 +2047,8 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
             match (&arguments.landing_kind, arguments.landing_id) {
                 (None, None) => {}
                 (Some(kind), Some(_)) => {
-                    if !matches!(kind.as_str(), "board" | "group") {
-                        return Err("an invitation landing kind is board or group".to_owned());
+                    if !matches!(kind.as_str(), "board" | "group" | "bot") {
+                        return Err("an invitation landing kind is board, group, or bot".to_owned());
                     }
                 }
                 _ => {
@@ -3534,6 +3534,10 @@ mod tests {
                 json!({"landing_kind": "board", "landing_id": board, "label": " For Li "}),
                 true,
             ),
+            (
+                json!({"landing_kind": "bot", "landing_id": board, "label": " For Li "}),
+                true,
+            ),
             (json!({"max_uses": 0}), false),
             (json!({"max_uses": 11}), false),
             (json!({"landing_kind": "board"}), false),
@@ -3585,7 +3589,7 @@ mod tests {
         assert_eq!(spec.parameters["additionalProperties"], false);
         assert_eq!(
             spec.parameters["properties"]["landing_kind"]["enum"],
-            json!(["board", "group"])
+            json!(["board", "group", "bot"])
         );
         assert_eq!(spec.parameters["properties"]["max_uses"]["maximum"], 10);
     }

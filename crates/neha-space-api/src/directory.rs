@@ -57,12 +57,12 @@ pub struct SpaceDirectoryInvitation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub recipient: Option<String>,
-    /// The kind of container a link invitation lands its recipient in
-    /// (`board` or `group`), when it names one.
+    /// The kind of target a link invitation lands its recipient on
+    /// (`board`, `group`, or `bot`), when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub landing_kind: Option<String>,
-    /// The container a link invitation lands its recipient in, when it names one.
+    /// The Board, Group, or Bot a link invitation lands its recipient on, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub landing_id: Option<Id>,

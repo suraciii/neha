@@ -347,6 +347,7 @@ interface Overrides {
   onLocateHandled?: (request: number) => void;
   sidebarOpen?: boolean;
   retiring?: boolean;
+  skippedTemplatePlugins?: readonly string[];
 }
 
 type ChatViewProps = Parameters<typeof ChatView>[0];
@@ -387,6 +388,7 @@ function view(overrides: Overrides = {}) {
     commands: overrides.commands ?? commands,
     featureFlags: overrides.featureFlags,
     pageEvents: 0,
+    skippedTemplatePlugins: overrides.skippedTemplatePlugins,
     chat: overrides.chat ?? null,
     bots: overrides.bots,
     computer:
@@ -3118,6 +3120,38 @@ describe("ChatView", () => {
     expect(input.value).toBe(prompts[0]);
     expect(document.activeElement).toBe(input);
     expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("shows privacy reassurance on a shared Bot's empty Chat and skipped recommended plugins after import", () => {
+    const shared = view({
+      bot: { ...bot, owner: "u2" },
+      users: [
+        { id: "u1", display_name: "Me", role: "member", authenticator: false },
+        { id: "u2", display_name: "Ada", role: "owner", authenticator: false },
+      ],
+    });
+    expect(shared.container.querySelector("[data-shared-bot-privacy]")?.textContent).toContain(
+      "Shared by Ada · Your conversation is private to you.",
+    );
+    expect(shared.container.querySelector("[data-imported-skipped-plugins]")).toBeNull();
+    cleanup();
+
+    const sharedUnknownOwner = view({
+      bot: { ...bot, owner: "u9" },
+      users: [{ id: "u1", display_name: "Me", role: "member", authenticator: false }],
+    });
+    expect(
+      sharedUnknownOwner.container.querySelector("[data-shared-bot-privacy]")?.textContent,
+    ).toContain("Your conversation is private to you.");
+    cleanup();
+
+    const imported = view({
+      skippedTemplatePlugins: ["Office", "Mail"],
+    });
+    expect(imported.container.querySelector("[data-shared-bot-privacy]")).toBeNull();
+    expect(imported.container.querySelector("[data-imported-skipped-plugins]")?.textContent).toBe(
+      "This template also recommends Office, Mail. Ask a Space Admin to enable them if needed.",
+    );
   });
 
   it("shows a template Bot's starter prompts without a Model or a suggestion command", async () => {

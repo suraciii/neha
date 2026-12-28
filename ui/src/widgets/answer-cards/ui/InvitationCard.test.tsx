@@ -77,6 +77,19 @@ describe("InvitationCard", () => {
     expect(view.getByRole("button", { name: "Revoke" })).toBeTruthy();
   });
 
+  it("renders a Bot landing invitation title", async () => {
+    vi.spyOn(api, "spaceInvitationStatus").mockResolvedValue(invitation());
+    const view = render(() => (
+      <InvitationCard
+        card={card({ landing_kind: "bot", landing_title: "Physics Tutor" })}
+        peopleEvents={0}
+      />
+    ));
+
+    await waitFor(() => expect(view.getByText("Pending")).toBeTruthy());
+    expect(view.container.textContent).toContain("Invite to use Bot “Physics Tutor”");
+  });
+
   it("keeps a pending invitation read-only for a viewer who cannot manage it", async () => {
     vi.spyOn(api, "spaceInvitationStatus").mockResolvedValue(invitation({ can_manage: false }));
     const view = render(() => <InvitationCard card={card()} peopleEvents={0} />);

@@ -62,6 +62,12 @@ export function namedMembers(
   return result;
 }
 
+// Whether one Model belongs to a Personal Provider (directly or via its Provider).
+export function isPersonalModel(model: Model, providers: readonly Provider[]): boolean {
+  const provider = providers.find((known) => known.id === model.provider);
+  return (model.scope ?? provider?.scope ?? "space") === "personal";
+}
+
 // Whether the Bot works with a Personal Model, which cannot be shared.
 export function personalModelInUse(
   bot: Bot,
@@ -71,6 +77,5 @@ export function personalModelInUse(
   if (bot.model === null) return bot.uses_personal_model === true;
   const model = models.find((known) => known.id === bot.model);
   if (model === undefined) return bot.uses_personal_model === true;
-  const provider = providers.find((known) => known.id === model.provider);
-  return (model.scope ?? provider?.scope ?? "space") === "personal";
+  return isPersonalModel(model, providers);
 }

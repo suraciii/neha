@@ -401,35 +401,71 @@ describe("BotShareCopy", () => {
     expect(anchorClicks).toEqual([]);
   });
 
-  it("offers an explicit prepare action when no draft exists, without sending or exporting raw", async () => {
+  it("falls back immediately to a raw snapshot when no draft exists and offers optional polish", async () => {
     const onPrepare = vi.fn();
     const onClose = vi.fn();
-    const { view, calls, fetchMock } = mount({
-      plan: {
-        initialError: new ProtocolError(
+    const calls: { name: string; args: Record<string, unknown> }[] = [];
+    const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      if (name !== "bot_template_export") throw new Error(`unexpected command ${name}`);
+      if (args.raw !== true) {
+        throw new ProtocolError(
           "not_found",
           "there is no template draft for this Bot; share it as a template first or export with --raw",
-        ),
-      },
+        );
+      }
+      return exportResult(DRAFT_DIGEST, "Cart.neha-bot");
+    });
+    const { view, fetchMock } = mount({
+      commands: { command } as unknown as Commands,
+      onPrepare,
+      onClose,
+    });
+    await waitForLoaded(view);
+    expect(calls).toEqual([
+      { name: "bot_template_export", args: { bot: "b1", raw: false } },
+      { name: "bot_template_export", args: { bot: "b1", raw: true } },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(saveButton().disabled).toBe(false);
+    expect(onPrepare).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    const prepare = view.container.querySelector<HTMLButtonElement>("[data-bot-copy-prepare]");
+    expect(prepare?.textContent).toBe("Ask 白露 to add setup notes and starter prompts");
+    click(prepare);
+    expect(onPrepare).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers prepare alongside retry when raw fallback is blocked by credentials", async () => {
+    const onPrepare = vi.fn();
+    const onClose = vi.fn();
+    const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name !== "bot_template_export") throw new Error(`unexpected command ${name}`);
+      if (args.raw !== true) {
+        throw new ProtocolError("not_found", "no draft");
+      }
+      throw new ProtocolError(
+        "invalid_argument",
+        "the template carries credentials at instructions",
+      );
+    });
+    const { view } = mount({
+      commands: { command } as unknown as Commands,
       onPrepare,
       onClose,
     });
     await waitFor(() =>
-      expect(view.container.querySelector("[data-bot-copy-empty]")?.textContent).toBe(
-        "No copy is ready yet.",
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+        "the template carries credentials at instructions",
       ),
     );
-    expect(calls).toEqual([{ name: "bot_template_export", args: { bot: "b1", raw: false } }]);
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(view.container.textContent).not.toContain("--raw");
-    expect(onPrepare).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(view.container.querySelector("[data-bot-copy-retry]")).not.toBeNull();
     const prepare = view.container.querySelector<HTMLButtonElement>("[data-bot-copy-prepare]");
     expect(prepare?.textContent).toBe("Ask 白露 to prepare one");
     click(prepare);
     expect(onPrepare).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(1);
   });
 
   it("waits to read until the pane is active and keeps edits across a hidden interval", async () => {

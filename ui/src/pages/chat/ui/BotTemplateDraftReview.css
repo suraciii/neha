@@ -92,6 +92,19 @@
     padding-bottom: var(--sp-1);
   }
 
+  .bot-share-copy__polish {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+
+  .bot-share-copy__polish .btn {
+    padding: 0;
+    font-size: var(--text-sm);
+    text-align: start;
+    white-space: normal;
+  }
+
   .bot-share-copy__hint,
   .bot-share-copy__privacy {
     display: flex;

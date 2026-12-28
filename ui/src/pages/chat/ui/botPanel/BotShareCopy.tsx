@@ -1,7 +1,9 @@
 // The Share sheet's copy pane: it reads the Bot's newest safe staged draft
-// through `bot_template_export({ bot })`, then shows the compact review. When
-// no draft exists it offers the guarded prepare action instead of sending the
-// curation prompt or exporting the Bot's live fields on its own.
+// through `bot_template_export({ bot })`, and when no draft exists yet falls
+// back immediately to `bot_template_export({ bot, raw: true })` so the owner
+// can review, edit, save, or publish without waiting on a model run first.
+// Asking the Bot to add setup notes and starter prompts stays one optional
+// action inside the review.
 
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
@@ -40,10 +42,10 @@ interface LoadedDraft {
   file: string;
   template: BotTemplate;
   warnings: TemplateSecretHit[];
+  fromRaw: boolean;
 }
 
-// PR1's stored-draft export refuses a missing draft with the same not-found
-// code as other absent records; the message names the missing template draft.
+// Stored-draft export refuses a missing draft with `not_found`.
 function isMissingDraft(reason: unknown): boolean {
   return reason instanceof ProtocolError && reason.code === "not_found";
 }
@@ -51,6 +53,7 @@ function isMissingDraft(reason: unknown): boolean {
 export default function BotShareCopy(props: BotShareCopyProps) {
   const [loading, setLoading] = createSignal(true);
   const [missingDraft, setMissingDraft] = createSignal(false);
+  const [rawBlocked, setRawBlocked] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [loaded, setLoaded] = createSignal<LoadedDraft | null>(null);
   let generation = 0;
@@ -65,13 +68,25 @@ export default function BotShareCopy(props: BotShareCopyProps) {
     const current = ++generation;
     setLoading(true);
     setMissingDraft(false);
+    setRawBlocked(false);
     setError(null);
     setLoaded(null);
     void (async () => {
+      let triedRaw = false;
       try {
-        // No `file` and no `raw`: the Space resolves the newest draft the Bot
-        // staged in its owner's 1:1 Chat and returns that stored file.
-        const exported = await botTemplateExport(commands, { bot: botId });
+        let exported: Awaited<ReturnType<typeof botTemplateExport>>;
+        try {
+          // Prefer the newest curated draft the Bot staged in its owner's 1:1
+          // Chat when one exists.
+          exported = await botTemplateExport(commands, { bot: botId });
+        } catch (reason) {
+          if (current !== generation) return;
+          if (!isMissingDraft(reason)) throw reason;
+          // No curated draft yet: build an immediate, scanned snapshot from
+          // the Bot's whitelisted fields so sharing works with zero wait.
+          triedRaw = true;
+          exported = await botTemplateExport(commands, { bot: botId, raw: true });
+        }
         if (current !== generation) return;
         const bytes = await downloadBotTemplateBytes(exported.file);
         if (current !== generation) return;
@@ -80,11 +95,26 @@ export default function BotShareCopy(props: BotShareCopyProps) {
           setError(t("bot.sendCopy.loadFailed"));
           return;
         }
-        setLoaded({ file: exported.file, template, warnings: exported.warnings });
+        setLoaded({
+          file: exported.file,
+          template,
+          warnings: exported.warnings,
+          fromRaw: triedRaw,
+        });
       } catch (reason) {
         if (current !== generation) return;
-        if (isMissingDraft(reason)) setMissingDraft(true);
-        else setError(templateErrorText(reason));
+        if (!triedRaw && isMissingDraft(reason)) {
+          setMissingDraft(true);
+        } else {
+          if (
+            triedRaw &&
+            reason instanceof ProtocolError &&
+            (reason.code === "invalid_argument" || reason.code === "not_found")
+          ) {
+            setRawBlocked(true);
+          }
+          setError(templateErrorText(reason));
+        }
       } finally {
         if (current === generation) setLoading(false);
       }
@@ -151,9 +181,9 @@ export default function BotShareCopy(props: BotShareCopyProps) {
           </div>
           <Show when={missingDraft() || error() !== null}>
             <footer class="dialog__foot bot-share-copy__foot">
-              <Show when={missingDraft()}>
+              <Show when={missingDraft() || rawBlocked()}>
                 <Button
-                  variant="primary"
+                  variant={missingDraft() ? "primary" : "quiet"}
                   wide
                   disabled={loading()}
                   data-bot-copy-prepare
@@ -183,12 +213,15 @@ export default function BotShareCopy(props: BotShareCopyProps) {
       {(draft) => (
         <BotTemplateDraftReview
           bot={props.bot.id}
+          botName={props.bot.name}
           commands={props.commands}
           template={draft().template}
           warnings={draft().warnings}
           picture={props.bot.picture ?? null}
           onBusyChange={props.onBusyChange}
           file={draft().file}
+          fromRaw={draft().fromRaw}
+          onPrepare={prepare}
           publicPagesEnabled={props.publicPagesEnabled}
           templateLink={props.templateLink}
           onPublished={props.onPublished}

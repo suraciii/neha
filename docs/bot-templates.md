@@ -18,9 +18,9 @@ Before a draft can be saved or published, and again on import, Neha validates th
 
 ## Share a Bot as a template
 
-1. Open the Bot's settings and choose **Share → Send a copy**. When no copy is ready yet, choose **Ask <Bot> to prepare one**. Your Primary Bot's settings do not offer it.
-2. Neha opens your 1:1 Chat with that Bot and sends it a request to prepare a clean draft. The Bot posts a draft template Card in the Chat. If the Bot is already preparing another draft or is replying, finish that work first and start the prepare action again.
-3. Open the draft Card's **Share a copy** (or **Review copy** when possible personal details need checking) drawer to review the whole template in plain text. You can change the template's name and description, uncheck any Guideline, Skill, or recommended Plugin you do not want to share, and review the scan findings. Confirming possible personal details applies to the current contents; any edit scans the template again. A template that carries blocked credentials cannot be saved or published until you remove them and prepare a new draft.
+1. Open the Bot's settings and choose **Share → Send a copy**. Your Primary Bot's settings do not offer it.
+2. If the Bot already has a draft, Neha opens it for review; otherwise Neha builds an immediate, scanned copy from the Bot's current instructions, Guidelines, Skills, and recommended Plugins so you can edit, download, or publish without waiting. Choose **Ask \<Bot\> to add setup notes and starter prompts** in the review if you want the Bot to curate a fuller draft in your 1:1 Chat first (finish any active Run before starting).
+3. Review the whole template in plain text. You can change the template's name and description, uncheck any Guideline, Skill, or recommended Plugin you do not want to share, and review the scan findings. Confirming possible personal details applies to the current contents; any edit scans the template again. A template that carries blocked credentials cannot be saved or published until you remove them and prepare a new draft.
 4. Choose **Save copy file** to save the file. A Hosted Space with public links enabled also offers **Publish** or **Update link** ([Publish a public Bot template link](#publish-a-public-bot-template-link)).
 5. A newer draft replaces the previous draft Card, which then shows **Replaced**.
 

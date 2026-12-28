@@ -511,6 +511,31 @@ export function selectedTemplatePluginIds(
     .map((plugin) => plugin.plugin_id);
 }
 
+// Recommended plugins the receiver could not enable during import (disabled in
+// the Space, unavailable to non-Admins, or skipped by the Space on import).
+export function unavailableTemplatePluginNames(
+  preview: BotTemplatePreviewResult,
+  skippedIds: readonly string[] = [],
+): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  const add = (label: string) => {
+    const trimmed = label.trim();
+    if (trimmed === "" || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    names.push(trimmed);
+  };
+  for (const plugin of preview.plugins) {
+    if (!pluginSelectable(plugin) || skippedIds.includes(plugin.plugin_id)) {
+      add(plugin.name || plugin.plugin_id);
+    }
+  }
+  for (const id of skippedIds) {
+    if (!preview.plugins.some((plugin) => plugin.plugin_id === id)) add(id);
+  }
+  return names;
+}
+
 // The Message whose draft template Card is the active one in a Chat: the
 // newest draft Card is active and every earlier draft Card reads as Replaced.
 // Import Cards never take part in that rule.

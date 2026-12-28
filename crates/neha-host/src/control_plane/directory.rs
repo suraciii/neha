@@ -828,7 +828,7 @@ impl ControlPlane {
                 ))?;
         let (landing_kind, landing_id, landing_title) =
             match (invitation.landing_kind, invitation.landing_id) {
-                (Some(kind), Some(id)) if matches!(kind.as_str(), "board" | "group") => {
+                (Some(kind), Some(id)) if matches!(kind.as_str(), "board" | "group" | "bot") => {
                     match self.space_control() {
                         Ok(control) => {
                             match control.invitation_landing_title(space.id, &kind, id).await {
