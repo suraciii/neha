@@ -3476,6 +3476,7 @@ mod tests {
             .collect();
         for expected in [
             neha_loop::tools::SPACE_LIST_CAPABILITIES,
+            neha_loop::tools::SPACE_INSTALL_MCP_URL,
             neha_loop::tools::SPACE_UPDATE_BOT,
             neha_loop::tools::SPACE_CREATE_BOT,
             neha_loop::tools::PRESENT_ACTION,
@@ -3483,6 +3484,18 @@ mod tests {
             assert!(
                 names.contains(&expected),
                 "query \"plugin\" must surface {expected}; got {names:?}"
+            );
+        }
+        for query in ["mcp", "install", "connect"] {
+            let result = catalog.load(&LoadToolsCall {
+                tools: Vec::new(),
+                query: Some(query.to_owned()),
+            });
+            assert!(
+                result
+                    .text
+                    .contains(neha_loop::tools::SPACE_INSTALL_MCP_URL),
+                "{query}"
             );
         }
     }

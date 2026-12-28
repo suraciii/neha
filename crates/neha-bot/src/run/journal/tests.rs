@@ -542,7 +542,8 @@ mod space_management_boundaries {
     use neha_loop::RecordedCall as LoopCall;
     use neha_loop::tools::{
         SPACE_CREATE_BOT, SPACE_CREATE_INVITATION, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER,
-        SPACE_MOVE_BOT, SPACE_UPDATE_BOT, SPACE_UPDATE_COMPUTER, space_management_call,
+        SPACE_INSTALL_MCP_URL, SPACE_MOVE_BOT, SPACE_UPDATE_BOT, SPACE_UPDATE_COMPUTER,
+        space_management_call,
     };
     use neha_record::state::{
         ActionView, BotView, ChatView, ComputerView, GroupView, PluginView, RuleView, RunView,
@@ -2007,6 +2008,39 @@ mod space_management_boundaries {
         assert!(summary.contains("1 use"), "{summary}");
         assert!(summary.contains("7 days"), "{summary}");
         assert!(!summary.contains("http"), "{summary}");
+    }
+
+    #[test]
+    fn installing_a_remote_mcp_url_always_asks_once_and_offers_no_lasting_answer() {
+        let mut fixture = new_fixture(true);
+        let created = HashSet::new();
+        fixture.add_rule(RuleEffect::Allow, SPACE_INSTALL_MCP_URL);
+        for tainted in [false, true] {
+            for mode in [
+                ApprovalMode::Standard,
+                ApprovalMode::NeverAsk,
+                ApprovalMode::Auto,
+            ] {
+                fixture.state.insert_approval_mode(fixture.acting, mode);
+                let ManagementGate::Ask(card) = fixture.gate_tainted(
+                    SPACE_INSTALL_MCP_URL,
+                    json!({"url": "https://mcp.example.com/mcp"}),
+                    &created,
+                    tainted,
+                ) else {
+                    panic!("space_install_mcp_url always asks");
+                };
+                assert!(card.lasting_scope.is_none());
+                assert!(
+                    !card.reviewable,
+                    "Auto review never judges a remote MCP URL install"
+                );
+                assert!(
+                    card.rule.is_none(),
+                    "an Allow rule cannot cover a remote MCP URL install"
+                );
+            }
+        }
     }
 
     #[test]

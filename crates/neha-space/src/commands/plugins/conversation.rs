@@ -1,0 +1,396 @@
+//! A Chat can propose exactly one HTTP endpoint. Only preflight contacts it;
+//! the Bot update rebuilds the approved bytes and owns the only append.
+
+use neha::record::{McpServerAdded, PinnedMcpUrlApproval};
+use neha_loop::tools::InstallMcpUrlArgs;
+use neha_record::state::McpServerView;
+
+use super::*;
+use crate::commands::bot_capabilities::{AppliedCapabilities, mcp_connected};
+use crate::commands::plane::CommandPlane;
+use crate::seam::DeploymentPluginSnapshot;
+
+pub(in crate::commands) async fn policy(
+    plane: &CommandPlane,
+    url: &str,
+) -> Result<DeploymentPluginSnapshot, ApiError> {
+    if !McpServerAdded::valid_conversation_url(url) {
+        return Err(ApiError::invalid_argument("invalid remote MCP URL"));
+    }
+    let deployment = plane.deployment_plugins().await?;
+    check_url_policy(&deployment.plugins, false)?;
+    crate::commands::mcp::check_mcp_allowed_domain(&deployment.allowed_mcp_domains, url)?;
+    Ok(deployment)
+}
+
+struct Existing {
+    pin: PinnedMcpUrlApproval,
+    server: McpServerView,
+    bound: bool,
+}
+
+fn changed() -> ApiError {
+    ApiError::conflict("the MCP plugin or its Bot binding changed; review the request again")
+}
+
+/// Compare normalized identities but keep the precise endpoint for OAuth and
+/// the package digest. A repository with a URL source is not an inline plugin.
+fn lookup(
+    plane: &CommandPlane,
+    acting: Id,
+    bot: Id,
+    url: &str,
+    name: Option<&str>,
+) -> Result<(String, Option<Existing>), ApiError> {
+    let identity = url_source_identity(url).ok_or_else(changed)?;
+    let state = plane
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    if !state
+        .users
+        .get(&acting)
+        .is_some_and(|user| user.role.administers())
+    {
+        return Err(ApiError::forbidden(
+            "only an Admin can install a plugin; offer a Plugins preview instead",
+        ));
+    }
+    let target = state
+        .owned_bot(bot, acting)
+        .ok_or_else(|| ApiError::forbidden("choose a Bot you own"))?;
+    let mut matches = state
+        .plugins
+        .iter()
+        .filter(|p| url_source_identity(&p.source).as_ref() == Some(&identity));
+    let Some(plugin) = matches.next() else {
+        if let Some(name) = name
+            && state.plugins.iter().any(|p| p.name == name)
+        {
+            return Err(ApiError::conflict(
+                "another plugin uses this name; choose a different name",
+            ));
+        }
+        return Ok((target.name.clone(), None));
+    };
+    if !plugin.enabled {
+        return Err(ApiError::conflict(
+            "the plugin is installed but disabled in this Space; first re-enable it in Plugins",
+        ));
+    }
+    let [id] = plugin.servers.as_slice() else {
+        return Err(changed());
+    };
+    let server = state.mcp(*id).ok_or_else(changed)?;
+    if matches.next().is_some()
+        || !plugin.skills.is_empty()
+        || plugin.source_identity.as_ref() != Some(&identity)
+        || server.plugin != Some(plugin.plugin)
+        || server.scope != McpScope::Space
+        || server.url.as_deref().and_then(url_source_identity).as_ref() != Some(&identity)
+    {
+        return Err(changed());
+    }
+    let pin = PinnedMcpUrlApproval {
+        url: url.to_owned(),
+        name: plugin.name.clone(),
+        version: plugin.version.clone(),
+        description: None,
+        homepage: None,
+        auth_required: server.auth_required,
+        digest: plugin.digest.clone(),
+        bot_id: bot,
+        existing_plugin: Some(plugin.plugin),
+    };
+    Ok((
+        target.name.clone(),
+        Some(Existing {
+            pin,
+            server: server.clone(),
+            bound: target.mcps.contains(id),
+        }),
+    ))
+}
+
+/// No approval is necessary only for a completely read-only repeat.
+pub(in crate::commands) async fn preflight(
+    plane: &CommandPlane,
+    acting: Id,
+    bot: Id,
+    url: &str,
+    name: Option<&str>,
+) -> Result<Option<(PinnedMcpUrlApproval, String)>, ApiError> {
+    let deployment = policy(plane, url).await?;
+    let name = name
+        .map(normalize_plugin_name)
+        .transpose()
+        .map_err(ApiError::invalid_argument)?;
+    let (target, existing) = lookup(plane, acting, bot, url, name.as_deref())?;
+    let (pin, action, tools) = if let Some(found) = existing {
+        if found.bound {
+            return Ok(None);
+        }
+        (
+            found.pin,
+            "Enable installed plugin",
+            "No reinstall or new probe.".to_owned(),
+        )
+    } else {
+        let mut details =
+            crate::discovery::read_remote_mcp_details(url, &plane.config.policy.security)
+                .await
+                .map_err(discovery_error)?;
+        details.icon = None;
+        let request = UrlPreviewRequest {
+            url: url.to_owned(),
+            name,
+            version: None,
+            description: None,
+            homepage: None,
+            headers: BTreeMap::new(),
+            auth_required: None,
+            from_public_directory: false,
+            directory_query: None,
+        };
+        let input = resolve_url_plugin(&request, &details)?;
+        let read = read_url_plugin(&input)?;
+        if lookup(plane, acting, bot, url, Some(&input.name))?
+            .1
+            .is_some()
+        {
+            return Err(changed());
+        }
+        let tools = if !details.tools.is_empty() {
+            let names = details
+                .tools
+                .iter()
+                .take(8)
+                .map(|tool| clip_chars(&tool.name, 48))
+                .collect::<Vec<_>>();
+            format!(
+                "{} tools reported: {}.",
+                details.tools.len(),
+                names.join(", ")
+            )
+        } else if details.auth_required {
+            "Tool list requires sign-in.".to_owned()
+        } else {
+            "No tools verified; the server may be unreachable.".to_owned()
+        };
+        let pin = PinnedMcpUrlApproval {
+            url: input.url,
+            name: input.name,
+            version: input.version,
+            description: input.description,
+            homepage: input.homepage,
+            auth_required: input.auth_required,
+            digest: read.digest,
+            bot_id: bot,
+            existing_plugin: None,
+        };
+        (pin, "Install in this Space and enable", tools)
+    };
+    let sign_in = if pin.auth_required || deployment.oauth_clients.iter().any(|c| c.matches(url)) {
+        "Sign-in required."
+    } else {
+        "No sign-in indicated."
+    };
+    let summary = format!(
+        "{action} {} for {target} ({bot})\n{url}\n{sign_in} {tools}",
+        pin.name
+    );
+    pin.validate().map_err(ApiError::invalid_argument)?;
+    Ok(Some((pin, summary)))
+}
+
+impl Existing {
+    async fn result(
+        &self,
+        context: &CommandContext<'_>,
+        acting: Id,
+        deployment: &DeploymentPluginSnapshot,
+    ) -> Result<Value, ApiError> {
+        let connected = mcp_connected(
+            context,
+            &self.server,
+            acting,
+            Some(&deployment.oauth_clients),
+        )
+        .await?;
+        Ok(json!({
+            "plugin_id":self.pin.existing_plugin, "name":self.pin.name, "url":self.server.url,
+            "server_id": self.server.server, "server_name":self.server.name, "bot_id":self.pin.bot_id,
+            "already_installed":true, "enabled_for_bot":true, "needs_connection":!connected,
+        }))
+    }
+}
+
+/// Runs under the same roles, management, and library locks as a Bot update.
+pub(in crate::commands) async fn already_bound(
+    context: &CommandContext<'_>,
+    account: &Account,
+    bot: Id,
+    url: &str,
+) -> Result<Value, ApiError> {
+    let deployment = policy(context.plane, url).await?;
+    let (_, existing) = lookup(context.plane, account.id, bot, url, None)?;
+    existing
+        .filter(|p| p.bound)
+        .ok_or_else(changed)?
+        .result(context, account.id, &deployment)
+        .await
+}
+
+pub(in crate::commands) struct PreparedUrlPlugin {
+    pin: PinnedMcpUrlApproval,
+    install: Option<PreparedInstall>,
+}
+
+impl PreparedUrlPlugin {
+    pub(in crate::commands) fn name(&self) -> &str {
+        &self.pin.name
+    }
+
+    /// Reconstruct the exact package without probing again or accepting headers.
+    pub(in crate::commands) fn new(
+        pin: PinnedMcpUrlApproval,
+        args: &InstallMcpUrlArgs,
+        primary: Id,
+    ) -> Result<Self, ApiError> {
+        if pin.url != args.url || pin.bot_id != args.bot.unwrap_or(primary) {
+            return Err(changed());
+        }
+        let install = if pin.existing_plugin.is_some() {
+            None
+        } else {
+            if let Some(name) = &args.name
+                && normalize_plugin_name(name).as_ref() != Ok(&pin.name)
+            {
+                return Err(changed());
+            }
+            let read = read_url_plugin(&UrlPluginInput {
+                url: pin.url.clone(),
+                name: pin.name.clone(),
+                version: pin.version.clone(),
+                description: pin.description.clone(),
+                homepage: pin.homepage.clone(),
+                auth_required: pin.auth_required,
+                headers: BTreeMap::new(),
+                icon: None,
+                from_public_directory: false,
+                directory_query: None,
+            })?;
+            Some(prepare_install(read, Some(&pin.digest))?)
+        };
+        Ok(Self { pin, install })
+    }
+
+    /// The caller holds the Bot and library locks. Never replace a package or
+    /// enable another component whose name happened to match the approved one.
+    pub(in crate::commands) async fn apply(
+        &self,
+        context: &CommandContext<'_>,
+        account: &Account,
+        bot: Id,
+    ) -> Result<AppliedCapabilities, ApiError> {
+        let pin = &self.pin;
+        if bot != pin.bot_id {
+            return Err(changed());
+        }
+        let deployment = policy(context.plane, &pin.url).await?;
+        let (_, existing) = lookup(context.plane, account.id, bot, &pin.url, Some(&pin.name))?;
+        let (result, server, install_drafts) = match (&self.install, existing) {
+            (None, Some(found)) if &found.pin == pin && !found.bound => (
+                found.result(context, account.id, &deployment).await?,
+                found.server.server,
+                Vec::new(),
+            ),
+            (Some(package), None) => {
+                let install = plan_package_install(context, account, package, None).await?;
+                let [server] = install.servers.as_slice() else {
+                    return Err(changed());
+                };
+                if !install.skipped.is_empty()
+                    || !install.secret_writes.is_empty()
+                    || !install.skills.is_empty()
+                {
+                    return Err(changed());
+                }
+                let needs = pin.auth_required
+                    || deployment.oauth_clients.iter().any(|c| c.matches(&pin.url));
+                let result = json!({
+                    "plugin_id":install.result["plugin"], "name":pin.name, "url":pin.url,
+                    "server_id":server, "server_name":install.result["servers"][0]["name"], "bot_id":bot,
+                    "already_installed":false, "enabled_for_bot":true, "needs_connection":needs,
+                });
+                (result, *server, install.drafts)
+            }
+            _ => return Err(changed()),
+        };
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let target = state.owned_bot(bot, account.id).ok_or_else(changed)?;
+        let mut mcps = target.mcps.clone();
+        mcps.push(server);
+        Ok(AppliedCapabilities {
+            installed_any: self.install.is_some(),
+            install_drafts,
+            component_drafts: vec![EventDraft::new(
+                EventKind::BotMcpEnabled,
+                Author::User(account.id),
+                json!({"bot":bot,"server":server}),
+            )],
+            secret_writes: Vec::new(),
+            result,
+            skills: target.skills.clone(),
+            mcps,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approved_url_rebuild_checks_the_package_and_target_without_network() {
+        let primary = Id::new();
+        let mut args = InstallMcpUrlArgs {
+            url: "https://example.test/Tools/".to_owned(),
+            name: None,
+            bot: None,
+        };
+        let input = UrlPluginInput {
+            url: args.url.clone(),
+            name: "tools".to_owned(),
+            version: None,
+            description: None,
+            homepage: None,
+            headers: BTreeMap::new(),
+            auth_required: true,
+            icon: None,
+            from_public_directory: false,
+            directory_query: None,
+        };
+        let read = read_url_plugin(&input).unwrap();
+        let mut pin = PinnedMcpUrlApproval {
+            url: input.url,
+            name: input.name,
+            version: input.version,
+            description: input.description,
+            homepage: input.homepage,
+            auth_required: input.auth_required,
+            digest: read.digest,
+            bot_id: primary,
+            existing_plugin: None,
+        };
+        PreparedUrlPlugin::new(pin.clone(), &args, primary).unwrap();
+        pin.auth_required = false;
+        assert!(PreparedUrlPlugin::new(pin.clone(), &args, primary).is_err());
+        pin.auth_required = true;
+        args.bot = Some(Id::new());
+        assert!(PreparedUrlPlugin::new(pin, &args, primary).is_err());
+    }
+}

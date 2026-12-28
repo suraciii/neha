@@ -453,7 +453,11 @@ async fn bot_update_inner(
         installed_any = applied.installed_any;
         drafts.extend(applied.install_drafts);
         secret_writes.extend(applied.secret_writes);
-        if let Some(object) = result.as_object_mut()
+        if prepared.mcp_url.is_some() {
+            // This tool returns the server binding, not the Bot's configuration.
+            result = applied.result;
+            result["user"] = json!(account.id);
+        } else if let Some(object) = result.as_object_mut()
             && let Some(fields) = applied.result.as_object()
         {
             for (key, value) in fields {

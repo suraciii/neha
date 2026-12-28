@@ -496,6 +496,7 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     ssh_settings: Option<String> = "Default::default",
     transfer_from_settings: Option<String> = "Default::default",
     ssh_host_key_fingerprint: Option<String> = "Default::default",
+    mcp_url_plan: Option<neha::record::PinnedMcpUrlApproval> = "Default::default",
     cautions: Vec<Caution> = "Default::default",
     decided: Option<bool> = "Default::default",
     expires_at: Option<Timestamp> = "Default::default",

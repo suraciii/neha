@@ -654,6 +654,11 @@ pub(crate) fn action_guidance(locale: ChannelLocale, target: &ActionTarget) -> S
     match locale {
         ChannelLocale::Zh => {
             let path = match target {
+                ActionTarget::PluginAddUrl { add_url, .. } => {
+                    return format!(
+                        "请在电脑上的 Neha 中打开「插件 → 发现」，手动预览并添加这个地址：{add_url}"
+                    );
+                }
                 ActionTarget::Settings { section, add, .. } => {
                     let label = match section {
                         SettingsSection::Preferences => "偏好设置",
@@ -698,6 +703,11 @@ pub(crate) fn action_guidance(locale: ChannelLocale, target: &ActionTarget) -> S
         }
         ChannelLocale::En => {
             let path = match target {
+                ActionTarget::PluginAddUrl { add_url, .. } => {
+                    return format!(
+                        "Open Plugins -> Discover in Neha on your computer, then preview and add this address: {add_url}"
+                    );
+                }
                 ActionTarget::Settings { section, add, .. } => {
                     let label = match section {
                         SettingsSection::Preferences => "Preferences",
@@ -1011,6 +1021,22 @@ pub(crate) fn missed_notices_digest(locale: ChannelLocale, summaries: &[String])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_add_url_guidance_names_the_destination_in_both_languages() {
+        let target = ActionTarget::PluginAddUrl {
+            add_url: "https://api.alphapilot.tech/mcp".to_owned(),
+            name: Some("AlphaPilot".to_owned()),
+        };
+        for (locale, plugins) in [(ChannelLocale::Zh, "插件"), (ChannelLocale::En, "Plugins")] {
+            let guidance = action_guidance(locale, &target);
+            assert!(
+                guidance.contains("https://api.alphapilot.tech/mcp"),
+                "{guidance}"
+            );
+            assert!(guidance.contains(plugins), "{guidance}");
+        }
+    }
 
     #[test]
     fn locale_resolution_follows_priority_and_channel_default() {

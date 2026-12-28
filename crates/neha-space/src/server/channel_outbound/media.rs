@@ -714,10 +714,14 @@ pub(crate) fn action_delivery_text_for(
     target: &ActionTarget,
     locale: ChannelLocale,
 ) -> String {
-    match origin {
-        Some(origin) => copy::action_link(locale, origin, &encode_query_value(&target.dsl())),
-        None => copy::action_guidance(locale, target),
+    // The action DSL cannot carry an Add URL target's destination, so that
+    // target always shows its guidance instead of a deep link.
+    if let Some(origin) = origin
+        && !matches!(target, ActionTarget::PluginAddUrl { .. })
+    {
+        return copy::action_link(locale, origin, &encode_query_value(&target.dsl()));
     }
+    copy::action_guidance(locale, target)
 }
 
 /// Reads a short plain-text summary of the Page's current HTML body.

@@ -55,6 +55,8 @@ enum PreparedPlugin {
 
 /// The read-only work a capability call does before it takes any global lock.
 pub(super) struct PreparedCapabilities {
+    /// A single URL-only installation, never resolved through the official catalog.
+    pub(super) mcp_url: Option<Box<super::plugins::conversation::PreparedUrlPlugin>>,
     /// The official packages that may need installing, by requested name.
     official: HashMap<String, PreparedPlugin>,
     /// The Deployment OAuth clients used to judge whether a server needs sign-in.
@@ -100,6 +102,7 @@ pub(super) async fn prepare_capabilities(
         }
     }
     Ok(PreparedCapabilities {
+        mcp_url: None,
         official,
         oauth_clients,
     })
@@ -377,6 +380,14 @@ pub(super) async fn apply_bot_capabilities(
     prepared: &mut PreparedCapabilities,
     approved: bool,
 ) -> Result<AppliedCapabilities, ApiError> {
+    if let Some(url) = prepared.mcp_url.as_deref() {
+        if !approved || target != Some(bot) {
+            return Err(ApiError::forbidden(
+                "adding an MCP URL requires a one-time approval",
+            ));
+        }
+        return url.apply(context, account, bot).await;
+    }
     let enable_plugins = checked_names(&capabilities.enable_plugins, "enable_plugins")?;
     let disable_plugins = checked_names(&capabilities.disable_plugins, "disable_plugins")?;
     let enable_skills = checked_names(&capabilities.enable_skills, "enable_skills")?;

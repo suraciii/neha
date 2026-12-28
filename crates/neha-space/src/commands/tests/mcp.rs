@@ -11420,6 +11420,82 @@ async fn standard_and_never_ask_send_no_review_request() {
     }
 }
 
+#[tokio::test]
+async fn conversation_mcp_url_never_replaces_a_namesake_or_promotes_a_stale_noop() {
+    use crate::commands::plugins::conversation;
+    let space = TestSpace::open().await;
+    let (owner, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
+    let account = space.plane.acting_account(owner).unwrap();
+    space.install_package(owner, "acme").await;
+    let url = "https://other.example/mcp";
+    let conflict = conversation::preflight(&space.plane, owner, bot, url, Some("acme"))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code(), neha::error::ErrorCode::Conflict);
+    let missing = conversation::already_bound(&space.context(), &account, bot, url)
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code(), neha::error::ErrorCode::Conflict);
+}
+
+#[tokio::test]
+async fn conversation_mcp_urls_refuse_secrets_and_ungrounded_hosts_before_probe_or_card() {
+    use neha_loop::Recorder as _;
+    let space = TestSpace::open().await;
+    let (owner, bot, chat, run, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
+    let model = computer_mcp_model();
+    record_review_vault_secret(&space, owner, "stored-secret-123").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for (path, tainted, reason) in [
+        ("stored-secret-123", false, "Vault"),
+        ("%73tored-secret-123", false, "Vault"),
+        ("mcp", true, "host"),
+    ] {
+        let url = format!("http://{}/{path}", listener.local_addr().unwrap());
+        let call = LoopCall {
+            call: "install".to_owned(),
+            tool: neha_loop::tools::SPACE_INSTALL_MCP_URL.to_owned(),
+            arguments: json!({"url":url}),
+            ..LoopCall::default()
+        };
+        let mut recorder =
+            vault_recorder(&space, &model, (owner, bot, chat, run), vec![call.clone()]);
+        recorder.external_taint = tainted;
+        space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .runs
+            .get_mut(&run)
+            .unwrap()
+            .external_taint = Some(tainted);
+        let decision = recorder
+            .approve(1, &call, Id::new(), &[], false)
+            .await
+            .unwrap();
+        let neha_loop::Authorization::Refuse(error) = decision else {
+            panic!("unsafe install reached approval")
+        };
+        assert!(error.contains(reason), "{error}");
+        let input = serde_json::from_value(
+            json!({"label":"Preview", "target":{"kind":"plugins", "add_url":url}}),
+        )
+        .unwrap();
+        let refused = crate::commands::management::present_action(
+            &space.plane,
+            &recorder.log,
+            Id::new(),
+            input,
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.message().contains(reason), "{refused}");
+        assert!(recorder.log.cards.lock().unwrap().is_empty());
+    }
+    assert!(listener.into_std().unwrap().accept().is_err());
+}
+
 /// Records one Vault secret the review scrubber must remove.
 async fn record_review_vault_secret(space: &TestSpace, owner: Id, value: &str) {
     let entry = Id::new();

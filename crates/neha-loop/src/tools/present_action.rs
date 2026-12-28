@@ -96,6 +96,25 @@ pub fn present_action_spec() -> ToolSpec {
                         },
                         {
                             "type": "object",
+                            "properties": {
+                                "kind": {"const": "plugins"},
+                                "add_url": {
+                                    "type": "string",
+                                    "maxLength": 512,
+                                    "description": "Remote Streamable HTTP MCP server URL (https://, no query, fragment, or credentials)."
+                                },
+                                "name": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": MAX_ACTION_PLUGIN_CHARS,
+                                    "description": "An optional plugin name to use instead of the discovered one."
+                                }
+                            },
+                            "required": ["kind", "add_url"],
+                            "additionalProperties": false
+                        },
+                        {
+                            "type": "object",
                             "properties": {"kind": {"const": "automations"}},
                             "required": ["kind"],
                             "additionalProperties": false
@@ -198,7 +217,7 @@ mod tests {
         let shapes = spec.parameters["properties"]["target"]["oneOf"]
             .as_array()
             .expect("oneOf shapes");
-        assert_eq!(shapes.len(), 9);
+        assert_eq!(shapes.len(), 10);
         for shape in shapes {
             assert_eq!(shape["additionalProperties"], false);
             assert!(
@@ -207,6 +226,11 @@ mod tests {
                     .is_some_and(|required| required.contains(&json!("kind")))
             );
         }
+        assert!(shapes.iter().any(|shape| {
+            shape["properties"]["kind"]["const"] == "plugins"
+                && shape["properties"]["add_url"]["type"] == "string"
+                && shape["required"] == json!(["kind", "add_url"])
+        }));
         // The retired General section stays decodable for old Cards but is
         // no longer offered to the Model.
         assert!(!offered_sections().contains(&"general".to_owned()));
@@ -232,6 +256,8 @@ mod tests {
             json!({"target":{"kind":"plugins","tab":"added"},"label":"Added"}),
             json!({"target":{"kind":"plugins","plugin":"linear"},"label":"Linear"}),
             json!({"target":{"kind":"plugins","plugin":"my plugin"},"label":"Plugin"}),
+            json!({"target":{"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp"},"label":"Add"}),
+            json!({"target":{"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp","name":"AlphaPilot"},"label":"Add"}),
             json!({"target":{"kind":"automations"},"label":"Automations"}),
             json!({"target":{"kind":"board","board_id":board},"label":"Board"}),
             json!({"target":{"kind":"board","board_id":board,"open":"share"},"label":"Share"}),
@@ -258,24 +284,31 @@ mod tests {
         );
         assert_eq!(input.description.as_deref(), Some("Choose a model"));
         assert_eq!(
-            parse(&accepted[16].to_string()).unwrap().target,
+            parse(&accepted[18].to_string()).unwrap().target,
             ActionTarget::Board {
                 board_id: board,
                 open: BoardOpen::Share,
             }
         );
         assert_eq!(
-            parse(&accepted[17].to_string()).unwrap().target,
+            parse(&accepted[19].to_string()).unwrap().target,
             ActionTarget::Group {
                 group_id: group,
                 open: GroupOpen::View,
             }
         );
         assert_eq!(
-            parse(&accepted[18].to_string()).unwrap().target,
+            parse(&accepted[20].to_string()).unwrap().target,
             ActionTarget::Group {
                 group_id: group,
                 open: GroupOpen::Members,
+            }
+        );
+        assert_eq!(
+            parse(&accepted[15].to_string()).unwrap().target,
+            ActionTarget::PluginAddUrl {
+                add_url: "https://api.alphapilot.tech/mcp".to_owned(),
+                name: Some("AlphaPilot".to_owned()),
             }
         );
         assert_eq!(
@@ -304,6 +337,25 @@ mod tests {
                 plugin: "my plugin".to_owned(),
             },
             "ordinary internal spaces match the record validator and client parser"
+        );
+        let named = parse(
+            &json!({
+                "target":{
+                    "kind":"plugins",
+                    "add_url":"https://api.alphapilot.tech/mcp",
+                    "name":" AlphaPilot ",
+                },
+                "label":"Add",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            named.target,
+            ActionTarget::PluginAddUrl {
+                add_url: "https://api.alphapilot.tech/mcp".to_owned(),
+                name: Some("AlphaPilot".to_owned()),
+            }
         );
     }
 
@@ -367,6 +419,14 @@ mod tests {
             json!({"target":{"kind":"plugins","plugin":"a\nb"},"label":"Open"}),
             json!({"target":{"kind":"plugins","plugin":"a\u{200B}b"},"label":"Open"}),
             json!({"target":{"kind":"plugins","plugin":"a".repeat(81)},"label":"Open"}),
+            json!({"target":{"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp","tab":"discover"},"label":"Open"}),
+            json!({"target":{"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp","plugin":"linear"},"label":"Open"}),
+            json!({"target":{"kind":"plugins","name":"AlphaPilot"},"label":"Open"}),
+            json!({"target":{"kind":"plugins","add_url":"http://api.alphapilot.tech/mcp"},"label":"Open"}),
+            json!({"target":{"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp?key=1"},"label":"Open"}),
+            json!({"target":{"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp#fragment"},"label":"Open"}),
+            json!({"target":{"kind":"plugins","add_url":"https://user:token@api.alphapilot.tech/mcp"},"label":"Open"}),
+            json!({"target":{"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp","name":"has\nnewline"},"label":"Open"}),
             json!({"target":{"kind":"automations"},"label":"Open","description":null}),
             json!({"target":null,"label":"Open"}),
             json!({"target":{"kind":"settings","section":"computers","add":null},"label":"Open"}),
@@ -374,6 +434,8 @@ mod tests {
             json!({"target":{"kind":"group","group_id":board,"open":null},"label":"Open"}),
             json!({"target":{"kind":"plugins","tab":null},"label":"Open"}),
             json!({"target":{"kind":"plugins","plugin":null},"label":"Open"}),
+            json!({"target":{"kind":"plugins","add_url":null},"label":"Open"}),
+            json!({"target":{"kind":"plugins","add_url":"https://api.alphapilot.tech/mcp","name":null},"label":"Open"}),
             json!({"target":{"kind":"board","board_id":"not-an-id"},"label":"Open"}),
             json!({"target":{"kind":"board","board_id":board,"open":"edit"},"label":"Open"}),
             json!({"target":{"kind":"board","board_id":board,"url":"https://x"},"label":"Open"}),

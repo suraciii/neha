@@ -198,6 +198,7 @@ fn approval_view(id: Id, run: Id) -> ApprovalView {
         ssh_settings: None,
         transfer_from_settings: None,
         ssh_host_key_fingerprint: None,
+        mcp_url_plan: None,
         cautions: Vec::new(),
         decided: None,
         expires_at: None,

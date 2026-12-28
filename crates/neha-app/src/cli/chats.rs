@@ -1977,6 +1977,19 @@ fn action_place(target: &ActionTarget, show: &dyn Fn(&str) -> String) -> (String
                 format!("neha plugin show {plugin}"),
             )
         }
+        ActionTarget::PluginAddUrl { add_url, name } => {
+            let url = show(add_url);
+            let place = match name {
+                Some(name) => format!(
+                    "open Plugins → Discover (Add URL) for {url} as {} in Neha; the CLI cannot",
+                    show(name)
+                ),
+                None => {
+                    format!("open Plugins → Discover (Add URL) for {url} in Neha; the CLI cannot")
+                }
+            };
+            (place, String::new())
+        }
         ActionTarget::Automations => (
             "open Automations in Neha".to_owned(),
             "neha automation list".to_owned(),

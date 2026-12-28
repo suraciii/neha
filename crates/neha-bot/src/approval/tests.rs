@@ -777,6 +777,7 @@ fn shell_view(tool: &str, command: &str) -> neha_record::state::ApprovalView {
         transfer_from: None,
         transfer_from_settings: None,
         ssh_host_key_fingerprint: None,
+        mcp_url_plan: None,
         cautions: Vec::new(),
         decided: None,
         expires_at: None,

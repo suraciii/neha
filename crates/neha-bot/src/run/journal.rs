@@ -22,6 +22,7 @@ mod log;
 mod management;
 mod mcp;
 mod mcp_discovery;
+mod mcp_url;
 mod pause;
 mod preflight;
 mod recorder;
@@ -59,6 +60,7 @@ pub use mcp::{
     MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, McpCatalog, NEHA_GROUP_SUMMARY,
     PendingComputerMcp, ToolCatalog, computer_mcp_exposed_tools, mcp_call_identity_matches,
 };
+pub use mcp_url::check_mcp_url_for_log;
 #[cfg(feature = "test-support")]
 pub use pause::{memory_pause, subagent_pause};
 pub use recorder::{DEFAULT_STEER_PREEMPT_DEBOUNCE, RunRecorder, deliveries_in_thread};

@@ -1158,6 +1158,7 @@ fn approval_view(
         ssh_settings: None,
         transfer_from_settings: None,
         ssh_host_key_fingerprint: None,
+        mcp_url_plan: None,
         cautions: vec![Caution::NotUndoable],
         decided: None,
         expires_at: None,
@@ -2381,6 +2382,19 @@ fn an_action_card_renders_a_hosted_link_or_an_honest_local_hint() {
         action_delivery_text(None, &models),
         "请在电脑上的 Neha 中打开「设置 → 模型」",
         "without a public HTTPS origin the phone never claims a direct link"
+    );
+    let add_url = ActionTarget::PluginAddUrl {
+        add_url: "https://api.alphapilot.tech/mcp".to_owned(),
+        name: Some("AlphaPilot".to_owned()),
+    };
+    let delivered = action_delivery_text(Some("https://neha.example.com/"), &add_url);
+    assert!(
+        delivered.contains("https://api.alphapilot.tech/mcp"),
+        "{delivered}"
+    );
+    assert!(
+        !delivered.contains("neha.example.com"),
+        "an Add URL card shows the destination instead of a deep link: {delivered}"
     );
     assert_eq!(
         action_guidance_text(&ActionTarget::Settings {

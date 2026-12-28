@@ -75,12 +75,14 @@ pub const SPACE_LIST_MEMBERS: &str = "space_list_members";
 pub const SPACE_CREATE_INVITATION: &str = "space_create_invitation";
 /// Updates the acting User's own Local Computer to this Space's version.
 pub const SPACE_UPDATE_COMPUTER: &str = "space_update_computer";
+/// Installs a remote Streamable HTTP MCP server from its URL for a Bot.
+pub const SPACE_INSTALL_MCP_URL: &str = "space_install_mcp_url";
 
 /// Every Space management tool, in offer order.
 ///
 /// A Run's declared tool list is append-only: a new tool joins the end of the
 /// family, so adding one never reorders a schema the Model already read.
-pub const SPACE_MANAGEMENT_NAMES: [&str; 31] = [
+pub const SPACE_MANAGEMENT_NAMES: [&str; 32] = [
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -112,6 +114,7 @@ pub const SPACE_MANAGEMENT_NAMES: [&str; 31] = [
     SPACE_LIST_MEMBERS,
     SPACE_CREATE_INVITATION,
     SPACE_UPDATE_COMPUTER,
+    SPACE_INSTALL_MCP_URL,
 ];
 
 /// Returns whether a name belongs to the Space management tool family.
@@ -184,6 +187,7 @@ impl SpaceManagementCall {
             Self::UngrantComputer(_) => SPACE_UNGRANT_COMPUTER,
             Self::MoveBot(_) => SPACE_MOVE_BOT,
             Self::UpdateComputer(_) => SPACE_UPDATE_COMPUTER,
+            Self::InstallMcpUrl(_) => SPACE_INSTALL_MCP_URL,
         }
     }
 
@@ -266,6 +270,7 @@ impl SpaceManagementCall {
                 vec![arguments.bot]
             }
             Self::MoveBot(arguments) => vec![arguments.bot],
+            Self::InstallMcpUrl(arguments) => arguments.bot.into_iter().collect(),
             Self::ListBots
             | Self::ListComputers
             | Self::ListGroups
@@ -545,6 +550,7 @@ pub fn space_management_tool_always_asks(name: &str) -> bool {
             | SPACE_ADD_SSH_COMPUTER
             | SPACE_UNGRANT_COMPUTER
             | SPACE_CREATE_INVITATION
+            | SPACE_INSTALL_MCP_URL
     )
 }
 
@@ -750,6 +756,23 @@ pub enum SpaceManagementCall {
     MoveBot(MoveBotArguments),
     /// Updates the acting User's own Local Computer.
     UpdateComputer(UpdateComputerArguments),
+    /// Installs a remote Streamable HTTP MCP server from its URL for a Bot.
+    InstallMcpUrl(InstallMcpUrlArgs),
+}
+
+/// The arguments of `space_install_mcp_url`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallMcpUrlArgs {
+    /// The remote Streamable HTTP MCP server URL.
+    pub url: String,
+    /// An optional Plugin slug override when the discovered name collides or
+    /// needs clarifying.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The owned Bot to enable the Plugin for; absent uses this Primary Bot.
+    #[serde(default)]
+    pub bot: Option<Id>,
 }
 
 /// The arguments of `space_update_computer`.
@@ -1686,6 +1709,32 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
         },
+        ToolSpec {
+            name: SPACE_INSTALL_MCP_URL.to_owned(),
+            description: "Install a remote Streamable HTTP MCP server as a Plugin and connect it to your Bot (Admin only). Check space_list_capabilities first; use space_update_bot for official Plugins. Each change requires one-time approval. No headers, repositories or code."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": "Remote Streamable HTTP MCP server URL (https://, no query or fragment)."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Optional plugin slug override when the discovered name collides or needs clarifying."
+                    },
+                    "bot": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Optional owned Bot id to enable the plugin for after installation; defaults to this Primary Bot."
+                    }
+                },
+                "required": ["url"],
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
@@ -1732,6 +1781,7 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
         }
         SPACE_CREATE_INVITATION => SpaceManagementCall::CreateInvitation(parse_value(arguments)?),
         SPACE_UPDATE_COMPUTER => SpaceManagementCall::UpdateComputer(parse_value(arguments)?),
+        SPACE_INSTALL_MCP_URL => SpaceManagementCall::InstallMcpUrl(parse_value(arguments)?),
         SPACE_READ_BOARD => SpaceManagementCall::ReadBoard(parse_value(arguments)?),
         SPACE_READ_CONTEXT => SpaceManagementCall::ReadContext(parse_value(arguments)?),
         SPACE_CREATE_BOT => SpaceManagementCall::CreateBot(parse_value(arguments)?),
@@ -2130,6 +2180,14 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
                 return Err("a Local Computer pairing code is required".to_owned());
             }
             validate_computer_name(arguments.name.as_deref())?;
+        }
+        SpaceManagementCall::InstallMcpUrl(arguments) => {
+            if !neha::record::McpServerAdded::valid_conversation_url(&arguments.url) {
+                return Err(
+                    "an MCP URL must be a remote HTTPS Streamable HTTP endpoint with no query, fragment, or credentials"
+                        .to_owned(),
+                );
+            }
         }
         SpaceManagementCall::AddSshComputer(arguments) => {
             if arguments.name.trim().is_empty() {
@@ -2640,6 +2698,7 @@ mod tests {
                 SPACE_LIST_MEMBERS,
                 SPACE_CREATE_INVITATION,
                 SPACE_UPDATE_COMPUTER,
+                SPACE_INSTALL_MCP_URL,
             ]
         );
     }
@@ -3592,6 +3651,90 @@ mod tests {
             json!(["board", "group", "bot"])
         );
         assert_eq!(spec.parameters["properties"]["max_uses"]["maximum"], 10);
+    }
+
+    #[test]
+    fn install_mcp_url_parses_strictly_and_always_asks() {
+        let bot = Id::new();
+        let url = "https://mcp.example.com/mcp";
+        let call = parse(
+            SPACE_INSTALL_MCP_URL,
+            &json!({"url": url, "name": "alpha", "bot": bot}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            call,
+            SpaceManagementCall::InstallMcpUrl(InstallMcpUrlArgs {
+                url: url.to_owned(),
+                name: Some("alpha".to_owned()),
+                bot: Some(bot),
+            })
+        );
+        assert_eq!(call.name(), SPACE_INSTALL_MCP_URL);
+        assert!(!call.is_read());
+        assert_eq!(call.named_bots(), vec![bot]);
+        assert!(space_management_tool_always_asks(SPACE_INSTALL_MCP_URL));
+        assert!(space_management_tool_never_covered(SPACE_INSTALL_MCP_URL));
+        for approval in [
+            clean_private(),
+            unattended(),
+            SpaceManagementApproval {
+                external_taint: true,
+                ..clean_private()
+            },
+        ] {
+            assert_eq!(
+                space_management_risk(&call, approval),
+                SpaceManagementRisk::Ask,
+                "space_install_mcp_url cannot be skipped by context"
+            );
+            assert!(space_management_always_asks(&call, approval));
+            assert!(!space_management_rule_may_cover(&call, approval));
+        }
+        assert!(space_management_lasting_scope(&call).is_none());
+
+        let minimal = parse(SPACE_INSTALL_MCP_URL, &json!({"url": url}).to_string()).unwrap();
+        assert_eq!(
+            minimal,
+            SpaceManagementCall::InstallMcpUrl(InstallMcpUrlArgs {
+                url: url.to_owned(),
+                name: None,
+                bot: None,
+            })
+        );
+        assert!(minimal.named_bots().is_empty());
+        assert!(
+            parse(
+                SPACE_INSTALL_MCP_URL,
+                &json!({"url": url, "headers": {"Authorization": "secret"}}).to_string()
+            )
+            .is_err(),
+            "space_install_mcp_url takes no custom headers"
+        );
+        assert!(
+            parse(
+                SPACE_INSTALL_MCP_URL,
+                r#"{"url":"http://mcp.example.com/mcp"}"#
+            )
+            .is_err(),
+            "a remote MCP URL must use HTTPS"
+        );
+        assert!(parse(SPACE_INSTALL_MCP_URL, r#"{"url":"not a url"}"#).is_err());
+
+        let spec = space_management_specs()
+            .into_iter()
+            .find(|spec| spec.name == SPACE_INSTALL_MCP_URL)
+            .expect("the install MCP URL tool has a schema");
+        assert_eq!(spec.parameters["required"], json!(["url"]));
+        assert_eq!(spec.parameters["additionalProperties"], false);
+        let description = spec.description.to_lowercase();
+        for term in ["plugin", "mcp", "connect", "install"] {
+            assert!(
+                description.contains(term),
+                "the description steers discovery by {term}: {}",
+                spec.description
+            );
+        }
     }
 
     #[test]

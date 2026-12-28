@@ -52,6 +52,27 @@ public MCP directory and configured indexes stay available. A directory-sourced
 URL must match an entry a fresh directory search returns, with the same address
 and fixed headers.
 
+**Connect from Chat.** Ask your Primary Bot to connect an external service. It
+checks installed and official Plugins first; an official Plugin follows the
+usual install-and-bind request. An Admin can install a remote MCP address
+outside the official catalog by asking the Primary Bot: one Approval card names
+the exact address, the target Bot, whether sign-in is needed, and the tools the
+server published, and approving it adds the Plugin and enables it for that Bot.
+The card never becomes a lasting allow rule, and Auto review never skips it.
+The request accepts one remote MCP address only, never a repository, package,
+custom header, or code. An address already installed and enabled in the Space
+is reused, keeping its connection; only the Bot binding changes when needed.
+A disabled Plugin must be re-enabled in Plugins first. The Space's custom MCP
+URL and hostname policies apply.
+
+**Preview or add personally.** A Member can preview an address from the
+Primary Bot in a one-to-one Chat, and any Bot in its owner's one-to-one Chat
+can offer the same preview card. The card shows the address and opens the
+Plugins preview without adding anything: an Admin can install it for the Space,
+and a Member can add it personally when custom MCP URLs are enabled. When the
+server needs sign-in, connect it in Plugins and return to the same Chat; the
+next message can use the new tools, with no new Chat.
+
 An Operator may also restrict new remote MCP server URLs by hostname with
 `[mcp] allowed_domains` in `<root>/host/config.toml` (falling back to
 `<root>/config.toml`, or `<home>/config.toml` for a Space opened without a

@@ -45,6 +45,13 @@ function targetIcon(target: ActionTarget): IconName {
   }
 }
 
+// The real address an Add URL action would preview. The Model's label and
+// description sit beside it, so the address is never the only thing that can
+// be trusted about the destination.
+function addUrlOf(target: ActionTarget): string | null {
+  return target.kind === "plugins" && "add_url" in target ? target.add_url : null;
+}
+
 // One quiet single-line navigation bar: a light icon, the Model's label and
 // optional description, and one Open button. A press only opens the panel or
 // dialog the target names; it never submits a write on the User's behalf.
@@ -53,6 +60,7 @@ export default function ActionBarCard(props: ActionBarCardProps) {
   const [notice, setNotice] = createSignal<string | null>(null);
   const [opening, setOpening] = createSignal(false);
   const labelId = createUniqueId();
+  const urlId = createUniqueId();
   const descriptionId = createUniqueId();
   let generation = 0;
   let disposed = false;
@@ -87,6 +95,13 @@ export default function ActionBarCard(props: ActionBarCardProps) {
     }
   }
 
+  function describedBy(target: ActionTarget, description: string | undefined): string {
+    const ids = [labelId];
+    if (addUrlOf(target) !== null) ids.push(urlId);
+    if (description !== undefined) ids.push(descriptionId);
+    return ids.join(" ");
+  }
+
   return (
     <Show when={reference()} fallback={<CardPlaceholder kind={props.card.kind} />}>
       {(parsed) => (
@@ -102,6 +117,13 @@ export default function ActionBarCard(props: ActionBarCardProps) {
               <span class="action-bar__label" id={labelId}>
                 {parsed().label}
               </span>
+              <Show when={addUrlOf(parsed().target)}>
+                {(url) => (
+                  <span class="action-bar__url mono" id={urlId} data-action-url={url()} dir="ltr">
+                    {url()}
+                  </span>
+                )}
+              </Show>
               <Show when={parsed().description}>
                 {(description) => (
                   <span class="action-bar__description" id={descriptionId}>
@@ -116,9 +138,7 @@ export default function ActionBarCard(props: ActionBarCardProps) {
               iconEnd="arrow-right"
               loading={opening()}
               disabled={opening()}
-              ariaDescribedBy={
-                parsed().description === undefined ? labelId : `${labelId} ${descriptionId}`
-              }
+              ariaDescribedBy={describedBy(parsed().target, parsed().description)}
               onClick={() => void open(parsed().target)}
             >
               {t("chat.action.open")}

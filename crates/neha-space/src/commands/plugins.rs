@@ -43,6 +43,8 @@ use super::{
     replay_owned, store_error,
 };
 
+pub(super) mod conversation;
+
 /// Maps a package reader failure to the answer its caller sees.
 ///
 /// A source the Admin does not allow is forbidden; every other failure is the

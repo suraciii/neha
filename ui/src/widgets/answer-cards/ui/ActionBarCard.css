@@ -40,6 +40,14 @@
     overflow-wrap: anywhere;
   }
 
+  .action-bar__url {
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    unicode-bidi: isolate;
+  }
+
   .action-bar__notice {
     margin: var(--gap-cluster) 0 0;
     color: var(--ink-3);

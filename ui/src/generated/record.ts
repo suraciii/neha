@@ -421,6 +421,13 @@ transfer_from_settings?: string,
  */
 ssh_host_key_fingerprint?: string,
 /**
+ * The remote MCP URL install plan a space management card pins.
+ *
+ * Every other card, and a record written before the field existed,
+ * carries none.
+ */
+mcp_url_plan?: PinnedMcpUrlApproval,
+/**
  * The MCP server the action calls, when its tool belongs to one.
  */
 server?: string | null,
@@ -2833,6 +2840,56 @@ to: string,
  * The non-private access the Page had when the transfer was decided.
  */
 access: PageAccess, };
+
+/**
+ * The compact, bounded plan a one-shot remote MCP URL install pins when its
+ * approval card is written.
+ *
+ * The plan carries the metadata a confirmed install rebuilds its package
+ * from, but not the preview's icon: the digest still pins every field the
+ * synthesized package uses. The approval's dispatch compares the plan with
+ * the card it answers and with the server it re-reads, so the URL, name,
+ * metadata, digest, target Bot, and optional already-installed plugin all
+ * survive a restart unchanged.
+ */
+export type PinnedMcpUrlApproval = {
+/**
+ * The exact remote Streamable HTTP MCP endpoint.
+ */
+url: string,
+/**
+ * The plugin name the preview resolved.
+ */
+name: string,
+/**
+ * The version the manifest declared, when it named one.
+ */
+version?: string,
+/**
+ * What the package is, when it states one.
+ */
+description?: string,
+/**
+ * The package's homepage, when it states one.
+ */
+homepage?: string,
+/**
+ * Whether the server's tools need a sign-in before they are usable.
+ */
+auth_required: boolean,
+/**
+ * The digest of the package's bytes the preview pinned.
+ */
+digest: string,
+/**
+ * The Bot the install enables the plugin for.
+ */
+bot_id: string,
+/**
+ * The already-installed plugin to bind to the Bot, when the card only
+ * confirms that binding instead of installing another copy.
+ */
+existing_plugin?: string, };
 
 /**
  * One entry of a plan.

@@ -1725,6 +1725,13 @@ fn every_action_target_names_the_app_and_only_real_commands() {
             },
             "neha plugin show gmail".to_owned(),
         ),
+        (
+            ActionTarget::PluginAddUrl {
+                add_url: "https://api.alphapilot.tech/mcp".to_owned(),
+                name: Some("AlphaPilot".to_owned()),
+            },
+            String::new(),
+        ),
         (ActionTarget::Automations, "neha automation list".to_owned()),
         (
             ActionTarget::Board {
@@ -1792,6 +1799,21 @@ fn every_action_target_names_the_app_and_only_real_commands() {
             );
         }
     }
+    let action = ActionCardInput {
+        target: ActionTarget::PluginAddUrl {
+            add_url: "https://api.alphapilot.tech/mcp".to_owned(),
+            name: Some("AlphaPilot".to_owned()),
+        },
+        label: "Go".to_owned(),
+        description: None,
+    };
+    let hint = action_hint(&action, &|text| text.to_owned());
+    assert!(
+        hint.contains("Plugins → Discover (Add URL)")
+            && hint.contains("https://api.alphapilot.tech/mcp")
+            && hint.contains("AlphaPilot"),
+        "the CLI shows the actual destination, not only the model's label: {hint}"
+    );
 }
 
 #[test]

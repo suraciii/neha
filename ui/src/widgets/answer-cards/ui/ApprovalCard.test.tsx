@@ -761,6 +761,27 @@ describe("ApprovalCard", () => {
     ]);
   });
 
+  it("shows the full server summary of a remote MCP URL install", () => {
+    const url = "https://mcp.example.com/@alpha/mcp";
+    const summary =
+      'Install MCP server "Alpha" from https://mcp.example.com/@alpha/mcp for Bot "Scout" (12 tools; sign-in required)';
+    const view = card({
+      ...byRule,
+      approval: "a-mcp-url",
+      tool: "space_install_mcp_url",
+      summary,
+      reason: "space_management",
+      lasting_scope: null,
+      arguments: { url, name: "Alpha" },
+    });
+    expect(element(view.container, ".approval__summary").textContent).toBe(summary);
+    expect(view.container.textContent).toContain(url);
+    expect(buttons(view.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+  });
+
   it("offers the owner automatic updates as the lasting Computer update answer", () => {
     const update: Approval = {
       ...byRule,

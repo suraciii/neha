@@ -209,6 +209,56 @@ fn an_ssh_create_card_projects_its_pinned_host_key_fingerprint() {
 }
 
 #[test]
+fn an_mcp_url_plan_replays_into_the_approval_view_and_its_projection() {
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.bots[&bot].computer;
+    let run = Id::new();
+    let approval = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, run, 10);
+    let plan = neha::record::PinnedMcpUrlApproval {
+        url: "https://alpha.example/mcp".to_owned(),
+        name: "alpha".to_owned(),
+        version: Some("1.2.3".to_owned()),
+        description: Some("Alpha tools".to_owned()),
+        homepage: Some("https://alpha.example/".to_owned()),
+        auth_required: true,
+        digest: "ab".repeat(32),
+        bot_id: bot,
+        existing_plugin: Some(Id::new()),
+    };
+    let mut asked = approval_requested(chat, bot, computer, owner, run, approval);
+    asked["tool"] = serde_json::json!("space_install_mcp_url");
+    asked["reason"] = serde_json::json!("space_management");
+    asked["summary"] = serde_json::json!("Install AlphaPilot");
+    asked["mcp_url_plan"] = serde_json::to_value(&plan).unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            asked,
+            seq,
+        ))
+        .unwrap();
+    let view = state.approval(approval).unwrap();
+    assert_eq!(view.mcp_url_plan.as_ref(), Some(&plan));
+
+    // The projection DTO reads and writes the plan unchanged.
+    let encoded = serde_json::to_value(crate::entities::ApprovalCardDto::from(view)).unwrap();
+    assert_eq!(
+        encoded["mcp_url_plan"],
+        serde_json::to_value(&plan).unwrap()
+    );
+    let decoded: crate::entities::ApprovalCardDto = serde_json::from_value(encoded).unwrap();
+    assert_eq!(
+        crate::state::ApprovalView::from(decoded)
+            .mcp_url_plan
+            .as_ref(),
+        Some(&plan)
+    );
+}
+
+#[test]
 fn a_hosted_script_run_grants_no_local_first_run() {
     let (mut state, owner, hosted_bot, hosted_chat) = replay_bot_state(1);
     let skill = Id::new();

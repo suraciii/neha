@@ -21,6 +21,7 @@ import { hasAddedResults } from "../model/addedFilter";
 import { type BrowseFilter, browseFilterStart, isBuiltinBrowseEntry } from "../model/browseFilter";
 import { createDetailSession } from "../model/detailSession";
 import type { DirectoryMeta } from "../model/directory";
+import { clearPendingPluginAddUrl, pendingPluginAddUrl } from "../model/focus";
 import { createLibrary, type LibrarySection, type PluginsTab } from "../model/library";
 import { ownedBots, packageServerIds, updateEntry } from "../model/selectors";
 import { categoryLabel, displayPackageName, packageName } from "../model/text";
@@ -92,6 +93,23 @@ interface RemoveTarget {
   plugin: string;
   name: string;
   hasServers: boolean;
+}
+
+const MCP_PREVIEW_NAME_MAX = 32;
+
+// `mcp_preview_url` names a server with 1 to 32 lowercase ASCII letters,
+// digits, or hyphens. An action Card's name is a display name under the
+// plugin rule, so a Member's preview converts it and drops a name with no
+// usable characters instead of failing the probe.
+function mcpPreviewName(name: string | undefined): string | undefined {
+  if (name === undefined) return undefined;
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const capped = slug.slice(0, MCP_PREVIEW_NAME_MAX).replace(/-+$/g, "");
+  return capped === "" ? undefined : capped;
 }
 
 export default function LibraryPage(props: LibraryPageProps) {
@@ -311,6 +329,7 @@ export default function LibraryPage(props: LibraryPageProps) {
       setInstallError(null);
       setRemoveError(null);
       setRetryBrowseInstall(null);
+      if (tab !== "discover") clearPendingPluginAddUrl();
     },
   );
 
@@ -892,6 +911,62 @@ export default function LibraryPage(props: LibraryPageProps) {
       "catalog",
     );
   }
+
+  // A one-shot Add URL action Card opens its preview directly: an Admin
+  // previews the Space package, and a Member previews a personal connection.
+  // Both are reads. A deployment that forbids custom URLs reports it through
+  // the library's existing inline banner, never by installing anything.
+  createEffect(
+    () => ({
+      request: pendingPluginAddUrl(),
+      ready:
+        section() === "plugins" &&
+        props.tab() === "discover" &&
+        !library.libraryBusy() &&
+        (library.browseView() !== null || library.browseError() !== null),
+    }),
+    ({ request, ready }) => {
+      if (!ready || request === null) return;
+      clearPendingPluginAddUrl();
+      queueMicrotask(() => {
+        if (
+          disposed ||
+          section() !== "plugins" ||
+          props.tab() !== "discover" ||
+          library.libraryBusy()
+        ) {
+          return;
+        }
+        if (isAdmin()) {
+          void previewManualUrl(request);
+          return;
+        }
+        const name = mcpPreviewName(request.name);
+        const token = ++navigationGeneration;
+        saveScroll();
+        void (async () => {
+          const opened = await actions.openPersonalUrlPreview(
+            {
+              url: request.url,
+              ...(name === undefined ? {} : { name }),
+              from_public_directory: false,
+            },
+            undefined,
+            "library",
+          );
+          if (disposed || token !== navigationGeneration) {
+            actions.closePersonalUrlPreview();
+            return;
+          }
+          if (!opened) return;
+          setPreviewOrigin("catalog");
+          setManualKind("mcp");
+          setManualOpen(true);
+          focusHeaderBack();
+        })();
+      });
+    },
+  );
 
   function detailView(page: Accessor<PluginView>) {
     return (

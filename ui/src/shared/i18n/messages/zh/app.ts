@@ -4102,6 +4102,7 @@ const app: Record<AppKey, string> = {
   "tool.spaceDeleteBot": "删除 Bot",
   "tool.spaceGrantComputer": "授予电脑访问权限",
   "tool.spaceInfo": "查看 Space 信息",
+  "tool.spaceInstallMcpUrl": "从 URL 安装 MCP 服务器",
   "tool.spaceAttentionSummary": "查看待办进展",
   "tool.spaceListBoards": "列出看板",
   "tool.spaceListBots": "列出 Bot",

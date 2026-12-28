@@ -5,7 +5,7 @@
 import { createSignal } from "solid-js";
 import type { BotPanelEntry, BotPanelIntent, ChatState, createChatRuntime } from "@/pages/chat";
 import { canCreateBotWith, personalBotModel } from "@/pages/chat";
-import { requestPluginFocus } from "@/pages/library";
+import { requestPluginAddUrl, requestPluginFocus } from "@/pages/library";
 import type { SettingsState } from "@/pages/settings";
 import { requestComputerAdd, requestComputerDetail } from "@/pages/settings";
 import type { BoardView, Bot, DeploymentConfig, TaskView } from "@/shared/api";
@@ -403,6 +403,14 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       case "remote_access":
         return openRemoteAccess();
       case "plugins": {
+        if ("add_url" in target) {
+          requestPluginAddUrl({
+            url: target.add_url,
+            ...(target.name === undefined ? {} : { name: target.name }),
+          });
+          route.openPluginsTab("discover");
+          return null;
+        }
         const chatBotId =
           route.view() === "chats" && chatState.activeGroup === null
             ? (chatState.activeChat?.bot ?? null)

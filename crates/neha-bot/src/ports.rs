@@ -526,6 +526,32 @@ pub trait BotHost: Send + Sync {
     /// cannot tell; a host that cannot read its runtime keeps Runs off the
     /// Computer.
     fn computer_resetting(&self, computer: Id) -> bool;
+    /// Preflights one remote MCP URL install for one Bot.
+    ///
+    /// `acting` must be a Space Admin owning `bot`; `url` is the exact
+    /// conversation URL and `name` an optional Plugin slug override. The host
+    /// checks deployment policy, normalizes the name, triages the installed
+    /// Plugin, probes the endpoint, and builds the card summary. `Ok(None)`
+    /// means the Plugin is already installed, enabled, and bound to `bot`, so
+    /// the call stays read-only; `Ok(Some((plan, summary)))` asks the User to
+    /// confirm one install or binding. The default fails closed.
+    fn preflight_mcp_url_install<'a>(
+        &'a self,
+        acting: Id,
+        bot: Id,
+        url: &'a str,
+        name: Option<&'a str>,
+    ) -> BoxFuture<
+        'a,
+        Result<Option<(neha::record::PinnedMcpUrlApproval, String)>, crate::error::BotError>,
+    > {
+        let _ = (acting, bot, url, name);
+        Box::pin(async {
+            Err(crate::error::BotError::unavailable(
+                "this Space cannot install a remote MCP URL",
+            ))
+        })
+    }
 }
 
 /// The quota, billing, and Hosted Compute surface a Bot asks about.

@@ -292,7 +292,11 @@ source is the MCP address and its identity is `url:<normalized address>`, so a
 newer version from the same address updates it in place and a same-name
 Plugin from another source replaces its components. `plugin preview-url`
 prints the same preview without installing anything. Only an Admin may preview
-or install a URL Plugin.
+or install a URL Plugin for the Space. An Admin can also install one remote
+MCP address by asking the Primary Bot in Chat; the one-time Approval card
+installs the Plugin and enables it for the chosen Bot, and a one-to-one
+preview card opens a URL preview without adding anything. [MCP servers](mcp.md#connect-a-server)
+covers the Chat flow.
 
 The Deployment's `allow_custom_mcp_urls` policy (default on) gates this flow,
 and `[mcp] allowed_domains` / `NEHA_ALLOWED_MCP_DOMAINS` can additionally
@@ -473,7 +477,12 @@ The Primary Bot can bind installed Plugins and Skills to a Bot it creates or
 updates, so a dedicated Bot can start with the capabilities the User asks for.
 An Admin's same request can also install an uninstalled official built-in
 Plugin; one Approval card covers the install and the binding, without a trip
-to the Plugins page.
+to the Plugins page. An Admin can also install one remote MCP address from
+Chat through the Primary Bot: the one-time card adds the Plugin and enables it
+for the target Bot; the request accepts no repository, package, or custom
+header, and reuses an address already installed and enabled in the Space.
+[MCP servers](mcp.md#connect-a-server)
+covers the address flow, the one-to-one preview card, and sign-in.
 
 ## What a Plugin shows
 
