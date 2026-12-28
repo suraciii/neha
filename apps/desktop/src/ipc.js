@@ -940,19 +940,11 @@ function createIpc({ ctx, electron, lib }) {
    * @returns {"bar" | "orb" | "picker" | null}
    */
   function companionSenderRole(event) {
-    if (ctx.isCompanionPage?.(event.sender) !== true) return null;
-    if (typeof event.senderFrame?.url !== "string") return null;
-    if (!isMainFrameSender(event)) return null;
-    try {
-      const parsed = new URL(event.senderFrame.url);
-      if (parsed.protocol !== `${ctx.UI_SCHEME}:` || parsed.hostname !== "ui") return null;
-      if (parsed.pathname === "/companion-bar.html") return "bar";
-      if (parsed.pathname === "/companion-orb.html") return "orb";
-      if (parsed.pathname === "/companion-picker.html") return "picker";
-      return null;
-    } catch {
-      return null;
-    }
+    const role = ctx.companionWindowRole?.(event.sender);
+    if (!role || !isMainFrameSender(event)) return null;
+    // Navigation cannot promote an Orb or Picker to a Bar.
+    const page = event.senderFrame?.url?.split("?", 1)[0];
+    return page === `${ctx.UI_SCHEME}://ui/companion-${role}.html` ? role : null;
   }
 
   /** @param {IpcInvokeEvent} event */

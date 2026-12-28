@@ -28,7 +28,7 @@ function createCompanionIpc() {
   const senders = {};
   for (const role of ["bar", "orb", "picker"]) {
     const frame = {
-      url: `neha://ui/companion-${role}.html`,
+      url: `neha://ui/companion-${role}.html?locale=en&displayId=7`,
       processId: 10,
       routingId: 20,
       isDestroyed: () => false,
@@ -36,12 +36,14 @@ function createCompanionIpc() {
     const webContents = { isDestroyed: () => false, mainFrame: frame, send: () => {} };
     senders[role] = { webContents, event: { sender: webContents, senderFrame: frame } };
   }
-  const companions = new Set(Object.values(senders).map((sender) => sender.webContents));
+  const companions = new Map(
+    Object.entries(senders).map(([role, sender]) => [sender.webContents, role]),
+  );
   const ipc = createIpc({
     ctx: {
       UI_SCHEME: "neha",
       spaces: new Map(),
-      isCompanionPage: (sender) => companions.has(sender),
+      companionWindowRole: (sender) => companions.get(sender) ?? null,
       companionStateView: () => ({ active: true }),
       handleCompanionAction: (action) => {
         handled.push(action.type);
@@ -82,6 +84,13 @@ test("companion state IPC accepts every companion role and refuses foreign frame
   for (const sender of Object.values(senders)) {
     assert.deepEqual(state(sender.event), { active: true });
   }
+
+  const orb = senders.orb.event;
+  orb.senderFrame.url = senders.bar.event.senderFrame.url;
+  assert.equal(state(orb), null);
+  assert.deepEqual(handlers.get(CHANNELS.companionAction)(orb, { type: "sendMessage" }), {
+    ok: false,
+  });
 
   const frame = {
     url: "neha://ui/companion-bar.html",

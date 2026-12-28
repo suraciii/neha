@@ -11,7 +11,7 @@ import {
   isLocalLoopbackOnly,
   type Session,
   type User,
-} from "@/shared/api";
+} from "@/shared/api/wire";
 import { createResendCooldown } from "@/shared/authentication";
 import { saveSpaceExportAsInDesktop, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";

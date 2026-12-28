@@ -690,12 +690,12 @@ function createCompanionShell({ ctx, electron, lib }) {
     return Boolean(barWindow && !barWindow.isDestroyed?.() && barWindow.webContents === sender);
   }
 
-  /** @param {unknown} sender */
-  function isCompanionPage(sender) {
-    if (orbWindow && !orbWindow.isDestroyed?.() && orbWindow.webContents === sender) return true;
-    if (isCompanionBarPage(sender)) return true;
-    if (picker.isOverlaySender(sender)) return true;
-    return false;
+  /** @param {unknown} sender
+   * @returns {"bar" | "orb" | "picker" | null} */
+  function companionWindowRole(sender) {
+    if (orbWindow && !orbWindow.isDestroyed?.() && orbWindow.webContents === sender) return "orb";
+    if (isCompanionBarPage(sender)) return "bar";
+    return picker.isOverlaySender(sender) ? "picker" : null;
   }
 
   function broadcastCompanionState() {
@@ -1997,7 +1997,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     forgetCompanionSnapshot,
     handleCompanionAction,
     isCompanionBarPage,
-    isCompanionPage,
+    companionWindowRole,
     openCompanionBar,
     pickerHelperAlive: () => picker.helperAlive(),
     setCompanionSettings,

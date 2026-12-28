@@ -40,7 +40,7 @@ No microphone permission or fake media device is needed for read-aloud checks.
 Relevant focused checks:
 
 ```bash
-pnpm --dir ui exec vitest run src/shared/audio src/pcm-player.worklet.test.ts src/shared/api/client/client.voice.test.ts src/shared/api/ws/ws.subscribe.test.ts src/pages/chat/ui/chat/MessageActions.test.tsx src/pages/settings/ui/settings/VoiceModelsFold.test.tsx
+pnpm --dir ui exec vitest run src/shared/dictation src/shared/voice src/pcm-player.worklet.test.ts src/shared/http/client/client.voice.test.ts src/shared/api/ws/ws.subscribe.test.ts src/pages/chat/ui/chat/MessageActions.test.tsx src/pages/settings/ui/settings/VoiceModelsFold.test.tsx
 cargo test --locked -p neha-model-client --lib speech::
 cargo test --locked -p neha-space --all-features --test it server::voice
 just ui-check

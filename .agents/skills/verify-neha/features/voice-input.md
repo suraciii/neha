@@ -42,7 +42,7 @@ deterministic tone or silence, `--use-file-for-fake-audio-capture=<wav>` with
 Relevant focused checks:
 
 ```bash
-pnpm --dir ui exec vitest run src/shared/audio src/pages/chat/ui/chat/Composer.dictation.test.tsx src/pages/settings/ui/settings/VoiceModelsFold.test.tsx src/pages/settings/ui/settings/PreferencesSection.test.tsx
+pnpm --dir ui exec vitest run src/shared/dictation src/shared/voice src/pages/chat/ui/chat/Composer.dictation.test.tsx src/pages/settings/ui/settings/VoiceModelsFold.test.tsx src/pages/settings/ui/settings/PreferencesSection.test.tsx
 cargo test --locked -p neha-model-client --lib speech::
 cargo test --locked -p neha-space --all-features --test it server::voice
 just desktop-check

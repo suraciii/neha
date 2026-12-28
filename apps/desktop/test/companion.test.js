@@ -1515,15 +1515,15 @@ test("companion bar intercepts OS close, tears down on unexpected closed/crash, 
     // 6. Orb renderer crash destroys it; the next sync lazily creates a fresh Orb.
     shell.syncCompanion();
     const orbWin = createdWindows.at(-1);
-    assert.equal(shell.isCompanionPage(orbWin.webContents), true);
+    assert.equal(shell.companionWindowRole(orbWin.webContents), "orb");
     orbWin.wcEvents.get("render-process-gone")();
     assert.equal(orbWin.destroyed, true);
-    assert.equal(shell.isCompanionPage(orbWin.webContents), false);
+    assert.equal(shell.companionWindowRole(orbWin.webContents), null);
     shell.syncCompanion();
     const freshOrbWin = createdWindows.at(-1);
     assert.notEqual(freshOrbWin, orbWin);
     assert.equal(freshOrbWin.destroyed, false);
-    assert.equal(shell.isCompanionPage(freshOrbWin.webContents), true);
+    assert.equal(shell.companionWindowRole(freshOrbWin.webContents), "orb");
   } finally {
     shell.destroyCompanion();
   }

@@ -2,8 +2,7 @@
 // Screen viewport, its header, its stream, and a Board Task Thread all offer or
 // withhold the same claim, so one rule decides it from the Computer, the Bot,
 // the viewer, and the machine this browser is paired with.
-import type { Bot, Computer } from "@/shared/api";
-import { computerOffersScreen } from "@/shared/api";
+import { type Bot, type Computer, computerOffersScreen } from "@/shared/api/wire";
 
 // A remote browser may watch its owner's Local Computer, read-only. The Space
 // enforces the same grant; this keeps the client from offering a refused action.

@@ -154,22 +154,6 @@ function bundleWidgetLibs(): Plugin {
   };
 }
 
-// `shared/api` also carries the pure wire helpers, and its public barrel
-// re-exports the WebSocket client beside them. The WebSocket client only
-// declares classes and constants, so a caller that imports a wire helper must
-// not inherit it; marking that module side-effect-free lets the emitted chunk
-// graph drop its unused exports.
-function sideEffectFreeWebSocket(): Plugin {
-  return {
-    name: "neha-side-effect-free-ws",
-    apply: "build",
-    transform(code, id) {
-      if (!id.includes("/src/shared/api/ws/")) return null;
-      return { code, map: null, moduleSideEffects: false };
-    },
-  };
-}
-
 export default defineConfig({
   css: {
     // Vite 8 bundles Lightning CSS. The native nesting and the cascade layers
@@ -181,7 +165,6 @@ export default defineConfig({
     deferEntryStyles(),
     hashStaticAssets(),
     bundleWidgetLibs(),
-    sideEffectFreeWebSocket(),
     bundleBoundaryPlugin(),
   ],
   resolve: {

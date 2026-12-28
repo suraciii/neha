@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
-import { type DeploymentConfig, type HostAccount, isLocalDeployment } from "@/shared/api";
+import { type DeploymentConfig, type HostAccount, isLocalDeployment } from "@/shared/api/wire";
 import {
   appDownloadStateFrom,
   GetAppsDialog,
