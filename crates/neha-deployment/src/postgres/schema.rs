@@ -107,9 +107,10 @@ static HOST_SCHEMA_OBJECTS: LazyLock<(Vec<String>, Vec<String>)> = LazyLock::new
     (tables.into_iter().collect(), indexes.into_iter().collect())
 });
 
-/// Read-only verification that an already-at-`HOST_SCHEMA_VERSION` Host schema
-/// has every baseline table, valid index, non-null `min_reader_version`, v15..v22
-/// schema contract, relay indexes, and Gateway `host_spaces` grant already converged.
+/// Read-only verification that a Host schema (at `HOST_SCHEMA_VERSION` or an
+/// already-expanded pre-current baseline) has every baseline table, valid
+/// index, non-null `min_reader_version`, rollout schema contracts, relay
+/// indexes, and Gateway `host_spaces` grant already converged.
 ///
 /// Any discrepancy returns `Ok(false)` so `initialize_connection_with_role`
 /// falls through to full convergence and self-heals the schema.
@@ -177,6 +178,15 @@ async fn current_host_schema_converged_in_tx(
     }
     Ok(true)
 }
+
+static HOST_SCHEMA_SQL: LazyLock<String> = LazyLock::new(|| {
+    let mut sql = String::with_capacity(12 * 1024);
+    for statement in HOST_SCHEMA {
+        sql.push_str(statement);
+        sql.push_str(";\n");
+    }
+    sql
+});
 
 static FRESH_HOST_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::with_capacity(12 * 1024);
@@ -796,10 +806,28 @@ pub(crate) async fn host_v20_schema_present(
     Ok(valid_indexes == 3)
 }
 
+/// Result of unified Space + Host schema initialization.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct InitOutcome {
+    /// Whether initialization executed DDL/grants (as opposed to taking the
+    /// read-only already-converged fast path).
+    pub(crate) changed: bool,
+    pub(crate) space_version: i64,
+    pub(crate) host_version: i64,
+}
+
 /// Creates or verifies both the Space and Host baseline schemas in one transaction.
 pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
+    let _ = initialize_with_outcome(pool).await?;
+    Ok(())
+}
+
+/// Creates or verifies both the Space and Host baseline schemas, reporting
+/// whether DDL ran and the resulting physical Space/Host schema versions.
+pub(crate) async fn initialize_with_outcome(pool: &PgPool) -> Result<InitOutcome, SchemaError> {
     let mut connection = pool.acquire().await.map_err(schema_database)?;
-    initialize_connection(&mut connection).await
+    let role = space_schema::configured_runtime_role()?;
+    initialize_connection_with_role_outcome(&mut connection, role.as_deref()).await
 }
 
 fn postgres_error_to_schema_error(error: PostgresError) -> SchemaError {
@@ -972,6 +1000,14 @@ pub(crate) async fn initialize_connection_with_role(
     connection: &mut PgConnection,
     runtime_role: Option<&str>,
 ) -> Result<(), SchemaError> {
+    let _ = initialize_connection_with_role_outcome(connection, runtime_role).await?;
+    Ok(())
+}
+
+async fn initialize_connection_with_role_outcome(
+    connection: &mut PgConnection,
+    runtime_role: Option<&str>,
+) -> Result<InitOutcome, SchemaError> {
     let mut transaction = connection.begin().await.map_err(schema_database)?;
     space_schema::acquire_init_lock(&mut transaction).await?;
     if space_schema::schema_is_empty(&mut transaction).await? {
@@ -983,7 +1019,11 @@ pub(crate) async fn initialize_connection_with_role(
         space_schema::finalize_fresh_space_in_tx_for(&mut transaction, runtime_role).await?;
         grant_gateway_host_role(&mut transaction).await?;
         transaction.commit().await.map_err(schema_database)?;
-        return Ok(());
+        return Ok(InitOutcome {
+            changed: true,
+            space_version: SCHEMA_VERSION,
+            host_version: HOST_SCHEMA_VERSION,
+        });
     }
     let space_version = space_schema::table_version(&mut transaction, "neha_schema").await?;
     let host_version = space_schema::table_version(&mut transaction, "host_schema").await?;
@@ -1031,6 +1071,20 @@ pub(crate) async fn initialize_connection_with_role(
                         .to_string(),
                     ));
                 }
+                if space_schema::current_space_schema_converged_in_tx(
+                    &mut transaction,
+                    runtime_role,
+                )
+                .await?
+                    && current_host_schema_converged_in_tx(&mut transaction).await?
+                {
+                    transaction.commit().await.map_err(schema_database)?;
+                    return Ok(InitOutcome {
+                        changed: false,
+                        space_version: space,
+                        host_version: host,
+                    });
+                }
                 // Existing baselines keep their physical version and minimum reader
                 // versions. The presence gates above prevent startup from installing
                 // missing rollout tables or columns.
@@ -1047,7 +1101,12 @@ pub(crate) async fn initialize_connection_with_role(
                 )
                 .await?;
                 transaction.commit().await.map_err(schema_database)?;
-                return repair_concurrent_indexes(connection).await;
+                repair_concurrent_indexes(connection).await?;
+                return Ok(InitOutcome {
+                    changed: true,
+                    space_version: space,
+                    host_version: host,
+                });
             }
             space_schema::verify_space_baseline_objects_in_tx(&mut transaction, space).await?;
             if space_schema::current_space_schema_converged_in_tx(&mut transaction, runtime_role)
@@ -1055,7 +1114,11 @@ pub(crate) async fn initialize_connection_with_role(
                 && current_host_schema_converged_in_tx(&mut transaction).await?
             {
                 transaction.commit().await.map_err(schema_database)?;
-                return Ok(());
+                return Ok(InitOutcome {
+                    changed: false,
+                    space_version: space,
+                    host_version: host,
+                });
             }
         }
         (None, None) => {}
@@ -1068,7 +1131,12 @@ pub(crate) async fn initialize_connection_with_role(
     }
     initialize_convergence_with_role(&mut transaction, runtime_role).await?;
     transaction.commit().await.map_err(schema_database)?;
-    repair_concurrent_indexes(connection).await
+    repair_concurrent_indexes(connection).await?;
+    Ok(InitOutcome {
+        changed: true,
+        space_version: SCHEMA_VERSION,
+        host_version: HOST_SCHEMA_VERSION,
+    })
 }
 
 #[cfg(test)]
@@ -1082,12 +1150,10 @@ async fn initialize_convergence_with_role(
     runtime_role: Option<&str>,
 ) -> Result<(), SchemaError> {
     space_schema::converge_space_tables_in_tx(connection).await?;
-    for statement in HOST_SCHEMA {
-        sqlx::query(*statement)
-            .execute(&mut *connection)
-            .await
-            .map_err(schema_database)?;
-    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(HOST_SCHEMA_SQL.as_str()))
+        .execute(&mut *connection)
+        .await
+        .map_err(schema_database)?;
     ensure_host_schema(connection).await?;
     ensure_host_cluster_schema(connection).await?;
     space_schema::check_version(connection, "host_schema", HOST_SCHEMA_VERSION).await?;

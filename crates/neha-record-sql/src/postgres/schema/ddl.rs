@@ -897,6 +897,26 @@ pub(crate) static BASELINE_SPACE_DDL: &[&[&str]] = &[
     V61_SCHEMA,
 ];
 
+pub(crate) static BASELINE_SPACE_DDL_SQL: LazyLock<String> = LazyLock::new(|| {
+    let mut sql = String::with_capacity(20 * 1024);
+    for group in BASELINE_SPACE_DDL {
+        for statement in *group {
+            sql.push_str(statement);
+            sql.push_str(";\n");
+        }
+    }
+    sql
+});
+
+pub(crate) static BASELINE_SPACE_INDEXES_SQL: LazyLock<String> = LazyLock::new(|| {
+    let mut sql = String::with_capacity(6 * 1024);
+    for statement in BASELINE_SPACE_INDEXES {
+        sql.push_str(statement);
+        sql.push_str(";\n");
+    }
+    sql
+});
+
 /// Sorted, deduplicated list of every index name created by [`FRESH_BASELINE_SQL`].
 pub(super) static FRESH_BASELINE_INDEX_NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let mut names = std::collections::BTreeSet::new();

@@ -1847,17 +1847,23 @@ pub async fn validate_spaces_resume(
     connection: &mut PgConnection,
     source_ids: &BTreeSet<Id>,
 ) -> Result<(), MigrationError> {
+    let present = existing_tables(connection, &SPACE_SKIPPED_TABLES).await?;
+    let checked: Vec<&str> = SPACE_SKIPPED_TABLES
+        .into_iter()
+        .filter(|table| present.contains(*table))
+        .collect();
+    if checked.is_empty() {
+        return Ok(());
+    }
     for space in source_ids {
         set_space_scope(connection, *space).await?;
-        for table in SPACE_SKIPPED_TABLES {
-            if table_exists(connection, table).await? {
-                let count = count_target_space(connection, table, *space).await?;
-                require(count == 0, || {
-                    format!(
-                        "target table {table} is not empty; --resume only repairs a partial migration before the target serves"
-                    )
-                })?;
-            }
+        let non_empty = non_empty_space_tables(connection, &checked, *space).await?;
+        for table in &checked {
+            require(!non_empty.contains(*table), || {
+                format!(
+                    "target table {table} is not empty; --resume only repairs a partial migration before the target serves"
+                )
+            })?;
         }
     }
     Ok(())
@@ -2039,18 +2045,58 @@ async fn backfill_memory_tombstones_in_transaction(
     Ok(())
 }
 
-async fn count_target_space(
+async fn count_target_spaces(
     connection: &mut PgConnection,
-    table: &str,
+    plans: &[TablePlan],
     space: Id,
-) -> Result<i64, MigrationError> {
-    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT COUNT(*) FROM {} WHERE space_id = $1",
-        quote_ident(table)
-    )))
-    .bind(*space.as_uuid())
-    .fetch_one(&mut *connection)
-    .await?)
+) -> Result<BTreeMap<String, i64>, MigrationError> {
+    if plans.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let query = plans
+        .iter()
+        .map(|plan| {
+            let literal = plan.target.replace('\'', "''");
+            format!(
+                "SELECT '{literal}'::text AS table_name, COUNT(*)::bigint AS row_count \
+                 FROM {} WHERE space_id = $1",
+                quote_ident(&plan.target)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    let rows: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .bind(*space.as_uuid())
+        .fetch_all(&mut *connection)
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
+async fn non_empty_space_tables(
+    connection: &mut PgConnection,
+    tables: &[&str],
+    space: Id,
+) -> Result<BTreeSet<String>, MigrationError> {
+    if tables.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let query = tables
+        .iter()
+        .map(|table| {
+            let literal = table.replace('\'', "''");
+            format!(
+                "SELECT '{literal}'::text AS table_name \
+                 FROM (SELECT 1 FROM {} WHERE space_id = $1::uuid LIMIT 1) AS _x",
+                quote_ident(table)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        .bind(*space.as_uuid())
+        .fetch_all(&mut *connection)
+        .await?;
+    Ok(rows.into_iter().collect())
 }
 
 pub async fn count_target_host(
@@ -2283,7 +2329,32 @@ async fn delete_space_rows(
     plans: &[TablePlan],
     space: Id,
 ) -> Result<(), MigrationError> {
+    let mut optional_tables: Vec<&str> = Vec::with_capacity(1 + V54_TABLE_RENAMES.len());
+    optional_tables.push("space_worker_cleanups");
+    optional_tables.extend(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy));
+    let existing_optional = existing_tables(owner_tx, &optional_tables).await?;
+
+    let mut candidates: Vec<&str> = Vec::with_capacity(plans.len() + existing_optional.len());
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for plan in plans {
+        if seen.insert(plan.target.as_str()) {
+            candidates.push(plan.target.as_str());
+        }
+    }
+    for table in &optional_tables {
+        if existing_optional.contains(*table) && seen.insert(*table) {
+            candidates.push(*table);
+        }
+    }
+    let non_empty = non_empty_space_tables(owner_tx, &candidates, space).await?;
+    if non_empty.is_empty() {
+        return Ok(());
+    }
+
     for plan in plans.iter().rev() {
+        if !non_empty.contains(plan.target.as_str()) {
+            continue;
+        }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM {} WHERE space_id = $1::uuid",
             quote_ident(&plan.target)
@@ -2292,7 +2363,7 @@ async fn delete_space_rows(
         .execute(&mut *owner_tx)
         .await?;
     }
-    if table_exists(owner_tx, "space_worker_cleanups").await? {
+    if non_empty.contains("space_worker_cleanups") {
         sqlx::query("DELETE FROM space_worker_cleanups WHERE space_id = $1::uuid")
             .bind(*space.as_uuid())
             .execute(&mut *owner_tx)
@@ -2302,15 +2373,16 @@ async fn delete_space_rows(
     // tables already mirror deletes into `proj_*`; also drain any stray legacy
     // rows if a partial prior run left them behind.
     for (legacy, _) in V54_TABLE_RENAMES {
-        if table_exists(owner_tx, legacy).await? {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DELETE FROM {} WHERE space_id = $1::uuid",
-                quote_ident(legacy)
-            )))
-            .bind(*space.as_uuid())
-            .execute(&mut *owner_tx)
-            .await?;
+        if !non_empty.contains(legacy) {
+            continue;
         }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {} WHERE space_id = $1::uuid",
+            quote_ident(legacy)
+        )))
+        .bind(*space.as_uuid())
+        .execute(&mut *owner_tx)
+        .await?;
     }
     Ok(())
 }
@@ -2324,7 +2396,41 @@ async fn delete_space_rows_chunked(
     plans: &[TablePlan],
     space: Id,
 ) -> Result<(), MigrationError> {
+    let mut optional_tables: Vec<&str> =
+        Vec::with_capacity(1 + V54_TABLE_RENAMES.len() + V69_TABLES.len() + V70_TABLES.len());
+    optional_tables.push("space_worker_cleanups");
+    optional_tables.extend(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy));
+    optional_tables.extend(V69_TABLES);
+    optional_tables.extend(V70_TABLES);
+
+    let non_empty = {
+        let mut tx = owner.begin().await?;
+        set_space_scope(&mut tx, space).await?;
+        let existing_optional = existing_tables(&mut tx, &optional_tables).await?;
+        let mut candidates: Vec<&str> = Vec::with_capacity(plans.len() + existing_optional.len());
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for plan in plans {
+            if seen.insert(plan.target.as_str()) {
+                candidates.push(plan.target.as_str());
+            }
+        }
+        for table in &optional_tables {
+            if existing_optional.contains(*table) && seen.insert(*table) {
+                candidates.push(*table);
+            }
+        }
+        let non_empty = non_empty_space_tables(&mut tx, &candidates, space).await?;
+        tx.rollback().await?;
+        non_empty
+    };
+    if non_empty.is_empty() {
+        return Ok(());
+    }
+
     for plan in plans.iter().rev() {
+        if !non_empty.contains(plan.target.as_str()) {
+            continue;
+        }
         if plan.target == "events" {
             loop {
                 let mut tx = owner.begin().await?;
@@ -2369,25 +2475,17 @@ async fn delete_space_rows_chunked(
             }
         }
     }
-    {
-        let mut check = owner.acquire().await?;
-        let exists = table_exists(&mut check, "space_worker_cleanups").await?;
-        drop(check);
-        if exists {
-            let mut tx = owner.begin().await?;
-            set_space_scope(&mut tx, space).await?;
-            sqlx::query("DELETE FROM space_worker_cleanups WHERE space_id = $1::uuid")
-                .bind(*space.as_uuid())
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
-        }
+    if non_empty.contains("space_worker_cleanups") {
+        let mut tx = owner.begin().await?;
+        set_space_scope(&mut tx, space).await?;
+        sqlx::query("DELETE FROM space_worker_cleanups WHERE space_id = $1::uuid")
+            .bind(*space.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
     }
     for (legacy, _) in V54_TABLE_RENAMES {
-        let mut check = owner.acquire().await?;
-        let exists = table_exists(&mut check, legacy).await?;
-        drop(check);
-        if !exists {
+        if !non_empty.contains(legacy) {
             continue;
         }
         let quoted = quote_ident(legacy);
@@ -2414,10 +2512,7 @@ async fn delete_space_rows_chunked(
     // transaction before verify failed. Purge them explicitly so no unverified
     // totals remain and the next fresh migration is not rejected.
     for table in V69_TABLES.into_iter().chain(V70_TABLES) {
-        let mut check = owner.acquire().await?;
-        let exists = table_exists(&mut check, table).await?;
-        drop(check);
-        if !exists {
+        if !non_empty.contains(table) || plans.iter().any(|plan| plan.target == table) {
             continue;
         }
         let quoted = quote_ident(table);
@@ -2842,14 +2937,18 @@ async fn verify_space_in_transaction(
     } else {
         None
     };
-    let mut counts = Vec::new();
+    let target_counts = count_target_spaces(connection, plans, source.id).await?;
+    let mut counts = Vec::with_capacity(plans.len());
     for plan in plans {
         let source_count = if plan.synthetic {
             if plan.target == "space_cursors" { 1 } else { 0 }
         } else {
             source.counts[&plan.source]
         };
-        let target = count_target_space(connection, &plan.target, source.id).await?;
+        let target = target_counts
+            .get(&plan.target)
+            .copied()
+            .ok_or_else(|| invalid(format!("missing target row count for {}", plan.target)))?;
         let is_rebuilt_projection = V37_TABLES.contains(&plan.target.as_str())
             || V38_PROJECTION_TABLES.contains(&plan.target.as_str())
             || V50_TABLES.contains(&plan.target.as_str())

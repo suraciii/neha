@@ -2331,7 +2331,7 @@ async fn a_fenced_pod_unloads_its_space_and_rejoins_under_a_new_pod_id() {
         eprintln!("skipping PostgreSQL rejoin test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_host(&url).await.unwrap();
     let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -2420,9 +2420,6 @@ async fn a_fenced_pod_unloads_its_space_and_rejoins_under_a_new_pod_id() {
     drop(reopened);
     drop(hosting);
     drop(node);
-    neha_record_sql::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
 }
 
 #[cfg(all(feature = "postgres", feature = "test-support"))]
@@ -2434,7 +2431,7 @@ async fn a_slow_open_from_a_fenced_identity_is_never_published_after_rejoin() {
         );
         return;
     };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_host(&url).await.unwrap();
     let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -2493,9 +2490,6 @@ async fn a_slow_open_from_a_fenced_identity_is_never_published_after_rejoin() {
     assert!(hosting.opening.lock().await.is_empty());
     drop(hosting);
     drop(node);
-    neha_record_sql::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
 }
 
 #[cfg(all(feature = "postgres", feature = "test-support"))]
@@ -2507,7 +2501,7 @@ async fn a_slow_open_stops_after_its_captured_identity_is_fenced_and_rejoined() 
         );
         return;
     };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_host(&url).await.unwrap();
     let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -2564,9 +2558,6 @@ async fn a_slow_open_stops_after_its_captured_identity_is_fenced_and_rejoined() 
     assert!(hosting.spaces.read().await.is_empty());
     drop(hosting);
     drop(node);
-    neha_record_sql::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
 }
 
 #[cfg(feature = "test-support")]
@@ -2772,7 +2763,7 @@ async fn shutdown_waits_for_a_rejoin_drain_and_marks_the_published_identity_drai
         );
         return;
     };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_host(&url).await.unwrap();
     let heartbeat = neha_record_sql::postgres::heartbeat_pool_from(&pool)
         .await
         .unwrap();
@@ -2850,9 +2841,6 @@ async fn shutdown_waits_for_a_rejoin_drain_and_marks_the_published_identity_drai
     drop(hosting);
     drop(old);
     drop(next);
-    neha_record_sql::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
 }
 
 #[cfg(all(feature = "postgres", feature = "test-support"))]
@@ -2905,7 +2893,7 @@ async fn a_fenced_unload_budget_starts_before_waiting_for_the_spaces_lock() {
         eprintln!("skipping PostgreSQL lock-budget test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_host(&url).await.unwrap();
     let node = neha_record_sql::postgres::cluster::ClusterNode::start(
         neha_record_sql::postgres::heartbeat_pool_from(&pool)
             .await
@@ -2947,9 +2935,6 @@ async fn a_fenced_unload_budget_starts_before_waiting_for_the_spaces_lock() {
     drop(guard);
     drop(hosting);
     drop(node);
-    neha_record_sql::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
 }
 
 #[cfg(all(feature = "postgres", feature = "test-support"))]
