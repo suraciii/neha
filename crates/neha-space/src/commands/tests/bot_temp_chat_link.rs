@@ -1,6 +1,7 @@
 //! 24-hour temporary Bot chat link command tests: create, status, revoke,
 //! feature flag gating, secret scanning, Personal Model / Primary Bot refusals,
-//! Bot delete and Personal Model switch auto-revocation, and TempChatGuard limits.
+//! Bot delete and Personal Model switch auto-revocation, TempChatGuard limits,
+//! and Space maintenance reclamation of expired links.
 
 use super::test_support::*;
 
@@ -14,12 +15,13 @@ use neha::surface::{
 };
 
 use super::super::bot_temp_chat_link::{
-    TEMP_CHAT_MAX_MESSAGES, TempChatConsumeError, TempChatGuard, TempChatLimitError,
-    consume_temp_chat_message, read_sealed_link,
+    MAX_GUARD_ENTRIES, TEMP_CHAT_MAX_MESSAGES, TempChatConsumeError, TempChatGuard,
+    TempChatLimitError, consume_temp_chat_message, read_sealed_link,
 };
 use super::super::responses::{BotTempChatRevokeResult, BotTempChatStatusResult};
+use crate::commands::retention_loop::run_once;
 use crate::commands::{Outcome, execute};
-use crate::config::{AddressMode, DeploymentMode, PublicPagesConfig};
+use crate::config::{AddressMode, DeploymentMode, EventRetentionPolicy, PublicPagesConfig};
 use crate::error::ApiError;
 use crate::identity::{Account, Session};
 
@@ -653,4 +655,113 @@ async fn temp_chat_rate_limit_and_persisted_message_cap_survive_guard_reset() {
         .result,
     );
     assert_eq!(status.used_messages, TEMP_CHAT_MAX_MESSAGES);
+}
+
+#[test]
+fn temp_chat_rate_buckets_stay_bounded_under_a_flood_of_distinct_ips() {
+    let guard = TempChatGuard::default();
+    let hash = "a".repeat(64);
+    let t0 = Instant::now();
+    for i in 0..(MAX_GUARD_ENTRIES + 500) {
+        let client = format!("198.51.{}.{}", i / 256, i % 256);
+        assert_eq!(
+            guard.check_and_record_rate(&hash, &client, t0),
+            Ok(()),
+            "a fresh bucket within the window is accepted"
+        );
+    }
+    assert_eq!(
+        guard.tracked_rate_buckets(),
+        MAX_GUARD_ENTRIES,
+        "the guard must evict old buckets rather than grow without bound"
+    );
+}
+
+#[tokio::test]
+async fn space_maintenance_reclaims_expired_temp_chat_links_and_rate_buckets() {
+    let fx = space_with_bots(true).await;
+    run(
+        &fx.space,
+        &fx.owner,
+        CommandCall::BotTempChatCreate(BotTempChatCreate { bot: fx.bot }),
+    )
+    .await
+    .unwrap();
+    let sealed = read_sealed_link(&fx.space.plane.secrets, fx.bot)
+        .await
+        .unwrap()
+        .expect("active sealed link");
+    let guard = &fx.space.plane.temp_chat;
+    let t0 = Instant::now();
+    for _ in 0..10 {
+        assert_eq!(
+            guard.check_and_record_rate(&sealed.token_hash, "198.51.100.7", t0),
+            Ok(())
+        );
+    }
+    assert_eq!(
+        guard.check_and_record_rate(&sealed.token_hash, "198.51.100.7", t0),
+        Err(TempChatLimitError::RateLimited)
+    );
+
+    let just_before =
+        Timestamp::from_microseconds(sealed.expires_at.as_microseconds().saturating_sub(1))
+            .unwrap();
+    let _ = run_once(
+        fx.space.plane.as_ref(),
+        EventRetentionPolicy { retention_days: 0 },
+        just_before,
+    )
+    .await;
+    assert!(
+        read_sealed_link(&fx.space.plane.secrets, fx.bot)
+            .await
+            .unwrap()
+            .is_some(),
+        "a live sealed link must survive Space maintenance"
+    );
+    assert!(
+        fx.space
+            .plane
+            .blobs
+            .get_public_temp_chat(&sealed.token_hash)
+            .await
+            .unwrap()
+            .is_some(),
+        "a live blob pointer must survive Space maintenance"
+    );
+    assert_eq!(
+        guard.check_and_record_rate(&sealed.token_hash, "198.51.100.7", t0),
+        Err(TempChatLimitError::RateLimited),
+        "maintenance must not clear a live link's rate buckets"
+    );
+
+    let _ = run_once(
+        fx.space.plane.as_ref(),
+        EventRetentionPolicy { retention_days: 0 },
+        sealed.expires_at,
+    )
+    .await;
+    assert!(
+        read_sealed_link(&fx.space.plane.secrets, fx.bot)
+            .await
+            .unwrap()
+            .is_none(),
+        "an expired sealed link must be reclaimed"
+    );
+    assert!(
+        fx.space
+            .plane
+            .blobs
+            .get_public_temp_chat(&sealed.token_hash)
+            .await
+            .unwrap()
+            .is_none(),
+        "an expired blob pointer must be reclaimed"
+    );
+    assert_eq!(
+        guard.check_and_record_rate(&sealed.token_hash, "198.51.100.7", t0),
+        Ok(()),
+        "reclaiming an expired link must clear its rate buckets"
+    );
 }

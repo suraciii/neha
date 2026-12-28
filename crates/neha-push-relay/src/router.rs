@@ -85,6 +85,28 @@ pub trait PushRelayBackend: Clone + Send + Sync + 'static {
         now: i64,
     ) -> BackendFuture<'a, Result<Option<PushRelayAuth>, PushRelayError>>;
 
+    /// Resolves several channel credentials, returning one result per
+    /// credential in the same order.
+    ///
+    /// A backend that shares one database overrides this to resolve the whole
+    /// batch in one read transaction; the default resolves them one at a time.
+    fn authenticate_channels<'a>(
+        &'a self,
+        credentials: &'a [(String, String)],
+        now: i64,
+    ) -> BackendFuture<'a, Result<Vec<Option<PushRelayAuth>>, PushRelayError>> {
+        Box::pin(async move {
+            let mut results = Vec::with_capacity(credentials.len());
+            for (channel_id, stream_token) in credentials {
+                results.push(
+                    self.authenticate_channel(channel_id, stream_token, now)
+                        .await?,
+                );
+            }
+            Ok(results)
+        })
+    }
+
     /// Returns the stored channel status.
     fn channel_status<'a>(
         &'a self,
@@ -475,16 +497,27 @@ async fn authenticate_channels<B: PushRelayBackend>(
         ));
     }
     let now = relay_now();
+    let pairs: Vec<(String, String)> = credentials
+        .iter()
+        .map(|credential| {
+            (
+                credential.channel_id.clone(),
+                credential.stream_token.clone(),
+            )
+        })
+        .collect();
+    let results = app.backend.authenticate_channels(&pairs, now).await?;
+    if results.len() != credentials.len() {
+        return Err(PushRelayError::internal(
+            "the Push Relay backend did not resolve every channel credential",
+        ));
+    }
     let mut seen = HashSet::new();
     let mut accepted = Vec::with_capacity(credentials.len());
-    for credential in credentials {
+    for (credential, auth) in credentials.into_iter().zip(results) {
         if !seen.insert(credential.channel_id.clone()) {
             return Err(PushRelayError::invalid("duplicate channel credentials"));
         }
-        let auth = app
-            .backend
-            .authenticate_channel(&credential.channel_id, &credential.stream_token, now)
-            .await?;
         if auth.is_none() {
             return Err(PushRelayError::unauthorized(
                 "the Push Relay channel credentials are not valid",
@@ -652,12 +685,18 @@ async fn ack<B: PushRelayBackend>(
     }
     // Pass 2: authenticate every channel before deleting anything.
     let now = relay_now();
+    let credentials: Vec<(String, String)> = validated
+        .iter()
+        .map(|(channel_id, stream_token, _)| (channel_id.clone(), stream_token.clone()))
+        .collect();
+    let results = app.backend.authenticate_channels(&credentials, now).await?;
+    if results.len() != validated.len() {
+        return Err(PushRelayError::internal(
+            "the Push Relay backend did not resolve every channel credential",
+        ));
+    }
     let mut batch: Vec<(String, Vec<String>)> = Vec::with_capacity(validated.len());
-    for (channel_id, stream_token, message_ids) in validated {
-        let auth = app
-            .backend
-            .authenticate_channel(&channel_id, &stream_token, now)
-            .await?;
+    for ((channel_id, _, message_ids), auth) in validated.into_iter().zip(results) {
         if auth.is_none() {
             return Err(PushRelayError::unauthorized(
                 "the Push Relay channel credentials are not valid",
@@ -711,7 +750,6 @@ async fn stream<B: PushRelayBackend>(
         ));
     }
     let keepalive = app.runtime.keepalive_interval();
-    let poll_interval = app.runtime.poll_interval();
     let touch_interval = app.runtime.touch_interval();
     let (sender, receiver) = mpsc::channel::<Result<Event, Infallible>>(64);
     let task_app = Arc::clone(&app);
@@ -723,11 +761,14 @@ async fn stream<B: PushRelayBackend>(
         let mut delivered: HashSet<String> = HashSet::new();
         let mut last_touch = Instant::now();
         let mut force_touch = false;
-        let mut poll_tick = tokio::time::interval(poll_interval);
-        poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        poll_tick.tick().await;
         let mut send_shutdown_comment = false;
         'stream: loop {
+            // Rebuild the backlog timer on every pass so a health-change wake
+            // switches this already-open stream between the healthy and
+            // degraded poll intervals immediately.
+            let mut poll_tick = tokio::time::interval(task_app.runtime.poll_interval());
+            poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            poll_tick.tick().await;
             if task_app.runtime.is_shutting_down()
                 || *shutdown_rx.borrow_and_update()
                 || !task_app.runtime.enabled()

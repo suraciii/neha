@@ -668,6 +668,69 @@ async fn push_relay_stream_keepalive_and_shutdown_end_the_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn push_relay_stream_switches_polling_when_notification_health_changes() {
+    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Standalone, true).await;
+    let cookie = fixture.set_up(true).await;
+    let relay = &fixture._running.hosting.cp.push_relay;
+    // Keep the healthy fallback at its production thirty seconds; shorten only
+    // the degraded fallback so the test stays fast.
+    relay.set_stream_timings(Duration::from_secs(60), Duration::from_millis(25));
+    let channel = create_channel(&fixture, &cookie).await;
+    let channel_id = channel["channel_id"].as_str().unwrap().to_owned();
+    let stream_token = channel["stream_token"].as_str().unwrap().to_owned();
+    let store = &fixture._running.hosting.cp.store;
+    let now = neha_host::control_plane::push_relay::relay_now();
+    // Store the initial backlog without a wake so opening the stream does not
+    // leave a targeted wake ahead of the notification-health change.
+    store
+        .enqueue_push_relay_message(&channel_id, &[1_u8; 16], "aes128gcm", 60, now)
+        .await
+        .expect("stored initial ciphertext");
+    let mut stream = fixture
+        .client
+        .post(format!("{}/api/push-relay/stream", fixture.base))
+        .header(reqwest::header::HOST, &fixture.authority)
+        .header(reqwest::header::ORIGIN, &fixture.origin)
+        .json(&json!({"channels": [{"channel_id": channel_id, "stream_token": stream_token}]}))
+        .send()
+        .await
+        .expect("a stream response");
+    assert_eq!(stream.status(), StatusCode::OK);
+    let mut buffer = String::new();
+    let (_, initial) = next_sse_event(&mut stream, &mut buffer)
+        .await
+        .expect("the stream replays its initial backlog");
+    assert_eq!(initial["channel_id"], json!(channel_id));
+
+    // Degrading notifications wakes the open stream. The sentinel consumes that
+    // wake, and the probe stored without any wake then proves the stream rebuilt
+    // its poll timer at the degraded interval instead of keeping the
+    // thirty-second healthy one.
+    relay.set_notify_healthy(false);
+    store
+        .enqueue_push_relay_message(&channel_id, &[2_u8; 16], "aes128gcm", 60, now + 1)
+        .await
+        .expect("stored sentinel");
+    let (_, sentinel) = next_sse_event(&mut stream, &mut buffer)
+        .await
+        .expect("the health-change wake delivers the sentinel");
+    assert_eq!(sentinel["channel_id"], json!(channel_id));
+
+    store
+        .enqueue_push_relay_message(&channel_id, &[3_u8; 16], "aes128gcm", 60, now + 2)
+        .await
+        .expect("stored probe");
+    let (event, probe) = next_sse_event(&mut stream, &mut buffer)
+        .await
+        .expect("the rebuilt degraded interval delivers the probe promptly");
+    assert_eq!(event, "message");
+    assert_eq!(probe["channel_id"], json!(channel_id));
+
+    drop(stream);
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn push_relay_can_be_disabled_at_runtime() {
     let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Standalone, true).await;
     let cookie = fixture.set_up(true).await;

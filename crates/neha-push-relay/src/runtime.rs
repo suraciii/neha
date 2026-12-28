@@ -8,8 +8,9 @@
 //!
 //! The relay stores ciphertext only. On PostgreSQL the Host store emits
 //! `NOTIFY neha_push_relay` and a listener on every Host Pod wakes its own
-//! streams; a stream also rechecks the backlog on a short interval so a dropped
-//! notification self-heals.
+//! streams; a stream also rechecks the backlog on its own interval so a dropped
+//! notification self-heals. That interval is short while the listener is
+//! disconnected and relaxes once it is healthy again.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,9 +26,15 @@ pub const PG_NOTIFY_CHANNEL: &str = "neha_push_relay";
 /// out an idle stream.
 pub const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(4 * 60);
 
-/// How often an open stream rechecks the backlog even without a wake, so a
-/// missed PostgreSQL notification or a cross-Pod write still arrives promptly.
-pub const STREAM_POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// How often an open stream rechecks the backlog while PostgreSQL
+/// notifications are reaching this Host. The listener wakes streams directly,
+/// so this only bounds how long a missed cross-Pod notification can hide.
+pub const STREAM_HEALTHY_POLL_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How often an open stream rechecks the backlog while the PostgreSQL
+/// notification listener is disconnected, so a cross-Pod write still arrives
+/// promptly.
+pub const STREAM_DEGRADED_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// How often an open stream refreshes its channels' `last_seen` stamps and
 /// detects deleted or revoked channels.
@@ -125,11 +132,13 @@ impl Drop for StreamGuard {
 /// The built-in Push Relay state one Control Plane owns.
 pub struct PushRelay {
     enabled: AtomicBool,
+    notify_healthy: AtomicBool,
     wake: tokio::sync::broadcast::Sender<WakeSignal>,
     shutdown: tokio::sync::watch::Sender<bool>,
     rate: Mutex<HashMap<String, VecDeque<Instant>>>,
     streams: Arc<Mutex<StreamTracker>>,
     keepalive: Mutex<Duration>,
+    healthy_poll_interval: Mutex<Duration>,
     poll_interval: Mutex<Duration>,
     touch_interval: Mutex<Duration>,
     rate_limit: Mutex<(usize, Duration)>,
@@ -185,19 +194,25 @@ impl PushRelay {
         let (shutdown, _) = tokio::sync::watch::channel(false);
         Self {
             enabled: AtomicBool::new(enabled),
+            notify_healthy: AtomicBool::new(true),
             wake,
             shutdown,
             rate: Mutex::new(HashMap::new()),
             streams: Arc::new(Mutex::new(StreamTracker::new())),
             keepalive: Mutex::new(SSE_KEEPALIVE_INTERVAL),
-            poll_interval: Mutex::new(STREAM_POLL_INTERVAL),
+            healthy_poll_interval: Mutex::new(STREAM_HEALTHY_POLL_INTERVAL),
+            poll_interval: Mutex::new(STREAM_DEGRADED_POLL_INTERVAL),
             touch_interval: Mutex::new(STREAM_TOUCH_INTERVAL),
             rate_limit: Mutex::new((PUSH_RATE_LIMIT, PUSH_RATE_WINDOW)),
         }
     }
 
     /// Replaces the stream timings, for tests that cannot wait four minutes
-    /// for a keep-alive comment.
+    /// for a keep-alive comment or two seconds for a degraded backlog recheck.
+    ///
+    /// `poll_interval` replaces the degraded recheck interval; the healthy
+    /// interval keeps its production value so notification-health tests stay
+    /// honest.
     #[doc(hidden)]
     pub fn set_stream_timings(&self, keepalive: Duration, poll_interval: Duration) {
         *self
@@ -240,13 +255,20 @@ impl PushRelay {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The backlog recheck interval.
+    /// The backlog recheck interval for the current notification health.
     #[must_use]
     pub fn poll_interval(&self) -> Duration {
-        *self
-            .poll_interval
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        if self.notify_healthy() {
+            *self
+                .healthy_poll_interval
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        } else {
+            *self
+                .poll_interval
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
     }
 
     /// The channel activity refresh interval.
@@ -281,6 +303,23 @@ impl PushRelay {
     #[must_use]
     pub fn enabled(&self) -> bool {
         self.enabled.load(Ordering::SeqCst)
+    }
+
+    /// Returns whether cross-Pod Push Relay notifications are reaching this
+    /// Host's open streams.
+    #[must_use]
+    pub fn notify_healthy(&self) -> bool {
+        self.notify_healthy.load(Ordering::SeqCst)
+    }
+
+    /// Records whether the PostgreSQL notification listener is connected.
+    ///
+    /// A health change wakes every open stream so it rebuilds its backlog timer
+    /// from the new interval immediately instead of waiting out the old one.
+    pub fn set_notify_healthy(&self, healthy: bool) {
+        if self.notify_healthy.swap(healthy, Ordering::SeqCst) != healthy {
+            self.wake_all();
+        }
     }
 
     /// Returns the public Push Relay base URL for one shareable HTTPS origin,
@@ -550,5 +589,29 @@ mod tests {
             relay.is_push_rate_limited(&format!("ch-{}", RATE_BUCKETS - 2)),
             "other active channels keep their buckets"
         );
+    }
+
+    #[test]
+    fn notification_health_switches_the_poll_interval_and_wakes_open_streams() {
+        let relay = PushRelay::for_test();
+        let mut wake = relay.subscribe_wake();
+        assert_eq!(relay.poll_interval(), STREAM_HEALTHY_POLL_INTERVAL);
+
+        relay.set_notify_healthy(false);
+        assert_eq!(relay.poll_interval(), STREAM_DEGRADED_POLL_INTERVAL);
+        assert_eq!(wake.try_recv().unwrap(), WakeSignal::All);
+
+        relay.set_notify_healthy(false);
+        assert!(
+            wake.try_recv().is_err(),
+            "only a health change wakes open streams"
+        );
+
+        relay.set_stream_timings(Duration::from_secs(60), Duration::from_millis(25));
+        assert_eq!(relay.poll_interval(), Duration::from_millis(25));
+
+        relay.set_notify_healthy(true);
+        assert_eq!(relay.poll_interval(), STREAM_HEALTHY_POLL_INTERVAL);
+        assert_eq!(wake.try_recv().unwrap(), WakeSignal::All);
     }
 }

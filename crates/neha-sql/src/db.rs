@@ -73,6 +73,8 @@ pub enum LockKey<'a> {
     HostSpaceDirectory(&'a str),
     /// Serializes Deployment plugin settings and OAuth client mutations (`734_220_112`).
     HostPlugins,
+    /// Elects one Host Pod per schema to run the Push Relay GC sweep (`734_220_113`, non-blocking).
+    HostPushRelayGc,
 }
 
 /// Typed SQL parameter value preserving PostgreSQL parameter types for `NULL`.
@@ -1339,6 +1341,10 @@ fn pg_lock_args(key: LockKey<'_>) -> (&'static str, Option<String>) {
             ("hashtextextended($1, 0)", Some(space_id.to_owned()))
         }
         LockKey::HostPlugins => ("734_220_112", None),
+        LockKey::HostPushRelayGc => (
+            "734_220_113, hashtext(COALESCE(current_schema(), ''))",
+            None,
+        ),
     }
 }
 

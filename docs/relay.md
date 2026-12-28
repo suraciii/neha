@@ -199,7 +199,7 @@ Generate an entry and its plaintext invite token with `neha-relay token generate
 neha-relay token generate --label alice --max-active-tunnels 2
 ```
 
-With `neha-relay` in a container, run the same command through Compose:
+Use a nonempty label and set `--max-active-tunnels` to at least `1`. With `neha-relay` in a container, run the same command through Compose:
 
 ```bash
 docker compose run --rm relay token generate --label alice
@@ -222,7 +222,7 @@ Then:
 
 5. Recreate the relay with `docker compose up -d`.
 
-The relay checks `tokens.toml` when a new tunnel authenticates and reloads it when the file's modification time changes. A new entry works without a restart. Removing an entry refuses new connections with that token; restart the relay to drop tunnels that are already connected. The relay keeps no state, and every valid computer reconnects with the same slug. The command exits with an error for an empty label or a `max_active_tunnels` below `1`.
+The relay checks `tokens.toml` every five seconds and reloads it when the modification time changes. After a successful reload, new entries work immediately and removed tokens can no longer open tunnels. Removing a token also closes its Push Relay channels. If the file becomes unreadable or invalid, the relay refuses new token-based connections and Push Relay requests until it can reload the file. Existing tunnels stay open; restart the relay to disconnect them. Computers with valid tokens reconnect with the same slug.
 
 Keep `tokens.toml` free of plaintext tokens: only the hash belongs in the file. Give the plaintext token to its owner once, over a channel you trust.
 
@@ -343,7 +343,7 @@ The relay's public listener carries plain HTTP and expects a TLS proxy in front.
 | `--relay official` is refused | No official relay is configured. Pass your self-hosted relay URL, such as `--relay https://relay.example.com`. |
 | `--relay` is refused beside `--domain` | A Space has one external origin. Use the relay or the proxy path, not both. |
 | A token cannot add another computer | The token reached its active-tunnel limit: two for the single `NEHA_RELAY_TOKEN`, or the `max_active_tunnels` in its `tokens.toml` entry (default `2`). Restart or remove an unused computer, or generate another token. |
-| Editing `tokens.toml` does not remove a live tunnel | The file reloads for new connections only. Restart the relay to drop connected tunnels; valid computers reconnect automatically. |
+| Editing `tokens.toml` does not remove a live tunnel | Reloading affects new connections and Push Relay channels, not established tunnels. Restart the relay to drop connected tunnels; valid computers reconnect automatically. |
 | WebSocket pages disconnect through your own proxy | The proxy must forward `Host`, `Upgrade`, and `Connection` to the relay's public listener. |
 
 

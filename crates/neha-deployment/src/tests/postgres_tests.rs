@@ -137,7 +137,10 @@ async fn sqlite_and_postgres_host_schemas_agree_on_tables_and_indexes() {
     let directory = tempfile::tempdir().unwrap();
     let host = neha_host::store::schema::schema_snapshot(directory.path()).await;
     let postgres_host_tables = postgres_tables(HOST_SCHEMA);
-    let host_index_statements: Vec<&str> = HOST_SCHEMA.to_vec();
+    let relay_indexes = neha_host::store::schema::PUSH_RELAY_INDEXES
+        .map(|(name, target)| format!("CREATE INDEX IF NOT EXISTS {name} ON {target}"));
+    let mut host_index_statements = HOST_SCHEMA.to_vec();
+    host_index_statements.extend(relay_indexes.iter().map(String::as_str));
     let postgres_host_indexes = postgres_indexes(&host_index_statements);
     const PG_ONLY_HOST_TABLES: [&str; 3] = ["host_schema", "auth_state", "rate_limit_attempts"];
     for table in PG_ONLY_HOST_TABLES {

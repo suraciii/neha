@@ -6,7 +6,7 @@
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
@@ -170,7 +170,7 @@ const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
 /// `neha-space` does not depend on `neha-host`; the deployment tests assert
 /// this stays equal to `neha_host::HOST_SCHEMA_VERSION` so a Host schema bump
 /// cannot silently drift from exported source metadata.
-pub const SPACE_EXPORT_HOST_SCHEMA_VERSION: i64 = 22;
+pub const SPACE_EXPORT_HOST_SCHEMA_VERSION: i64 = 23;
 /// Maximum concurrent subscription catch-up / lag-recovery DB reads per Space.
 pub(crate) const CATCHUP_RECOVERY_PERMITS: usize = 8;
 /// How many pairing attempts one User may have in a window.
@@ -239,9 +239,8 @@ pub struct SpaceServer {
     closed: Arc<AtomicBool>,
     /// Connected browser WebSockets, for the metrics gauge.
     pub(crate) ws_clients: AtomicU64,
-    /// In-flight temporary Bot chat SSE streams, held across each
-    /// `POST /c/.../messages` response so Cluster passivation waits for them.
-    pub(crate) active_temp_chats: Arc<AtomicUsize>,
+    /// In-flight temporary Bot chat turns also block Cluster passivation.
+    pub(crate) temp_chat_turns: Arc<tokio::sync::Semaphore>,
     /// When this Space first had no clients, Runs, or Computers.
     idle_since: Mutex<Option<Instant>>,
     /// Accepted sockets whose upgrade task has not finished, for the stop wait.

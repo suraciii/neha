@@ -1,5 +1,5 @@
-//! Periodic bounded retention for historical `events` rows and 7-day
-//! `commands` idempotency receipts.
+//! Periodic bounded retention for historical `events` rows, 7-day `commands`
+//! idempotency receipts, and expired 24-hour temporary Bot chat links.
 //!
 //! Runs inside each live Space runtime (standalone and clustered) with an
 //! initial offset + deterministic jitter so Space cold-wake bursts and
@@ -9,9 +9,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use neha::time::Timestamp;
-use neha_record::store::{RecordBackend, StoreError};
+use neha_record::store::{ProjectedStore, StoreError};
 use tokio::sync::broadcast;
 
+use crate::commands::bot_temp_chat_link::sweep_expired_temp_chat_links;
 use crate::commands::plane::CommandPlane;
 use crate::config::{COMMAND_TTL_DAYS, EVENT_RETENTION_MIN_EVENTS, EventRetentionPolicy};
 
@@ -41,12 +42,14 @@ fn initial_delay_for_space(space_id: Option<&str>) -> Duration {
     INITIAL_DELAY + Duration::from_secs(jitter)
 }
 
-/// Runs one bounded maintenance pass (`events` retention + `commands` 7-day TTL).
+/// Runs one bounded maintenance pass (`events` retention, `commands` 7-day TTL,
+/// and expired temporary chat link reclamation).
 pub(crate) async fn run_once(
-    store: &dyn RecordBackend,
+    plane: &CommandPlane,
     policy: EventRetentionPolicy,
     now: Timestamp,
 ) -> RetentionTick {
+    let store: &ProjectedStore = plane.store.as_ref();
     if policy.is_active() {
         match store
             .prune_events(policy.retention_days, EVENT_RETENTION_MIN_EVENTS, now)
@@ -103,6 +106,16 @@ pub(crate) async fn run_once(
         }
     }
 
+    let reclaimed = sweep_expired_temp_chat_links(plane, now).await;
+    if reclaimed > 0 {
+        tracing::info!(
+            target: "neha::space",
+            event = "temp_chat.expired_reclaimed",
+            reclaimed,
+            "reclaimed expired temporary chat link blobs and sealed secrets"
+        );
+    }
+
     RetentionTick::Continue
 }
 
@@ -128,7 +141,7 @@ pub(crate) fn spawn(
                         break;
                     }
                     let now = plane.expiry.clock().now();
-                    if run_once(plane.store.as_ref(), policy, now).await == RetentionTick::Stop {
+                    if run_once(plane.as_ref(), policy, now).await == RetentionTick::Stop {
                         break;
                     }
                 }
