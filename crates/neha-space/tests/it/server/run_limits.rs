@@ -671,7 +671,7 @@ async fn compaction_stops_before_the_summary_and_main_requests_when_the_deadline
         2,
         Duration::from_secs(61),
         vec![
-            ClockReply::Text("x".repeat(4_000)),
+            ClockReply::Text("ack".to_owned()),
             ClockReply::Text("[]".to_owned()),
             ClockReply::Text("summary must not be requested".to_owned()),
             ClockReply::Text("main request must not be sent".to_owned()),
@@ -691,7 +691,11 @@ async fn compaction_stops_before_the_summary_and_main_requests_when_the_deadline
         "succeeded"
     );
 
-    let second = run_of(&submit(&mut socket, chat, "second", None).await);
+    // A short first reply leaves the post-run history below the 144-token
+    // retained tail, so no background pre-compaction runs after the first
+    // turn. The second Message is long enough to give the pre-run compaction
+    // a span to summarize, so its flush is the request the deadline overtakes.
+    let second = run_of(&submit(&mut socket, chat, &long_text("second ", 960), None).await);
     let finished = wait_finished(&mut socket, second).await;
     assert_eq!(finished["status"], "failed");
     assert_eq!(requests.load(Ordering::SeqCst), 2);

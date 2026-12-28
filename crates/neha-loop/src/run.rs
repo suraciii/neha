@@ -38,7 +38,8 @@ use calls::{StepCall, recorded_tool_offered, refuses_before_observation, screen_
 use projection::Anchor;
 pub use projection::{
     KEPT_TOOL_RESULTS, chars_of, context_threshold, estimate_tokens, estimate_tokens_with_system,
-    input_budget, message_chars, prune_for_budget, retain_tokens, wire_max_output,
+    input_budget, message_chars, prune_for_budget, retain_tokens, soft_line_threshold,
+    wire_max_output,
 };
 #[cfg(test)]
 use request::final_reply;

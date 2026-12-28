@@ -3900,6 +3900,37 @@ pub fn append_background_processes(history: &mut Vec<LoopMessage>, note: Option<
     }
 }
 
+/// Attaches the compacted-history recall hints to the last User turn in
+/// `history`, keeping the System Prompt and every earlier turn byte-identical.
+///
+/// The hint block is Space-produced data, never a new User turn: a history
+/// that ends in Tool or Assistant Messages still annotates the User Message
+/// that started the Run, and a history without a User turn is left untouched.
+pub fn attach_recalled_history_hints(history: &mut [LoopMessage], block: &str) {
+    if block.is_empty() {
+        return;
+    }
+    let Some(last_user) = history
+        .iter_mut()
+        .rev()
+        .find(|entry| entry.role == LoopRole::User)
+    else {
+        return;
+    };
+    if last_user
+        .content
+        .as_deref()
+        .is_some_and(|content| content.contains(block))
+    {
+        return;
+    }
+    let content = last_user.content.get_or_insert_default();
+    if !content.is_empty() {
+        content.push_str("\n\n");
+    }
+    content.push_str(block);
+}
+
 fn format_background_processes(
     rows: &[neha_record::store::background::BackgroundProcessRow],
     home_computer: Option<Id>,

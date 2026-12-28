@@ -155,6 +155,43 @@ impl HistoryRequest {
                 }),
         }
     }
+
+    /// Captures the read scope for a background compaction after a Run
+    /// completed.
+    ///
+    /// The snapshot freezes at `completion_seq`, the last event the completed
+    /// Run wrote, so it includes the Run's final reply and excludes every
+    /// Message written after it. The Run row is read from the store by the
+    /// request's `run` identifier instead of the live hot state, so a
+    /// background task can load the snapshot after the Run left memory. No
+    /// steers or deliveries are named: the compaction reads the Chat history
+    /// those Messages already belong to.
+    #[must_use]
+    pub fn for_post_run_compaction(
+        run: Id,
+        chat: Id,
+        thread: Option<Id>,
+        group: bool,
+        bot: Id,
+        acting: Id,
+        completion_seq: Seq,
+    ) -> Self {
+        Self {
+            run,
+            chat,
+            thread,
+            group,
+            bot,
+            acting,
+            after: Seq::ZERO,
+            cutoff: completion_seq,
+            run_seq: completion_seq,
+            subagent: None,
+            message_ids: Vec::new(),
+            run_ids: Vec::new(),
+            include_subagent_catalog: false,
+        }
+    }
 }
 
 /// Every projected row one prompt or recovery plan reads, from one transaction.
