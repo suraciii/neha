@@ -132,6 +132,10 @@ pub enum CodingLiveStatus {
     Working,
 }
 
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
 /// One turn of a coding conversation, as a Computer reduces it and the Space
 /// stores it.
 ///
@@ -148,12 +152,28 @@ pub struct CodingConversationTurn {
     /// The instruction the Bot sent to the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// The safe basename of an input file passed to the agent when no inline
+    /// prompt text could be recovered (for example `cat handoff.md | dsh`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_source: Option<String>,
     /// The agent's reply paragraphs, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,
     /// What the agent is doing now; only present while it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_status: Option<CodingLiveStatus>,
+    /// How many structured tool actions the agent has started in the retained
+    /// stream; only populated while it runs.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub activity_count: u32,
+    /// Whether the running agent has emitted non-empty stdout that does not
+    /// follow a structured JSON event stream; only true while it runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unstructured_output: bool,
+    /// When the running process last emitted output, when known; only
+    /// populated while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<crate::time::Timestamp>,
     /// How the turn ended, or that it still runs.
     #[serde(default)]
     pub status: CodingTurnStatus,
@@ -183,6 +203,8 @@ pub struct CodingConversationInput<'a> {
     pub running: bool,
     /// How many stdout bytes the ring dropped before the retained output.
     pub lost_bytes: u64,
+    /// When the running process last emitted output, when known.
+    pub last_activity_at: Option<crate::time::Timestamp>,
 }
 
 /// Whether a session id may be copied into a shell.
@@ -324,6 +346,11 @@ pub fn parse_coding_conversation_turn(
             None => None,
         },
     };
+    let prompt_source = if prompt.is_none() {
+        extract_prompt_source_from_command(kind, input.command)
+    } else {
+        None
+    };
 
     let mut replies_truncated = false;
     let replies = collect_replies(std::mem::take(&mut outcome.replies), &mut replies_truncated);
@@ -331,13 +358,19 @@ pub fn parse_coding_conversation_turn(
         truncated = true;
     }
 
+    let unstructured_output =
+        input.running && !saw_events && (!stdout.trim().is_empty() || input.lost_bytes > 0);
     let live_status = if input.running {
         if let Some(category) = outcome.active_tools.current() {
             Some(category)
-        } else if replies.is_empty() {
-            Some(CodingLiveStatus::Waiting)
-        } else {
+        } else if outcome.saw_activity
+            || !replies.is_empty()
+            || input.lost_bytes > 0
+            || unstructured_output
+        {
             Some(CodingLiveStatus::Working)
+        } else {
+            Some(CodingLiveStatus::Waiting)
         }
     } else {
         None
@@ -406,8 +439,20 @@ pub fn parse_coding_conversation_turn(
             .take()
             .filter(|session_id| is_safe_session_id(session_id)),
         prompt,
+        prompt_source,
         replies,
         live_status,
+        activity_count: if input.running {
+            outcome.activity_count
+        } else {
+            0
+        },
+        unstructured_output,
+        last_activity_at: if input.running {
+            input.last_activity_at
+        } else {
+            None
+        },
         status,
         error,
         truncated,
@@ -800,68 +845,93 @@ fn logical_command_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-/// Returns the first non-blank logical command line, keeping newlines inside
-/// quotes while skipping leading whitespace-only lines.
-fn first_logical_command_line(command: &str) -> &str {
-    logical_command_lines(command)
-        .into_iter()
-        .next()
-        .unwrap_or("")
+fn is_coding_agent_name(name: &str) -> bool {
+    matches!(name, "dsh" | "pi" | "codex" | "claude" | "agy" | "opencode")
+}
+
+/// If `tokens[index..]` is `cat <file> | <coding-agent ...>`, returns the
+/// token index of the downstream coding agent and the single file argument
+/// passed to `cat`.
+fn piped_cat_to_agent(tokens: &[CommandToken], index: usize) -> Option<(usize, &str)> {
+    if normalized_command_name(tokens.get(index)) != "cat" {
+        return None;
+    }
+    let mut cursor = index + 1;
+    let mut file: Option<&str> = None;
+    while cursor < tokens.len() {
+        let token = &tokens[cursor];
+        if !token.quoted && token.value == "|" {
+            let rhs_tokens = &tokens[cursor + 1..];
+            let rhs_offset = executable_index(rhs_tokens);
+            let rhs_index = cursor + 1 + rhs_offset;
+            let rhs_name = normalized_command_name(tokens.get(rhs_index));
+            if is_coding_agent_name(&rhs_name) {
+                return file.map(|path| (rhs_index, path));
+            }
+            return None;
+        }
+        if is_command_separator(token) {
+            return None;
+        }
+        if !token.quoted && token.value == "--" {
+            cursor += 1;
+            continue;
+        }
+        if !token.quoted && token.value.starts_with('-') {
+            cursor += 1;
+            continue;
+        }
+        if file.is_some() {
+            return None;
+        }
+        file = Some(token.value.as_str());
+        cursor += 1;
+    }
+    None
+}
+
+/// Walks quote-aware logical lines, skipping comments and pure prelude lines
+/// (such as `unset DEEPSEEK_API_KEY` or `set -euo pipefail`), and returns the
+/// first line that resolves to an executable command.
+fn first_executable_command_tokens(text: &str) -> (Vec<CommandToken>, usize) {
+    let mut fallback = (Vec::new(), 0);
+    for (idx, line) in logical_command_lines(text).into_iter().enumerate() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let tokens = tokenize_command(line);
+        let mut index = executable_index(&tokens);
+        if let Some((rhs_index, _)) = piped_cat_to_agent(&tokens, index) {
+            index = rhs_index;
+        }
+        if index < tokens.len() {
+            return (tokens, index);
+        }
+        if idx == 0 {
+            fallback = (tokens, index);
+        }
+    }
+    fallback
 }
 
 /// Tokenizes a command's headline and unwraps `sh`/`bash`/`zsh` `-c '...'`
-/// wrappers (including after `cd ... &&` or `env ...`) so detection, session
-/// id extraction, and prompt extraction all see the inner coding-agent command.
+/// wrappers (including after `cd ... &&`, `env ...`, or multi-line prelude
+/// builtins) so detection, session id extraction, and prompt extraction all
+/// see the inner coding-agent command.
 fn resolved_command_tokens(command: &str) -> (Vec<CommandToken>, usize) {
-    let mut tokens = tokenize_command(first_logical_command_line(command));
-    let mut index = executable_index(&tokens);
+    let (mut tokens, mut index) = first_executable_command_tokens(command);
     for _ in 0..MAX_SHELL_UNWRAP_DEPTH {
         let Some(script) = shell_c_script(&tokens, index) else {
             break;
         };
-        // A multi-line `-c` script may start with prelude lines like
-        // `set -euo pipefail` before the coding-agent line; walk quote-aware
-        // logical lines until one resolves past prelude builtins.
-        let mut next = None;
-        for line in logical_command_lines(script) {
-            if line.starts_with('#') {
-                continue;
-            }
-            let inner = tokenize_command(line);
-            let inner_index = executable_index(&inner);
-            if inner_index < inner.len() {
-                next = Some((inner, inner_index));
-                break;
-            }
-        }
-        let Some((inner, inner_index)) = next else {
+        let (inner, inner_index) = first_executable_command_tokens(script);
+        if inner_index >= inner.len() {
             break;
-        };
+        }
         tokens = inner;
         index = inner_index;
     }
     (tokens, index)
-}
-
-// The command's headline: its first non-blank line, trimmed, with the offset
-// just past that line. A recorded command may be preceded by a blank line and
-// may carry a heredoc body; neither is part of the executable line.
-fn command_headline(command: &str) -> (&str, usize) {
-    let mut offset = 0;
-    for line in command.split('\n') {
-        let line_end = offset + line.len();
-        let trimmed = line.strip_suffix('\r').unwrap_or(line).trim();
-        if !trimmed.is_empty() {
-            let rest = if line_end < command.len() {
-                line_end + 1
-            } else {
-                line_end
-            };
-            return (trimmed, rest);
-        }
-        offset = line_end + 1;
-    }
-    ("", command.len())
 }
 
 // The next argument after one of these is prompt text, not another option.
@@ -1671,15 +1741,179 @@ fn collect_heredoc_body(rest: &str, delimiter: &str, strip_tabs: bool) -> Option
 }
 
 fn extract_heredoc_prompt(command: &str) -> Option<(String, bool)> {
-    let (header, rest) = command_headline(command);
-    let marker = find_heredoc_marker(header)?;
-    let (strip_tabs, delimiter) = parse_heredoc_delimiter(header, marker)?;
-    let body = collect_heredoc_body(&command[rest..], &delimiter, strip_tabs)?;
-    let cleaned = clean_text(&body);
-    if cleaned.is_empty() {
+    let mut offset = 0;
+    for line in command.split('\n') {
+        let line_end = offset + line.len();
+        let trimmed = line.strip_suffix('\r').unwrap_or(line).trim();
+        let rest = if line_end < command.len() {
+            line_end + 1
+        } else {
+            line_end
+        };
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            offset = rest;
+            continue;
+        }
+        if let Some(marker) = find_heredoc_marker(trimmed) {
+            let (strip_tabs, delimiter) = parse_heredoc_delimiter(trimmed, marker)?;
+            let body = collect_heredoc_body(&command[rest..], &delimiter, strip_tabs)?;
+            let cleaned = clean_text(&body);
+            if cleaned.is_empty() {
+                return None;
+            }
+            return Some(truncate_bytes(&cleaned, MAX_PROMPT_BYTES));
+        }
+        // Keep scanning past pure prelude lines (`unset ...`, `export ...`,
+        // `set ...`, `cd ...`, `umask ...`) so a heredoc on the following
+        // coding-agent line is still captured.
+        let tokens = tokenize_command(trimmed);
+        if executable_index(&tokens) < tokens.len() {
+            return None;
+        }
+        offset = rest;
+    }
+    None
+}
+
+const MAX_PROMPT_SOURCE_BYTES: usize = 128;
+
+/// Returns a safe, basename-only filename when `raw` names an ordinary prompt
+/// file (never parent directories, `/dev/null`, flags, or shell syntax).
+fn safe_prompt_source_basename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed == "/dev/null"
+        || trimmed.eq_ignore_ascii_case("nul")
+        || trimmed.eq_ignore_ascii_case("null")
+    {
         return None;
     }
-    Some(truncate_bytes(&cleaned, MAX_PROMPT_BYTES))
+    let base = command_basename(trimmed).trim();
+    if base.is_empty()
+        || base.len() > MAX_PROMPT_SOURCE_BYTES
+        || base == "."
+        || base == ".."
+        || base.starts_with('-')
+        || base.eq_ignore_ascii_case("nul")
+        || base.eq_ignore_ascii_case("null")
+    {
+        return None;
+    }
+    if base.chars().any(|ch| {
+        ch.is_control()
+            || matches!(
+                ch,
+                '$' | '`' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '*' | '?' | '"' | '\''
+            )
+    }) {
+        return None;
+    }
+    Some(base.to_owned())
+}
+
+fn cat_basename_from_shell_substitution(expr: &str) -> Option<String> {
+    let trimmed = expr.trim();
+    let inner = trimmed
+        .strip_prefix("$(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .or_else(|| {
+            trimmed
+                .strip_prefix('`')
+                .and_then(|rest| rest.strip_suffix('`'))
+        })?;
+    let tokens = tokenize_command(inner);
+    let idx = executable_index(&tokens);
+    if normalized_command_name(tokens.get(idx)) != "cat" {
+        return None;
+    }
+    let mut file: Option<&str> = None;
+    for token in &tokens[idx + 1..] {
+        if is_command_separator(token) {
+            return None;
+        }
+        if !token.quoted && (token.value == "--" || token.value.starts_with('-')) {
+            continue;
+        }
+        if file.is_some() {
+            return None;
+        }
+        file = Some(token.value.as_str());
+    }
+    file.and_then(safe_prompt_source_basename)
+}
+
+/// Extracts the safe basename of an input file passed to a coding agent via
+/// `cat <file> | <agent>`, `<agent> < <file>`, or `<agent> "$(cat <file>)"`.
+#[must_use]
+pub fn extract_prompt_source_from_command(kind: CodingAgentKind, command: &str) -> Option<String> {
+    let (tokens, index) = resolved_command_tokens(command);
+    if index >= tokens.len() || normalized_command_name(tokens.get(index)) != kind.as_str() {
+        return None;
+    }
+    // 1. `cat <file> | <agent>`
+    let base_idx = executable_index(&tokens);
+    if let Some((rhs_index, path)) = piped_cat_to_agent(&tokens, base_idx)
+        && rhs_index == index
+        && let Some(name) = safe_prompt_source_basename(path)
+    {
+        return Some(name);
+    }
+    let args = &tokens[index + 1..];
+    // 2. `<agent> ... < <file>` or `<agent> ... 0< <file>` or `<agent> ... </path/file>`
+    let mut cursor = 0;
+    while cursor < args.len() {
+        let token = &args[cursor];
+        if is_command_separator(token) {
+            break;
+        }
+        if !token.quoted {
+            let trimmed = token.value.strip_prefix('0').unwrap_or(&token.value);
+            if trimmed == "<" {
+                if let Some(target) = args.get(cursor + 1)
+                    && !is_command_separator(target)
+                    && !is_flag_boundary(target)
+                    && let Some(name) = safe_prompt_source_basename(&target.value)
+                {
+                    return Some(name);
+                }
+                cursor += 2;
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix('<')
+                && !rest.is_empty()
+                && !rest.starts_with('<')
+                && !rest.starts_with('&')
+                && let Some(name) = safe_prompt_source_basename(rest)
+            {
+                return Some(name);
+            }
+        }
+        cursor += 1;
+    }
+    // 3. Positional `"$(cat <file>)"` or `` "`cat <file>`" ``
+    let raw_positional = match kind {
+        CodingAgentKind::Dsh => {
+            scan_prompt_args(args, &DSH_PROMPT_VALUE_FLAGS, &DSH_PROMPT_BOOL_FLAGS)
+        }
+        CodingAgentKind::Pi => {
+            scan_prompt_args(args, &PI_PROMPT_VALUE_FLAGS, &PI_PROMPT_BOOL_FLAGS)
+        }
+        CodingAgentKind::Claude => {
+            scan_prompt_args(args, &CLAUDE_PROMPT_VALUE_FLAGS, &CLAUDE_PROMPT_BOOL_FLAGS)
+        }
+        CodingAgentKind::Codex => scan_codex_prompt(args),
+        CodingAgentKind::Agy => {
+            scan_prompt_args(args, &AGY_PROMPT_VALUE_FLAGS, &AGY_PROMPT_BOOL_FLAGS)
+        }
+        CodingAgentKind::Opencode => scan_opencode_prompt(args),
+    };
+    if let Some((candidate, _)) = raw_positional
+        && is_unexpanded_shell_expression(&candidate)
+        && let Some(name) = cat_basename_from_shell_substitution(&candidate)
+    {
+        return Some(name);
+    }
+    None
 }
 
 fn extract_prompt_details(
@@ -2250,6 +2484,8 @@ struct ProtocolOutcome {
     truncated: bool,
     replies: ReplyBuilder,
     active_tools: ActiveTools,
+    saw_activity: bool,
+    activity_count: u32,
     protocol_error: Option<String>,
     denied_error: Option<String>,
     success: bool,
@@ -2285,7 +2521,17 @@ fn parse_dsh(events: &[Value]) -> ProtocolOutcome {
                     first_string_at(event, &[&["sessionId"], &["session", "sessionId"]]);
                 record_session_id(&mut outcome.session_id, session_id);
             }
+            "status" => {
+                outcome.saw_activity = true;
+                if value_string(event, "phase") == Some("turn_end") {
+                    outcome.active_tools.clear(None);
+                }
+            }
+            "thinking" => {
+                outcome.saw_activity = true;
+            }
             "text" => {
+                outcome.saw_activity = true;
                 if let Some(text) = event.get("text").and_then(Value::as_str)
                     && !clean_text(text).is_empty()
                 {
@@ -2295,13 +2541,20 @@ fn parse_dsh(events: &[Value]) -> ProtocolOutcome {
                 outcome.active_tools.clear(None);
             }
             "tool_call" => {
+                outcome.saw_activity = true;
+                outcome.activity_count = outcome.activity_count.saturating_add(1);
                 let tool = tool_name_from_value(event.get("tool"));
+                let call_id = first_string_at(event, &[&["callId"], &["call_id"], &["id"]])
+                    .map(str::to_string);
                 outcome
                     .active_tools
-                    .set(None, classify_tool(tool.as_deref().unwrap_or("")));
+                    .set(call_id, classify_tool(tool.as_deref().unwrap_or("")));
             }
             "tool_result" => {
-                outcome.active_tools.clear(None);
+                outcome.saw_activity = true;
+                let call_id = first_string_at(event, &[&["callId"], &["call_id"], &["id"]])
+                    .map(str::to_string);
+                outcome.active_tools.clear(call_id);
             }
             "user" => {
                 if let Some(text) = event.get("text").and_then(Value::as_str) {
@@ -2400,7 +2653,10 @@ fn parse_pi(events: &[Value]) -> ProtocolOutcome {
                     .and_then(|message| value_string(message, "role"))
                     .or_else(|| value_string(event, "role"));
                 match role {
-                    Some("assistant") => outcome.replies.begin_message(),
+                    Some("assistant") => {
+                        outcome.saw_activity = true;
+                        outcome.replies.begin_message();
+                    }
                     Some("user") => {
                         if let Some(content) = message.and_then(|message| message.get("content"))
                             && let Some(text) = content_text(content)
@@ -2412,6 +2668,7 @@ fn parse_pi(events: &[Value]) -> ProtocolOutcome {
                 }
             }
             "message_update" | "text_delta" => {
+                outcome.saw_activity = true;
                 if let Some(delta) = pi_text_delta(event) {
                     outcome.replies.append_delta(delta);
                 }
@@ -2456,17 +2713,30 @@ fn parse_pi(events: &[Value]) -> ProtocolOutcome {
                 }
             }
             "tool_execution_start" => {
+                outcome.saw_activity = true;
+                outcome.activity_count = outcome.activity_count.saturating_add(1);
                 outcome.replies.begin_message();
                 let tool = value_string(event, "toolName")
                     .map(str::to_string)
                     .or_else(|| value_string(event, "name").map(str::to_string))
                     .or_else(|| tool_name_from_value(event.get("tool")));
+                let call_id = first_string_at(
+                    event,
+                    &[&["toolCallId"], &["callId"], &["call_id"], &["id"]],
+                )
+                .map(str::to_string);
                 outcome
                     .active_tools
-                    .set(None, classify_tool(tool.as_deref().unwrap_or("")));
+                    .set(call_id, classify_tool(tool.as_deref().unwrap_or("")));
             }
             "tool_execution_end" => {
-                outcome.active_tools.clear(None);
+                outcome.saw_activity = true;
+                let call_id = first_string_at(
+                    event,
+                    &[&["toolCallId"], &["callId"], &["call_id"], &["id"]],
+                )
+                .map(str::to_string);
+                outcome.active_tools.clear(call_id);
             }
             "agent_settled" => {
                 saw_settled = true;
@@ -2545,9 +2815,13 @@ fn parse_codex(events: &[Value]) -> ProtocolOutcome {
                     .unwrap_or_else(|| item_type.to_string());
                 match item_type {
                     "agent_message" => {
+                        outcome.saw_activity = true;
                         if let Some(text) = item.get("text").and_then(Value::as_str) {
                             outcome.replies.replace_keyed(&item_key, text);
                         }
+                    }
+                    "reasoning" => {
+                        outcome.saw_activity = true;
                     }
                     "user_message" => {
                         if let Some(text) = item.get("text").and_then(Value::as_str) {
@@ -2555,6 +2829,10 @@ fn parse_codex(events: &[Value]) -> ProtocolOutcome {
                         }
                     }
                     other if CODEX_TOOL_ITEM_TYPES.contains(&other) => {
+                        outcome.saw_activity = true;
+                        if event_type == "item.started" {
+                            outcome.activity_count = outcome.activity_count.saturating_add(1);
+                        }
                         if event_type == "item.completed" {
                             outcome.active_tools.clear(Some(item_key));
                         } else {
@@ -2627,7 +2905,9 @@ fn parse_agy(events: &[Value]) -> ProtocolOutcome {
                     })
                     || value_present(event.get("tool_name"))
                     || value_present(event.get("tool_info"));
+                outcome.saw_activity = true;
                 if tool_present {
+                    outcome.activity_count = outcome.activity_count.saturating_add(1);
                     // A tool step ends the reply paragraph before it.
                     outcome.replies.begin_message();
                     outcome
@@ -2727,6 +3007,7 @@ fn parse_opencode(events: &[Value]) -> ProtocolOutcome {
         let part = event.get("part");
         match event_type {
             "text" => {
+                outcome.saw_activity = true;
                 let text = part
                     .and_then(|part| part.get("text"))
                     .and_then(Value::as_str)
@@ -2738,19 +3019,28 @@ fn parse_opencode(events: &[Value]) -> ProtocolOutcome {
                 }
             }
             "tool_use" => {
+                outcome.saw_activity = true;
                 let state_status = part
                     .and_then(|part| part.get("state"))
                     .and_then(|state| value_string(state, "status"));
                 if state_status == Some("running") {
+                    outcome.activity_count = outcome.activity_count.saturating_add(1);
                     let tool = part.and_then(|part| tool_name_from_value(part.get("tool")));
                     outcome
                         .active_tools
                         .set(None, classify_tool(tool.as_deref().unwrap_or("")));
                 } else {
+                    if outcome.active_tools.current().is_none() {
+                        outcome.activity_count = outcome.activity_count.saturating_add(1);
+                    }
                     outcome.active_tools.clear(None);
                 }
             }
+            "step_start" | "reasoning" => {
+                outcome.saw_activity = true;
+            }
             "step_finish" => {
+                outcome.saw_activity = true;
                 saw_step_finish = true;
                 outcome.active_tools.clear(None);
             }
@@ -2781,6 +3071,7 @@ fn parse_opencode(events: &[Value]) -> ProtocolOutcome {
 fn parse_claude(events: &[Value]) -> ProtocolOutcome {
     let mut outcome = ProtocolOutcome::default();
     let mut saw_success = false;
+    let mut saw_stream_tool_start = false;
     for event in events {
         let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
         record_session_id(
@@ -2789,19 +3080,26 @@ fn parse_claude(events: &[Value]) -> ProtocolOutcome {
         );
         match event_type {
             "assistant" => {
+                outcome.saw_activity = true;
                 let content = event
                     .get("message")
                     .and_then(|message| message.get("content"));
                 let mut last_tool: Option<String> = None;
+                let mut tool_count: u32 = 0;
                 if let Some(blocks) = content.and_then(Value::as_array) {
                     for block in blocks {
-                        if block.get("type").and_then(Value::as_str) == Some("tool_use")
-                            && let Some(name) = value_string(block, "name")
-                        {
-                            last_tool = Some(name.to_string());
+                        if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+                            tool_count = tool_count.saturating_add(1);
+                            if let Some(name) = value_string(block, "name") {
+                                last_tool = Some(name.to_string());
+                            }
                         }
                     }
                 }
+                if !saw_stream_tool_start {
+                    outcome.activity_count = outcome.activity_count.saturating_add(tool_count);
+                }
+                saw_stream_tool_start = false;
                 outcome.active_tools.clear(None);
                 if let Some(name) = last_tool {
                     outcome.active_tools.set(None, classify_tool(&name));
@@ -2812,6 +3110,7 @@ fn parse_claude(events: &[Value]) -> ProtocolOutcome {
                 }
             }
             "stream_event" => {
+                outcome.saw_activity = true;
                 let stream_event = event.get("event");
                 match stream_event
                     .and_then(|stream_event| stream_event.get("type"))
@@ -2833,6 +3132,8 @@ fn parse_claude(events: &[Value]) -> ProtocolOutcome {
                             stream_event.and_then(|stream_event| stream_event.get("content_block"))
                             && block.get("type").and_then(Value::as_str) == Some("tool_use")
                         {
+                            saw_stream_tool_start = true;
+                            outcome.activity_count = outcome.activity_count.saturating_add(1);
                             outcome.replies.begin_message();
                             if let Some(name) = value_string(block, "name") {
                                 outcome.active_tools.clear(None);
@@ -2923,6 +3224,7 @@ mod tests {
             signal: None,
             running,
             lost_bytes: 0,
+            last_activity_at: None,
         };
         parse_coding_conversation_turn(kind, &input)
     }
@@ -2950,6 +3252,7 @@ mod tests {
             signal,
             running,
             lost_bytes,
+            last_activity_at: None,
         };
         parse_coding_conversation_turn(kind, &input)
     }
@@ -3726,8 +4029,23 @@ mod tests {
 
         let turn = parse_turn(CodingAgentKind::Dsh, plain, None, true);
         assert_eq!(turn.status, CodingTurnStatus::Running);
-        assert_eq!(turn.live_status, Some(CodingLiveStatus::Waiting));
+        assert_eq!(turn.live_status, Some(CodingLiveStatus::Working));
+        assert!(turn.unstructured_output);
         assert!(turn.replies.is_empty());
+
+        let stderr_only = parse_full(
+            CodingAgentKind::Dsh,
+            b"",
+            b"DeprecationWarning: experimental feature\n",
+            "dsh --json",
+            "",
+            None,
+            None,
+            true,
+            0,
+        );
+        assert_eq!(stderr_only.live_status, Some(CodingLiveStatus::Waiting));
+        assert!(!stderr_only.unstructured_output);
 
         let crashed = parse_full(
             CodingAgentKind::Dsh,
@@ -4816,5 +5134,122 @@ mod tests {
             extract_prompt_from_command(CodingAgentKind::Agy, win, None).as_deref(),
             Some("check build")
         );
+    }
+
+    #[test]
+    fn dsh_tracks_concurrent_call_ids_status_thinking_and_activity_count() {
+        // Real `dsh --json` emits `session`, `status`, `thinking`, `tool_call`
+        // (with `callId`), and `tool_result` (with `callId`), often before any
+        // `text` reply arrives. Concurrent tools must clear by `callId`, and
+        // once activity has been observed, the turn must never revert to Waiting.
+        let concurrent = concat!(
+            "{\"type\":\"session\",\"sessionId\":\"sess-42\"}\n",
+            "{\"type\":\"status\",\"phase\":\"turn_start\",\"turn\":1}\n",
+            "{\"type\":\"status\",\"phase\":\"step_start\",\"turn\":1,\"step\":1}\n",
+            "{\"type\":\"thinking\",\"text\":\"Planning edits\"}\n",
+            "{\"type\":\"tool_call\",\"callId\":\"c1\",\"tool\":\"read_file\",\"input\":{}}\n",
+            "{\"type\":\"tool_call\",\"callId\":\"c2\",\"tool\":\"edit_file\",\"input\":{}}\n",
+            "{\"type\":\"tool_result\",\"callId\":\"c1\",\"status\":\"ok\",\"result\":\"...\"}\n",
+        );
+        let mid = parse_turn(CodingAgentKind::Dsh, concurrent, None, true);
+        assert_eq!(mid.live_status, Some(CodingLiveStatus::Editing));
+        assert_eq!(mid.activity_count, 2);
+        assert!(!mid.unstructured_output);
+
+        // Finishing the second tool still keeps the turn in Working (never Waiting).
+        let between_steps = format!(
+            "{concurrent}{{\"type\":\"tool_result\",\"callId\":\"c2\",\"status\":\"ok\",\"result\":\"...\"}}\n{{\"type\":\"status\",\"phase\":\"step_end\",\"turn\":1,\"step\":1}}\n"
+        );
+        let idle_step = parse_turn(CodingAgentKind::Dsh, &between_steps, None, true);
+        assert_eq!(idle_step.live_status, Some(CodingLiveStatus::Working));
+        assert_eq!(idle_step.activity_count, 2);
+
+        // Pure thinking before any tool call also reports Working, not Waiting.
+        let thinking_only = concat!(
+            "{\"type\":\"session\",\"sessionId\":\"sess-42\"}\n",
+            "{\"type\":\"thinking\",\"text\":\"Reviewing architecture\"}\n",
+        );
+        let thinking = parse_turn(CodingAgentKind::Dsh, thinking_only, None, true);
+        assert_eq!(thinking.live_status, Some(CodingLiveStatus::Working));
+        assert_eq!(thinking.activity_count, 0);
+
+        // Once finished, transient live fields clear.
+        let finished = format!(
+            "{between_steps}{{\"type\":\"final\",\"sessionId\":\"sess-42\",\"reason\":{{\"kind\":\"completed\"}},\"text\":\"Done.\"}}\n"
+        );
+        let done = parse_turn(CodingAgentKind::Dsh, &finished, Some(0), false);
+        assert_eq!(done.status, CodingTurnStatus::Completed);
+        assert_eq!(done.live_status, None);
+        assert_eq!(done.activity_count, 0);
+        assert!(!done.unstructured_output);
+    }
+
+    #[test]
+    fn extracts_multiline_prelude_heredoc_and_safe_prompt_source_basenames() {
+        let prelude_heredoc = "unset DEEPSEEK_API_KEY\nexport FOO=1\ndsh --profile headless --json <<'EOF'\nImplement Group simplification.\nEOF\n";
+        assert_eq!(
+            detect_coding_agent_command(prelude_heredoc),
+            Some(CodingAgentKind::Dsh)
+        );
+        assert_eq!(
+            extract_prompt_from_command(CodingAgentKind::Dsh, prelude_heredoc, None).as_deref(),
+            Some("Implement Group simplification.")
+        );
+        let heredoc_turn =
+            parse_turn_cmd(CodingAgentKind::Dsh, "", prelude_heredoc, "", None, true);
+        assert_eq!(
+            heredoc_turn.prompt.as_deref(),
+            Some("Implement Group simplification.")
+        );
+        assert_eq!(heredoc_turn.prompt_source, None);
+
+        // File-fed invocations expose only the safe basename when no inline
+        // prompt text is present.
+        for (command, expected_source) in [
+            (
+                "cat /Users/alice/private/handoff.md | dsh --profile headless --json",
+                "handoff.md",
+            ),
+            (
+                "dsh --profile headless --json < /tmp/work/spec-v2.md",
+                "spec-v2.md",
+            ),
+            (
+                "dsh --profile headless --json \"$(cat ./docs/brief.txt)\"",
+                "brief.txt",
+            ),
+            (
+                "unset DEEPSEEK_API_KEY\ncat /var/tmp/prompt.md | dsh --json",
+                "prompt.md",
+            ),
+        ] {
+            assert_eq!(
+                detect_coding_agent_command(command),
+                Some(CodingAgentKind::Dsh),
+                "expected Dsh for: {command}"
+            );
+            let turn = parse_turn_cmd(CodingAgentKind::Dsh, "", command, "", None, true);
+            assert_eq!(turn.prompt, None, "no raw shell syntax for: {command}");
+            assert_eq!(
+                turn.prompt_source.as_deref(),
+                Some(expected_source),
+                "expected basename for: {command}"
+            );
+        }
+
+        // `/dev/null`, Windows `\\.\NUL`, non-stdin fds (`3<`), and unsafe
+        // metacharacters never become a prompt source.
+        for ignored in [
+            "dsh --json < /dev/null",
+            r"dsh --json < \\.\NUL",
+            "dsh --json 3< /tmp/extra.cfg",
+            "dsh --json < /tmp/bad$(whoami).md",
+        ] {
+            assert_eq!(
+                extract_prompt_source_from_command(CodingAgentKind::Dsh, ignored),
+                None,
+                "expected None for: {ignored}"
+            );
+        }
     }
 }

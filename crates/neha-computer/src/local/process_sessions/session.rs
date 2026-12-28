@@ -35,6 +35,9 @@ pub(super) struct SessionState {
     pub(super) terminal: Option<vt100::Parser>,
     /// When this session last produced output, for an unwatched idle limit.
     pub(super) last_output_at: Option<tokio::time::Instant>,
+    /// Wall-clock timestamp of the latest output chunk, surfaced as live
+    /// heartbeat recency in the coding conversation reader.
+    pub(super) last_output_wall_at: Option<neha::time::Timestamp>,
     /// When this session's last one-shot watch was spent or fired.
     ///
     /// The unwatched idle limit counts from whichever came last, the output or
@@ -486,6 +489,7 @@ struct ConversationSnapshot {
     exit_code: Option<i32>,
     signal: Option<i32>,
     lost_bytes: u64,
+    last_activity_at: Option<neha::time::Timestamp>,
 }
 
 impl ConversationSnapshot {
@@ -501,6 +505,7 @@ impl ConversationSnapshot {
             // bytes before it. A stderr eviction says nothing about that line,
             // so counting both would throw away a whole reply that survived.
             lost_bytes: state.stdout.retained_start(),
+            last_activity_at: state.last_output_wall_at,
         }
     }
 }
@@ -522,6 +527,7 @@ fn conversation_turn_from(
         signal: snapshot.signal,
         running: !snapshot.exited,
         lost_bytes: snapshot.lost_bytes,
+        last_activity_at: snapshot.last_activity_at,
     };
     parse_coding_conversation_turn(kind, &input)
 }
@@ -604,6 +610,7 @@ impl Session {
                 Stream::Stderr => state.stderr.push(bytes),
             }
             state.last_output_at = Some(tokio::time::Instant::now());
+            state.last_output_wall_at = Some(neha::time::Timestamp::now());
             if self.watch_armed.load(Ordering::Relaxed) {
                 // Only a new byte can change a watch's marker: without this
                 // flag the supervisor would have to re-render the terminal

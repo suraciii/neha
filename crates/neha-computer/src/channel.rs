@@ -1580,6 +1580,7 @@ mod tests {
             status: neha::coding_conversation::CodingTurnStatus::Running,
             error: None,
             truncated: false,
+            ..Default::default()
         };
         let reply = neha::computer::ProcessReply {
             conversation: Some(conversation),

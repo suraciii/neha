@@ -779,6 +779,13 @@ struct TestRecorder {
     nudged_deliveries: Vec<Vec<Id>>,
     /// The finished Subagent work each request reads, in request order.
     deliveries: VecDeque<Vec<Delivery>>,
+    /// When true, `may_end_silently` returns `false` even on an `allow_silent`
+    /// Run (modeling a Run that was addressed by a steer or took a visible
+    /// side effect).
+    disallow_silent: bool,
+    /// When true, `has_unread_steers` returns `true` so a pre-steer `NO_REPLY`
+    /// skips the non-silent nudge and lets the next step read the steer.
+    unread_steers: bool,
 }
 
 impl TestRecorder {
@@ -869,6 +876,14 @@ impl Recorder for TestRecorder {
 
     async fn one_shot_note(&mut self) -> Result<Option<String>, LoopError> {
         Ok(self.one_shot_notes.pop_front().flatten())
+    }
+
+    async fn may_end_silently(&mut self) -> bool {
+        !self.disallow_silent
+    }
+
+    async fn has_unread_steers(&mut self, _consumed_steers: &[Id]) -> bool {
+        self.unread_steers
     }
 
     async fn silent_reply_nudge(&mut self, consumed_deliveries: &[Id]) -> Option<String> {
@@ -3473,15 +3488,14 @@ async fn a_model_that_stays_silent_after_the_nudge_is_taken_at_its_word() {
 }
 
 #[tokio::test]
-async fn a_run_that_may_not_end_silently_never_asks_for_a_nudge() {
-    // Without `allow_silent` the Run owes a Message, and the existing
-    // empty-reply failure is the answer. Asking for a nudge would be a second
-    // mechanism for one problem; returning the `NO_REPLY` sentinel proves the
-    // `!allow_silent` gate itself suppresses the nudge rather than plain text
-    // bypassing the classifier.
-    let model = FakeModel::with(vec![silent_reply()]);
+async fn a_run_that_may_not_end_silently_nudges_once_and_never_leaks_sentinel() {
+    // When a Run must answer (`allow_silent == false`) and the Model mistakenly
+    // writes only `NO_REPLY`, the loop nudges once with its built-in non-silent
+    // hint (without calling the delivery-only `silent_reply_nudge` hook) and
+    // returns the Model's real answer on retry.
+    let model = FakeModel::with(vec![silent_reply(), reply("Here is the status update.")]);
     let mut recorder = TestRecorder {
-        silent_nudge: Some("Answer the User.".to_owned()),
+        silent_nudge: Some("Delivery-only nudge should not be asked.".to_owned()),
         ..TestRecorder::default()
     };
 
@@ -3495,12 +3509,67 @@ async fn a_run_that_may_not_end_silently_never_asks_for_a_nudge() {
         .await,
     );
 
-    assert_eq!(text, crate::silent::NO_REPLY);
+    assert_eq!(text, "Here is the status update.");
     assert!(succeeded);
     assert_eq!(
         recorder.silent_nudge_calls, 0,
-        "a Run that must answer does not need a reminder to answer"
+        "a non-silent Run uses the built-in sentinel nudge, not the delivery hook"
     );
+    assert_eq!(model.requests.lock().unwrap().len(), 2);
+
+    // If the Model still writes only `NO_REPLY` after the single nudge, the Run
+    // fails cleanly as an empty reply instead of posting literal `NO_REPLY`.
+    let stubborn = FakeModel::with(vec![silent_reply(), silent_reply()]);
+    let mut stubborn_recorder = TestRecorder::default();
+    let outcome = run(
+        &FakeRuntime::default(),
+        &stubborn,
+        &mut stubborn_recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+    match outcome {
+        RunOutcome::Reply {
+            text,
+            succeeded,
+            error_code,
+            ..
+        } => {
+            assert!(!succeeded);
+            assert_eq!(error_code, Some(crate::model::RunFailureCode::EmptyReply));
+            assert_ne!(text, crate::silent::NO_REPLY);
+        }
+        other => panic!("expected empty-reply failure, got {other:?}"),
+    }
+    assert_eq!(stubborn.requests.lock().unwrap().len(), 2);
+
+    // When a newer User steer is already waiting, a pre-steer `NO_REPLY` skips
+    // the nudge so the next step can read that steer instead of retrying stale
+    // context.
+    let steered_model = FakeModel::with(vec![silent_reply()]);
+    let mut steered_recorder = TestRecorder {
+        disallow_silent: true,
+        unread_steers: true,
+        ..TestRecorder::default()
+    };
+    let steered = run(
+        &FakeRuntime::default(),
+        &steered_model,
+        &mut steered_recorder,
+        RunRequest::new("system", Vec::new(), 100).with_allow_silent(true),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        steered,
+        RunOutcome::Reply {
+            succeeded: false,
+            error_code: Some(crate::model::RunFailureCode::EmptyReply),
+            ..
+        }
+    ));
+    assert_eq!(steered_model.requests.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

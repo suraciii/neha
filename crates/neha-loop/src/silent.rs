@@ -16,8 +16,9 @@ pub enum FinalReply {
     Silent,
     /// Real prose, with stray sentinels removed from its edges.
     Prose(String),
-    /// Only the sentinel, on a Run that must answer: the reply is kept as
-    /// written so an addressed Run never loses its answer.
+    /// Only the sentinel, on a Run that must answer: never posted as a
+    /// User-visible Message; the loop nudges once and treats a persistent
+    /// sentinel as an empty-reply failure.
     Sentinel(String),
 }
 

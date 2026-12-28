@@ -1715,7 +1715,7 @@ async fn board_task_holds_settlement_for_parallel_subagents_and_a_child_approval
                 ),
             ]),
             hold("the parent finished its turn"),
-            text(neha_loop::silent::NO_REPLY),
+            text("settled"),
         ],
         vec![
             tool("shell", json!({"command": "printf child-a"})),
@@ -2851,7 +2851,7 @@ async fn a_restart_keeps_a_board_task_claimed_until_its_subagent_delivers() {
                 json!({"title": "Research", "prompt": "Find X"}),
             ),
             text("the parent finished its turn"),
-            text(neha_loop::silent::NO_REPLY),
+            text("still working"),
         ],
         vec![hold("the child finished")],
     )
@@ -3314,7 +3314,7 @@ async fn an_ordinary_user_message_does_not_consume_the_last_subagent_result() {
                 json!({"title": "Research", "prompt": "Find X"}),
             ),
             text("the parent finished its turn"),
-            text(neha_loop::silent::NO_REPLY),
+            text("still working"),
         ],
         vec![hold("the child finished")],
     )
@@ -3596,8 +3596,8 @@ async fn a_released_run_cannot_spawn_another_subagent() {
             name: neha_loop::tools::SUBAGENT_SEND.to_owned(),
             arguments: json!({"subagent": subagent, "message": "keep going"}),
         });
-        script.push(text(neha_loop::silent::NO_REPLY));
-        script.push(text(neha_loop::silent::NO_REPLY));
+        script.push(text("released"));
+        script.push(text("released"));
     }
     gates[1].open();
     wait_task_state(&mut socket, task, "ready").await;
@@ -3674,7 +3674,7 @@ async fn answering_the_parent_card_first_keeps_the_blocked_task_blocked() {
         ),
         hold_tool("shell", json!({"command": "printf parent"})),
         hold_tool("shell", json!({"command": "printf child"})),
-        text(neha_loop::silent::NO_REPLY),
+        text("parent done"),
     ])
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
@@ -3847,7 +3847,7 @@ async fn an_ordinary_run_waiting_in_the_thread_does_not_block_the_task() {
             ),
             text("the parent finished its turn"),
             hold_tool("shell", json!({"command": "printf ordinary"})),
-            text(neha_loop::silent::NO_REPLY),
+            text("ordinary done"),
         ],
         vec![hold("the child never finishes")],
     )
@@ -4151,7 +4151,7 @@ async fn a_canceled_task_does_not_redeliver_after_a_restart() {
                 json!({"title": "Research", "prompt": "Find X"}),
             ),
             text("the parent finished its turn"),
-            text(neha_loop::silent::NO_REPLY),
+            text("still working"),
         ],
         vec![hold("the child finished")],
     )
@@ -4338,7 +4338,7 @@ async fn an_older_undelivered_result_does_not_starve_the_new_claim_delivery() {
                     neha_loop::tools::TASK_FAIL,
                     json!({"task": Id::new(), "reason": "stale"}),
                 ),
-                text(neha_loop::silent::NO_REPLY),
+                text("failed as requested"),
                 tool(
                     neha_loop::tools::SUBAGENT_SPAWN,
                     json!({"title": "Second", "prompt": "Find second"}),
@@ -4687,10 +4687,10 @@ async fn a_user_message_resets_a_board_tasks_delivery_budget() {
             neha_loop::tools::SUBAGENT_SPAWN,
             json!({"title": "Second", "prompt": "Find second"}),
         ),
-        text(neha_loop::silent::NO_REPLY),
-        text(neha_loop::silent::NO_REPLY),
-        text(neha_loop::silent::NO_REPLY),
-        text(neha_loop::silent::NO_REPLY),
+        text("done"),
+        text("done"),
+        text("done"),
+        text("done"),
     ])
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
