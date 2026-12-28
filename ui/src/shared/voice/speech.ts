@@ -1,6 +1,7 @@
 import { botVoiceChoice, speechVoiceChoice } from "@/shared/dictation";
 import { ApiError, api, type VoiceSpeechRequest } from "@/shared/http";
 import type { MessageKey } from "@/shared/i18n";
+import { claimAudioChannel } from "./coordinator";
 import {
   isSpeakPlaybackSupported,
   type SpeakFailure,
@@ -8,8 +9,8 @@ import {
   type SpeakState,
   speak,
   speechFailureFromStatus,
+  stopSpeak,
 } from "./pcmPlayer";
-import { stopVoiceSession } from "./voiceSession";
 
 // One read-aloud visit: the reader taps a Bot message, the Space synthesizes
 // speech, and the player streams it. The request body takes the device's
@@ -44,9 +45,18 @@ function classifySpeechError(error: unknown): SpeakFailure {
 }
 
 export function speakText(options: SpeakTextOptions): void {
-  // A live voice conversation and read-aloud never share the speakers or the
-  // microphone: any reading, including a Settings preview, ends the session.
-  stopVoiceSession();
+  // Read-aloud owns the speakers: claiming the channel first silences a live
+  // voice conversation or an inline audio file, and any reading, including a
+  // Settings preview, ends the session.
+  const releaseChannel = claimAudioChannel("read-aloud", stopSpeak);
+  let settled = false;
+  const forwardState = (state: SpeakState) => {
+    if (!settled && state.status !== "loading" && state.status !== "playing") {
+      settled = true;
+      releaseChannel();
+    }
+    options.onState?.(state);
+  };
   const body: VoiceSpeechRequest = {
     text: options.text,
     format: isSpeakPlaybackSupported() ? "pcm" : "mp3",
@@ -79,7 +89,7 @@ export function speakText(options: SpeakTextOptions): void {
         }
       },
     },
-    options.onState,
+    forwardState,
   );
 }
 

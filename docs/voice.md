@@ -93,6 +93,10 @@ language, theme, and time zone preferences. It does not change another device's
 choice. If a Model is unavailable, check that both the Model and its Provider
 are enabled.
 
+A live voice conversation uses the same two choices on this device: the
+speech-to-text Model chosen for dictation listens, and the synthesis Model
+chosen for read-aloud speaks.
+
 The Space validates every override. A dictation request names the Provider and
 Model it wants; the Space refuses a Model the acting User cannot use.
 
@@ -135,6 +139,9 @@ copy action. Selecting it turns the reply into speech:
 4. Leaving the Chat, hiding the page, or hiding Neha Desktop to its tray stops
    playback. A calm status line under the reply explains a failure; the
    **Read aloud** button remains available for another attempt.
+
+Inline audio files, read-aloud, and a live voice conversation share the
+speakers: starting one silences the others.
 
 The Space asks the Provider for 24 kHz 16-bit mono PCM and streams the audio
 back without storing it as a file. When the browser cannot use an
@@ -182,7 +189,8 @@ family uses `alloy` because that endpoint requires a voice. You can pick one
 of the common OpenAI-compatible voices or choose **Custom voice…** and enter a
 Provider-specific voice identifier. This choice is stored on this device only,
 so another browser or a shared Bot member can choose a different voice. It
-does not change the Bot's Record or its Model.
+does not change the Bot's Record or its Model. Any member who can open the
+Bot's settings can choose a voice on their own device.
 
 ## Talk to a Bot
 
@@ -203,8 +211,10 @@ the Space advertises it. It is not offered in Groups or Board Task threads.
    control while you speak. In **Hold to talk** mode the mode control keeps the
    **Hands-free** label to switch back, so the hold control is the only
    **Hold to talk** button.
-3. The transcript is sent as your Message. The Bot's reply is synthesized while
-   it arrives and appears in the Chat as an ordinary Message; it is spoken
+3. While you speak, a quiet single-line preview of the unfinished transcript
+   appears above the Dock and clears when the utterance is sent. The
+   transcript is sent as your Message. The Bot's reply is synthesized while it
+   arrives and appears in the Chat as an ordinary Message; it is spoken
    sentence by sentence. Its messages, approvals, Questions, and Runs are the
    same records you see when typing.
 4. Select **Hang up** or **Switch to keyboard** to end voice and return to
@@ -264,17 +274,21 @@ answers it.
 **Echo and microphones.** Hands-free conversation asks the browser for echo
 cancellation and gates capture locally; on browsers that cannot provide a
 loopback echo reference the Dock still works, but echo from the Bot's own
-speech can come back through the microphone. Hands-free capture does not open
-while the reply is still playing in the browser. Headphones are the reliable
-choice on those browsers, and **Hold to talk** always works. A very quiet room
-or a low microphone level is treated as silence and not sent. The microphone
-permission prompt appears when you open the conversation, not at startup. The
-Dock offers **Mute microphone** (shown with the microphone-off glyph; it mutes
-capture, not playback), **Switch to keyboard**, a control that switches between
-**Hands-free** and **Hold to talk**, and **Hang up**. When the conversation
-ends in failure, the Dock keeps **Switch to keyboard** and **Hang up**, offers
-**Try again** for connection or microphone failures, and **Open model
-settings** when a speech Model is missing.
+speech can come back through the microphone. On those browsers the Dock adds
+**No echo cancellation in this browser. Use headphones, or switch to Hold to
+talk.**, and the Space drops a finished transcript that only repeats a
+sentence the Bot just spoke: no Message is written and no Run starts.
+Hands-free capture does not open while the reply is still playing in the
+browser. Headphones are the reliable choice on those browsers, and **Hold to
+talk** always works. A very quiet room or a low microphone level is treated as
+silence and not sent. The microphone permission prompt appears when you open
+the conversation, not at startup. The Dock offers **Mute microphone** (shown
+with the microphone-off glyph; it mutes capture, not playback), **Switch to
+keyboard**, a control that switches between **Hands-free** and **Hold to
+talk**, and **Hang up**. When the conversation ends in failure, the Dock keeps
+**Switch to keyboard** and **Hang up**, offers **Try again** for connection or
+microphone failures, and **Open model settings** when a speech Model is
+missing.
 
 Your choice of **Default voice conversation mode** is stored on this device
 under **Voice** in **Settings → Preferences**. It does not change the Bot or
@@ -287,8 +301,13 @@ speech synthesis Model the Dock also explains what to add and closes before
 listening, so the microphone never opens and no reply can be spoken. Real-time
 transcription and speech endpoints follow the Provider's current
 Realtime/CosyVoice protocol and may need updating when a Provider changes it.
-The CosyVoice v3.5 family has no system voice, so it cannot be used for a
-voice conversation; choose a v1, v2, or v3 system-voice synthesis Model.
+A CosyVoice v3.5 Model has no system voice, so choose a **Voice** for the Bot
+in its settings (or pass an explicit `voice` when opening the conversation
+through the API) before a conversation can use it; v1, v2, and v3
+system-voice Models work with their default voice. The conversation uses the
+speech-to-text and synthesis choices saved on this device and the Bot's
+**Voice**; the `/api/voice/session` query also accepts `stt_provider`,
+`stt_model`, `tts_provider`, `tts_model`, `voice`, and `language` overrides.
 Live conversation is not part of spaces that do not advertise the capability.
 
 ## What is stored, and what is billed

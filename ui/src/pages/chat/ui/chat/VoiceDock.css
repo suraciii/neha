@@ -52,6 +52,45 @@
     container-type: inline-size;
   }
 
+  /* The realtime transcript preview: one restrained paper-and-ink line above
+     the Dock. The slot keeps its height while empty, so a partial arriving or
+     clearing never moves the composer controls or the stream. */
+  .voice-dock__preview-slot {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    min-height: calc(var(--text-sm) * var(--lh-snug));
+  }
+
+  .voice-dock__preview {
+    width: 100%;
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-snug);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.85;
+    animation: voice-dock-preview-in var(--dur-fast) var(--ease-soft);
+  }
+
+  @keyframes voice-dock-preview-in {
+    from {
+      opacity: 0;
+    }
+
+    to {
+      opacity: 0.85;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .voice-dock__preview {
+      animation: none;
+    }
+  }
+
   .voice-dock__row {
     display: flex;
     flex: 1;

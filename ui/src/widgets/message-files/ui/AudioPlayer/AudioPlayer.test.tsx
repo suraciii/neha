@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { createAudioPlaybackController } from "@/shared/lib/interaction";
+import { claimAudioChannel } from "@/shared/voice";
 import { fileOf } from "@/test/fakeSpace";
 import AudioPlayer from "./AudioPlayer";
 
@@ -261,6 +262,47 @@ describe("AudioPlayer playback registration", () => {
     ));
     await Promise.resolve();
     expect(playback.instances()).toHaveLength(0);
+    view.unmount();
+  });
+});
+
+describe("AudioPlayer audio channel exclusivity", () => {
+  it("stops read-aloud and a live voice conversation when playback starts", async () => {
+    const stopReadAloud = vi.fn();
+    const releaseRead = claimAudioChannel("read-aloud", stopReadAloud);
+    const view = render(() => <AudioPlayer id="f1" file={audioFile()} />);
+    const pause = vi.mocked(HTMLMediaElement.prototype.pause);
+    pause.mockClear();
+
+    fireEvent.click(view.getByRole("button", { name: "Play voice memo.mp3" }));
+    await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1));
+    expect(stopReadAloud).toHaveBeenCalledTimes(1);
+    // Claiming the file channel never pauses this player's own playback.
+    expect(pause).not.toHaveBeenCalled();
+    releaseRead();
+    view.unmount();
+
+    const stopSession = vi.fn();
+    const releaseSession = claimAudioChannel("voice-session", stopSession);
+    const second = render(() => <AudioPlayer id="f1" file={audioFile()} />);
+    pause.mockClear();
+    fireEvent.click(second.getByRole("button", { name: "Play voice memo.mp3" }));
+    await waitFor(() => expect(stopSession).toHaveBeenCalledTimes(1));
+    expect(pause).not.toHaveBeenCalled();
+    releaseSession();
+    second.unmount();
+  });
+
+  it("pauses its element when another audio channel starts", async () => {
+    const view = render(() => <AudioPlayer id="f1" file={audioFile()} />);
+    fireEvent.click(view.getByRole("button", { name: "Play voice memo.mp3" }));
+    await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1));
+    const pause = vi.mocked(HTMLMediaElement.prototype.pause);
+    pause.mockClear();
+
+    const release = claimAudioChannel("read-aloud", vi.fn());
+    expect(pause).toHaveBeenCalledTimes(1);
+    release();
     view.unmount();
   });
 });

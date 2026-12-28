@@ -93,6 +93,7 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.voiceDock.connecting": "正在连接…",
   "chatActions.voiceDock.ended": "语音对话已结束",
   "chatActions.voiceDock.listeningHint": "说完就会发送",
+  "chatActions.voiceDock.aecUnavailable": "此浏览器无法消除回声，建议使用耳机或切换为按住说话。",
   "chatActions.voiceDock.holdHint": "按住说话，松开发送",
   "chatActions.voiceDock.interruptHint": "打断会停止任务",
   "chatActions.voiceDock.mutedHint": "仍能听到回复",

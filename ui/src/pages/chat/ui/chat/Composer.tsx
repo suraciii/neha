@@ -17,11 +17,14 @@ import type { AccountCreditSummary, ThinkingLevel } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { COMPANION_START_DICTATION_EVENT, COMPANION_START_VOICE_EVENT } from "@/shared/desktop";
 import {
+  botVoiceChoice,
   DICTATION_WAVE_BAR_FACTORS,
   dictationBarHeight,
   dictationPolishEnabled,
+  dictationVoiceChoice,
   formatDictationTime,
   insertDictationText,
+  speechVoiceChoice,
   type VoiceSessionMode,
   voiceSessionMode,
 } from "@/shared/dictation";
@@ -271,6 +274,12 @@ export default function Composer(props: ComposerProps) {
   const [voiceWaiting, setVoiceWaiting] = createSignal<VoiceSessionWait | null>(null);
   const [voiceError, setVoiceError] = createSignal<VoiceSessionFailure | null>(null);
   const [voiceLevel, setVoiceLevel] = createSignal<VoiceSessionLevel>({ rms: 0, peak: 0 });
+  // The unfinished utterance, shown as one quiet preview line above the Dock;
+  // the Space commits it as a final transcript, and the preview clears then.
+  const [voiceTranscript, setVoiceTranscript] = createSignal<string | null>(null);
+  // Unknown until the session reports the loopback result: only a definite
+  // `false` should suggest headphones, not the short negotiation window.
+  const [voiceAecActive, setVoiceAecActive] = createSignal<boolean | null>(null);
   // Callbacks from a session may land while this Composer is being torn down
   // (a child unmounts before its parent). Writing signals then is a Solid
   // diagnostic, so late callbacks stop at the door.
@@ -345,6 +354,8 @@ export default function Composer(props: ComposerProps) {
     setVoiceWaiting(null);
     setVoiceError(null);
     setVoiceLevel({ rms: 0, peak: 0 });
+    setVoiceTranscript(null);
+    setVoiceAecActive(null);
   }
 
   function closeVoiceDock() {
@@ -380,21 +391,50 @@ export default function Composer(props: ComposerProps) {
     setVoiceWaiting(null);
     setVoiceError(null);
     setVoiceLevel({ rms: 0, peak: 0 });
+    setVoiceTranscript(null);
+    setVoiceAecActive(null);
     setVoicePhase("connecting");
+    const stt = dictationVoiceChoice();
+    const tts = speechVoiceChoice();
+    const botId = props.bot?.id ?? props.chat?.bot ?? "";
+    const voice = botId === "" ? null : botVoiceChoice(botId);
     const session = openVoiceSession({
       chatId,
       mode: initialMode,
+      ...(stt === null ? {} : { sttProviderId: stt.providerId, sttModelId: stt.modelId }),
+      ...(tts === null ? {} : { ttsProviderId: tts.providerId, ttsModelId: tts.modelId }),
+      ...(voice === null ? {} : { voice }),
       callbacks: {
         onPhase: (phase) => {
           if (gone()) return;
           untrack(() => {
             setVoicePhase(phase);
+            if (phase === "failed" || phase === "closed") {
+              setVoiceTranscript(null);
+              setVoiceAecActive(null);
+            }
             // A transient failure notice clears as soon as the conversation is
             // live again; terminal failures stay until the reader leaves.
             if (phase !== "failed" && phase !== "closed") {
               setVoiceError((current) => (current?.recoverable ? null : current));
             }
           });
+        },
+        onTranscript: (transcript) => {
+          if (gone()) return;
+          untrack(() => {
+            // Only the unfinished utterance is a preview; a final transcript is
+            // about to be sent as a Message and leaves the line empty.
+            setVoiceTranscript(transcript.kind === "partial" ? transcript.text : null);
+          });
+        },
+        onTranscriptClear: () => {
+          if (gone()) return;
+          untrack(() => setVoiceTranscript(null));
+        },
+        onAec: (active) => {
+          if (gone()) return;
+          untrack(() => setVoiceAecActive(active));
         },
         onWaiting: (waiting) => {
           if (gone()) return;
@@ -419,6 +459,8 @@ export default function Composer(props: ComposerProps) {
         onClose: (close) => {
           if (gone()) return;
           untrack(() => {
+            setVoiceTranscript(null);
+            setVoiceAecActive(null);
             if (close.reason === "hangup") {
               closeVoiceDock();
               return;
@@ -1760,6 +1802,8 @@ export default function Composer(props: ComposerProps) {
                 level={voiceLevel()}
                 waiting={voiceWaiting()}
                 error={voiceError()}
+                transcript={voiceTranscript()}
+                aecActive={voiceAecActive() ?? undefined}
                 canAnswerAloud={props.canAnswerAloud ?? true}
                 waitInView={props.waitInView}
                 canJumpToWait={props.canJumpToWait}

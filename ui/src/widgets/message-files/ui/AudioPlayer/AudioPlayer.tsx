@@ -11,6 +11,7 @@ import { t } from "@/shared/i18n";
 import { type AudioPlaybackController, audioPlaybackToken } from "@/shared/lib/interaction";
 import IconButton from "@/shared/ui/IconButton";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import { claimAudioChannel } from "@/shared/voice";
 import "./AudioPlayer.css";
 
 const AUDIO_MEDIA_TYPES = new Set([
@@ -85,12 +86,32 @@ export default function AudioPlayer(props: {
   // The action whose answer may still write this player. Another File takes
   // over the lock and the note, and an older answer can touch neither.
   let actionGeneration = 0;
+  // The inline player's claim on the page-wide audio channel; replacing or
+  // releasing it is idempotent and only clears this player's own claim.
+  let releaseChannel: (() => void) | null = null;
+
+  function releaseAudioChannel(): void {
+    releaseChannel?.();
+    releaseChannel = null;
+  }
+
+  // Stable per mounted player: a newer player stops this one, while this
+  // player re-claiming its own channel never pauses itself.
+  function pauseForChannel(): void {
+    audio?.pause();
+  }
+
+  function claimAudioChannelForPlayer(): void {
+    releaseAudioChannel();
+    releaseChannel = claimAudioChannel("file-player", pauseForChannel);
+  }
 
   createEffect(
     () => props.id,
     () => {
       actionGeneration += 1;
       audio?.pause();
+      releaseAudioChannel();
       setPlaying(false);
       setCurrent(0);
       setDuration(0);
@@ -100,7 +121,10 @@ export default function AudioPlayer(props: {
     },
   );
 
-  onCleanup(() => audio?.pause());
+  onCleanup(() => {
+    audio?.pause();
+    releaseAudioChannel();
+  });
 
   // The top bar pauses this player's own media element while it plays out of
   // the stream's view. The token belongs to this mounted player; the accessors
@@ -128,6 +152,7 @@ export default function AudioPlayer(props: {
   function toggle() {
     if (!audio || failed()) return;
     if (audio.paused) {
+      claimAudioChannelForPlayer();
       const id = props.id;
       void audio.play().catch((error: unknown) => {
         // Changing File or leaving the player can abort a pending play. That
@@ -136,6 +161,7 @@ export default function AudioPlayer(props: {
       });
     } else {
       audio.pause();
+      releaseAudioChannel();
     }
   }
 
@@ -300,10 +326,14 @@ export default function AudioPlayer(props: {
             if (audio) audio.playbackRate = Number(speed());
           }}
           onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
+          onPause={() => {
+            setPlaying(false);
+            releaseAudioChannel();
+          }}
           onEnded={() => {
             setPlaying(false);
             setCurrent(0);
+            releaseAudioChannel();
           }}
           onTimeUpdate={(event) => {
             const value = event.currentTarget.currentTime;
@@ -312,6 +342,7 @@ export default function AudioPlayer(props: {
           onError={() => {
             setPlaying(false);
             setFailed(true);
+            releaseAudioChannel();
           }}
         />
       </div>

@@ -62,7 +62,11 @@ pub(super) struct Conversation {
     /// Whether `stop` committed the utterance and the loop waits for its
     /// final text.
     pub(super) finalizing: bool,
-    pub(super) splitter: SentenceSplitter,
+    /// The prose filter and sentence splitter that turn a streamed reply into
+    /// sentences to speak.
+    pub(super) spoken: SpokenStream,
+    /// The recent spoken sentences and the client's AEC state.
+    pub(super) echo_guard: EchoGuard,
     pub(super) speech: Speech,
     /// The Runs of this Chat the conversation follows.
     pub(super) runs: HashMap<Id, RunTrack>,
@@ -127,7 +131,7 @@ impl Conversation {
     /// client uses this to release its next-utterance gate even though there
     /// is no transcript to show or send.
     pub(super) async fn acknowledge_empty_transcript(&mut self) {
-        self.send(text_frame(json!({ "type": "transcript_empty" })))
+        self.send(text_frame(VoiceServerFrame::TranscriptEmpty))
             .await;
     }
 
@@ -155,7 +159,7 @@ impl Conversation {
         if self.waiting.is_empty() {
             return;
         }
-        let frames: Vec<Value> = self
+        let frames: Vec<VoiceServerFrame> = self
             .waiting
             .entries
             .values()
@@ -205,9 +209,9 @@ impl Conversation {
         if let Some(owner) = previous_speaker.filter(|owner| Some(*owner) != self.speak_run) {
             // The speaker ended while the bus was lagging; finish the
             // sentence it had already streamed, then give the next Run a
-            // fresh splitter.
+            // fresh spoken stream.
             self.flush_sentences(owner);
-            self.splitter.reset();
+            self.spoken.reset();
         }
         let ended = previous_ids.iter().any(|run| !self.runs.contains_key(run));
         let ended_speaker = previous_speaker.filter(|run| !self.runs.contains_key(run));
@@ -225,7 +229,7 @@ impl Conversation {
         }
         self.promote_speaker();
         if !self.waiting.is_empty() {
-            let frames: Vec<Value> = self
+            let frames: Vec<VoiceServerFrame> = self
                 .waiting
                 .entries
                 .values()
@@ -296,7 +300,7 @@ impl Conversation {
     /// that reports a wait may still be queued behind this decision in the
     /// loop; the projected state is already current. Existing local waits are
     /// kept fail-closed and resolve through their own events.
-    pub(super) fn sync_safety_state(&mut self) -> Option<Vec<Value>> {
+    pub(super) fn sync_safety_state(&mut self) -> Option<Vec<VoiceServerFrame>> {
         let (runs, waits) = read_chat_state(&self.server, self.chat)?;
         let previous_speaker = self.speak_run;
         for (run, track) in runs {
@@ -317,9 +321,9 @@ impl Conversation {
         }
         if let Some(owner) = previous_speaker.filter(|owner| Some(*owner) != self.speak_run) {
             self.flush_sentences(owner);
-            self.splitter.reset();
+            self.spoken.reset();
         }
-        let mut frames = Vec::new();
+        let mut frames: Vec<VoiceServerFrame> = Vec::new();
         for (waiting, summary) in waits {
             let key = waiting_run(&waiting);
             let is_new = !self.waiting.entries.contains_key(&key);
@@ -354,7 +358,7 @@ impl Conversation {
                 // A run waiting on the screen cannot stream; complete what it
                 // already said, then let another reply use the lane.
                 self.flush_sentences(run);
-                self.splitter.reset();
+                self.spoken.reset();
                 self.speak_run = None;
             } else {
                 self.speak_run = None;
@@ -363,15 +367,15 @@ impl Conversation {
         loop {
             if let Some((owner, text)) = self.retired_replies.pop_front() {
                 if !text.trim().is_empty() {
-                    self.splitter.reset();
-                    let sentences = self.splitter.push(&text);
+                    self.spoken.reset();
+                    let sentences = self.spoken.push(&text);
                     for sentence in sentences {
                         self.enqueue_sentence(sentence, owner);
                     }
-                    if let Some(rest) = self.splitter.finish() {
-                        self.enqueue_sentence(rest, owner);
+                    for sentence in self.spoken.finish() {
+                        self.enqueue_sentence(sentence, owner);
                     }
-                    self.splitter.reset();
+                    self.spoken.reset();
                 }
                 continue;
             }
@@ -390,8 +394,8 @@ impl Conversation {
                 .get_mut(&next)
                 .map(|track| std::mem::take(&mut track.deferred_text))
                 .unwrap_or_default();
-            self.splitter.reset();
-            let sentences = self.splitter.push(&text);
+            self.spoken.reset();
+            let sentences = self.spoken.push(&text);
             for sentence in sentences {
                 self.enqueue_sentence(sentence, next);
             }
@@ -414,7 +418,11 @@ impl Conversation {
     /// change, after a break the client must hear about.
     pub(super) async fn force_state(&mut self, state: &'static str, detail: Option<String>) {
         self.state = Some(state);
-        self.send(state_frame(state, detail.as_deref())).await;
+        self.send(text_frame(VoiceServerFrame::State {
+            state: state.to_owned(),
+            detail,
+        }))
+        .await;
     }
 
     /// Sends one error frame, logging only its category.
@@ -437,17 +445,13 @@ impl Conversation {
             code,
             "the voice conversation reported an error"
         );
-        if utterance {
-            self.send(text_frame(json!({
-                "type": "error",
-                "code": code,
-                "message": message,
-                "utterance": true,
-            })))
-            .await;
-        } else {
-            self.send(error_frame(code, message)).await;
-        }
+        self.send(text_frame(VoiceServerFrame::Error {
+            code: code.to_owned(),
+            message: message.to_owned(),
+            utterance: utterance.then_some(true),
+            start_refused: None,
+        }))
+        .await;
     }
 
     /// Refuses a new `start` while the previous utterance's transcription is
@@ -462,12 +466,12 @@ impl Conversation {
             code = "bad_request",
             "the voice conversation refused a start while transcribing"
         );
-        self.send(text_frame(json!({
-            "type": "error",
-            "code": "bad_request",
-            "message": message,
-            "start_refused": true,
-        })))
+        self.send(text_frame(VoiceServerFrame::Error {
+            code: "bad_request".to_owned(),
+            message: message.to_owned(),
+            utterance: None,
+            start_refused: Some(true),
+        }))
         .await;
     }
 
@@ -514,7 +518,7 @@ impl Conversation {
     async fn on_delta(&mut self, run: Id, text: &str) {
         if self.speak_run == Some(run) {
             self.working_tool = None;
-            let sentences = self.splitter.push(text);
+            let sentences = self.spoken.push(text);
             for sentence in sentences {
                 self.enqueue_sentence(sentence, run);
             }
@@ -541,7 +545,7 @@ impl Conversation {
             }
             return;
         }
-        self.splitter.reset();
+        self.spoken.reset();
         let dropped = self.speech.drop_unsent_for(run);
         for seq in dropped {
             if let Some(task) = self.tts_tasks.remove(&seq) {
@@ -564,18 +568,18 @@ impl Conversation {
     /// Speaks the sentence still buffering once the text before it is
     /// complete.
     fn flush_sentences(&mut self, owner: Id) {
-        if let Some(rest) = self.splitter.finish() {
-            self.enqueue_sentence(rest, owner);
+        for sentence in self.spoken.finish() {
+            self.enqueue_sentence(sentence, owner);
         }
         self.pump();
     }
 
     /// Starts synthesizing queued sentences, up to the concurrency bound.
     fn pump(&mut self) {
-        let Some((target, wire)) = self
+        let Some((target, wire, voice)) = self
             .tts
             .as_ref()
-            .map(|plan| (plan.target.clone(), plan.wire))
+            .map(|plan| (plan.target.clone(), plan.wire, plan.voice.clone()))
         else {
             return;
         };
@@ -591,6 +595,7 @@ impl Conversation {
                 bot_name: self.bot_name.clone(),
                 target: target.clone(),
                 wire,
+                voice: voice.clone(),
                 text,
                 seq,
                 epoch: *self.epoch.borrow(),
@@ -678,9 +683,11 @@ impl Conversation {
         if self.waiting.is_empty() {
             self.set_state("speaking", None).await;
         }
-        self.send(text_frame(
-            json!({ "type": "speaking", "seq": seq, "text": text }),
-        ))
+        self.echo_guard.remember(text, Instant::now());
+        self.send(text_frame(VoiceServerFrame::Speaking {
+            seq,
+            text: text.to_owned(),
+        }))
         .await;
     }
 
@@ -689,7 +696,7 @@ impl Conversation {
     async fn finish_head(&mut self, seq: u32, result: Result<(), TtsFailure>) {
         let announced = self.speech.head.as_ref().is_some_and(|head| head.announced);
         if announced {
-            self.send(text_frame(json!({ "type": "audio_end", "seq": seq })))
+            self.send(text_frame(VoiceServerFrame::AudioEnd { seq }))
                 .await;
         }
         // A failure after the first audio still truncated the sentence; the
@@ -742,7 +749,7 @@ impl Conversation {
                 self.send(audio_frame(next, chunk)).await;
             }
             if pending.done {
-                self.send(text_frame(json!({ "type": "audio_end", "seq": next })))
+                self.send(text_frame(VoiceServerFrame::AudioEnd { seq: next }))
                     .await;
                 if let Some(failure) = &pending.failed {
                     self.tell(failure).await;
@@ -774,7 +781,7 @@ impl Conversation {
                     self.error("run_failed", "the Bot's reply failed; check the Chat")
                         .await;
                 }
-                self.send(text_frame(json!({ "type": "done" }))).await;
+                self.send(text_frame(VoiceServerFrame::Done)).await;
                 self.set_state("listening", None).await;
             } else {
                 self.run_outcome = Some(outcome);
@@ -1011,7 +1018,10 @@ impl Conversation {
     async fn begin_wait(&mut self, waiting: Waiting, summary: String) {
         let kind = waiting.kind();
         self.working_tool = None;
-        let frame = json!({ "type": "waiting", "kind": kind, "summary": summary });
+        let frame = VoiceServerFrame::Waiting {
+            kind: kind.to_owned(),
+            summary: summary.clone(),
+        };
         self.waiting.insert(waiting, summary);
         self.send(text_frame(frame)).await;
         self.set_state("waiting", None).await;

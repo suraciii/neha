@@ -13,23 +13,40 @@ pub(super) struct SttPlan {
     /// when the Space has only a live-only Model, so a failed realtime session
     /// must not post WAV audio to an endpoint that cannot serve it.
     pub(super) fallback: Option<Target>,
+    /// The language hint the session query asked the Provider to expect.
+    pub(super) language: Option<String>,
 }
 
 impl Conversation {
     /// Handles one client text frame.
     pub(super) async fn on_client_text(&mut self, text: &str) {
-        let frame: ClientFrame = match serde_json::from_str(text) {
-            Ok(frame) => frame,
+        let value: Value = match serde_json::from_str(text) {
+            Ok(value) => value,
             Err(_) => {
                 self.error("bad_request", "the voice frame is not valid JSON")
                     .await;
                 return;
             }
         };
-        match frame.kind.as_str() {
-            "start" => self.on_start(frame.mode).await,
-            "stop" => self.on_stop().await,
-            "barge_in" => {
+        let frame: VoiceClientFrame = match serde_json::from_value(value) {
+            Ok(frame) => frame,
+            Err(_) => {
+                self.error("bad_request", "the voice frame is not understood")
+                    .await;
+                return;
+            }
+        };
+        match frame {
+            VoiceClientFrame::Start { mode } => self.on_start(mode).await,
+            VoiceClientFrame::Stop => self.on_stop().await,
+            VoiceClientFrame::Cancel => {
+                // Abandon the uncommitted utterance: its audio, live session,
+                // and in-flight transcription go without a final transcript
+                // or a Message.
+                self.cancel_utterance();
+                self.settle_listening().await;
+            }
+            VoiceClientFrame::BargeIn => {
                 let Some(synced) = self.sync_safety_state() else {
                     self.error(
                         "internal",
@@ -52,13 +69,12 @@ impl Conversation {
                 };
                 self.force_state(state, None).await;
             }
-            "mode" => self.on_mode(frame.mode),
-            "ping" => {
-                self.send(text_frame(json!({ "type": "pong" }))).await;
+            VoiceClientFrame::Mode { mode } => self.on_mode(mode),
+            VoiceClientFrame::ClientInfo { aec_active } => {
+                self.echo_guard.set_aec_active(aec_active);
             }
-            _ => {
-                self.error("bad_request", "the voice frame is not understood")
-                    .await
+            VoiceClientFrame::Ping => {
+                self.send(text_frame(VoiceServerFrame::Pong)).await;
             }
         }
     }
@@ -170,7 +186,7 @@ impl Conversation {
             task.abort();
         }
         self.aborted_tts.clear();
-        self.splitter.reset();
+        self.spoken.reset();
         self.speech = Speech::new();
         self.synthesizing = 0;
         self.cancel_utterance();
@@ -335,6 +351,7 @@ impl Conversation {
             return;
         };
         let target = plan.target.clone();
+        let language = plan.language.clone();
         let provider = target.provider_id.to_string();
         self.stt_generation = self.stt_generation.wrapping_add(1);
         let generation = self.stt_generation;
@@ -349,7 +366,7 @@ impl Conversation {
                 provider_scope: target.scope,
                 protocol: target.protocol,
                 dialect: SttDialect::from(kind),
-                language: None,
+                language: language.as_deref(),
             };
             let result = server.model.connect_realtime_stt(request).await;
             let _ = events.send(LoopEvent::SttOpened { generation, result });
@@ -418,10 +435,12 @@ impl Conversation {
         match event {
             SttEvent::Ready | SttEvent::SpeechStarted => {}
             SttEvent::Partial(text) => {
-                self.send(text_frame(
-                    json!({ "type": "partial_transcript", "text": text }),
-                ))
-                .await;
+                // A partial that already reads like the Bot's own speech is
+                // not shown; the final is checked again before it is sent.
+                if !self.echo_guard.is_echo(&text, Instant::now()) {
+                    self.send(text_frame(VoiceServerFrame::PartialTranscript { text }))
+                        .await;
+                }
             }
             SttEvent::Final { text, duration_ms } => {
                 self.utterance.final_ms = duration_ms;
@@ -531,6 +550,7 @@ impl Conversation {
             return;
         };
         let target = plan.target.clone();
+        let language = plan.language.clone();
         let pcm = std::mem::take(&mut self.utterance.pcm);
         let measured_ms = (pcm.len() / PCM16_BYTES_PER_MS) as u64;
         let recording = wav(&pcm);
@@ -548,7 +568,7 @@ impl Conversation {
                 media_type: "audio/wav",
                 audio: &recording,
                 timestamps: false,
-                language: None,
+                language: language.as_deref(),
             };
             let result = server.model.transcribe(&request).await;
             let _ = events.send(LoopEvent::Transcribed {
@@ -659,9 +679,25 @@ impl Conversation {
     /// Sends the final transcript and hands the words to the Bot: a voice
     /// answer to a waiting Question, or an ordinary Message.
     async fn complete_utterance(&mut self, text: &str) {
-        self.send(text_frame(
-            json!({ "type": "final_transcript", "text": text }),
-        ))
+        if self.echo_guard.is_echo(text, Instant::now()) {
+            // The Bot's own speech came back through the microphone: drop it
+            // before it can become a Message or start a Run. The heard text
+            // itself is never logged.
+            tracing::info!(
+                target: "neha::voice",
+                event = "voice.session.echo",
+                chat_id = %self.chat,
+                chars = text.chars().count(),
+                "a transcript that sounded like the Bot's own speech was dropped"
+            );
+            self.utterance.reset();
+            self.acknowledge_empty_transcript().await;
+            self.settle_listening().await;
+            return;
+        }
+        self.send(text_frame(VoiceServerFrame::FinalTranscript {
+            text: text.to_owned(),
+        }))
         .await;
         self.utterance.reset();
         // The ApprovalRequested/QuestionRequested record event may still be

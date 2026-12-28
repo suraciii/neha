@@ -5,6 +5,8 @@
 // and a tap's gesture stack creates and resumes the AudioContext synchronously
 // so mobile WebViews admit the sound.
 
+import { resampleLinear } from "./resample";
+
 export type SpeakStatus = "loading" | "playing" | "ended" | "stopped" | "failed";
 
 export type SpeakFailure =
@@ -99,6 +101,14 @@ function isAbortError(error: unknown): boolean {
     "name" in error &&
     (error as { name?: unknown }).name === "AbortError"
   );
+}
+
+// The context may ignore the requested 24 kHz and run at the device's rate
+// (commonly 44.1 or 48 kHz); that rate decides how the 24 kHz stream is
+// resampled before it reaches the worklet.
+function playbackRateOf(context: AudioContext): number {
+  const rate = context.sampleRate;
+  return typeof rate === "number" && Number.isFinite(rate) && rate > 0 ? rate : PCM_SAMPLE_RATE;
 }
 
 function createAudioContext(): AudioContext | null {
@@ -342,6 +352,7 @@ export function speak(source: SpeakSource, onState?: (state: SpeakState) => void
     if (!response.body) throw new SpeakFailureError("network");
     const stream = response.body.getReader();
     reader = stream;
+    const playbackRate = playbackRateOf(context);
     let carry: Uint8Array | null = null;
     let started = false;
     try {
@@ -352,8 +363,8 @@ export function speak(source: SpeakSource, onState?: (state: SpeakState) => void
         if (!value || value.byteLength === 0) continue;
         const decoded = decodePcmChunk(value, carry);
         carry = decoded.carry;
-        const samples = decoded.samples;
-        if (samples.length === 0) continue;
+        if (decoded.samples.length === 0) continue;
+        const samples = resampleLinear(decoded.samples, PCM_SAMPLE_RATE, playbackRate);
         if (!started) {
           started = true;
           playback.notify({ status: "playing" });

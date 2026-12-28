@@ -6,13 +6,141 @@ use super::*;
 
 use neha::record::QuestionAnswer;
 
-/// One frame the client sends; `type` decides the rest.
-#[derive(Debug, Deserialize)]
-pub(super) struct ClientFrame {
-    #[serde(rename = "type")]
-    pub(super) kind: String,
-    #[serde(default)]
-    pub(super) mode: Option<String>,
+/// The share of the heard bigrams a spoken sentence must cover to count as
+/// its echo. A paraphrase or a fresh answer stays below it.
+const ECHO_RATIO: f64 = 0.6;
+
+/// A spoken sentence is a possible echo for this long after it was announced.
+const ECHO_WINDOW: Duration = Duration::from_secs(10);
+
+/// How many recently spoken sentences are remembered; older lines cannot
+/// still be echoing through the room.
+const ECHO_MAX_SENTENCES: usize = 3;
+
+/// The heard text may be a little longer than the sentence (a filler word, a
+/// repeated tail) and still be its echo, but a real follow-up question is
+/// much longer than the line it answers.
+const ECHO_LENGTH_FACTOR: f64 = 1.2;
+
+/// One spoken sentence remembered for echo comparison.
+struct SpokenSentence {
+    text: String,
+    at: Instant,
+}
+
+/// Guards the listener's transcripts against the Bot's own speech.
+///
+/// A microphone without acoustic echo cancellation still hears the Bot; the
+/// transcript that comes back then reads like what the Bot just said. The
+/// guard compares the heard text against the sentences announced most
+/// recently and drops the ones that are clearly a playback echo. When the
+/// client reports an active echo-cancellation reference the guard trusts it
+/// and filters nothing, so a listener may repeat the Bot's words.
+pub(super) struct EchoGuard {
+    sentences: Vec<SpokenSentence>,
+    aec_active: bool,
+}
+
+impl EchoGuard {
+    pub(super) fn new() -> Self {
+        Self {
+            sentences: Vec::new(),
+            aec_active: false,
+        }
+    }
+
+    /// Records whether the client has an active echo-cancellation reference.
+    pub(super) fn set_aec_active(&mut self, active: bool) {
+        self.aec_active = active;
+    }
+
+    /// Remembers a sentence the Bot is about to speak, at `at`.
+    pub(super) fn remember(&mut self, text: &str, at: Instant) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.sentences.retain(|sentence| {
+            at.saturating_duration_since(sentence.at) <= ECHO_WINDOW && sentence.text != trimmed
+        });
+        self.sentences.push(SpokenSentence {
+            text: trimmed.to_owned(),
+            at,
+        });
+        if self.sentences.len() > ECHO_MAX_SENTENCES {
+            let excess = self.sentences.len() - ECHO_MAX_SENTENCES;
+            self.sentences.drain(..excess);
+        }
+    }
+
+    /// Whether the heard text echoes one of the recently spoken sentences.
+    ///
+    /// Each sentence is compared on its own: joining them would let two
+    /// unrelated lines overlap enough to swallow a new, short request.
+    pub(super) fn is_echo(&self, heard: &str, at: Instant) -> bool {
+        if self.aec_active {
+            return false;
+        }
+        self.sentences.iter().any(|sentence| {
+            at.saturating_duration_since(sentence.at) <= ECHO_WINDOW
+                && is_playback_echo(&sentence.text, heard)
+        })
+    }
+}
+
+/// Letters and digits only, in every script: case, spacing, and punctuation
+/// do not survive a trip through speech recognition, so they do not take
+/// part in the comparison.
+fn normalize_echo_text(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .filter(|character| character.is_alphanumeric())
+        .collect()
+}
+
+/// Character bigrams, with a single character kept as its own gram.
+fn char_bigrams(text: &str) -> Vec<String> {
+    let characters: Vec<char> = text.chars().collect();
+    match characters.len() {
+        0 => Vec::new(),
+        1 => vec![characters[0].to_string()],
+        _ => characters
+            .windows(2)
+            .map(|pair| pair.iter().collect())
+            .collect(),
+    }
+}
+
+/// How much of what was heard is contained in the spoken sentence, 0..1.
+///
+/// The heard text is the numerator: a short partial of a playing sentence is
+/// a full match, while a new sentence that happens to quote a few words is
+/// not.
+fn playback_echo_ratio(source: &str, incoming: &str) -> f64 {
+    if source.is_empty() || incoming.is_empty() {
+        return 0.0;
+    }
+    let known: BTreeSet<String> = char_bigrams(source).into_iter().collect();
+    let heard = char_bigrams(incoming);
+    if heard.is_empty() {
+        return 0.0;
+    }
+    let matched = heard.iter().filter(|gram| known.contains(*gram)).count();
+    matched as f64 / heard.len() as f64
+}
+
+/// One heard string against one spoken sentence, with both guards: enough
+/// shared bigrams and a length that still fits a partial repeat.
+fn is_playback_echo(played: &str, heard: &str) -> bool {
+    let source = normalize_echo_text(played);
+    let incoming = normalize_echo_text(heard);
+    if source.is_empty() || incoming.is_empty() {
+        return false;
+    }
+    if incoming.chars().count() as f64 > source.chars().count() as f64 * ECHO_LENGTH_FACTOR {
+        return false;
+    }
+    playback_echo_ratio(&source, &incoming) >= ECHO_RATIO
 }
 
 /// What the loop reads from the tasks it started.
@@ -178,12 +306,11 @@ pub(super) struct WaitEntry {
 
 impl WaitEntry {
     /// The waiting frame the client renders for this wait.
-    pub(super) fn frame(&self) -> Value {
-        json!({
-            "type": "waiting",
-            "kind": self.waiting.kind(),
-            "summary": self.summary,
-        })
+    pub(super) fn frame(&self) -> VoiceServerFrame {
+        VoiceServerFrame::Waiting {
+            kind: self.waiting.kind().to_owned(),
+            summary: self.summary.clone(),
+        }
     }
 }
 
@@ -509,7 +636,9 @@ pub(super) fn voice_decision(text: &str, options: &[String], multi: bool) -> Que
 
 #[cfg(test)]
 mod tests {
-    use super::{Head, Speech, WaitSet, Waiting, matching_option, voice_decision, wav};
+    use std::time::{Duration, Instant};
+
+    use super::{EchoGuard, Head, Speech, WaitSet, Waiting, matching_option, voice_decision, wav};
     use crate::server::voice_session::PCM16_BYTES_PER_MS;
     use neha::id::Id;
     use neha::record::{
@@ -709,5 +838,116 @@ mod tests {
             "another Run's queued reply survives the restart"
         );
         assert!(!speech.waiting.contains_key(&tail));
+    }
+
+    #[test]
+    fn an_english_or_chinese_echo_matches_its_spoken_sentence() {
+        let mut guard = EchoGuard::new();
+        let at = Instant::now();
+        guard.remember("The weather is sunny today.", at);
+        guard.remember("今天天气真的很不错。", at);
+        assert!(guard.is_echo("the weather is sunny today", at + Duration::from_secs(3)));
+        assert!(
+            guard.is_echo("今天天气真的很不错", at + Duration::from_secs(3)),
+            "punctuation and spacing do not survive recognition"
+        );
+        assert!(!guard.is_echo("Please check the mailbox.", at));
+        assert!(!guard.is_echo("明天会下雨吗", at));
+        assert!(
+            !guard.is_echo("   ", at),
+            "empty speech can never be an echo"
+        );
+    }
+
+    #[test]
+    fn the_echo_ratio_has_a_clear_threshold() {
+        let mut guard = EchoGuard::new();
+        let at = Instant::now();
+        guard.remember("abcdefgh", at);
+        // "abcdxy" shares ab, bc, cd out of 5 bigrams: exactly 0.6.
+        assert!(guard.is_echo("abcdxy", at), "the threshold is inclusive");
+        // "abcxyz" shares ab, bc out of 5 bigrams: 0.4.
+        assert!(
+            !guard.is_echo("abcxyz", at),
+            "a paraphrase below the threshold is a new request"
+        );
+    }
+
+    #[test]
+    fn a_longer_heard_text_is_not_an_echo_even_when_every_bigram_matches() {
+        let mut guard = EchoGuard::new();
+        let at = Instant::now();
+        guard.remember("abcabcabcabc", at);
+        // 14 normalized characters: within 12 * 1.2.
+        assert!(guard.is_echo("abcabcabcabcab", at));
+        // 15 normalized characters: longer than 12 * 1.2.
+        assert!(
+            !guard.is_echo("abcabcabcabcabc", at),
+            "a real follow-up is longer than the line it repeats"
+        );
+    }
+
+    #[test]
+    fn the_echo_window_is_ten_seconds() {
+        let mut guard = EchoGuard::new();
+        let at = Instant::now();
+        guard.remember("The reply is ready to hear.", at);
+        assert!(guard.is_echo("the reply is ready to hear", at + Duration::from_secs(10)));
+        assert!(
+            !guard.is_echo(
+                "the reply is ready to hear",
+                at + Duration::from_secs(10) + Duration::from_millis(1)
+            ),
+            "an older line is unlikely to still be echoing"
+        );
+    }
+
+    #[test]
+    fn only_the_three_most_recent_sentences_are_remembered() {
+        let mut guard = EchoGuard::new();
+        let at = Instant::now();
+        for (offset, sentence) in [
+            "Alpha bravo charlie delta.",
+            "Echo foxtrot golf hotel.",
+            "India juliet kilo lima.",
+            "Mike november oscar papa.",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            guard.remember(sentence, at + Duration::from_secs(offset as u64));
+        }
+        assert!(
+            !guard.is_echo("Alpha bravo charlie delta.", at + Duration::from_secs(4)),
+            "the oldest of four sentences is forgotten"
+        );
+        for sentence in [
+            "Echo foxtrot golf hotel.",
+            "India juliet kilo lima.",
+            "Mike november oscar papa.",
+        ] {
+            assert!(
+                guard.is_echo(sentence, at + Duration::from_secs(4)),
+                "{sentence}"
+            );
+        }
+    }
+
+    #[test]
+    fn active_aec_trusts_the_browser_and_keeps_a_repeated_sentence() {
+        let mut guard = EchoGuard::new();
+        let at = Instant::now();
+        guard.remember("The weather is sunny today.", at);
+        assert!(guard.is_echo("the weather is sunny today", at));
+        guard.set_aec_active(true);
+        assert!(
+            !guard.is_echo("the weather is sunny today", at),
+            "a listener may repeat the Bot's sentence with echo cancellation on"
+        );
+        guard.set_aec_active(false);
+        assert!(
+            guard.is_echo("the weather is sunny today", at),
+            "the filter returns when the client no longer reports AEC"
+        );
     }
 }

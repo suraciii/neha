@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setBotVoiceChoice, setSpeechVoiceChoice } from "@/shared/dictation";
 import { ApiError, api } from "@/shared/http";
+import { claimAudioChannel } from "./coordinator";
 import { currentSpeakId, type SpeakFailure, type SpeakState, stopSpeak } from "./pcmPlayer";
 import { speakText, speechFailureMessageKey, speechStatusMessageKey } from "./speech";
 import { stopVoiceSession } from "./voiceSession";
@@ -71,6 +72,9 @@ describe("speakText request", () => {
     vi.mocked(stopVoiceSession).mockImplementation(() => {
       order.push("stop-voice");
     });
+    // Opening a voice conversation registers its channel with the coordinator;
+    // read-aloud claims the speakers and stops it before any request starts.
+    const release = claimAudioChannel("voice-session", stopVoiceSession);
     vi.spyOn(api, "synthesizeSpeech").mockImplementation(() => {
       order.push("synthesize");
       return new Promise<Response>(() => undefined);
@@ -80,6 +84,19 @@ describe("speakText request", () => {
 
     expect(stopVoiceSession).toHaveBeenCalledTimes(1);
     expect(order).toEqual(["stop-voice", "synthesize"]);
+    release();
+    stopSpeak();
+  });
+
+  it("stops an inline audio file before it starts reading", () => {
+    const stopFile = vi.fn();
+    const release = claimAudioChannel("file-player", stopFile);
+    vi.spyOn(api, "synthesizeSpeech").mockReturnValue(new Promise<Response>(() => undefined));
+
+    speakText({ id: "msg-1", text: "Hello" });
+
+    expect(stopFile).toHaveBeenCalledTimes(1);
+    release();
     stopSpeak();
   });
 
