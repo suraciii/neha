@@ -692,10 +692,12 @@ pub(super) async fn read_push_notifications(
              CASE WHEN EXISTS (SELECT 1 FROM run_actions a WHERE ",
         )
         .join_space("a", "r")
-        .push("a.run_id = r.run_id AND a.server_id IS NULL AND a.tool = ")
+        .push("a.run_id = r.run_id AND a.server_id IS NULL AND a.tool IN (")
         .bind(neha::tool::PRESENT_CARD)
+        .push(", ")
+        .bind(neha::tool::PRESENT_WIDGET)
         .push(
-            " AND a.status = 'succeeded') THEN 1 ELSE 0 END AS presented_view_card \
+            ") AND a.status = 'succeeded') THEN 1 ELSE 0 END AS presented_view_card \
              FROM runs r LEFT JOIN messages m ON ",
         )
         .join_space("m", "r")

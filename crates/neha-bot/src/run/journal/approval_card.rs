@@ -70,6 +70,18 @@ pub trait ReasoningRedactor: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
         Box::pin(async { json!({"redacted": true}) })
     }
+
+    /// Scrubs `present_widget` arguments before they are written to `RunReply`,
+    /// `ActionStarted`, or `run_actions`.
+    ///
+    /// Fails closed to `{"redacted": true}` whenever Vault verification fails,
+    /// an unreadable secret exists, or the payload carries a credential.
+    fn scrub_present_widget<'a>(
+        &'a self,
+        _arguments: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+        Box::pin(async { json!({"redacted": true}) })
+    }
 }
 
 /// Sanitizes one free-text display field (or `present_card` payload) for the
@@ -104,6 +116,13 @@ pub(super) async fn record_arguments<'a>(
     if neha_loop::tools::is_present_card(tool) {
         let scrubbed = match redactor {
             Some(redactor) => redactor.scrub_present_card(arguments).await,
+            None => json!({"redacted": true}),
+        };
+        return Cow::Owned(scrubbed);
+    }
+    if neha_loop::tools::is_present_widget(tool) {
+        let scrubbed = match redactor {
+            Some(redactor) => redactor.scrub_present_widget(arguments).await,
             None => json!({"redacted": true}),
         };
         return Cow::Owned(scrubbed);

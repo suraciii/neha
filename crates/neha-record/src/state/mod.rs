@@ -1737,6 +1737,7 @@ pub fn speaks_to_the_model(message: &MessageView) -> bool {
         || !message.text.trim().is_empty()
         || message.card.is_none()
         || chats::view_card_plain_text(message.card.as_ref()).is_some()
+        || chats::widget_card_model_line(message.card.as_ref()).is_some()
 }
 
 /// Escapes control characters and line separators so user- or Bot-written

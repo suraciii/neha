@@ -354,7 +354,7 @@ async fn enrich_outcomes(
         let messages = page.map(|page| page.messages).unwrap_or_default();
         let message_line = |message: &neha_record::state::MessageView, limit: usize| {
             short_field(&message.text, limit).or_else(|| {
-                neha_record::state::chats::view_card_summary(message.card.as_ref())
+                neha_record::state::chats::card_summary(message.card.as_ref())
                     .and_then(|summary| short_field(&summary, limit))
             })
         };

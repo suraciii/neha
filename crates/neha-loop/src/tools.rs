@@ -30,6 +30,7 @@ mod document;
 mod memory;
 mod present_action;
 mod present_card;
+mod present_widget;
 mod process;
 mod screen;
 mod self_containers;
@@ -48,6 +49,10 @@ pub use browser::MAX_BROWSER_ACTIONS;
 pub use document::{MAX_RENDER_DPI, MIN_RENDER_DPI, document_specs};
 pub use present_action::{PRESENT_ACTION, present_action_spec};
 pub use present_card::{PRESENT_CARD, present_card_spec};
+pub use present_widget::{
+    PRESENT_WIDGET, PresentWidgetCall, parse_value as parse_present_widget_value,
+    present_widget_spec,
+};
 pub use space_management::{
     AddComputerArguments, AddSshComputerArguments, BoardCanvasMode, BoardCanvasWriteArguments,
     BoardTaskArguments, ComputerGrantArguments, CreateBoardArguments, CreateGroupArguments,
@@ -196,7 +201,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// `load_tools`. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 96] = [
+pub const NAMES: [&str; 97] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -232,6 +237,7 @@ pub const NAMES: [&str; 96] = [
     PROCESS_STOP,
     PROCESS_LIST,
     PRESENT_CARD,
+    PRESENT_WIDGET,
     WEB_SEARCH,
     WEB_FETCH,
     AUTOMATION_CREATE,
@@ -368,6 +374,12 @@ pub fn is_present_action(name: &str) -> bool {
 #[must_use]
 pub fn is_present_card(name: &str) -> bool {
     name == PRESENT_CARD
+}
+
+/// Returns whether a tool is the inline interactive HTML widget tool.
+#[must_use]
+pub fn is_present_widget(name: &str) -> bool {
+    name == PRESENT_WIDGET
 }
 
 /// Returns whether a tool is one of the on-demand Bot template curation tools.
@@ -806,6 +818,7 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
     tools.extend(vault_specs());
     tools.extend(process_specs(shell));
     tools.push(present_card_spec());
+    tools.push(present_widget_spec());
     tools.extend(web::specs());
     tools
 }
@@ -1126,6 +1139,8 @@ pub enum SpaceCall {
     PresentAction(ActionCardInput),
     /// Presents a declarative presentational Card in the conversation.
     PresentCard(ViewCardInput),
+    /// Presents an inline interactive HTML widget Card in the conversation.
+    PresentWidget(PresentWidgetCall),
     /// Reads the whitelisted Bot template source for the acting owner.
     BotTemplateInspect,
     /// Validates, scans, and stages a Bot template draft Card.
@@ -1315,6 +1330,9 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             .map(|input| Call::Space(SpaceCall::PresentAction(input))),
         PRESENT_CARD => {
             present_card::parse(arguments).map(|input| Call::Space(SpaceCall::PresentCard(input)))
+        }
+        PRESENT_WIDGET => {
+            present_widget::parse(arguments).map(|call| Call::Space(SpaceCall::PresentWidget(call)))
         }
         BOT_TEMPLATE_INSPECT | BOT_TEMPLATE_STAGE => {
             parse_bot_template_tool(name, arguments).map(|call| {

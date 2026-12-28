@@ -257,7 +257,9 @@ pub async fn read_projection_snapshot_with_batch(
                 .push(" FROM files WHERE ")
                 .where_space()
                 .push("chat_id = ")
-                .bind(chat);
+                .bind(chat)
+                .push(" AND media_type != ")
+                .bind(neha::record::WIDGET_MIME_TYPE);
             if let Some(before) = before {
                 q.push(" AND seq < ").bind(before.as_i64());
             }
@@ -838,6 +840,8 @@ pub async fn read_projection_snapshot_with_batch(
                 .where_space()
                 .push("author = ")
                 .bind(author)
+                .push(" AND media_type != ")
+                .bind(neha::record::WIDGET_MIME_TYPE)
                 .push(" ORDER BY seq DESC LIMIT ")
                 .bind(item_limit);
             let mut files = exec
@@ -1736,7 +1740,7 @@ fn preview_from_row(row: &DbRow) -> Result<LastMessagePreview, StoreError> {
     if text.trim().is_empty()
         && let Some(raw_card) = card_json.as_deref()
         && let Ok(parsed_card) = serde_json::from_str::<neha::record::CardData>(raw_card)
-        && let Some(summary) = neha_record::state::chats::view_card_summary(Some(&parsed_card))
+        && let Some(summary) = neha_record::state::chats::card_summary(Some(&parsed_card))
     {
         text = truncate_preview_text(&summary);
     }
@@ -1776,7 +1780,7 @@ fn non_self_message_from_row(
     if text.trim().is_empty()
         && let Some(raw_card) = card_json.as_deref()
         && let Ok(parsed_card) = serde_json::from_str::<neha::record::CardData>(raw_card)
-        && let Some(summary) = neha_record::state::chats::view_card_summary(Some(&parsed_card))
+        && let Some(summary) = neha_record::state::chats::card_summary(Some(&parsed_card))
     {
         text = truncate_preview_text(&summary);
     }

@@ -128,6 +128,8 @@ pub const SPACE_READ_CONTEXT: &str = "space_read_context";
 pub const SPACE_ADD_GROUP_MEMBER: &str = "space_add_group_member";
 /// The built-in tool that presents a declarative view Card.
 pub const PRESENT_CARD: &str = "present_card";
+/// The built-in tool that presents an inline interactive HTML widget Card.
+pub const PRESENT_WIDGET: &str = "present_widget";
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
 /// The Record tool that reads a Bot's whitelisted template source.

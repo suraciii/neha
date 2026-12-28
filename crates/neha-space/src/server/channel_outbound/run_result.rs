@@ -27,6 +27,8 @@ pub(super) struct FinishedRun {
     invitation: Option<Id>,
     /// Any declarative view Cards the Run's reply Messages carried, in order.
     view_cards: Vec<ViewCardInput>,
+    /// Any inline interactive widget Cards the Run's reply Messages carried, in order.
+    widget_cards: Vec<WidgetCardInput>,
     /// Any MCP app Cards emitted during the Run (including `message.run = None`).
     app_cards: Vec<AppCardSummary>,
 }
@@ -424,9 +426,10 @@ async fn deliver_finished_result(
                 &truncate_error_for(data.error.as_deref().unwrap_or_default(), locale),
             )
         } else {
-            compose_finished_reply_text_for(
+            compose_finished_reply_text_with_widgets(
                 run.reply_text.as_deref(),
                 &run.view_cards,
+                &run.widget_cards,
                 &run.app_cards,
                 origin_url.as_deref(),
                 locale,
@@ -519,6 +522,7 @@ pub(super) async fn finished_run(
         action,
         invitation,
         view_cards,
+        widget_cards,
         app_cards,
         files: scanned_files,
     } = finished_run_cards(server, &run, upper).await;
@@ -601,6 +605,7 @@ pub(super) async fn finished_run(
         && action.is_none()
         && invitation.is_none()
         && view_cards.is_empty()
+        && widget_cards.is_empty()
         && app_cards.is_empty()
     {
         return None;
@@ -618,6 +623,7 @@ pub(super) async fn finished_run(
         action,
         invitation,
         view_cards,
+        widget_cards,
         app_cards,
     })
 }
@@ -632,9 +638,23 @@ pub(super) fn compose_finished_reply_text(
 
 /// Composes one succeeded Run's outbound channel text from its prose reply,
 /// declarative view Cards, and MCP app Cards.
+#[cfg(test)]
 pub(super) fn compose_finished_reply_text_for(
     reply_text: Option<&str>,
     view_cards: &[ViewCardInput],
+    app_cards: &[AppCardSummary],
+    origin: Option<&str>,
+    locale: ChannelLocale,
+) -> String {
+    compose_finished_reply_text_with_widgets(reply_text, view_cards, &[], app_cards, origin, locale)
+}
+
+/// Composes one succeeded Run's outbound channel text from its prose reply,
+/// declarative view Cards, interactive widget Cards, and MCP app Cards.
+pub(super) fn compose_finished_reply_text_with_widgets(
+    reply_text: Option<&str>,
+    view_cards: &[ViewCardInput],
+    widget_cards: &[WidgetCardInput],
     app_cards: &[AppCardSummary],
     origin: Option<&str>,
     locale: ChannelLocale,
@@ -664,6 +684,14 @@ pub(super) fn compose_finished_reply_text_for(
     }
     if any_interactive_view {
         blocks.push(copy::interactive_view_card_hint(locale, origin));
+    }
+    for widget in widget_cards {
+        blocks.push(copy::widget_card_summary(
+            locale,
+            &widget.title,
+            widget.description.as_deref(),
+            origin,
+        ));
     }
     for app in app_cards {
         blocks.push(copy::app_card_summary(locale, &app.title, origin));

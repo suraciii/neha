@@ -74,6 +74,11 @@ pub const DOC: Guide = Guide {
             description: "Save a repeatable routine as a Skill with skill_save: Memory or Skill, when to ask, quality, naming, and confirmation.",
             body: include_str!("guides/skill_authoring.md"),
         },
+        GuideReference {
+            name: "visual-page",
+            description: "Build inline interactive HTML/SVG/chart visuals with present_widget: offline libraries, paper-and-ink CSS tokens, and the window.neha bridge.",
+            body: include_str!("guides/visual_page.md"),
+        },
     ],
 };
 
@@ -241,7 +246,8 @@ mod tests {
                 "computer-use",
                 "hosted-browser",
                 "template",
-                "skill-authoring"
+                "skill-authoring",
+                "visual-page"
             ]
         );
         let mut seen = HashSet::new();
@@ -292,6 +298,7 @@ mod tests {
             ("hosted-browser", 4096),
             ("template", 6144),
             ("skill-authoring", 6144),
+            ("visual-page", 6144),
         ] {
             let reference = get_reference(&DOC, name).expect("a named reference");
             assert!(
@@ -342,7 +349,8 @@ mod tests {
                 "computer-use",
                 "hosted-browser",
                 "template",
-                "skill-authoring"
+                "skill-authoring",
+                "visual-page"
             ]
         );
     }

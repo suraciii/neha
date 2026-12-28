@@ -18,17 +18,11 @@ pub(super) struct ViewCardScrubContext<'a> {
     pub(super) run: Id,
 }
 
-/// Scrubs and validates one `ViewCardInput` against Vault entries, historical
-/// exposures across home and granted Computers, enabled Bot MCP credentials,
-/// Provider API keys, and hidden Local Workspace paths.
-///
-/// Fails closed if any Vault entry or enabled MCP credential cannot be read,
-/// or if any user-authored string or long numeric Meter reading carries a
-/// base64-encoded or residual secret.
-pub(super) async fn scrub_view_card_for_run(
+/// Builds the fail-closed secret set and hidden Local Workspace path prefixes
+/// shared by `present_card` and `present_widget` scrubbing.
+async fn build_card_scrubber(
     ctx: ViewCardScrubContext<'_>,
-    arguments: neha::record::ViewCardInput,
-) -> Result<neha::record::ViewCardInput, String> {
+) -> Result<(neha::redact::SecretSet, Vec<String>), String> {
     let selection = match ctx.secrets {
         Some(secrets) => {
             match secret_scrubber_selection(
@@ -277,6 +271,21 @@ pub(super) async fn scrub_view_card_for_run(
         .collect();
     normalized_prefixes.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     normalized_prefixes.dedup();
+    Ok((secrets, normalized_prefixes))
+}
+
+/// Scrubs and validates one `ViewCardInput` against Vault entries, historical
+/// exposures across home and granted Computers, enabled Bot MCP credentials,
+/// Provider API keys, and hidden Local Workspace paths.
+///
+/// Fails closed if any Vault entry or enabled MCP credential cannot be read,
+/// or if any user-authored string or long numeric Meter reading carries a
+/// base64-encoded or residual secret.
+pub(super) async fn scrub_view_card_for_run(
+    ctx: ViewCardScrubContext<'_>,
+    arguments: neha::record::ViewCardInput,
+) -> Result<neha::record::ViewCardInput, String> {
+    let (secrets, normalized_prefixes) = build_card_scrubber(ctx).await?;
 
     let mut input = arguments.normalized();
     // Every external URL a Card carries must survive scrubbing unchanged.
@@ -317,6 +326,147 @@ pub(super) async fn scrub_view_card_for_run(
         return Err("a view Card cannot carry a credential".to_owned());
     }
     Ok(input)
+}
+
+/// Scrubs and validates one `present_widget` payload (metadata + HTML) against
+/// Vault entries, historical exposures, MCP credentials, Provider API keys,
+/// and hidden Local Workspace paths.
+///
+/// Fails closed if any Vault entry cannot be read or if base64-encoded or
+/// residual secrets remain in `title`, `description`, or `html`.
+pub(super) async fn scrub_widget_for_run(
+    ctx: ViewCardScrubContext<'_>,
+    mut call: neha_loop::tools::PresentWidgetCall,
+) -> Result<neha_loop::tools::PresentWidgetCall, String> {
+    let (secrets, normalized_prefixes) = build_card_scrubber(ctx).await?;
+    let has_base64 = contains_embedded_base64_secret(&secrets, &call.input.title)
+        || call
+            .input
+            .description
+            .as_deref()
+            .is_some_and(|description| contains_embedded_base64_secret(&secrets, description))
+        || contains_embedded_base64_secret(&secrets, &call.html);
+    if has_base64 {
+        return Err("a widget Card cannot carry a credential".to_owned());
+    }
+    let scrub_one = |text: &str| {
+        let scrubbed = secrets.scrub_text(text);
+        if normalized_prefixes.is_empty() {
+            scrubbed
+        } else {
+            hide_workspace_paths(&scrubbed, &normalized_prefixes)
+        }
+    };
+    call.input.title = scrub_one(&call.input.title);
+    call.input.description = call.input.description.as_deref().map(scrub_one);
+    call.html = scrub_one(&call.html);
+    call.input = call.input.normalize().map_err(|error| error.to_string())?;
+    neha::record::validate_widget_html(&call.html).map_err(|error| error.to_string())?;
+    let has_residual = secrets.contains_unredacted_in_text(&call.input.title)
+        || call
+            .input
+            .description
+            .as_deref()
+            .is_some_and(|description| secrets.contains_unredacted_in_text(description))
+        || secrets.contains_unredacted_in_text(&call.html);
+    if has_residual {
+        return Err("a widget Card cannot carry a credential".to_owned());
+    }
+    Ok(call)
+}
+
+/// Checks whether `text` itself or any embedded base64/base64url token inside
+/// `text` (for example `<div>...</div>`, `data-k=<b64>`, `//<b64>`, `atob("...")`,
+/// line-wrapped base64, or a `data:` URI) decodes to a secret in `secrets`.
+fn contains_embedded_base64_secret(secrets: &neha::redact::SecretSet, text: &str) -> bool {
+    // 6-byte minimum secret (`MIN_SCRUB_BYTES`) encodes to 8 base64 chars.
+    const MIN_B64_CHARS: usize = 8;
+
+    if secrets.contains_in_base64(text) {
+        return true;
+    }
+
+    let check_candidate = |raw: &str| -> bool {
+        if raw.len() < MIN_B64_CHARS {
+            return false;
+        }
+        if secrets.contains_in_base64(raw) {
+            return true;
+        }
+        // JS single-line comments (`//<b64>`) or path prefixes (`/<b64>`) place
+        // leading `/` bytes adjacent to base64 payloads; strip leading `/` and retry.
+        let trimmed = raw.trim_start_matches('/');
+        trimmed.len() >= MIN_B64_CHARS
+            && trimmed.len() != raw.len()
+            && secrets.contains_in_base64(trimmed)
+    };
+
+    // Pass 1: contiguous base64 runs where `=` is only accepted as 1-2 trailing
+    // padding characters (an interior `=` such as `data-k=<b64>` or `let x=<b64>`
+    // splits cleanly so the RHS base64 payload starts at byte 0).
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && !is_base64_body_byte(bytes[i]) {
+            i += 1;
+        }
+        let start = i;
+        while i < bytes.len() && is_base64_body_byte(bytes[i]) {
+            i += 1;
+        }
+        let mut end = i;
+        // Consume up to 2 trailing `=` padding characters.
+        let mut pad = 0;
+        while end < bytes.len() && bytes[end] == b'=' && pad < 2 {
+            end += 1;
+            pad += 1;
+        }
+        if let Some(slice) = text.get(start..end)
+            && check_candidate(slice)
+        {
+            return true;
+        }
+        i = end;
+    }
+
+    // Pass 2: ASCII-whitespace-collapsed runs (matching browser `atob()`'s
+    // whitespace stripping) to catch line-wrapped base64 payloads such as
+    // `atob("c2std2lkZ2V0\nLXNlY3JldC04ODg4OA==")`.
+    let mut j = 0;
+    let mut buf = String::new();
+    while j < bytes.len() {
+        while j < bytes.len() && !is_base64_body_byte(bytes[j]) {
+            j += 1;
+        }
+        buf.clear();
+        let mut saw_whitespace = false;
+        let mut pad = 0usize;
+        while j < bytes.len() {
+            let b = bytes[j];
+            if is_base64_body_byte(b) && pad == 0 {
+                buf.push(b as char);
+                j += 1;
+            } else if b == b'=' && pad < 2 {
+                buf.push('=');
+                pad += 1;
+                j += 1;
+            } else if b.is_ascii_whitespace() {
+                saw_whitespace = true;
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if saw_whitespace && check_candidate(&buf) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn is_base64_body_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'-' | b'_')
 }
 
 /// Replaces each Workspace directory in a tool result with the redaction
@@ -591,6 +741,41 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
             match scrub_view_card_for_run(ctx, parsed).await {
                 Ok(scrubbed) => {
                     serde_json::to_value(&scrubbed).unwrap_or_else(|_| json!({"redacted": true}))
+                }
+                Err(_) => json!({"redacted": true}),
+            }
+        })
+    }
+
+    fn scrub_present_widget<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+        Box::pin(async move {
+            let Ok(parsed) = neha_loop::tools::parse_present_widget_value(arguments) else {
+                return json!({"redacted": true});
+            };
+            let ctx = ViewCardScrubContext {
+                state: self.state,
+                store: self.store,
+                secrets: self.secrets,
+                plane: self.plane,
+                run_secret: self.secret.as_deref(),
+                computer: self.computer,
+                extra_computers: Vec::new(),
+                extra_prefixes: Vec::new(),
+                bot: self.bot,
+                acting: self.acting,
+                run: self.run,
+            };
+            match scrub_widget_for_run(ctx, parsed).await {
+                Ok(scrubbed) => {
+                    let mut obj = serde_json::to_value(&scrubbed.input)
+                        .ok()
+                        .and_then(|value| value.as_object().cloned())
+                        .unwrap_or_default();
+                    obj.insert("html_bytes".to_owned(), json!(scrubbed.html.len()));
+                    Value::Object(obj)
                 }
                 Err(_) => json!({"redacted": true}),
             }

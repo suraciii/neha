@@ -2042,6 +2042,10 @@ impl SpaceServer {
                 get(oauth_client_metadata),
             )
             .route("/api/mcp/card/sandbox", get(mcp_card_sandbox))
+            .route("/api/widgets/sandbox", get(widget_sandbox))
+            .route("/api/widgets/assets/{name}", get(widget_asset))
+            .route("/api/widgets/{file_id}/content", get(widget_content))
+            .route("/api/widgets/{message_id}/promote", post(widget_promote))
             .route("/api", any(api_not_found))
             .route("/api/", any(api_not_found))
             .route("/api/{*rest}", any(api_not_found));

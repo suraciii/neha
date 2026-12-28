@@ -35,11 +35,11 @@ import type {
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import {
+  cardPlainText,
   createFoldController,
   type FoldController,
   isAudienceApproval,
   type MessageDocumentGroup,
-  viewCardPlainText,
 } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import {
@@ -89,6 +89,7 @@ import {
 import MessageFiles from "@/widgets/message-files";
 import { PageCard } from "@/widgets/page-viewer";
 import { VIEW_CARD_KIND, ViewCard } from "@/widgets/view-card";
+import { InlineWidgetCard, WIDGET_CARD_KIND } from "@/widgets/widget-card";
 import { appContextKey } from "../../model/appContext";
 import {
   BOT_TEMPLATE_CARD_KIND,
@@ -2137,7 +2138,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             let bubbleEl: HTMLDivElement | undefined;
             const actions = createMessageActionsController({
               get text() {
-                if (isBot()) return hasBubble() ? message.text : viewCardPlainText(message.card);
+                if (isBot()) return hasBubble() ? message.text : cardPlainText(message.card);
                 if (!hasBubble()) return undefined;
                 const parsed = screenContext();
                 return parsed && parsed.body !== "" ? parsed.body : message.text;
@@ -2493,7 +2494,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           !failedActivityCarriesError() &&
                           (hasBubble() ||
                             summary() ||
-                            (isBot() && Boolean(viewCardPlainText(message.card))))
+                            (isBot() && Boolean(cardPlainText(message.card))))
                         }
                       >
                         <div
@@ -2855,6 +2856,57 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               <ViewCard
                                 card={card()}
                                 files={props.files}
+                                onPrompt={
+                                  (props.onPrompt ?? props.onSuggest) &&
+                                  !unavailable() &&
+                                  (props.group
+                                    ? canPostGroup(props.group, props.account) &&
+                                      !props.activeThread
+                                    : Boolean(props.bot) &&
+                                      (props.modelsLoaded ?? true) &&
+                                      (props.modelReadiness === undefined ||
+                                        props.modelReadiness === "ready" ||
+                                        (props.modelReadiness === "model_unavailable" &&
+                                          props.canSwitchModel === true)))
+                                    ? (props.onPrompt ?? props.onSuggest)
+                                    : undefined
+                                }
+                              />
+                            </Match>
+                            <Match when={card().kind === WIDGET_CARD_KIND}>
+                              <InlineWidgetCard
+                                card={card()}
+                                messageId={message.id}
+                                canPromote={
+                                  !unavailable() &&
+                                  (props.group
+                                    ? canPostGroup(props.group, props.account)
+                                    : Boolean(props.bot))
+                                }
+                                onOpenPage={props.onOpenPage}
+                                onSend={
+                                  !unavailable() &&
+                                  (props.group
+                                    ? canPostGroup(props.group, props.account)
+                                    : Boolean(props.bot) &&
+                                      (props.modelsLoaded ?? true) &&
+                                      (props.modelReadiness === undefined ||
+                                        props.modelReadiness === "ready" ||
+                                        (props.modelReadiness === "model_unavailable" &&
+                                          props.canSwitchModel === true)))
+                                    ? (text) =>
+                                        props.onSend(
+                                          text,
+                                          [],
+                                          props.group && props.onOpenThread
+                                            ? {
+                                                replyTo: message.id,
+                                                thread: message.thread_id ?? message.id,
+                                              }
+                                            : undefined,
+                                        )
+                                    : undefined
+                                }
                                 onPrompt={
                                   (props.onPrompt ?? props.onSuggest) &&
                                   !unavailable() &&

@@ -27,7 +27,7 @@ import type { VoiceSessionWaitKind } from "@/shared/audio";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { registerClientUpdateGuard, resetAndReloadApp } from "@/shared/lib/browser";
-import { createFoldController, viewCardSummary } from "@/shared/lib/chat";
+import { cardSummary, createFoldController } from "@/shared/lib/chat";
 import {
   type CodingEntry,
   type CodingScope,
@@ -1339,7 +1339,7 @@ export default function ChatView(props: ChatViewProps) {
       if (summary.thread.preview) titles[summary.thread.id] = summary.thread.preview;
     }
     for (const message of props.messages) {
-      const line = message.text.split("\n")[0]?.trim() || viewCardSummary(message.card);
+      const line = message.text.split("\n")[0]?.trim() || cardSummary(message.card);
       if (line) titles[message.id] = line;
     }
     return titles;

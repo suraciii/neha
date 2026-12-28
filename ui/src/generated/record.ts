@@ -3001,6 +3001,27 @@ mcp_outgoing_drafts?: { [key in string]: OutgoingDraftSpec },
 mcp_outgoing_drafts_forced?: boolean, };
 
 /**
+ * Response returned when promoting an inline widget Card to a standalone Page.
+ */
+export type PromoteWidgetResult = {
+/**
+ * Identifier of the newly created Page.
+ */
+page: string,
+/**
+ * Title of the newly created Page.
+ */
+title: string,
+/**
+ * Initial Page version (`1`).
+ */
+version: number,
+/**
+ * Conversation that owns the promoted Page.
+ */
+chat: string, };
+
+/**
  * The data of `neha.provider.added`.
  */
 export type ProviderAdded = {
@@ -5393,6 +5414,44 @@ url: string,
  * The Provider's short excerpt, when it gave one.
  */
 snippet?: string, };
+
+/**
+ * Structured metadata stored in [`crate::record::CardData::input`] for a
+ * `kind = "widget"` Card.
+ */
+export type WidgetCardInput = {
+/**
+ * Short human-readable title shown in the widget header and previews.
+ */
+title: string,
+/**
+ * Concise 1-2 sentence plain-text fallback for search, CLI, channels,
+ * and later model turns.
+ */
+description?: string | null,
+/**
+ * Optional initial inline height hint in CSS pixels (`120..=560`).
+ */
+height?: number | null,
+/**
+ * Optional offline bundled libraries to inject before widget scripts run.
+ */
+libs?: Array<WidgetLib>,
+/**
+ * Theme integration mode (`"app"` by default).
+ */
+theme?: WidgetTheme, };
+
+/**
+ * Curated offline JS/CSS runtime libraries bundled with Neha and injected
+ * inline by the zero-network widget sandbox when requested.
+ */
+export type WidgetLib = "chart.js" | "katex" | "d3";
+
+/**
+ * How a widget integrates with Neha's paper-and-ink visual system.
+ */
+export type WidgetTheme = "app" | "isolated";
 
 /** One recorded event, with the payload its kind decides. */
 export type RecordEvent = Omit<Event, "kind" | "data"> & EventData;

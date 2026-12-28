@@ -1,6 +1,6 @@
 //! The trait adapters that hand a Run to this runtime and the Handoff tool.
 
-use super::redaction::{ViewCardScrubContext, scrub_view_card_for_run};
+use super::redaction::{ViewCardScrubContext, scrub_view_card_for_run, scrub_widget_for_run};
 use super::*;
 
 /// Records a Handoff from this Run to another Bot in the same Thread.
@@ -493,6 +493,21 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     };
                     Ok(self.present_view_card(plane, log, action, arguments).await)
                 }
+                SpaceCall::PresentWidget(arguments) => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed(
+                            "the Space presentation run is gone".to_owned(),
+                        ));
+                    };
+                    let Some(plane) = &self.plane else {
+                        return Ok(ActionResult::failed(
+                            "the Space presentation command plane is gone".to_owned(),
+                        ));
+                    };
+                    Ok(self
+                        .present_widget_card(plane, log, action, arguments)
+                        .await)
+                }
                 SpaceCall::BotTemplateInspect => {
                     let Some(log) = self.log.as_ref() else {
                         return Ok(ActionResult::failed(
@@ -874,11 +889,19 @@ impl RedactingRuntime<'_> {
             return ActionResult::failed(error.to_string());
         }
 
-        let recorded =
-            match recorded_view_cards(plane, log.chat, run_thread, log.run, run_seq).await {
-                Ok(count) => count,
-                Err(error) => return ActionResult::failed(error),
-            };
+        let recorded = match recorded_cards_of_kind(
+            plane,
+            log.chat,
+            run_thread,
+            log.run,
+            run_seq,
+            neha::record::VIEW_CARD_KIND,
+        )
+        .await
+        {
+            Ok(count) => count,
+            Err(error) => return ActionResult::failed(error),
+        };
         let draft = neha_record::conversation::drafts::MessageDraft::bot_card(
             log.bot,
             log.acting,
@@ -916,15 +939,263 @@ impl RedactingRuntime<'_> {
             r#"{"presented":true,"note":"The Card is now on screen. Do not repeat its details in your text reply; add at most one short line of context or follow-up, or end your turn."}"#,
         ))
     }
+
+    /// Stages one validated, secret-scrubbed inline interactive HTML widget
+    /// Card for this Run.
+    ///
+    /// Stores the widget HTML bytes in content-addressed Blobs via an internal
+    /// `FileAdded` (`media_type = "text/html+neha-widget"`) and stages a
+    /// `MessageAdded` with `CardData { kind: "widget", file: Some(file), input }`.
+    /// Refuses Subagents, fails closed on unreadable Vault entries or residual
+    /// secrets, enforces Space File quota, and caps each Run at
+    /// [`MAX_WIDGETS_PER_RUN`] widgets.
+    async fn present_widget_card(
+        &self,
+        plane: &CommandPlane,
+        log: &RunLog<'_>,
+        action: Id,
+        arguments: neha_loop::tools::PresentWidgetCall,
+    ) -> ActionResult {
+        const MAX_WIDGETS_PER_RUN: usize = 2;
+
+        let (run_seq, run_thread, run_automation) = {
+            let Ok(state) = plane.state.read() else {
+                return ActionResult::failed("the Space state is locked".to_owned());
+            };
+            let Some(run) = state.runs.get(&log.run) else {
+                return ActionResult::failed("the run is gone".to_owned());
+            };
+            if run.subagent.is_some() {
+                return ActionResult::failed("a Subagent cannot present a widget".to_owned());
+            }
+            if run.bot != log.bot || run.acting != log.acting {
+                return ActionResult::failed(
+                    "this Run cannot present a widget for another Bot or User".to_owned(),
+                );
+            }
+            let thread = state
+                .is_threaded_container(log.chat)
+                .then(|| state.run_thread_id(run))
+                .flatten();
+            (run.seq, thread, state.automation_of(run))
+        };
+
+        let (extra_computers, pinned_candidates) = {
+            let Ok(granted) = self.granted.lock() else {
+                return ActionResult::failed("granted computer lock".to_owned());
+            };
+            let mut computers = Vec::with_capacity(granted.len());
+            let mut candidates = Vec::with_capacity(granted.len() + 1);
+            if let Some(pinned) = self.inner.pinned_workspace() {
+                candidates.push((self.computer, pinned));
+            }
+            for (&computer, (_, runtime)) in granted.iter() {
+                computers.push(computer);
+                if let Some(pinned) = runtime.pinned_workspace() {
+                    candidates.push((computer, pinned));
+                }
+            }
+            (computers, candidates)
+        };
+        let extra_prefixes = {
+            let Ok(state) = self.state.read() else {
+                return ActionResult::failed("the Space state is locked".to_owned());
+            };
+            let shared_container = state.is_threaded_container(log.chat);
+            pinned_candidates
+                .into_iter()
+                .filter_map(|(computer, pinned)| {
+                    let hide = state.computers.get(&computer).is_none_or(|comp| {
+                        comp.kind == "local" && (comp.owner != self.acting || shared_container)
+                    });
+                    hide.then_some(pinned)
+                })
+                .collect()
+        };
+
+        let scrubbed = match scrub_widget_for_run(
+            ViewCardScrubContext {
+                state: self.state,
+                store: self.store,
+                secrets: self.secrets,
+                plane: self.plane,
+                run_secret: self.secret.as_deref(),
+                computer: self.computer,
+                extra_computers,
+                extra_prefixes,
+                bot: self.bot,
+                acting: self.acting,
+                run: self.run,
+            },
+            arguments,
+        )
+        .await
+        {
+            Ok(scrubbed) => scrubbed,
+            Err(error) => return ActionResult::failed(error),
+        };
+
+        let recorded = match recorded_cards_of_kind(
+            plane,
+            log.chat,
+            run_thread,
+            log.run,
+            run_seq,
+            neha::record::WIDGET_CARD_KIND,
+        )
+        .await
+        {
+            Ok(count) => count,
+            Err(error) => return ActionResult::failed(error),
+        };
+        {
+            let Ok(cards) = log.cards.lock() else {
+                return ActionResult::failed("card lock".to_owned());
+            };
+            let staged = cards
+                .values()
+                .flatten()
+                .filter(|entry| {
+                    entry.kind == neha::record::EventKind::MessageAdded
+                        && entry
+                            .data
+                            .get("card")
+                            .and_then(|card| card.get("kind"))
+                            .and_then(Value::as_str)
+                            == Some(neha::record::WIDGET_CARD_KIND)
+                })
+                .count();
+            if recorded.saturating_add(staged) >= MAX_WIDGETS_PER_RUN {
+                return ActionResult::failed(
+                    "at most two interactive widgets may be presented in one Run".to_owned(),
+                );
+            }
+        }
+
+        let html_bytes = scrubbed.html.as_bytes();
+        let reservation = match plane
+            .file_quota
+            .reserve(plane.store.as_ref(), html_bytes.len() as u64)
+            .await
+        {
+            Ok(reservation) => reservation,
+            Err(error) => return ActionResult::failed(error.to_string()),
+        };
+        let sha256 = match plane.blobs.put_slice(html_bytes).await {
+            Ok(sha256) => sha256,
+            Err(error) => {
+                return ActionResult::failed(format!(
+                    "the widget HTML could not be stored: {error}"
+                ));
+            }
+        };
+        let file_id = Id::new();
+        let scrubbed_json = match serde_json::to_value(&scrubbed.input) {
+            Ok(value) => value,
+            Err(error) => return ActionResult::failed(error.to_string()),
+        };
+        let card = neha::record::CardData {
+            kind: neha::record::WIDGET_CARD_KIND.to_owned(),
+            file: Some(file_id),
+            input: Some(scrubbed_json),
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+        };
+        if let Err(error) = card.validate() {
+            return ActionResult::failed(error.to_string());
+        }
+
+        let file_draft = neha_record::conversation::drafts::file_added(
+            neha::record::Author::Bot(log.bot),
+            Some(log.acting),
+            &neha::record::FileAdded {
+                file: file_id,
+                chat: log.chat,
+                name: widget_file_name(&scrubbed.input.title),
+                media_type: neha::record::WIDGET_MIME_TYPE.to_owned(),
+                size: html_bytes.len() as u64,
+                sha256,
+            },
+        );
+        let message_draft = neha_record::conversation::drafts::MessageDraft::bot_card(
+            log.bot,
+            log.acting,
+            log.chat,
+            Id::new(),
+            String::new(),
+            Some(log.run),
+            card,
+        )
+        .automation(run_automation)
+        .into_draft();
+
+        let Ok(mut cards) = log.cards.lock() else {
+            return ActionResult::failed("card lock".to_owned());
+        };
+        let staged = cards
+            .values()
+            .flatten()
+            .filter(|entry| {
+                entry.kind == neha::record::EventKind::MessageAdded
+                    && entry
+                        .data
+                        .get("card")
+                        .and_then(|card| card.get("kind"))
+                        .and_then(Value::as_str)
+                        == Some(neha::record::WIDGET_CARD_KIND)
+            })
+            .count();
+        if recorded.saturating_add(staged) >= MAX_WIDGETS_PER_RUN {
+            return ActionResult::failed(
+                "at most two interactive widgets may be presented in one Run".to_owned(),
+            );
+        }
+        self.mcp_file_reservations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(reservation);
+        cards.insert(action, vec![file_draft, message_draft]);
+        ActionResult::succeeded(ToolOutput::full(
+            r#"{"presented":true,"note":"The interactive widget is now live on screen. Add at most one short line of context or follow-up, or end your turn without repeating its contents."}"#,
+        ))
+    }
 }
 
-/// Counts the view Cards a Run's committed Messages already carry.
-async fn recorded_view_cards(
+/// Builds a compact, safe internal filename for a widget's Blob File entry.
+fn widget_file_name(title: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        "widget.html".to_owned()
+    } else {
+        format!("{slug}.html")
+    }
+}
+
+/// Counts committed Cards of `card_kind` that a Run's Messages already carry.
+async fn recorded_cards_of_kind(
     plane: &CommandPlane,
     chat: Id,
     thread: Option<Id>,
     run: Id,
     run_seq: neha::seq::Seq,
+    card_kind: &str,
 ) -> Result<usize, String> {
     let reader = plane.store.reader();
     let mut recorded = 0usize;
@@ -954,7 +1225,7 @@ async fn recorded_view_cards(
                 && message
                     .card
                     .as_ref()
-                    .is_some_and(|card| card.kind == neha::record::VIEW_CARD_KIND)
+                    .is_some_and(|card| card.kind == card_kind)
             {
                 recorded += 1;
             }

@@ -1,0 +1,210 @@
+@layer pages {
+  .widget-card {
+    display: grid;
+    grid-template-rows: auto 1fr auto auto;
+    width: min(100%, 640px);
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    background: var(--card-surface);
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+  }
+
+  .widget-card--expanded {
+    position: fixed;
+    inset: var(--sp-4);
+    z-index: var(--z-dialog);
+    width: auto;
+    max-width: none;
+    height: auto;
+    border-radius: var(--r-lg);
+    box-shadow: var(--elev-dialog);
+  }
+
+  .widget-card__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-height: 36px;
+    padding: var(--sp-2) var(--sp-3);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .widget-card__title-wrap {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .widget-card__title {
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: var(--tracking-tight);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .widget-card__status {
+    color: var(--success);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+
+  .widget-card__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex-shrink: 0;
+  }
+
+  .widget-card__saved {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 0 var(--sp-2);
+    color: var(--success);
+    font-size: var(--text-sm);
+  }
+
+  .widget-card__viewport {
+    position: relative;
+    width: 100%;
+    min-height: 120px;
+  }
+
+  .widget-card--expanded .widget-card__viewport {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .widget-card__frame {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: transparent;
+  }
+
+  .widget-card__dehydrated,
+  .widget-card__notice {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: var(--sp-2);
+    height: 100%;
+    padding: var(--sp-4);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    margin: 0;
+  }
+
+  .widget-card__desc {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .widget-card__error {
+    margin: 0;
+    padding: var(--sp-2) var(--sp-3);
+    border-top: 1px solid var(--danger-line);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: var(--text-sm);
+  }
+
+  .widget-card__proposal {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+    border-top: 1px solid var(--line);
+    background: var(--card-surface-subtle);
+  }
+
+  .widget-card__proposal-copy {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+    flex: 1 1 220px;
+  }
+
+  .widget-card__proposal-label {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .widget-card__proposal-text {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .widget-card__proposal-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex-shrink: 0;
+  }
+
+  @media (max-width: 900px) {
+    .widget-card:not(.widget-card--expanded) .widget-card__viewport {
+      max-height: 420px;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .widget-card--expanded {
+      inset: 0;
+      border-radius: 0;
+    }
+
+    .widget-card__head {
+      padding: var(--sp-2);
+    }
+
+    .widget-card__proposal {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .widget-card__proposal-actions {
+      justify-content: flex-end;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .widget-card {
+      border: 1px solid CanvasText;
+    }
+
+    .widget-card--expanded {
+      outline: 1px solid CanvasText;
+    }
+
+    .widget-card__head,
+    .widget-card__proposal {
+      border-color: CanvasText;
+    }
+  }
+}

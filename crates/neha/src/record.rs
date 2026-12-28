@@ -151,6 +151,15 @@ pub use view_card::{
     ViewCardTone, validate_external_url,
 };
 
+#[path = "record/data/widget_card.rs"]
+mod widget_card;
+pub use widget_card::{
+    DEFAULT_WIDGET_HEIGHT, MAX_WIDGET_DESCRIPTION_CHARS, MAX_WIDGET_HEIGHT, MAX_WIDGET_HTML_BYTES,
+    MAX_WIDGET_LIBS, MAX_WIDGET_TITLE_CHARS, MIN_WIDGET_HEIGHT, PromoteWidgetResult,
+    WIDGET_CARD_KIND, WIDGET_MIME_TYPE, WidgetCardInput, WidgetLib, WidgetTheme,
+    is_widget_media_type, validate_widget_html,
+};
+
 mod kinds;
 pub use kinds::{EventData, EventKind};
 
@@ -3337,6 +3346,23 @@ impl CardData {
                 ));
             };
             ViewCardInput::from_json_value(input)?;
+        } else if self.kind == WIDGET_CARD_KIND {
+            if self.result.is_some() || self.csp.is_some() || self.question.is_some() {
+                return Err(EventDataError::Data(
+                    "a widget Card carries only its HTML File and metadata input".to_owned(),
+                ));
+            }
+            if self.file.is_none() {
+                return Err(EventDataError::Data(
+                    "a widget Card must carry the File that holds its HTML".to_owned(),
+                ));
+            }
+            let Some(input) = &self.input else {
+                return Err(EventDataError::Data(
+                    "a widget Card must carry its input".to_owned(),
+                ));
+            };
+            WidgetCardInput::from_json_value(input)?;
         } else if self.kind == BOT_TEMPLATE_CARD_KIND {
             if self.file.is_some()
                 || self.result.is_some()

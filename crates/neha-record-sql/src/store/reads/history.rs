@@ -439,7 +439,9 @@ fn push_search_files_tail<'a>(
     before: Option<(Seq, Id)>,
     limit: i64,
 ) {
-    q.push(" AND name_folded LIKE ")
+    q.push(" AND media_type != ")
+        .bind(neha::record::WIDGET_MIME_TYPE)
+        .push(" AND name_folded LIKE ")
         .bind(pattern)
         .push(" ESCAPE '\\'");
     if let Some(since) = since {

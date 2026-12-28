@@ -238,6 +238,7 @@ pub(super) struct FinishedRunCards {
     pub(super) action: Option<ActionCardInput>,
     pub(super) invitation: Option<Id>,
     pub(super) view_cards: Vec<ViewCardInput>,
+    pub(super) widget_cards: Vec<WidgetCardInput>,
     pub(super) app_cards: Vec<AppCardSummary>,
     pub(super) files: Vec<Id>,
 }
@@ -250,6 +251,7 @@ pub(super) struct RunCardScan {
     action: Option<(Seq, ActionCardInput)>,
     invitation: Option<(Seq, InvitationCardReference)>,
     pub(super) view_cards: Vec<(Seq, ViewCardInput)>,
+    pub(super) widget_cards: Vec<(Seq, WidgetCardInput)>,
     pub(super) app_cards: Vec<(Seq, AppCardSummary)>,
     pub(super) files: Vec<(Seq, Id)>,
 }
@@ -330,7 +332,20 @@ impl RunCardScan {
         {
             self.view_cards.push((message.seq, card));
         }
+        if let Some(card) = widget_card_input(message)
+            && !self.widget_cards.iter().any(|(seq, _)| *seq == message.seq)
+        {
+            self.widget_cards.push((message.seq, card));
+        }
     }
+}
+
+fn widget_card_input(message: &MessageView) -> Option<WidgetCardInput> {
+    let card = message.card.as_ref()?;
+    if card.kind != WIDGET_CARD_KIND {
+        return None;
+    }
+    WidgetCardInput::from_json_value(card.input.as_ref()?).ok()
 }
 
 /// Finds the last Page, action, and invitation Card and every view Card, app
@@ -375,10 +390,16 @@ pub(super) async fn finished_run_cards(
         cursor = last;
     }
     scan.view_cards.sort_by_key(|(seq, _)| *seq);
+    scan.widget_cards.sort_by_key(|(seq, _)| *seq);
     scan.app_cards.sort_by_key(|(seq, _)| *seq);
     scan.files.sort_by_key(|(seq, _)| *seq);
     let view_cards: Vec<ViewCardInput> =
         scan.view_cards.into_iter().map(|(_, card)| card).collect();
+    let widget_cards: Vec<WidgetCardInput> = scan
+        .widget_cards
+        .into_iter()
+        .map(|(_, card)| card)
+        .collect();
     let app_cards: Vec<AppCardSummary> = scan.app_cards.into_iter().map(|(_, card)| card).collect();
     let files: Vec<Id> = scan.files.into_iter().map(|(_, file)| file).collect();
     let action = scan.action.map(|(_, card)| card);
@@ -389,6 +410,7 @@ pub(super) async fn finished_run_cards(
             action,
             invitation,
             view_cards,
+            widget_cards,
             app_cards,
             files,
         };
@@ -413,6 +435,7 @@ pub(super) async fn finished_run_cards(
         action,
         invitation,
         view_cards,
+        widget_cards,
         app_cards,
         files,
     }

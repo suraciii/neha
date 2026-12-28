@@ -79,6 +79,7 @@ import {
 import MessageFiles from "@/widgets/message-files";
 import { PageCard, pageCardReference } from "@/widgets/page-viewer";
 import { VIEW_CARD_KIND, ViewCard } from "@/widgets/view-card";
+import { InlineWidgetCard, WIDGET_CARD_KIND } from "@/widgets/widget-card";
 import { boardCommandError } from "../model/errors";
 import { mergeTaskApprovals, withApprovalDecision } from "../model/taskDialogData";
 import "./TaskThread.css";
@@ -1593,6 +1594,15 @@ export default function TaskThread(props: TaskThreadProps) {
                                 <ViewCard
                                   card={card()}
                                   files={props.files}
+                                  onPrompt={canPost() ? props.onUsePrompt : undefined}
+                                />
+                              </Match>
+                              <Match when={card().kind === WIDGET_CARD_KIND}>
+                                <InlineWidgetCard
+                                  card={card()}
+                                  messageId={message.id}
+                                  canPromote={canPost()}
+                                  onOpenPage={(page) => props.onOpenPage(page)}
                                   onPrompt={canPost() ? props.onUsePrompt : undefined}
                                 />
                               </Match>

@@ -16,7 +16,7 @@ import type {
 import { unpackMessagePage } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
-import { viewCardSummary } from "@/shared/lib/chat";
+import { cardSummary } from "@/shared/lib/chat";
 import { type CodingScope, createProcessList } from "@/shared/lib/computers";
 import {
   assignableBots,
@@ -302,7 +302,7 @@ export default function ThreadView(props: ThreadViewProps) {
     const root = messages().find((message) => message.id === props.thread);
     const inferred = inferThreadTaskTitle(root, messages());
     if (inferred !== "") return inferred;
-    const rootLine = root ? root.text.split("\n")[0]?.trim() || viewCardSummary(root.card) : "";
+    const rootLine = root ? root.text.split("\n")[0]?.trim() || cardSummary(root.card) : "";
     const cleanedRoot = stripLeadingMentions(rootLine);
     return cleanedRoot || rootLine || t("group.threads.label");
   };
@@ -1231,7 +1231,7 @@ export default function ThreadView(props: ThreadViewProps) {
             >
               <span class="thread-root__copy">
                 <span class="thread-root__text">
-                  <Show when={rootPreview()} fallback={viewCardSummary(root().card) || title()}>
+                  <Show when={rootPreview()} fallback={cardSummary(root().card) || title()}>
                     <GroupMentionText
                       text={rootPreview()}
                       bots={rootMentionBots(root())}
