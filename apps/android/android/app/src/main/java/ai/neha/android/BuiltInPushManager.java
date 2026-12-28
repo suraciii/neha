@@ -213,7 +213,7 @@ final class BuiltInPushManager {
         return customRelayUrl(context) != null && customRelayToken(context) != null;
     }
 
-    static void setCustomRelay(Context context, String url, String token) {
+    static boolean setCustomRelay(Context context, String url, String token) {
         Context app = context.getApplicationContext();
         synchronized (LOCK) {
             String protectedToken = null;
@@ -223,9 +223,12 @@ final class BuiltInPushManager {
                 );
                 if (encrypted == null) {
                     // Keep the existing setting untouched when encryption fails.
-                    return;
+                    return false;
                 }
                 protectedToken = encrypted.get(KEY_CUSTOM_RELAY_TOKEN);
+                if (protectedToken == null) {
+                    return false;
+                }
             }
             SharedPreferences.Editor editor = prefs(app)
                 .edit()
@@ -238,9 +241,10 @@ final class BuiltInPushManager {
             editor.apply();
         }
         notifyChanged();
+        return true;
     }
 
-    static void clearCustomRelay(Context context) {
+    static boolean clearCustomRelay(Context context) {
         Context app = context.getApplicationContext();
         List<Record> removed = new ArrayList<>();
         synchronized (LOCK) {
@@ -249,7 +253,7 @@ final class BuiltInPushManager {
                 sp.getString(KEY_CUSTOM_RELAY_URL, null)
             );
             Map<String, Record> records = loadRecords(app);
-            if (records == null) return;
+            if (records == null) return false;
             boolean changed = false;
             Iterator<Map.Entry<String, Record>> it = records.entrySet().iterator();
             while (it.hasNext()) {
@@ -263,7 +267,7 @@ final class BuiltInPushManager {
                     changed = true;
                 }
             }
-            if (changed && !saveRecords(app, records)) return;
+            if (changed && !saveRecords(app, records)) return false;
             sp.edit()
                 .remove(KEY_CUSTOM_RELAY_URL)
                 .remove(KEY_CUSTOM_RELAY_TOKEN)
@@ -281,6 +285,7 @@ final class BuiltInPushManager {
                 "neha-custom-relay-cleanup"
             ).start();
         }
+        return true;
     }
 
     static boolean isRealTime(Context context) {
@@ -374,11 +379,17 @@ final class BuiltInPushManager {
             && record.streamToken != null;
     }
 
+    /**
+     * Active stream/poll groups by relay URL, or {@code null} while the
+     * keystore is temporarily unavailable so callers leave the running service
+     * alone.
+     */
     static List<PushRelayProtocol.StreamGroup> streamGroups(Context context) {
         List<Record> records = new ArrayList<>();
         synchronized (LOCK) {
             Map<String, Record> loaded = loadRecords(context);
-            if (loaded != null) records.addAll(loaded.values());
+            if (loaded == null) return null;
+            records.addAll(loaded.values());
         }
         Collections.sort(
             records,
@@ -1191,13 +1202,19 @@ final class BuiltInPushManager {
         return true;
     }
 
-    /** One WorkManager poll pass: poll each relay group, show messages, and ACK. */
-    static void pollAll(Context context) {
+    /**
+     * One WorkManager poll pass: poll each relay group, show messages, and ACK.
+     * Returns {@code false} while the keystore is temporarily unavailable so
+     * callers can retry instead of dropping the pass.
+     */
+    static boolean pollAll(Context context) {
         Context app = context.getApplicationContext();
         List<PushRelayProtocol.StreamGroup> groups = streamGroups(app);
+        if (groups == null) return false;
         for (PushRelayProtocol.StreamGroup group : groups) {
             pollGroup(app, group, true);
         }
+        return true;
     }
 
     private static void pollGroup(

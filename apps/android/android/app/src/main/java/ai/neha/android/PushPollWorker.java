@@ -33,8 +33,9 @@ public class PushPollWorker extends Worker {
     @Override
     public Result doWork() {
         try {
-            BuiltInPushManager.pollAll(getApplicationContext());
-            return Result.success();
+            return BuiltInPushManager.pollAll(getApplicationContext())
+                ? Result.success()
+                : Result.retry();
         } catch (RuntimeException failed) {
             return Result.retry();
         }
