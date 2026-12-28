@@ -72,5 +72,6 @@ Design rules:
   keep proposed text clear, concise, and faithful to the button label.
 - `window.neha.copy(text)` — copy text to the clipboard.
 - `window.neha.download(filename, content, mimeType)` — save generated `.csv`,
-  `.json`, `.svg`, `.txt`, `.md`, or `.html` data.
+  `.json`, `.txt`, or `.md` data. Use the Card's Export HTML control for the
+  whole widget.
 - `window.neha.openLink(url)` — open a safe `https://` URL in a new tab.

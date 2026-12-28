@@ -183,8 +183,10 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   let lastPromptSummary = "";
   let awaitingRunId = false;
   let pendingRunEvents: RecordEvent[] = [];
-  let sendSeq = 0;
-  let stopRequestedSeq = 0;
+  let activeSend: { stopped: boolean } | null = null;
+  // A fresh identity per signed-in session keeps receipts from a send started
+  // before sign-out from acting in the next session.
+  let sessionToken = {};
   let dictationSeq = 0;
   let dictationAbortController: AbortController | null = null;
 
@@ -357,7 +359,10 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   }
 
   async function handleSend(command: Extract<CompanionCommand, { type: "send" }>): Promise<void> {
-    const seq = ++sendSeq;
+    const send = { stopped: false };
+    const sendSession = sessionToken;
+    activeSend = send;
+    const abandoned = () => activeSend !== send || send.stopped;
     const bot = deps.chatState.bots.find((known) => known.id === command.botId);
     if (!bot) {
       setReply({
@@ -374,12 +379,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       return;
     }
     const chat = await ensureChatForBot(bot.id);
-    if (seq !== sendSeq || stopRequestedSeq === seq) {
-      if (stopRequestedSeq === seq) {
-        setReply((current) => (current?.requestId === command.requestId ? null : current));
-      }
-      return;
-    }
+    if (abandoned()) return;
     if (!chat) {
       setReply({
         requestId: command.requestId,
@@ -449,31 +449,18 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         const file = decodeBase64File(chip.image);
         if (!file) continue;
         const uploaded = await api.uploadFile(chat.id, file, file.name, file.type);
-        if (seq !== sendSeq || stopRequestedSeq === seq) {
-          if (stopRequestedSeq === seq) {
-            setReply((current) => (current?.requestId === command.requestId ? null : current));
-          }
-          return;
-        }
+        if (abandoned()) return;
         uploadedIds.push(uploaded.id);
       }
       if (command.attachment) {
         const file = decodeBase64File(command.attachment);
         if (file) {
           const uploaded = await api.uploadFile(chat.id, file, file.name, file.type);
-          if (seq !== sendSeq || stopRequestedSeq === seq) {
-            if (stopRequestedSeq === seq) {
-              setReply((current) => (current?.requestId === command.requestId ? null : current));
-            }
-            return;
-          }
+          if (abandoned()) return;
           uploadedIds.push(uploaded.id);
         }
       }
-      if (stopRequestedSeq === seq) {
-        setReply((current) => (current?.requestId === command.requestId ? null : current));
-        return;
-      }
+      if (abandoned()) return;
       const text = formatCompanionContextsPrompt(command.text, command.contexts);
       const result = await deps.commands.command("message_send", {
         chat: chat.id,
@@ -482,21 +469,15 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         in_flight_mode: deps.inFlightMode(),
         locale: locale(),
       });
-      if (seq !== sendSeq) return;
-      const firstTarget = result.targets[0];
-      if (firstTarget?.run) trackedRunId = firstTarget.run;
-      if (stopRequestedSeq === seq) {
-        if (trackedRunId) {
-          void deps.commands.command("run_stop", { run: trackedRunId }).catch(() => {});
-        }
-        setReply((current) => {
-          if (!current || current.requestId !== command.requestId) return current;
-          return current.text.trim() === ""
-            ? null
-            : { ...current, status: "done", activity: null, pendingKind: null };
-        });
+      if (sendSession !== sessionToken) return;
+      const run = result.targets[0]?.run;
+      // A late receipt still owns its stop, even when a newer send owns the bar.
+      if (send.stopped) {
+        if (run) void deps.commands.command("run_stop", { run }).catch(() => {});
         return;
       }
+      if (activeSend !== send) return;
+      if (run) trackedRunId = run;
       setReply((current) => {
         if (!current || current.requestId !== command.requestId) return current;
         return {
@@ -512,7 +493,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         applyRecordEvent(queued);
       }
     } catch (reason) {
-      if (seq !== sendSeq || stopRequestedSeq === seq) return;
+      if (activeSend !== send || send.stopped) return;
       setReply({
         requestId: command.requestId,
         botId: bot.id,
@@ -525,7 +506,11 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         error: reason instanceof Error ? reason.message : "Could not send message.",
       });
     } finally {
-      if (seq === sendSeq) {
+      if (activeSend === send) {
+        // Stop can arrive before the pending "sending" reply becomes visible.
+        if (send.stopped) {
+          setReply((current) => (current?.requestId === command.requestId ? null : current));
+        }
         awaitingRunId = false;
         pendingRunEvents = [];
       }
@@ -537,7 +522,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     if (command.requestId && current?.requestId && current.requestId !== command.requestId) {
       return;
     }
-    stopRequestedSeq = sendSeq;
+    if (activeSend) activeSend.stopped = true;
     const run = trackedRunId;
     if (run) {
       const requestId = current ? current.requestId : (command.requestId ?? null);
@@ -776,8 +761,8 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     () => deps.shellState.account === null,
     (signedOut) => {
       if (!signedOut) return;
-      sendSeq += 1;
-      stopRequestedSeq = 0;
+      sessionToken = {};
+      activeSend = null;
       trackedRunId = null;
       trackedChatId = null;
       trackedBotId = null;

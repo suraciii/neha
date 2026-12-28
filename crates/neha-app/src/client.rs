@@ -9,11 +9,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::diagnostics::scrub_error;
-use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
 use neha::record::RunStatus;
 use neha::surface::MessageSendResult;
 use neha::surface::{ClientFrame, CommandCall, FileSummary, PROTOCOL_VERSION, ServerFrame};
+use neha_computer::daemon::bot::open_upload_body;
 use neha_space::channel::api::{
     ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse, TelegramAuthStarted,
 };
@@ -1795,38 +1795,6 @@ pub async fn export_space(credential: &Credential, to: &Path) -> Result<()> {
         .map_err(|error| error.error)
         .with_context(|| format!("cannot move export archive to {}", to.display()))?;
     Ok(())
-}
-
-/// Opens a File for streamed upload with its declared length, refusing one
-/// larger than the Space holds without buffering its bytes in memory.
-///
-/// The stream is capped at the declared `len` (`<= MAX_FILE_BYTES`) so
-/// `Content-Length` always matches the streamed body and a concurrently
-/// growing file never sends unbounded bytes.
-async fn open_upload_body(path: &Path) -> Result<(reqwest::Body, u64)> {
-    use tokio::io::AsyncReadExt as _;
-
-    let file = tokio::fs::File::open(path)
-        .await
-        .with_context(|| format!("cannot read {}", path.display()))?;
-    let metadata = file
-        .metadata()
-        .await
-        .with_context(|| format!("cannot read {}", path.display()))?;
-    if !metadata.is_file() {
-        bail!("{} is not a file", path.display());
-    }
-    let len = metadata.len();
-    if len > MAX_FILE_BYTES {
-        bail!(
-            "{} is {len} bytes; a File can be at most {MAX_FILE_BYTES} bytes",
-            path.display(),
-        );
-    }
-    Ok((
-        reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file.take(len))),
-        len,
-    ))
 }
 
 /// Reads a Page HTML file for upload, refusing anything larger than

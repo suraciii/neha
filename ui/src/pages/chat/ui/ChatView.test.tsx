@@ -587,6 +587,17 @@ afterEach(() => {
 });
 
 describe("ChatView", () => {
+  it("mounts without an initialization error on its first render", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      view({ chat: { id: "h1", bot: "b1" } as Chat });
+      flush();
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it("offers reconnect when Chat fails because this computer is offline", async () => {
     const rendered = view({
       computer: { ...computer, online: false },

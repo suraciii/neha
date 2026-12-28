@@ -218,6 +218,34 @@ async fn streamed_upload_body_validates_size_and_file_type_before_streaming() {
     assert!(open_upload_body(&small).await.is_ok());
 }
 
+#[cfg(unix)]
+#[test]
+fn streamed_upload_body_refuses_a_fifo_before_opening_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let fifo = directory.path().join("pipe");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+    assert!(status.success(), "mkfifo creates a FIFO");
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(2), open_upload_body(&fifo)).await
+    });
+    // A regression leaves a blocking open waiting for a writer; bound the
+    // runtime's wait so the failure ends instead of hanging.
+    runtime.shutdown_timeout(Duration::from_millis(100));
+    let error = result
+        .expect("a FIFO upload must not wait for a writer")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not a file"), "{error}");
+}
+
 #[test]
 fn the_local_pairing_paths_and_body_are_the_pinned_ones() {
     assert_eq!(

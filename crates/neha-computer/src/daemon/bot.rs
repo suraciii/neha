@@ -1011,12 +1011,21 @@ async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
 /// Opens a File for streamed upload with its declared length, refusing one
 /// larger than the Space holds without buffering its bytes in memory.
 ///
-/// The stream reads 64 KiB chunks capped at the declared `len`
-/// (`<= MAX_FILE_BYTES`) so `Content-Length` always matches the streamed body
-/// and a concurrently growing file never sends unbounded bytes.
-async fn open_upload_body(path: &Path) -> Result<(reqwest::Body, u64)> {
+/// The path is checked before opening so a FIFO cannot wait for a writer; the
+/// opened handle decides the type and length. The stream reads 64 KiB chunks
+/// capped at the declared `len` (`<= MAX_FILE_BYTES`) so `Content-Length`
+/// always matches the streamed body and a concurrently growing file never
+/// sends unbounded bytes.
+pub async fn open_upload_body(path: &Path) -> Result<(reqwest::Body, u64)> {
     use tokio::io::AsyncReadExt as _;
 
+    if !tokio::fs::metadata(path)
+        .await
+        .with_context(|| format!("cannot read {}", path.display()))?
+        .is_file()
+    {
+        bail!("{} is not a file", path.display());
+    }
     let file = tokio::fs::File::open(path)
         .await
         .with_context(|| format!("cannot read {}", path.display()))?;
@@ -1123,6 +1132,9 @@ async fn copy_response_stream<W: tokio::io::AsyncWrite + Unpin>(
 
 /// Streams one downloaded HTTP response directly to stdout (`-`) or disk
 /// without buffering the full body in memory.
+///
+/// An explicit ordinary destination is staged beside it and replaced only
+/// after the stream completes; an implicit destination is never overwritten.
 pub async fn write_response_stream(
     response: reqwest::Response,
     name: Option<&str>,
@@ -1148,21 +1160,20 @@ pub async fn write_response_stream(
             }
         }
     };
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
         tokio::fs::create_dir_all(parent)
             .await
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
-    let (mut file, remove_on_error) = if out.is_none() {
+    let (mut file, staged) = if out.is_none() {
         match tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
             .await
         {
-            Ok(file) => (file, true),
+            Ok(file) => (file, None),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 bail!(
                     "{} already exists; pass --out with the path you want",
@@ -1174,11 +1185,46 @@ pub async fn write_response_stream(
             }
         }
     } else {
-        let existed = tokio::fs::try_exists(&path).await.unwrap_or(false);
-        let file = tokio::fs::File::create(&path)
-            .await
-            .with_context(|| format!("cannot write {}", path.display()))?;
-        (file, !existed)
+        // Stage an explicit ordinary destination beside it and replace it only
+        // after the download finishes. Special files (devices, FIFOs, and
+        // symlinks) keep their direct write.
+        let existing = match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot inspect {}", path.display()));
+            }
+        };
+        if existing.as_ref().is_none_or(|metadata| metadata.is_file()) {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix(".neha-download-");
+            // A fresh download follows File::create's umask. An existing one
+            // keeps its access bits, including +x, but not setuid/setgid.
+            #[cfg(unix)]
+            if existing.is_none() {
+                use std::os::unix::fs::PermissionsExt as _;
+                builder.permissions(fs::Permissions::from_mode(0o666));
+            }
+            let (file, temporary) = builder
+                .tempfile_in(parent.unwrap_or(Path::new(".")))
+                .with_context(|| {
+                    format!("cannot create a temporary file beside {}", path.display())
+                })?
+                .into_parts();
+            #[cfg(unix)]
+            if let Some(metadata) = existing {
+                use std::os::unix::fs::PermissionsExt as _;
+                file.set_permissions(fs::Permissions::from_mode(
+                    metadata.permissions().mode() & 0o777,
+                ))?;
+            }
+            (tokio::fs::File::from_std(file), Some(temporary))
+        } else {
+            let file = tokio::fs::File::create(&path)
+                .await
+                .with_context(|| format!("cannot write {}", path.display()))?;
+            (file, None)
+        }
     };
     let result = copy_response_stream(response, &mut file, || {
         format!("cannot write {}", path.display())
@@ -1188,12 +1234,17 @@ pub async fn write_response_stream(
     let written = match result {
         Ok(written) => written,
         Err(error) => {
-            if remove_on_error {
+            if out.is_none() {
                 let _ = tokio::fs::remove_file(&path).await;
             }
             return Err(error);
         }
     };
+    if let Some(temporary) = staged {
+        temporary
+            .persist(&path)
+            .with_context(|| format!("cannot move the download to {}", path.display()))?;
+    }
     let shown = std::fs::canonicalize(&path).unwrap_or(path);
     println!("Wrote {} ({written} bytes).", shown.display());
 
@@ -1485,6 +1536,8 @@ mod tests {
 
     #[tokio::test]
     async fn write_response_stream_streams_to_file_stdout_and_cleans_up_on_truncation() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt as _;
         use std::path::Path;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1539,7 +1592,7 @@ mod tests {
         let truncated =
             b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\npartial".to_vec();
         let partial_path = dir.path().join("partial.bin");
-        let (url, task) = serve_raw_http(truncated).await;
+        let (url, task) = serve_raw_http(truncated.clone()).await;
         let response = reqwest::get(&url).await.unwrap();
         let err =
             super::write_response_stream(response, Some("partial.bin"), Some(&partial_path), None)
@@ -1552,5 +1605,57 @@ mod tests {
             !partial_path.exists(),
             "a truncated download must remove the partial destination file"
         );
+
+        // 4. An explicit destination keeps its bytes on a broken stream and is
+        //    replaced only by a complete one; a symlink still writes through to
+        //    its target.
+        std::fs::write(&dest, b"old").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let (url, task) = serve_raw_http(truncated).await;
+        let response = reqwest::get(&url).await.unwrap();
+        super::write_response_stream(response, Some("report.txt"), Some(&dest), None)
+            .await
+            .unwrap_err();
+        task.await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "the broken download must leave the old file and no temporary file"
+        );
+
+        let (url, task) = serve_raw_http(ok_response.clone()).await;
+        let response = reqwest::get(&url).await.unwrap();
+        super::write_response_stream(response, Some("report.txt"), Some(&dest), None)
+            .await
+            .unwrap();
+        task.await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+                0o775
+            );
+            let target = dir.path().join("target.txt");
+            std::fs::write(&target, b"old").unwrap();
+            let link = dir.path().join("link.txt");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let (url, task) = serve_raw_http(ok_response).await;
+            let response = reqwest::get(&url).await.unwrap();
+            super::write_response_stream(response, Some("link.txt"), Some(&link), None)
+                .await
+                .unwrap();
+            task.await.unwrap();
+            assert!(
+                std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(std::fs::read(&target).unwrap(), body);
+        }
     }
 }
