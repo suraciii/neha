@@ -23,7 +23,6 @@
     gap: var(--gap-cluster);
     width: 100%;
     max-width: 556px;
-    max-height: calc(100vh - var(--sp-6));
   }
 
   .companion-bar__head {
@@ -263,7 +262,7 @@
   .companion-bar__reply-body {
     flex: 1 1 auto;
     min-height: 0;
-    max-height: 300px;
+    max-height: 280px;
     overflow-y: auto;
     min-width: 0;
     user-select: text;
