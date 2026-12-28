@@ -9412,9 +9412,12 @@ async fn load_tools_starts_a_pending_computer_mcp_server_on_demand() {
         .load_tools(1, &call, &request, &[])
         .await
         .expect("the pending server starts on demand");
-    assert_eq!(loaded.tools.len(), 1);
-    assert_eq!(loaded.tools[0].name, "mcp__computer_fake__echo");
+    assert!(
+        loaded.tools.is_empty(),
+        "cold-started Computer MCP tools stay deferred behind call_mcp_tool"
+    );
     assert!(loaded.text.contains("mcp__computer_fake__echo"));
+    assert!(loaded.text.contains("\"definitions\""));
     assert!(
         recorder.mcp.pending_computer_groups().is_empty(),
         "the loaded server leaves the pending list"
@@ -9427,6 +9430,7 @@ async fn load_tools_starts_a_pending_computer_mcp_server_on_demand() {
         arguments: json!({"tools": ["computer:fake/echo"]}),
         ..LoopCall::default()
     };
+    let already_offered = vec![recorder.mcp.spec("mcp__computer_fake__echo").unwrap()];
     let already = recorder
         .load_tools(
             2,
@@ -9435,7 +9439,7 @@ async fn load_tools_starts_a_pending_computer_mcp_server_on_demand() {
                 tools: vec!["computer:fake/echo".to_owned()],
                 ..Default::default()
             },
-            &loaded.tools,
+            &already_offered,
         )
         .await
         .expect("already-offered check succeeds");
@@ -9607,8 +9611,12 @@ async fn a_short_discovery_timeout_keeps_the_shared_cold_start_for_load_tools() 
         .await
         .expect("load_tools reuses the in-flight cold start");
     release_task.abort();
-    assert_eq!(loaded.tools.len(), 1);
-    assert_eq!(loaded.tools[0].name, "mcp__computer_fake__echo");
+    assert!(
+        loaded.tools.is_empty(),
+        "cold-started Computer MCP tools return inline definitions rather than pushing to tools[]"
+    );
+    assert!(loaded.text.contains("mcp__computer_fake__echo"));
+    assert!(loaded.text.contains("\"definitions\""));
     assert_eq!(
         listed.load(Ordering::SeqCst),
         1,
@@ -9758,8 +9766,12 @@ async fn a_cold_loaded_computer_mcp_tool_resumes_after_the_link_cache_is_cleared
         )
         .await
         .expect("load_tools starts the cold Computer MCP server");
-    assert_eq!(cold.tools.len(), 1);
-    assert_eq!(cold.tools[0].name, "mcp__computer_slow__echo");
+    assert!(
+        cold.tools.is_empty(),
+        "cold-started Computer MCP tools stay deferred behind call_mcp_tool"
+    );
+    assert!(cold.text.contains("mcp__computer_slow__echo"));
+    assert!(cold.text.contains("\"definitions\""));
     let action = Id::new();
     match recorder
         .approve(1, &echo_call, action, &[], false)
@@ -9888,11 +9900,11 @@ async fn a_cold_loaded_computer_mcp_tool_resumes_after_the_link_cache_is_cleared
         &mut offered.tools,
     );
     assert!(
-        offered
+        !offered
             .tools
             .iter()
             .any(|spec| spec.name == "mcp__computer_slow__echo"),
-        "restore_loaded_tools re-adds the recorded schema"
+        "gateway-era load_tools answers with inline definitions keep deferred MCP tools out of top-level tools[]"
     );
     let mut resume = vault_recorder(
         &fixture.space,

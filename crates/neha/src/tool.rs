@@ -42,6 +42,9 @@ pub const SKILL_SAVE: &str = "skill_save";
 pub const RUN_SKILL_SCRIPT: &str = "run_skill_script";
 /// The tool that loads the schemas of MCP and built-in `neha` tools on demand.
 pub const LOAD_TOOLS: &str = "load_tools";
+/// The gateway tool that invokes an on-demand MCP tool without mutating the
+/// top-level `tools` array.
+pub const CALL_MCP_TOOL: &str = "call_mcp_tool";
 /// The tool that spawns a background Subagent.
 pub const SUBAGENT_SPAWN: &str = "subagent_spawn";
 /// The tool that lists the Conversation's Subagents.

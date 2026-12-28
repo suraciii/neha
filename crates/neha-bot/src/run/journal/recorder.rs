@@ -1186,20 +1186,31 @@ impl Recorder for RunRecorder<'_, '_> {
         };
         let mut recorded_calls = Vec::with_capacity(calls.len());
         for call in &calls {
-            let value = match self.mcp.mcp_tool(&call.tool) {
+            let resolved_mcp = if call.refused.is_none() {
+                if let Some(tool) = self.mcp.mcp_tool(&call.tool) {
+                    (!self.mcp.is_unavailable_in_window(&call.tool)).then_some(tool)
+                } else if neha_loop::tools::is_call_mcp_tool(&call.tool) {
+                    neha_loop::tools::unwrap_call_mcp_tool(&call.arguments)
+                        .ok()
+                        .filter(|gateway| !self.mcp.is_unavailable_in_window(&gateway.tool))
+                        .and_then(|gateway| self.mcp.resolve_mcp_target(&gateway.tool))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let value = match resolved_mcp {
                 // A call that never runs keeps the name the Model used: its
                 // started and finished actions carry no server identity either.
-                Some(tool) if call.refused.is_none() => json!({
+                // A `call_mcp_tool` call records the real target server and
+                // tool identity while keeping `model_name: "call_mcp_tool"` and
+                // its wrapper arguments so replay matches the declared tool.
+                Some(tool) => json!({
                     "call": call.call,
                     "tool": tool.tool,
                     "server": tool.server,
                     "model_name": call.tool,
-                    "arguments": call.arguments,
-                    "refused": call.refused,
-                }),
-                Some(_) => json!({
-                    "call": call.call,
-                    "tool": call.tool,
                     "arguments": call.arguments,
                     "refused": call.refused,
                 }),
@@ -1269,9 +1280,7 @@ impl Recorder for RunRecorder<'_, '_> {
         // planning, so a Computer being offline, first-used, or granted never
         // decides it.
         if call.server.is_none() && call.tool == neha::tool::WEB_FETCH {
-            return self
-                .approve_web_fetch(step, call, action, skipped, handoff)
-                .await;
+            return Box::pin(self.approve_web_fetch(step, call, action, skipped, handoff)).await;
         }
         // Listing the Computers a Run may use reads the projection and wakes
         // nothing, so it asks nobody.
@@ -1315,8 +1324,7 @@ impl Recorder for RunRecorder<'_, '_> {
             }
         }
         if neha_loop::tools::is_space_management(&call.tool) {
-            return self
-                .approve_space_management(step, call, action, skipped, handoff)
+            return Box::pin(self.approve_space_management(step, call, action, skipped, handoff))
                 .await;
         }
         // Creating a private Board or private Group with this Bot is gated at
@@ -1387,24 +1395,96 @@ impl Recorder for RunRecorder<'_, '_> {
                 neha_loop::Dispatched::default(),
             ));
         }
-        // A tool an MCP server gives the Bot has its own first-call consent and
-        // its own rules, whatever Computer runs the Bot. A call a reply was
-        // made for one server may not run on a replacement under the same
-        // name: the identity the reply kept must still be the one offering it.
-        if let Some(tool) = self.mcp.mcp_tool(&call.tool).cloned() {
-            if !mcp_call_identity_matches(call, &tool) {
+        // Resolve either a `call_mcp_tool` gateway call or a direct `mcp__*`
+        // call to its real target `ExposedMcpTool` BEFORE approval, so every
+        // consent card, rule, Auto review, Vault redaction, taint check, and
+        // AppCard runs on the real server and tool identity with zero bypass.
+        // Boxing the inner approval futures keeps `approve`'s debug poll frame
+        // small on Tokio worker stacks.
+        let resolved_mcp_approval: Option<(super::mcp::ExposedMcpTool, Option<LoopCall>)> =
+            if neha_loop::tools::is_call_mcp_tool(&call.tool) {
+                let gateway = match neha_loop::tools::unwrap_call_mcp_tool(&call.arguments) {
+                    Ok(gateway) => gateway,
+                    Err(error) => return Ok(neha_loop::Authorization::Refuse(error)),
+                };
+                if self.mcp.is_unavailable_in_window(&gateway.tool) {
+                    return Ok(neha_loop::Authorization::Refuse(format!(
+                        "MCP tool {:?} is currently unavailable",
+                        gateway.tool
+                    )));
+                }
+                let Some(tool) = self.mcp.resolve_mcp_target(&gateway.tool).cloned() else {
+                    return Ok(neha_loop::Authorization::Refuse(format!(
+                        "MCP tool {:?} is not available; call `load_tools` to find available tools",
+                        gateway.tool
+                    )));
+                };
+                if !mcp_call_identity_matches(call, &tool) {
+                    return Ok(neha_loop::Authorization::Refuse(format!(
+                        "the MCP server the call was made for no longer offers {:?}",
+                        call.tool_name.as_deref().unwrap_or(&tool.tool)
+                    )));
+                }
+                if let Err(error) = super::mcp::validate_mcp_gateway_arguments(
+                    &tool.input_schema,
+                    &gateway.arguments,
+                ) {
+                    return Ok(neha_loop::Authorization::Refuse(error));
+                }
+                let unwrapped_call = LoopCall {
+                    call: call.call.clone(),
+                    tool: tool.model_name.clone(),
+                    server: Some(tool.server),
+                    tool_name: Some(tool.tool.clone()),
+                    arguments: gateway.arguments,
+                    refused: None,
+                };
+                Some((tool, Some(unwrapped_call)))
+            } else if self.mcp.is_unavailable_in_window(&call.tool) {
                 return Ok(neha_loop::Authorization::Refuse(format!(
-                    "the MCP server the call was made for no longer offers {:?}",
-                    call.tool_name.as_deref().unwrap_or(&call.tool)
+                    "MCP tool {:?} is currently unavailable",
+                    call.tool
                 )));
+            } else if let Some(tool) = self.mcp.mcp_tool(&call.tool).cloned() {
+                if !mcp_call_identity_matches(call, &tool) {
+                    return Ok(neha_loop::Authorization::Refuse(format!(
+                        "the MCP server the call was made for no longer offers {:?}",
+                        call.tool_name.as_deref().unwrap_or(&call.tool)
+                    )));
+                }
+                Some((tool, None))
+            } else {
+                None
+            };
+        if let Some((tool, unwrapped)) = resolved_mcp_approval {
+            if self.mcp.is_deferred_mcp(&tool.model_name) {
+                let (is_subagent, thread) = self
+                    .log
+                    .state()
+                    .read()
+                    .ok()
+                    .and_then(|state| {
+                        let run = state.runs.get(&self.log.run)?;
+                        Some((run.subagent.is_some(), state.run_thread_id(run)))
+                    })
+                    .unwrap_or((false, None));
+                if !is_subagent && let Ok(mut runtime) = self.log.parts.runtime.lock() {
+                    runtime.tool_windows.record_recent_mcp(
+                        self.log.bot,
+                        self.log.chat,
+                        thread,
+                        std::slice::from_ref(&tool.model_name),
+                    );
+                }
             }
+            let effective = unwrapped.as_ref().unwrap_or(call);
             if tool.computer.is_some() {
-                return self
-                    .approve_computer_mcp(step, call, action, &tool, skipped, handoff)
-                    .await;
+                return Box::pin(
+                    self.approve_computer_mcp(step, effective, action, &tool, skipped, handoff),
+                )
+                .await;
             }
-            return self
-                .approve_mcp(step, call, action, &tool, skipped, handoff)
+            return Box::pin(self.approve_mcp(step, effective, action, &tool, skipped, handoff))
                 .await;
         }
         // One Local Computer shows one first-use card. The other Lanes claim
@@ -1740,6 +1820,60 @@ impl Recorder for RunRecorder<'_, '_> {
                 "the User's Computer Grant was revoked before the action ran".to_owned(),
             ));
         }
+        // Unwrap a `call_mcp_tool` gateway call so resumed approval checks verify
+        // the real target MCP tool, server identity, and unwrapped arguments
+        // (including any edited outgoing draft values).
+        let gateway_unwrapped = if neha_loop::tools::is_call_mcp_tool(&call.tool) {
+            let gateway = match neha_loop::tools::unwrap_call_mcp_tool(&call.arguments) {
+                Ok(gateway) => gateway,
+                Err(error) => return Ok(neha_loop::Authorization::Refuse(error)),
+            };
+            if self.mcp.is_unavailable_in_window(&gateway.tool) {
+                return Ok(neha_loop::Authorization::Refuse(format!(
+                    "MCP tool {:?} is currently unavailable",
+                    gateway.tool
+                )));
+            }
+            Some(gateway)
+        } else {
+            if self.mcp.is_unavailable_in_window(&call.tool) {
+                return Ok(neha_loop::Authorization::Refuse(format!(
+                    "MCP tool {:?} is currently unavailable",
+                    call.tool
+                )));
+            }
+            None
+        };
+        let resolved_mcp_tool = match gateway_unwrapped.as_ref() {
+            Some(gateway) => self.mcp.resolve_mcp_target(&gateway.tool),
+            None => self.mcp.mcp_tool(&call.tool),
+        };
+        let effective_call_for_approval;
+        let approval_call: &LoopCall = match (gateway_unwrapped.as_ref(), resolved_mcp_tool) {
+            (Some(gateway), Some(tool)) => {
+                effective_call_for_approval = LoopCall {
+                    call: call.call.clone(),
+                    tool: tool.model_name.clone(),
+                    server: call.server,
+                    tool_name: call.tool_name.clone(),
+                    arguments: gateway.arguments.clone(),
+                    refused: call.refused.clone(),
+                };
+                &effective_call_for_approval
+            }
+            (Some(gateway), None) => {
+                effective_call_for_approval = LoopCall {
+                    call: call.call.clone(),
+                    tool: gateway.tool.clone(),
+                    server: call.server,
+                    tool_name: call.tool_name.clone(),
+                    arguments: gateway.arguments.clone(),
+                    refused: call.refused.clone(),
+                };
+                &effective_call_for_approval
+            }
+            (None, _) => call,
+        };
         // A Computer MCP card names the Computer's synthetic server id (a card
         // written before it did names none). Its answer must still match the
         // Computer MCP tool the call was made for, and every condition the
@@ -1749,16 +1883,9 @@ impl Recorder for RunRecorder<'_, '_> {
         let computer_mcp = call
             .server
             .is_some_and(neha::computer::is_computer_mcp_server)
-            || self
-                .mcp
-                .mcp_tool(&call.tool)
-                .is_some_and(|tool| tool.computer.is_some());
+            || resolved_mcp_tool.is_some_and(|tool| tool.computer.is_some());
         if computer_mcp {
-            let Some(tool) = self
-                .mcp
-                .mcp_tool(&call.tool)
-                .filter(|tool| tool.computer.is_some())
-            else {
+            let Some(tool) = resolved_mcp_tool.filter(|tool| tool.computer.is_some()) else {
                 return Ok(neha_loop::Authorization::Refuse(
                     "the Computer MCP tool is no longer offered to this run".to_owned(),
                 ));
@@ -1801,7 +1928,7 @@ impl Recorder for RunRecorder<'_, '_> {
             }
             return allow_for_approval(
                 &approval,
-                call,
+                approval_call,
                 neha_loop::Dispatched {
                     script: None,
                     mcp: Some(neha_loop::McpIdentity {
@@ -1829,7 +1956,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     "the answer names a server's tool the call no longer names".to_owned(),
                 ));
             }
-            let Some(tool) = self.mcp.mcp_tool(&call.tool) else {
+            let Some(tool) = resolved_mcp_tool else {
                 return Ok(neha_loop::Authorization::Refuse(
                     "the MCP server's tool is no longer offered to this run".to_owned(),
                 ));
@@ -1844,7 +1971,7 @@ impl Recorder for RunRecorder<'_, '_> {
             }
             return allow_for_approval(
                 &approval,
-                call,
+                approval_call,
                 neha_loop::Dispatched {
                     script: None,
                     mcp: Some(neha_loop::McpIdentity {
@@ -1863,22 +1990,19 @@ impl Recorder for RunRecorder<'_, '_> {
             // A Computer-local MCP card names no Space server, so the catalog
             // restores its identity here: the action keeps the Computer MCP
             // server and tool the record's reply was made for.
-            let mcp = self
-                .mcp
-                .mcp_tool(&call.tool)
+            let mcp = resolved_mcp_tool
                 .filter(|tool| tool.computer.is_some())
                 .map(|tool| neha_loop::McpIdentity {
                     server: tool.server,
                     tool: tool.tool.clone(),
                 });
             let computer = mcp.as_ref().and_then(|_| {
-                self.mcp
-                    .mcp_tool(&call.tool)
+                resolved_mcp_tool
                     .and_then(|tool| tool.computer.as_ref().map(|source| source.computer))
             });
             return allow_for_approval(
                 &approval,
-                call,
+                approval_call,
                 neha_loop::Dispatched {
                     script: None,
                     mcp,
@@ -2714,6 +2838,47 @@ impl Recorder for RunRecorder<'_, '_> {
         }
         let draft = self.memory_answered(step, call, &loaded.text)?;
         self.log.append(vec![draft]).await?;
+        // Record loaded built-in group tools (for cross-Turn inheritance within
+        // the same Compaction Window) and loaded deferred MCP tools (for
+        // post-compaction carry-over), resilient to Hot State reply eviction.
+        let (is_subagent, thread) = self
+            .log
+            .state()
+            .read()
+            .ok()
+            .and_then(|state| {
+                let run = state.runs.get(&self.log.run)?;
+                Some((run.subagent.is_some(), state.run_thread_id(run)))
+            })
+            .unwrap_or((false, None));
+        if !is_subagent {
+            let builtin_names: Vec<String> = loaded
+                .specs
+                .iter()
+                .filter(|spec| self.mcp.builtin_spec(&spec.name).is_some())
+                .map(|spec| spec.name.clone())
+                .collect();
+            let deferred_mcp_names: Vec<String> = loaded
+                .model_names
+                .iter()
+                .filter(|name| self.mcp.is_deferred_mcp(name))
+                .cloned()
+                .collect();
+            if let Ok(mut runtime) = self.log.parts.runtime.lock() {
+                runtime.tool_windows.record_loaded_builtins(
+                    self.log.bot,
+                    self.log.chat,
+                    thread,
+                    &builtin_names,
+                );
+                runtime.tool_windows.record_recent_mcp(
+                    self.log.bot,
+                    self.log.chat,
+                    thread,
+                    &deferred_mcp_names,
+                );
+            }
+        }
         // Loading a schema asks no approval, starts no action, and leaves the
         // Run's taint unchanged: the Model only learns tool definitions.
         Ok(LoadedTools {
@@ -2898,10 +3063,52 @@ impl Recorder for RunRecorder<'_, '_> {
         if self.log.parts.capabilities.memory_cutoff_seq.is_some() {
             self.log.parts.capabilities.memory_cutoff_seq = compaction_seq.or(Some(up_to_seq));
         }
+        // Compaction opens a fresh ToolWindow: release any frozen prompt-catalog
+        // override so the rebuilt instruction reflects the live catalog.
+        self.mcp.clear_window_freeze();
         // The silent turn may have written notes: the next request reads the
         // prompt rebuilt from the record.
         let system = self.refresh_instruction().await;
         let mut summary_turn = summary_message(&summary, up_to_seq, up_to_at);
+        // Carry over recently used deferred MCP definitions (<= 24 KiB, MRU)
+        // onto the compaction summary so the Model can keep calling
+        // `call_mcp_tool` without re-searching.
+        let mut recent = self
+            .log
+            .parts
+            .runtime
+            .lock()
+            .ok()
+            .map(|runtime| {
+                runtime
+                    .tool_windows
+                    .recent_deferred_mcp_for(bot, chat, thread)
+            })
+            .unwrap_or_default();
+        if let Ok(state) = self.log.state().read() {
+            for name in super::tool_window::collect_recent_deferred_mcp_names(
+                &state,
+                bot,
+                chat,
+                thread,
+                Some(self.log.run),
+                Some(compaction_seq.unwrap_or(up_to_seq)),
+            ) {
+                if !recent.contains(&name) {
+                    recent.push(name);
+                }
+            }
+        }
+        if let Some(carried) = super::tool_window::render_carried_mcp_definitions(
+            &self.mcp,
+            &recent,
+            super::tool_window::COMPACTION_MCP_CARRY_MAX_BYTES,
+        ) {
+            super::tool_window::append_carried_mcp_definitions_to_message(
+                &mut summary_turn,
+                &carried,
+            );
+        }
         // Only when the compaction cut removed the retained turn carrying the
         // authoritative background-processes note, re-attach it onto the new
         // summary turn (`projection[0]`) so the Model retains session/agent/cwd

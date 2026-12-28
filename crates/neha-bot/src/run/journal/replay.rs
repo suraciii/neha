@@ -100,18 +100,31 @@ impl RunRecorder<'_, '_> {
 
     /// Returns the schemas one recorded `load_tools` answer names.
     ///
-    /// The answer names MCP model-facing names or built-in canonical names.
-    /// A tool the catalog no longer offers is skipped: the answer stays the
-    /// text the Model read, and the run does not fail over a stale entry.
+    /// Gateway-era answers carrying inline `definitions` restore only built-in
+    /// group schemas to the top-level `tools` array (deferred MCP tools stay
+    /// behind `call_mcp_tool`). Legacy answers without `definitions` keep
+    /// restoring MCP specs so in-flight Runs across upgrades finish cleanly.
     pub(super) fn recorded_loaded_tools(&self, answer: &str) -> Vec<neha_loop::ToolSpec> {
-        serde_json::from_str::<Value>(answer)
-            .ok()
-            .and_then(|value| value.get("loaded").cloned())
-            .and_then(|loaded| loaded.as_array().cloned())
-            .unwrap_or_default()
-            .iter()
+        let Ok(value) = serde_json::from_str::<Value>(answer) else {
+            return Vec::new();
+        };
+        let has_inline_definitions = value
+            .get("definitions")
+            .and_then(Value::as_array)
+            .is_some_and(|defs| !defs.is_empty());
+        value
+            .get("loaded")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
             .filter_map(Value::as_str)
-            .filter_map(|name| self.mcp.spec(name))
+            .filter_map(|name| {
+                if has_inline_definitions {
+                    self.mcp.builtin_spec(name)
+                } else {
+                    self.mcp.spec(name)
+                }
+            })
             .collect()
     }
 

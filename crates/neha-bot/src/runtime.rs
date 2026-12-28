@@ -33,6 +33,9 @@ pub struct RuntimeEphemeralState {
     /// Sessions are never recorded: the record keeps what the Bot read, and a
     /// restart leaves the Computer's channel end to clean up what it started.
     pub process_sessions: Arc<crate::process_sessions::ProcessSessions>,
+    /// Bounded LRU of frozen Compaction Window tool surfaces, keeping prompt
+    /// catalogs and `tools[]` byte-identical across consecutive Runs.
+    pub tool_windows: crate::run::ToolWindowCache,
 }
 
 impl RuntimeEphemeralState {
@@ -133,6 +136,7 @@ impl RuntimeEphemeralState {
                 EventKind::BotDeleted => {
                     if let Ok(EventData::BotDeleted(data)) = event.kind.decode(&event.data) {
                         self.bot_tokens.retain(|_, token| token.bot != data.bot);
+                        self.tool_windows.remove_bot(data.bot);
                     }
                 }
                 EventKind::RunFinished => {

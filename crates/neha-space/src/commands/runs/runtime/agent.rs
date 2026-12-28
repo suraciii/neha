@@ -208,16 +208,25 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Err(error) => ActionResult::failed(error),
                     })
                 }
-                SpaceCall::Mcp { name, arguments } => {
+                SpaceCall::Mcp { name, arguments }
+                | SpaceCall::InvokeMcp(neha_loop::tools::CallMcpToolCall {
+                    tool: name,
+                    arguments,
+                }) => {
                     if let Some(tool) = self
                         .mcp
-                        .mcp_tool(&name)
+                        .resolve_mcp_target(&name)
                         .filter(|tool| tool.computer.is_some())
                         .cloned()
                     {
-                        Ok(self.computer_mcp_call(action, &tool, &arguments).await)
+                        Ok(Box::pin(self.computer_mcp_call(action, &tool, &arguments)).await)
                     } else {
-                        Ok(self.mcp_call(action, &name, &arguments).await)
+                        let model_name = self
+                            .mcp
+                            .resolve_mcp_target(&name)
+                            .map(|tool| tool.model_name.clone())
+                            .unwrap_or(name);
+                        Ok(Box::pin(self.mcp_call(action, &model_name, &arguments)).await)
                     }
                 }
                 SpaceCall::ScreenAct(batch) => self.screen_act(batch).await,
@@ -435,7 +444,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             "the Automation run is gone".to_owned(),
                         ));
                     };
-                    match crate::commands::automation::tool(log, action, call).await {
+                    match Box::pin(crate::commands::automation::tool(log, action, call)).await {
                         Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
                             serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
                         ))),
@@ -453,7 +462,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             "the Space management command plane is gone".to_owned(),
                         ));
                     };
-                    match crate::commands::management::tool(plane, log, action, call).await {
+                    match Box::pin(crate::commands::management::tool(plane, log, action, call))
+                        .await
+                    {
                         Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
                             serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
                         ))),
@@ -471,8 +482,10 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             "the Space presentation command plane is gone".to_owned(),
                         ));
                     };
-                    match crate::commands::management::present_action(plane, log, action, arguments)
-                        .await
+                    match Box::pin(crate::commands::management::present_action(
+                        plane, log, action, arguments,
+                    ))
+                    .await
                     {
                         Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
                             serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
@@ -491,7 +504,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             "the Space presentation command plane is gone".to_owned(),
                         ));
                     };
-                    Ok(self.present_view_card(plane, log, action, arguments).await)
+                    Ok(Box::pin(self.present_view_card(plane, log, action, arguments)).await)
                 }
                 SpaceCall::PresentWidget(arguments) => {
                     let Some(log) = self.log.as_ref() else {
@@ -504,9 +517,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             "the Space presentation command plane is gone".to_owned(),
                         ));
                     };
-                    Ok(self
-                        .present_widget_card(plane, log, action, arguments)
-                        .await)
+                    Ok(Box::pin(self.present_widget_card(plane, log, action, arguments)).await)
                 }
                 SpaceCall::BotTemplateInspect => {
                     let Some(log) = self.log.as_ref() else {

@@ -1004,7 +1004,10 @@ async fn a_large_catalog_loads_tools_on_demand_and_rebuilds_them_on_resume() {
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("load_tools", json!({"query": "tool-7"})),
         tool("load_tools", json!({"tools": ["docs/tool-7"]})),
-        tool("mcp__docs__tool-7", json!({"query": "hi"})),
+        tool(
+            "call_mcp_tool",
+            json!({"tool": "docs/tool-7", "arguments": {"query": "hi"}}),
+        ),
         text("done"),
     ])
     .await;
@@ -1067,17 +1070,27 @@ async fn a_large_catalog_loads_tools_on_demand_and_rebuilds_them_on_resume() {
         "the loader is offered: {initial:?}"
     );
     assert!(
+        initial.contains(&neha_loop::tools::CALL_MCP_TOOL.to_owned()),
+        "the single MCP gateway is offered: {initial:?}"
+    );
+    assert!(
         !initial.iter().any(|name| name.starts_with("mcp__docs__")),
         "the initial surface holds no server tool: {initial:?}"
     );
     assert_eq!(names(&requests[1]), initial, "a query loads nothing");
-    let loaded = names(&requests[2]);
     assert_eq!(
-        &loaded[..initial.len()],
-        initial.as_slice(),
-        "loading appends without reordering"
+        names(&requests[2]),
+        initial,
+        "loading deferred MCP tools keeps top-level tools[] byte-identical for KV-cache stability"
     );
-    assert_eq!(loaded[initial.len()], "mcp__docs__tool-7");
+    assert_eq!(
+        requests[2]["tools"], requests[0]["tools"],
+        "top-level tools[] JSON stays byte-identical across load_tools and call_mcp_tool"
+    );
+    assert_eq!(
+        requests[3]["tools"], requests[0]["tools"],
+        "resumed step keeps top-level tools[] byte-identical"
+    );
     let system = requests[0]["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("[\"docs\"]"), "the prompt lists the server");
     assert!(
@@ -1094,8 +1107,9 @@ async fn a_large_catalog_loads_tools_on_demand_and_rebuilds_them_on_resume() {
         "the query answer lists the matching catalog name"
     );
     assert!(
-        messages(&requests[2]).contains("mcp__docs__tool-7"),
-        "the load answer names the loaded tool"
+        messages(&requests[2]).contains("mcp__docs__tool-7")
+            && messages(&requests[2]).contains("definitions"),
+        "the load answer returns inline definitions for call_mcp_tool"
     );
     assert!(
         messages(&requests[3]).contains("the tool answer"),
@@ -1305,18 +1319,30 @@ async fn a_steered_continuation_keeps_a_dynamically_loaded_computer_mcp_tool() {
     assert_eq!(steered["run"], json!(run));
     gates[0].open();
     wait_for_requests(&recorded, 3).await;
-    let names: Vec<String> = {
+    let (names, messages_json): (Vec<String>, String) = {
         let recorded = recorded.lock().unwrap();
-        recorded[2]["tools"]
+        let names = recorded[2]["tools"]
             .as_array()
             .unwrap()
             .iter()
             .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
-            .collect()
+            .collect();
+        let messages = serde_json::to_string(&recorded[2]["messages"]).unwrap();
+        (names, messages)
     };
     assert!(
-        names.iter().any(|name| name == "mcp__computer_slow__echo"),
-        "the steered continuation keeps the dynamically loaded computer:slow tool: {names:?}"
+        names
+            .iter()
+            .any(|name| name == neha_loop::tools::CALL_MCP_TOOL),
+        "the steered continuation offers call_mcp_tool: {names:?}"
+    );
+    assert!(
+        !names.iter().any(|name| name == "mcp__computer_slow__echo"),
+        "the steered continuation keeps deferred computer:slow out of top-level tools[]: {names:?}"
+    );
+    assert!(
+        messages_json.contains("mcp__computer_slow__echo") && messages_json.contains("definitions"),
+        "the steered continuation retains the inline computer:slow tool definition in history"
     );
     assert_eq!(
         counts.lists.load(Ordering::SeqCst),
@@ -1376,7 +1402,10 @@ async fn a_cold_computer_mcp_tool_resumes_after_a_reconnect_and_dispatches() {
     .await;
     let (base, provider_task) = scripted_provider(vec![
         tool("load_tools", json!({"tools": ["computer:slow"]})),
-        tool("mcp__computer_slow__echo", json!({"text": "hi"})),
+        tool(
+            "call_mcp_tool",
+            json!({"tool": "mcp__computer_slow__echo", "arguments": {"text": "hi"}}),
+        ),
         text("echo finished"),
     ])
     .await;
@@ -1599,7 +1628,10 @@ async fn a_large_computer_mcp_server_resume_keeps_only_the_loaded_tool_schemas()
     .await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("load_tools", json!({"tools": ["computer:big"]})),
-        tool("mcp__computer_big__tool_1", json!({"x": "hi"})),
+        tool(
+            "call_mcp_tool",
+            json!({"tool": "computer:big/tool_1", "arguments": {"x": "hi"}}),
+        ),
         text("big finished"),
     ])
     .await;
@@ -1642,22 +1674,22 @@ async fn a_large_computer_mcp_server_resume_keeps_only_the_loaded_tool_schemas()
     {
         let recorded = recorded.lock().unwrap();
         assert_eq!(recorded.len(), 3);
+        assert_eq!(
+            recorded[2]["tools"], recorded[0]["tools"],
+            "the resume keeps top-level tools[] byte-identical with call_mcp_tool"
+        );
         let names: Vec<String> = request_tool_names(&recorded[2])
             .into_iter()
             .filter(|name| name.starts_with("mcp__computer_big__"))
             .collect();
-        assert_eq!(
-            names.len(),
-            16,
-            "the resume restores only the loaded tools, never all 21: {names:?}"
-        );
         assert!(
-            names.iter().any(|name| name == "mcp__computer_big__tool_1"),
-            "the approved loaded tool stays in the next request: {names:?}"
+            names.is_empty(),
+            "deferred Computer MCP tools never pollute top-level tools[]: {names:?}"
         );
+        let history_json = serde_json::to_string(&recorded[2]["messages"]).unwrap();
         assert!(
-            names.iter().all(|name| name != "mcp__computer_big__tool_7"),
-            "an unloaded tool past the loader bound is not injected: {names:?}"
+            history_json.contains("mcp__computer_big__tool_1"),
+            "the loaded tool definition stays in history"
         );
     }
     first_device.abort();
@@ -2807,7 +2839,10 @@ async fn a_restart_rebuilds_loaded_mcp_tools_and_never_offers_an_app_only_tool()
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("load_tools", json!({"tools": ["docs/hidden"]})),
         tool("load_tools", json!({"tools": ["docs/tool-7"]})),
-        tool("mcp__docs__tool-7", json!({"query": "hi"})),
+        tool(
+            "call_mcp_tool",
+            json!({"tool": "docs/tool-7", "arguments": {"query": "hi"}}),
+        ),
         text("done"),
     ])
     .await;
@@ -2873,8 +2908,12 @@ async fn a_restart_rebuilds_loaded_mcp_tools_and_never_offers_an_app_only_tool()
         .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
         .collect();
     assert!(
-        restored.contains(&"mcp__docs__tool-7".to_owned()),
-        "the restarted request carries the loaded schema: {restored:?}"
+        restored.contains(&neha_loop::tools::CALL_MCP_TOOL.to_owned()),
+        "the restarted request keeps call_mcp_tool: {restored:?}"
+    );
+    assert!(
+        !restored.iter().any(|name| name.starts_with("mcp__docs__")),
+        "deferred MCP tools stay out of top-level tools[] across restarts: {restored:?}"
     );
     assert!(
         !restored.iter().any(|name| name.contains("hidden")),
@@ -2885,4 +2924,336 @@ async fn a_restart_rebuilds_loaded_mcp_tools_and_never_offers_an_app_only_tool()
     second.shutdown().await;
     provider_task.abort();
     server_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_multi_turn_on_demand_mcp_window_keeps_prefix_byte_identical_across_mid_window_changes() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let docs_tools: Vec<Value> = (0..22)
+        .map(|index| {
+            json!({
+                "name": format!("doc-{index}"),
+                "description": format!("Docs tool {index}."),
+                "annotations": {"readOnlyHint": true},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                },
+            })
+        })
+        .collect();
+    let (docs_url, docs_task) = fake_mcp_server_listing(docs_tools).await;
+    let docs_server = add_mcp_server(&mut socket, "docs", &docs_url, None).await;
+
+    let extra_tools = vec![json!({
+        "name": "ping",
+        "description": "Ping the extra server.",
+        "annotations": {"readOnlyHint": true},
+        "inputSchema": {"type": "object", "properties": {}},
+    })];
+    let (extra_url, extra_task) = fake_mcp_server_listing(extra_tools).await;
+    let extra_server = add_mcp_server(&mut socket, "extra", &extra_url, None).await;
+
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        // Turn 1: load + call docs/doc-3 via call_mcp_tool
+        tool("load_tools", json!({"tools": ["docs/doc-3"]})),
+        tool(
+            "call_mcp_tool",
+            json!({"tool": "docs/doc-3", "arguments": {"query": "alpha"}}),
+        ),
+        text("turn 1 done"),
+        // Turn 2 (after extra server enabled mid-window): load + call extra/ping via call_mcp_tool
+        tool("load_tools", json!({"tools": ["extra/ping"]})),
+        tool("call_mcp_tool", json!({"tool": "extra/ping"})),
+        text("turn 2 done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable {
+            bot,
+            server: docs_server,
+        },
+    )
+    .await;
+
+    // Turn 1
+    let run1 = run_of(&submit(&mut socket, chat, "search docs", None).await);
+    assert_eq!(wait_run(&mut socket, run1).await["status"], "succeeded");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "turn 1 done");
+
+    // Enable second MCP server mid-window (same Compaction Window).
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable {
+            bot,
+            server: extra_server,
+        },
+    )
+    .await;
+
+    // Turn 2
+    let run2 = run_of(&submit(&mut socket, chat, "now ping extra", None).await);
+    assert_eq!(wait_run(&mut socket, run2).await["status"], "succeeded");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "turn 2 done");
+
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 6, "3 steps per turn");
+    // Every single step across Turn 1 and Turn 2 keeps System Prompt and top-level tools[]
+    // 100% byte-identical!
+    for (idx, req) in requests.iter().enumerate().skip(1) {
+        assert_eq!(
+            req["messages"][0]["content"], requests[0]["messages"][0]["content"],
+            "system prompt must stay byte-identical at request {idx}"
+        );
+        assert_eq!(
+            req["tools"], requests[0]["tools"],
+            "top-level tools[] must stay byte-identical at request {idx}"
+        );
+    }
+    // Turn 2's User message carries `<tool-availability-update>` naming `"extra/ping"`.
+    let turn2_msgs = serde_json::to_string(&requests[3]["messages"]).unwrap();
+    assert!(
+        turn2_msgs.contains("<tool-availability-update>") && turn2_msgs.contains("extra/ping"),
+        "mid-window added MCP server is announced via <tool-availability-update>: {turn2_msgs}"
+    );
+    let turn2_final = serde_json::to_string(&requests[5]["messages"]).unwrap();
+    assert!(
+        turn2_final.contains("the tool answer"),
+        "newly added mid-window MCP tool executes through call_mcp_tool"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    docs_task.abort();
+    extra_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn built_in_on_demand_groups_inherit_across_turns_in_the_same_window() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    // Use `bot_template_inspect` (from the built-in `template` group on every
+    // owner 1:1 non-Primary Bot Chat) so `scripted_provider_recording` does
+    // not inject synthetic automation loader steps.
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        // Turn 1: load `bot_template_inspect` via `load_tools` and call it.
+        tool("load_tools", json!({"tools": ["bot_template_inspect"]})),
+        tool("bot_template_inspect", json!({})),
+        text("turn 1 inspected"),
+        // Turn 2: call `bot_template_inspect` directly WITHOUT calling `load_tools` again!
+        tool("bot_template_inspect", json!({})),
+        text("turn 2 inspected directly"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+
+    let run1 = run_of(&submit(&mut socket, chat, "inspect template", None).await);
+    assert_eq!(wait_run(&mut socket, run1).await["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "turn 1 inspected"
+    );
+
+    let run2 = run_of(&submit(&mut socket, chat, "inspect it again", None).await);
+    assert_eq!(wait_run(&mut socket, run2).await["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "turn 2 inspected directly"
+    );
+
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        5,
+        "Turn 2 needs no extra load_tools round-trip"
+    );
+    let t1_step2 = request_tool_names(&requests[1]);
+    let t2_step1 = request_tool_names(&requests[3]);
+    assert!(
+        t1_step2.iter().any(|n| n == "bot_template_inspect"),
+        "Turn 1 step 2 has bot_template_inspect: {t1_step2:?}"
+    );
+    assert_eq!(
+        t2_step1, t1_step2,
+        "Turn 2 inherits bot_template_inspect at the exact same tool-list position"
+    );
+    assert_eq!(
+        requests[3]["messages"][0]["content"], requests[0]["messages"][0]["content"],
+        "system prompt stays byte-identical across turns"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn call_mcp_tool_rejects_invalid_or_polluted_args_and_preserves_real_approval_identity() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let tools: Vec<Value> = (0..22)
+        .map(|index| {
+            json!({
+                "name": format!("write-{index}"),
+                "description": format!("Write tool {index}."),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"title": {"type": "string"}},
+                    "required": ["title"],
+                },
+            })
+        })
+        .collect();
+    let (url, server_task) = fake_mcp_server_listing(tools).await;
+    let server = add_mcp_server(&mut socket, "tracker", &url, None).await;
+    let (base, provider_task) = scripted_provider(vec![
+        // 1. Prototype pollution key rejected before approval.
+        tool(
+            "call_mcp_tool",
+            json!({
+                "tool": "tracker/write-1",
+                "arguments": {"title": "ok", "__proto__": {"admin": true}}
+            }),
+        ),
+        // 2. Missing required field rejected before approval.
+        tool(
+            "call_mcp_tool",
+            json!({"tool": "tracker/write-1", "arguments": {}}),
+        ),
+        // 3. Valid call reaches FirstMcpCall approval card with real server/tool identity.
+        tool(
+            "call_mcp_tool",
+            json!({"tool": "tracker/write-1", "arguments": {"title": "hello"}}),
+        ),
+        text("wrote it"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "write issue", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = requested_approvals(&running, run).await;
+    assert_eq!(
+        approvals.len(),
+        1,
+        "polluted and invalid calls are refused before approval"
+    );
+    assert_eq!(approvals[0].data["server"], json!(server));
+    assert_eq!(
+        approvals[0].data["tool"],
+        json!("write-1"),
+        "approval card names the real MCP tool, never call_mcp_tool"
+    );
+    assert_eq!(
+        approvals[0].data["arguments"],
+        json!({"title": "hello"}),
+        "approval card shows unwrapped target arguments"
+    );
+
+    let approval = approval_for_run(&mut socket, run).await;
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "wrote it");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_computer_mcp_approval_resumes_without_reconnect_when_cache_is_warm() {
+    use neha::record::LocalExecutionPolicy;
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+    use std::sync::atomic::Ordering;
+
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let device = connect_local_computer_with_mcp(
+        &running,
+        &machine,
+        computer,
+        vec![McpServerInfo {
+            name: "slow".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        }],
+    )
+    .await;
+    wait_online(&mut socket, computer).await;
+    let counts = Arc::new(McpDeviceCounts::default());
+    let responder = spawn_mcp_device(
+        device,
+        std::time::Duration::from_millis(450),
+        None,
+        Arc::clone(&counts),
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer,
+            policy: LocalExecutionPolicy::AskEvery,
+        },
+    )
+    .await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("load_tools", json!({"tools": ["computer:slow"]})),
+        tool(
+            "call_mcp_tool",
+            json!({"tool": "computer:slow/echo", "arguments": {"text": "warm-resume"}}),
+        ),
+        text("warm resume finished"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let run = run_of(&submit(&mut socket, chat, "use slow echo", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+
+    // Approve WITHOUT reconnecting: the link cache now holds `computer:slow`'s
+    // 1 tool directly (`pending_computer` is empty, live `uses_mcp_gateway()`
+    // is false), yet `restore_loaded_tools` must keep `call_mcp_tool` offered
+    // so the approved call dispatches cleanly.
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(
+        finished["status"], "succeeded",
+        "warm-cache Computer MCP approval resume must dispatch call_mcp_tool: {finished}"
+    );
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "warm resume finished"
+    );
+    assert_eq!(counts.calls.load(Ordering::SeqCst), 1);
+
+    responder.abort();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
 }

@@ -30,13 +30,13 @@ use super::{
     SKILL_SAVE, ScreenBatch, SearchHistoryCall, SkillSaveCall, SkillSaveScript, SpaceCall,
     TASK_ATTACH, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE, TASK_SET_STATE,
     TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs, bot_template_specs,
-    control_request_spec, granted_output, is_automation, is_bot_template, is_builtin, is_computer,
-    is_control_request, is_credential, is_load_tools, is_memory, is_plan, is_present_action,
-    is_present_card, is_present_widget, is_question, is_screen, is_self_container, is_skill_save,
-    is_space_management, is_web, list_output, load_tools_spec, multi_computer_specs,
-    observes_screen, observes_screen_result, parse, parse_skill_save, plan_output,
-    present_action_spec, request_output, screen_specs, self_container_specs, skill_save_spec,
-    space_management_specs, specs, vault,
+    control_request_spec, granted_output, is_automation, is_bot_template, is_builtin,
+    is_call_mcp_tool, is_computer, is_control_request, is_credential, is_load_tools, is_memory,
+    is_plan, is_present_action, is_present_card, is_present_widget, is_question, is_screen,
+    is_self_container, is_skill_save, is_space_management, is_web, list_output, load_tools_spec,
+    multi_computer_specs, observes_screen, observes_screen_result, parse, parse_skill_save,
+    plan_output, present_action_spec, request_output, screen_specs, self_container_specs,
+    skill_save_spec, space_management_specs, specs, vault,
 };
 
 #[test]
@@ -48,6 +48,7 @@ fn every_builtin_name_is_a_declared_tool() {
     declared.extend(super::browser_specs().into_iter().map(|spec| spec.name));
     declared.extend(super::app_specs().into_iter().map(|spec| spec.name));
     declared.extend(std::iter::once(load_tools_spec()).map(|spec| spec.name));
+    declared.extend(std::iter::once(super::call_mcp_tool_spec()).map(|spec| spec.name));
     declared.extend(multi_computer_specs().into_iter().map(|spec| spec.name));
     declared.extend(std::iter::once(present_action_spec()).map(|spec| spec.name));
     declared.extend(bot_template_specs().into_iter().map(|spec| spec.name));
@@ -134,6 +135,7 @@ fn only_computer_tools_take_a_lasting_rule() {
             is_self_container(name),
             is_web(name),
             is_load_tools(name),
+            is_call_mcp_tool(name),
             matches!(
                 name,
                 SKILL
@@ -349,6 +351,108 @@ fn load_tools_takes_exact_names_or_a_query() {
         spec.description.len() < 300,
         "the loader description stays short: {}",
         spec.description.len()
+    );
+}
+
+#[test]
+fn call_mcp_tool_parses_and_validates_gateway_arguments() {
+    use super::{CALL_MCP_TOOL, CallMcpToolCall, MAX_MCP_GATEWAY_DEPTH, call_mcp_tool_spec};
+
+    assert_eq!(call_mcp_tool_spec().name, CALL_MCP_TOOL);
+    assert!(is_call_mcp_tool(CALL_MCP_TOOL));
+    assert!(!is_call_mcp_tool(LOAD_TOOLS));
+
+    assert_eq!(
+        parse(
+            CALL_MCP_TOOL,
+            r#"{"tool":"linear/list_issues","arguments":{"team":"ENG","limit":5}}"#,
+        ),
+        Ok(Call::Space(SpaceCall::InvokeMcp(CallMcpToolCall {
+            tool: "linear/list_issues".to_owned(),
+            arguments: serde_json::json!({"team": "ENG", "limit": 5}),
+        })))
+    );
+
+    assert_eq!(
+        parse(
+            CALL_MCP_TOOL,
+            r#"{"tool":"mcp__docs__search","arguments_json":"{\"q\":\"hello\"}"}"#,
+        ),
+        Ok(Call::Space(SpaceCall::InvokeMcp(CallMcpToolCall {
+            tool: "mcp__docs__search".to_owned(),
+            arguments: serde_json::json!({"q": "hello"}),
+        })))
+    );
+
+    assert_eq!(
+        parse(CALL_MCP_TOOL, r#"{"tool":"docs/ping"}"#),
+        Ok(Call::Space(SpaceCall::InvokeMcp(CallMcpToolCall {
+            tool: "docs/ping".to_owned(),
+            arguments: serde_json::json!({}),
+        })))
+    );
+
+    assert!(
+        parse(
+            CALL_MCP_TOOL,
+            r#"{"tool":"docs/ping","arguments":{},"arguments_json":"{}"}"#,
+        )
+        .is_err()
+    );
+    assert!(parse(CALL_MCP_TOOL, r#"{"tool":"docs/ping","arguments":[1,2]}"#).is_err());
+    assert!(
+        parse(
+            CALL_MCP_TOOL,
+            r#"{"tool":"docs/ping","arguments_json":"[1,2]"}"#
+        )
+        .is_err()
+    );
+    assert!(parse(CALL_MCP_TOOL, r#"{"tool":"docs/ping","extra":true}"#).is_err());
+    assert!(parse(CALL_MCP_TOOL, r#"{"tool":"   "}"#).is_err());
+
+    for key in ["__proto__", "constructor", "prototype"] {
+        let nested_obj = serde_json::json!({
+            "tool": "docs/ping",
+            "arguments": {"nested": {key: {"polluted": true}}},
+        })
+        .to_string();
+        assert!(
+            parse(CALL_MCP_TOOL, &nested_obj).is_err(),
+            "forbidden key {key} must be rejected in arguments"
+        );
+        let nested_json = serde_json::json!({
+            "tool": "docs/ping",
+            "arguments_json": serde_json::json!({"arr": [{key: 1}]}).to_string(),
+        })
+        .to_string();
+        assert!(
+            parse(CALL_MCP_TOOL, &nested_json).is_err(),
+            "forbidden key {key} must be rejected in arguments_json"
+        );
+    }
+
+    let mut deep = serde_json::json!({});
+    for _ in 0..=(MAX_MCP_GATEWAY_DEPTH + 1) {
+        deep = serde_json::json!({"a": deep});
+    }
+    assert!(
+        super::unwrap_call_mcp_tool(&serde_json::json!({
+            "tool": "docs/ping",
+            "arguments": deep,
+        }))
+        .is_err()
+    );
+
+    // Reject excessive node count (> 10,000 nodes).
+    let many: Vec<serde_json::Value> = (0..=(super::MAX_MCP_GATEWAY_NODES + 1))
+        .map(|i| serde_json::json!(i))
+        .collect();
+    assert!(
+        super::unwrap_call_mcp_tool(&serde_json::json!({
+            "tool": "docs/ping",
+            "arguments": {"items": many},
+        }))
+        .is_err()
     );
 }
 
@@ -1998,12 +2102,12 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        98,
+        99,
         "the built-in vocabulary plus edit_file, space_list_members, space_create_invitation, \
          present_action, present_card, present_widget, library_search, task_plan, task_attach, \
          task_set_state, bot_template_inspect, space_update_computer, bot_template_stage, \
          skill_save, create_board, create_group, list_my_groups, create_task, \
-         space_install_mcp_url, and the three on-demand document tools leaves 98 built-in slots after \
+         space_install_mcp_url, call_mcp_tool, and the three on-demand document tools leaves 99 built-in slots after \
          delete_credential is retired"
     );
     for name in super::SELF_CONTAINER_NAMES {
