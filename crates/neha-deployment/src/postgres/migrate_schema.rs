@@ -4160,26 +4160,42 @@ mod tests {
             .unwrap()
         }
 
-        // 1. First --expand runs the one-time initial snapshot seed.
-        let expand_1 = run_migrate_schema_on_connection_with_role(
+        // 1. At Host schema 22, v19 is outside the 2-version online rolling
+        //    expand window (20..=22) and must upgrade via --offline.
+        let refused = run_migrate_schema_on_connection_with_role(
             &mut conn,
             SchemaMigration::Expand,
             Some("neha_runtime"),
         )
         .await
-        .unwrap();
-        assert_eq!(expand_1.host_version, 19);
-        assert_eq!(expand_1.host_min_reader_version, 19);
+        .expect_err("Host v19 must require --offline once HOST_SCHEMA_VERSION >= 22");
+        assert!(
+            refused.to_string().contains("migrate-schema --offline"),
+            "{refused}"
+        );
+
+        // 2. First --offline on an unexpanded v19 baseline runs the one-time
+        //    initial snapshot seed and advances host_schema to HOST_SCHEMA_VERSION.
+        //    To also prove delta reconciliation on a pre-expanded v19 baseline,
+        //    install the v20 objects and run the initial backfill first, then
+        //    apply concurrent N-1 and v20 writes before running --offline.
+        crate::postgres::schema::ensure_host_schema(&mut conn)
+            .await
+            .unwrap();
+        crate::postgres::schema::backfill_account_credits_from_spaces_pg(&mut conn)
+            .await
+            .unwrap();
         assert_eq!(
             fetch_credit(&mut conn, "acct-a").await,
             (10_000, 2_000, 500, 0)
         );
         assert_eq!(fetch_credit(&mut conn, "acct-b").await, (0, 0, 0, 1));
 
-        // 2. Rolling window: N-1 Pod writes grants, negative revokes, deleted-space grant,
-        //    model/compute debits with account_id IS NULL, new Account grant+debit,
-        //    and a suspended-only Account; concurrently a v20 Pod writes directly to
-        //    host_account_credits (+2_000 grant and +400 model debit with account_id='acct-a').
+        // 3. Rolling window on a previously expanded v19 baseline: N-1 writes
+        //    grants, negative revokes, deleted-space grant, model/compute debits
+        //    with account_id IS NULL, new Account grant+debit, and a suspended-only
+        //    Account; concurrently a v20 Pod writes directly to host_account_credits
+        //    (+2_000 grant and +400 model debit with account_id='acct-a').
         sqlx::query(
             "INSERT INTO host_space_credit_grants (id, space_id, kind, amount_micro_usd, note, created_by, created_at) VALUES \
              ('g-n1-grant', $1, 'grant', 5000, 'n1 grant', 'op', 300), \
@@ -4244,14 +4260,10 @@ mod tests {
         .await
         .unwrap();
 
-        // 3. Second --expand runs exact delta reconciliation without touching v20 writes or double counting.
-        run_migrate_schema_on_connection_with_role(
-            &mut conn,
-            SchemaMigration::Expand,
-            Some("neha_runtime"),
-        )
-        .await
-        .unwrap();
+        // 4. Explicit delta reconciliation folds unmarked deltas without touching v20 writes.
+        crate::postgres::schema::reconcile_v20_account_credits_delta_pg(&mut conn)
+            .await
+            .unwrap();
         assert_eq!(
             fetch_credit(&mut conn, "acct-a").await,
             (14_000, 4_400, 1_300, 0),
@@ -4260,7 +4272,7 @@ mod tests {
         assert_eq!(fetch_credit(&mut conn, "acct-c").await, (4_000, 300, 0, 0));
         assert_eq!(fetch_credit(&mut conn, "acct-d").await, (0, 0, 0, 1));
 
-        // 4. Final N-1 writes right before --contract: -1_000 revoke and +250 compute debit.
+        // 5. Final N-1 writes right before --offline: -1_000 revoke and +250 compute debit.
         sqlx::query(
             "INSERT INTO host_space_credit_grants (id, space_id, kind, amount_micro_usd, note, created_by, created_at) \
              VALUES ('g-n1-revoke-2', $1, 'revoke', -1000, 'late revoke', 'op', 400)",
@@ -4280,16 +4292,16 @@ mod tests {
         .await
         .unwrap();
 
-        // 5. --contract reconciles final deltas and advances host_schema to 20.
-        let contract = run_migrate_schema_on_connection_with_role(
+        // 6. --offline reconciles final deltas and advances host_schema to HOST_SCHEMA_VERSION.
+        let offline = run_migrate_schema_on_connection_with_role(
             &mut conn,
-            SchemaMigration::Contract,
+            SchemaMigration::Offline,
             Some("neha_runtime"),
         )
         .await
         .unwrap();
-        assert_eq!(contract.host_version, HOST_SCHEMA_VERSION);
-        assert_eq!(contract.host_min_reader_version, HOST_SCHEMA_VERSION);
+        assert_eq!(offline.host_version, HOST_SCHEMA_VERSION);
+        assert_eq!(offline.host_min_reader_version, HOST_SCHEMA_VERSION);
         assert_eq!(
             fetch_credit(&mut conn, "acct-a").await,
             (13_000, 4_650, 1_550, 0)
@@ -4308,7 +4320,7 @@ mod tests {
         .unwrap();
         assert_eq!((null_model, null_compute), (0, 0));
 
-        // 6. Once host_min >= 20, repeated --expand / --contract is a strict no-op
+        // 7. Once host_min >= 20, repeated --expand / --contract is a strict no-op
         //    even if a stale legacy row exists in host_space_credit_grants.
         sqlx::query(
             "INSERT INTO host_space_credit_grants (id, space_id, kind, amount_micro_usd, note, created_by, created_at) \
