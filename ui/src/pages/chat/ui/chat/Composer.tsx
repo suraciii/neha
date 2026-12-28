@@ -2,6 +2,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   For,
   getOwner,
   isDisposed,
@@ -223,6 +224,7 @@ function ComposerTooltipButton(props: {
 // picker and reply target, queue/send captions, and send control. The page
 // owns the draft; the composer controller owns everything local to this visit.
 export default function Composer(props: ComposerProps) {
+  const uploadLabelId = createUniqueId();
   const [modelError, setModelError] = createSignal<string | null>(null);
   const modelBlocked = () => Boolean(props.modelBlockedPlaceholder);
   const canPost = () =>
@@ -1355,7 +1357,7 @@ export default function Composer(props: ComposerProps) {
         {(progress) => (
           <div class="composer__upload">
             <div class="composer__upload-head">
-              <p class="composer__upload-text" role="status">
+              <p class="composer__upload-text" id={uploadLabelId}>
                 {progress().total === 1
                   ? t("chat.composer.uploadingFile", {
                       name: progress().name,
@@ -1376,7 +1378,14 @@ export default function Composer(props: ComposerProps) {
                 {t("chat.composer.cancelUpload")}
               </Button>
             </div>
-            <div class="composer__upload-track" aria-hidden="true">
+            <div
+              class="composer__upload-track"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={progress().percent}
+              aria-labelledby={uploadLabelId}
+            >
               <div class="composer__upload-bar" style={{ width: `${progress().percent}%` }} />
             </div>
           </div>

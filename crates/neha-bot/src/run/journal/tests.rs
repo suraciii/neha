@@ -398,6 +398,21 @@ fn budget_pressure_transitions_from_normal_to_approaching_to_final_wrap_up() {
         BudgetPressure::FinalWrapUp(BudgetKind::Actions)
     );
 
+    // Once the wall-clock deadline is already reached, the Run is past its
+    // budget and must not emit a wrap-up hint even when actions are also near
+    // their cap.
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::Automation,
+            199,
+            Some(deadline),
+            Some(started),
+            limits,
+            deadline,
+        ),
+        BudgetPressure::Normal
+    );
+
     // Very small custom action limits (< 4) stay Normal so strict low-cap runs
     // hit their exact configured action bound.
     let tiny = LimitsConfig {

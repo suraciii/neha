@@ -30,6 +30,12 @@ use tokio::sync::Semaphore;
 /// The suffix every standard vision picture carries.
 const VISION_KEY_SUFFIX: &str = ".jpg";
 
+/// The largest source raster read into memory for vision normalization.
+///
+/// Larger files are skipped before acquiring a decode permit or reading blob
+/// bytes so a 100 MiB upload can never spike heap on the vision path.
+const MAX_VISION_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
+
 /// Image codecs are CPU-bound and may allocate large pixel buffers. Keep them
 /// off Tokio's worker threads and bound how many run at once.
 ///
@@ -44,33 +50,6 @@ static VISION_CPU: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphor
 /// still answers, just without the image. Refusing is always safe because a
 /// picture is optional input.
 const VISION_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Runs one blocking vision operation holding a permit from `cpu`.
-///
-/// A cancelled or panicked blocking task is optional Model input, so the
-/// semaphore close, a timed-out wait, and a `JoinError` all degrade to no
-/// picture. The budget and the wait are parameters so a test can saturate the
-/// queue or shrink the wait and observe the refusal without depending on real
-/// time.
-async fn blocking_vision<T>(
-    cpu: &Arc<Semaphore>,
-    wait: Duration,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T>
-where
-    T: Send + 'static,
-{
-    let permit = tokio::time::timeout(wait, cpu.clone().acquire_owned())
-        .await
-        .ok()?
-        .ok()?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        work()
-    })
-    .await
-    .ok()
-}
 
 /// Returns the standard vision picture for the bytes stored under one digest.
 ///
@@ -101,32 +80,40 @@ async fn vision_picture_with(
         return Some(picture);
     }
 
+    let size = blobs.size(sha256).await.ok()?;
+    if size == 0 || size > MAX_VISION_SOURCE_BYTES {
+        return None;
+    }
+    let permit = tokio::time::timeout(wait, cpu.clone().acquire_owned())
+        .await
+        .ok()?
+        .ok()?;
     let original = blobs.get(sha256).await.ok()?;
+    if original.len() as u64 > MAX_VISION_SOURCE_BYTES {
+        return None;
+    }
     // Non-raster bytes (PDF, SVG, text, unknown) never yield a vision picture:
-    // reject them immediately before spawning a blocking sniff task or queuing
-    // on the shared decode semaphore.
+    // reject them immediately before spawning a blocking decode task.
     neha::computer::picture_format(&original)?;
     // A bomb or a distorted canvas is refused from its header, before any
-    // decoder allocates for it; the check runs off Tokio's worker threads
-    // because it may read a few kilobytes of chunk headers. The refusal is
-    // deliberately one-sided: `sniff_dimensions` answers only for a recognized
-    // raster whose header parses, and `is_some_and` makes an unreadable header
-    // fall through to the encode below. A sniff that cannot read a source must
-    // never refuse one the decoder could still read.
-    let (refused, original) = tokio::task::spawn_blocking(move || {
-        let refused = sniff_dimensions(&original).is_some_and(|size| !source_fits_vision(size));
-        (refused, original)
+    // decoder allocates for it; the check and decode share one blocking task
+    // under the held CPU permit. The refusal is deliberately one-sided:
+    // `sniff_dimensions` answers only for a recognized raster whose header
+    // parses, and `is_some_and` makes an unreadable header fall through to the
+    // encode below. A sniff that cannot read a source must never refuse one
+    // the decoder could still read.
+    let (picture, cache) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if sniff_dimensions(&original).is_some_and(|size| !source_fits_vision(size)) {
+            return (None, false);
+        }
+        match encode_vision(&original) {
+            Ok(picture) => (Some(picture), true),
+            Err(_) => (fallback_picture(original), false),
+        }
     })
     .await
     .ok()?;
-    if refused {
-        return None;
-    }
-    let (picture, cache) = blocking_vision(cpu, wait, move || match encode_vision(&original) {
-        Ok(picture) => (Some(picture), true),
-        Err(_) => (fallback_picture(original), false),
-    })
-    .await?;
     let picture = picture?;
     if cache {
         // The cache is a convenience: a write failure still lets the Run
@@ -538,11 +525,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_non_raster_blob_fails_fast_without_taking_a_decode_permit() {
-        // `const_new(0)` with a long wait would hang if non-raster bytes
-        // reached `blocking_vision`. Fast-failing on `picture_format` returns
-        // immediately without contending on the decode queue.
-        let cpu = Arc::new(Semaphore::const_new(0));
+    async fn a_non_raster_blob_yields_no_picture_and_writes_no_cache() {
+        let cpu = Arc::new(Semaphore::const_new(1));
         let dir = tempfile::tempdir().expect("a temp dir");
         let blobs = blobs(&dir);
         let sha = blobs
@@ -555,17 +539,23 @@ mod tests {
             vision_picture_with(&blobs, &sha, &cpu, Duration::from_secs(60)),
         )
         .await
-        .expect("non-raster bytes must not wait on the decode semaphore");
+        .expect("non-raster bytes must finish promptly");
         assert!(result.is_none());
+        assert!(
+            !blobs
+                .derived_exists(DerivedKind::Vision, &format!("{sha}.jpg"))
+                .await
+                .expect("the cache is readable"),
+            "non-raster bytes must cache nothing"
+        );
     }
 
     #[tokio::test]
     async fn an_oversized_small_jpeg_is_refused_without_falling_back() {
         // A JPEG whose bytes are well under the 2 MiB fallback cap but whose
         // SOF0 header declares 8000x6000 (48 MP > VISION_SOURCE_MAX_PIXELS)
-        // must be refused from its header before reaching `blocking_vision` or
-        // `fallback_picture`. Using a 0-permit semaphore with a long wait makes
-        // the test time out if the header bound ever stops rejecting it early.
+        // must be refused from its header before reaching `encode_vision` or
+        // `fallback_picture`.
         let mut jpeg = small_jpeg();
         // Patch the real SOF0 segment's height and width bytes (big-endian u16)
         // so `sniff_dimensions` parses a genuine JPEG declaring 8000x6000.
@@ -590,7 +580,7 @@ mod tests {
         assert!(jpeg.len() <= VISION_FALLBACK_MAX_BYTES);
         assert_eq!(sniff_dimensions(&jpeg), Some((8000, 6000)));
 
-        let cpu = Arc::new(Semaphore::const_new(0));
+        let cpu = Arc::new(Semaphore::const_new(1));
         let dir = tempfile::tempdir().expect("a temp dir");
         let blobs = blobs(&dir);
         let sha = blobs
@@ -603,10 +593,46 @@ mod tests {
             vision_picture_with(&blobs, &sha, &cpu, Duration::from_secs(60)),
         )
         .await
-        .expect("an oversized JPEG must be refused before waiting on the decode semaphore");
+        .expect("an oversized JPEG must be refused promptly");
         assert!(
             result.is_none(),
             "an oversized JPEG must be refused at the header bound, never passed to fallback"
+        );
+        assert!(
+            !blobs
+                .derived_exists(DerivedKind::Vision, &format!("{sha}.jpg"))
+                .await
+                .expect("the cache is readable"),
+            "an oversized JPEG must cache nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_source_over_32_mib_fails_fast_without_taking_a_decode_permit() {
+        // `const_new(0)` with a long wait would hang if an oversized blob
+        // acquired the decode semaphore or read its bytes into memory.
+        let cpu = Arc::new(Semaphore::const_new(0));
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let blobs = blobs(&dir);
+        let oversized = vec![0_u8; MAX_VISION_SOURCE_BYTES as usize + 1];
+        let sha = blobs
+            .put(bytes::Bytes::from(oversized))
+            .await
+            .expect("the oversized blob is stored");
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            vision_picture_with(&blobs, &sha, &cpu, Duration::from_secs(60)),
+        )
+        .await
+        .expect("a blob over 32 MiB must return None before waiting on the decode semaphore");
+        assert!(result.is_none());
+        assert!(
+            !blobs
+                .derived_exists(DerivedKind::Vision, &format!("{sha}.jpg"))
+                .await
+                .expect("the cache is readable"),
+            "a refused oversized blob caches nothing"
         );
     }
 }

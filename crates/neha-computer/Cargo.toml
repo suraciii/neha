@@ -36,6 +36,7 @@ daemon = [
     "dep:tokio-tungstenite",
     "dep:tracing-opentelemetry",
     "dep:tracing-subscriber",
+    "tokio/io-std",
     "tokio/rt-multi-thread",
 ]
 

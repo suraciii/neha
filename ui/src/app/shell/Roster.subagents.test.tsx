@@ -179,4 +179,25 @@ describe("roster failure previews", () => {
     );
     expect(groupView.container.querySelector(".roster__preview")?.textContent).toBe(normal);
   });
+
+  it("formats anchored budget and failure previews in English roster rows", () => {
+    flush(() => setLocale("en-US"));
+    const idleChat = { ...chat, background: [] } as Chat;
+    const budgetRaw =
+      "I stopped this run at its next safe point because it reached its wall-clock limit: 3731.533s elapsed (limit: 3600s).";
+    const rosterView = render(() => (
+      <Roster {...base} chats={[idleChat]} previews={{ h1: { text: budgetRaw, file: false } }} />
+    ));
+    expect(
+      rosterView.getByText(t("chat.failure.budget_exceeded.wall_clock", { limit: "1h" })),
+    ).toBeTruthy();
+    rosterView.unmount();
+
+    const authRaw =
+      "I could not answer: the Provider rejected the credential (HTTP 401): invalid API key";
+    const authView = render(() => (
+      <Roster {...base} chats={[idleChat]} previews={{ h1: { text: authRaw, file: false } }} />
+    ));
+    expect(authView.getByText(t("chat.failure.auth_failed"))).toBeTruthy();
+  });
 });

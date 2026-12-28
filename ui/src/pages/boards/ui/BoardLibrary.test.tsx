@@ -469,4 +469,67 @@ describe("the Board Library's row menus", () => {
     releaseDownload?.(new Response("<html>offline</html>", { status: 200 }));
     await waitFor(() => expect(download.saved).toHaveLength(1));
   });
+
+  it("clears the upload progress and Cancel control before refreshing the Library after a cancelled multi-file upload", async () => {
+    setLocale("en-US");
+    vi.useFakeTimers();
+    try {
+      const { api } = await import("@/shared/api");
+      let libraryReads = 0;
+      let releaseRefresh: (() => void) | undefined;
+      const command = vi.fn(async (name: string, args: { board?: string }) => {
+        if (name !== "board_library") throw new Error(`unexpected ${name}`);
+        libraryReads += 1;
+        if (libraryReads > 1) {
+          await new Promise<void>((resolve) => {
+            releaseRefresh = resolve;
+          });
+        }
+        return { board: args.board, pages: [pageOne], files: [], pins: [] };
+      });
+      let uploadCount = 0;
+      vi.spyOn(api, "uploadFile").mockImplementation(async (_chat, file, name, _type, options) => {
+        uploadCount += 1;
+        if (uploadCount === 1) {
+          options?.onProgress?.({ loaded: file.size, total: file.size });
+          return fileOf({ id: "f-up-1", chat: "board1", name });
+        }
+        return await new Promise((_, reject) => {
+          options?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      });
+
+      const view = renderLibrary({ command } as unknown as Commands);
+      await waitFor(() => expect(view.getByText("Plan")).toBeTruthy());
+
+      const input = view.container.querySelector<HTMLInputElement>('input[type="file"]');
+      if (!input) throw new Error("no file input");
+      const first = new File(["one"], "one.txt", { type: "text/plain" });
+      const second = new File(["two"], "two.txt", { type: "text/plain" });
+      fireEvent.change(input, { target: { files: [first, second] } });
+
+      // Advance past the 300ms progress delay so the Cancel button appears.
+      await vi.advanceTimersByTimeAsync(350);
+      flush();
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      fireEvent.click(cancel);
+
+      // Flush the aborted second upload and enter the post-upload `load()` wait.
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+
+      expect(libraryReads).toBe(2);
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+
+      releaseRefresh?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -383,20 +383,11 @@ impl BotSession {
             .and_then(|value| value.to_str().ok())
             .and_then(disposition_name)
             .or_else(|| Some(format!("{page}.html")));
-        let bytes = response
-            .bytes()
-            .await
-            .context("the Space's answer was cut short")?
-            .to_vec();
-        if out == Some(Path::new("-")) {
-            write_to_stdout(&bytes)?;
-            return Ok(());
-        }
         let workspace = match out {
             Some(_) => None,
             None => Some(default_download_dir()?),
         };
-        write_downloaded(name.as_deref(), bytes, out, workspace)
+        write_response_stream(response, name.as_deref(), out, workspace).await
     }
 
     /// Downloads one File of the token's Chat and writes it into the Bot's
@@ -418,20 +409,11 @@ impl BotSession {
             .get(reqwest::header::CONTENT_DISPOSITION)
             .and_then(|value| value.to_str().ok())
             .and_then(disposition_name);
-        let bytes = response
-            .bytes()
-            .await
-            .context("the Space's answer was cut short")?
-            .to_vec();
-        if out == Some(Path::new("-")) {
-            write_to_stdout(&bytes)?;
-            return Ok(());
-        }
         let workspace = match out {
             Some(_) => None,
             None => Some(default_download_dir()?),
         };
-        write_downloaded(name.as_deref(), bytes, out, workspace)
+        write_response_stream(response, name.as_deref(), out, workspace).await
     }
 
     /// Uploads one File into the token's Chat and sends it as the Bot.
@@ -1115,22 +1097,46 @@ fn default_download_dir_from(
         .context("a Bot's shell has no NEHA_WORKING_DIR or HOME folder")
 }
 
-/// Writes bytes directly to standard output and flushes the stream.
-fn write_to_stdout(bytes: &[u8]) -> Result<()> {
-    use std::io::Write as _;
-    let mut stdout = std::io::stdout();
-    stdout.write_all(bytes)?;
-    stdout.flush()?;
-    Ok(())
+/// Streams a response body into `writer`, returning the number of bytes written.
+async fn copy_response_stream<W: tokio::io::AsyncWrite + Unpin>(
+    mut response: reqwest::Response,
+    writer: &mut W,
+    write_context: impl Fn() -> String,
+) -> Result<u64> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut written: u64 = 0;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .context("the Space's answer was cut short")?
+    {
+        writer
+            .write_all(&chunk)
+            .await
+            .with_context(&write_context)?;
+        written += chunk.len() as u64;
+    }
+    writer.flush().await.with_context(&write_context)?;
+    Ok(written)
 }
 
-/// Writes one downloaded File to the destination a `file get` named.
-fn write_downloaded(
+/// Streams one downloaded HTTP response directly to stdout (`-`) or disk
+/// without buffering the full body in memory.
+pub async fn write_response_stream(
+    response: reqwest::Response,
     name: Option<&str>,
-    bytes: Vec<u8>,
     out: Option<&Path>,
     implicit_dir: Option<std::path::PathBuf>,
 ) -> Result<()> {
+    if out == Some(Path::new("-")) {
+        let mut stdout = tokio::io::stdout();
+        copy_response_stream(response, &mut stdout, || {
+            "cannot write to stdout".to_owned()
+        })
+        .await?;
+        return Ok(());
+    }
     let path = match out {
         Some(path) if !path.is_dir() => path.to_path_buf(),
         Some(directory) => directory.join(space_file_name(name)?),
@@ -1145,18 +1151,51 @@ fn write_downloaded(
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)
+        tokio::fs::create_dir_all(parent)
+            .await
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
-    if out.is_none() && path.exists() {
-        bail!(
-            "{} already exists; pass --out with the path you want",
-            path.display()
-        );
-    }
-    std::fs::write(&path, &bytes).with_context(|| format!("cannot write {}", path.display()))?;
+    let (mut file, remove_on_error) = if out.is_none() {
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await
+        {
+            Ok(file) => (file, true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                bail!(
+                    "{} already exists; pass --out with the path you want",
+                    path.display()
+                );
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot write {}", path.display()));
+            }
+        }
+    } else {
+        let existed = tokio::fs::try_exists(&path).await.unwrap_or(false);
+        let file = tokio::fs::File::create(&path)
+            .await
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        (file, !existed)
+    };
+    let result = copy_response_stream(response, &mut file, || {
+        format!("cannot write {}", path.display())
+    })
+    .await;
+    drop(file);
+    let written = match result {
+        Ok(written) => written,
+        Err(error) => {
+            if remove_on_error {
+                let _ = tokio::fs::remove_file(&path).await;
+            }
+            return Err(error);
+        }
+    };
     let shown = std::fs::canonicalize(&path).unwrap_or(path);
-    println!("Wrote {} ({} bytes).", shown.display(), bytes.len());
+    println!("Wrote {} ({written} bytes).", shown.display());
 
     Ok(())
 }
@@ -1414,5 +1453,104 @@ mod tests {
             Some("résumé.md")
         );
         assert_eq!(disposition_name("attachment"), None);
+    }
+
+    /// Serves one raw HTTP response over loopback TCP so streaming download
+    /// tests can exercise multi-chunk bodies and truncated connections.
+    async fn serve_raw_http(payload: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buf = [0_u8; 512];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let Ok(read) = socket.read(&mut buf).await else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..read]);
+            }
+            let _ = socket.write_all(&payload).await;
+            let _ = socket.shutdown().await;
+        });
+        (format!("http://{addr}/file"), task)
+    }
+
+    #[tokio::test]
+    async fn write_response_stream_streams_to_file_stdout_and_cleans_up_on_truncation() {
+        use std::path::Path;
+
+        let dir = tempfile::tempdir().unwrap();
+        let body = b"streamed-file-contents";
+        let ok_response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            std::str::from_utf8(body).unwrap()
+        )
+        .into_bytes();
+
+        // 1. Implicit filename in target directory writes exact bytes and refuses
+        //    to overwrite when called again without --out.
+        let (url, task) = serve_raw_http(ok_response.clone()).await;
+        let response = reqwest::get(&url).await.unwrap();
+        super::write_response_stream(
+            response,
+            Some("report.txt"),
+            None,
+            Some(dir.path().to_path_buf()),
+        )
+        .await
+        .unwrap();
+        task.await.unwrap();
+        let dest = dir.path().join("report.txt");
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+
+        let (url, task) = serve_raw_http(ok_response.clone()).await;
+        let response = reqwest::get(&url).await.unwrap();
+        let exists_err = super::write_response_stream(
+            response,
+            Some("report.txt"),
+            None,
+            Some(dir.path().to_path_buf()),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(exists_err.contains("already exists"), "{exists_err}");
+        task.abort();
+
+        // 2. `-` streams to stdout without creating a `-` file.
+        let (url, task) = serve_raw_http(ok_response.clone()).await;
+        let response = reqwest::get(&url).await.unwrap();
+        super::write_response_stream(response, Some("report.txt"), Some(Path::new("-")), None)
+            .await
+            .unwrap();
+        task.await.unwrap();
+        assert!(!dir.path().join("-").exists());
+
+        // 3. Truncated stream returns an error and unlinks the newly created partial file.
+        let truncated =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\npartial".to_vec();
+        let partial_path = dir.path().join("partial.bin");
+        let (url, task) = serve_raw_http(truncated).await;
+        let response = reqwest::get(&url).await.unwrap();
+        let err =
+            super::write_response_stream(response, Some("partial.bin"), Some(&partial_path), None)
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("cut short"), "{err}");
+        task.await.unwrap();
+        assert!(
+            !partial_path.exists(),
+            "a truncated download must remove the partial destination file"
+        );
     }
 }

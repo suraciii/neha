@@ -98,6 +98,7 @@ type ThreadViewProps = ChatViewProps & {
   threadComposerState?: () => ComposerContextSlot | undefined;
   onThreadComposerPublish?: NonNullable<ComposerContextKeep["publish"]>;
   onThreadComposerRelease?: ComposerContextKeep["release"];
+  threadUploadSignal?: () => AbortSignal;
   // Tells the parent Group view when this Thread composer owns the shell's
   // current upload/413 error so the parent Banner does not duplicate it.
   onComposerErrorOwned?: (owned: boolean) => void;
@@ -780,6 +781,8 @@ export default function ThreadView(props: ThreadViewProps) {
     status,
   );
 
+  const busySubmitting = () => sending() || props.submitting;
+
   async function send(
     text: string,
     files: File[],
@@ -791,7 +794,7 @@ export default function ThreadView(props: ThreadViewProps) {
     // The dock owns the answer while a Question waits, and a Thread whose body
     // has never been read cannot promise that no Question is waiting. An App
     // Card must not post an ordinary reply the Space would record as an answer.
-    if (sending() || !threadReady() || questionWait()) return "failed";
+    if (busySubmitting() || !threadReady() || questionWait()) return "failed";
     const thread = props.thread;
     setSending(true);
     setSendError(null);
@@ -831,7 +834,7 @@ export default function ThreadView(props: ThreadViewProps) {
         return props.localComputerId;
       },
       get submitting() {
-        return sending();
+        return busySubmitting();
       },
       get draft() {
         return draft();
@@ -859,6 +862,7 @@ export default function ThreadView(props: ThreadViewProps) {
       current: props.threadComposerState,
       publish: props.onThreadComposerPublish,
       release: props.onThreadComposerRelease,
+      signal: props.threadUploadSignal,
     },
   );
 
@@ -1076,7 +1080,7 @@ export default function ThreadView(props: ThreadViewProps) {
     activities: threadActivities(),
     status: summary()?.status ?? "idle",
     queue: null,
-    submitting: sending() || !threadReady() || questionWait(),
+    submitting: busySubmitting() || !threadReady() || questionWait(),
     busy: summary()?.status === "working" || summary()?.status === "waiting",
     canStop: false,
     activity: null,
@@ -1477,7 +1481,7 @@ export default function ThreadView(props: ThreadViewProps) {
           <Composer
             {...messageProps()}
             draft={draft()}
-            submitting={sending()}
+            submitting={busySubmitting()}
             identity={identity}
             status={status}
             composer={composer}

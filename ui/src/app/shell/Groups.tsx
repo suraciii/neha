@@ -112,14 +112,12 @@ export function GroupRow(props: GroupRowProps) {
     if (relevant) {
       const prefix = `${authorName(relevant.author)}: `;
       if (relevant.text) {
-        if (locale() === "zh-CN") {
-          const code = failureCodeOf(undefined, relevant.text);
-          if (code === "budget_exceeded") {
-            const copy = budgetFailureCopy(relevant.text, locale());
-            return `${prefix}${plainPreview(t(copy.key, copy.params))}`;
-          }
-          if (code !== null) return `${prefix}${plainPreview(t(failureKey(code)))}`;
+        const code = failureCodeOf(undefined, relevant.text);
+        if (code === "budget_exceeded") {
+          const copy = budgetFailureCopy(relevant.text, locale());
+          return `${prefix}${plainPreview(t(copy.key, copy.params))}`;
         }
+        if (code !== null) return `${prefix}${plainPreview(t(failureKey(code)))}`;
         return `${prefix}${plainPreview(relevant.text)}`;
       }
       if (relevant.card) return `${prefix}${t("roster.app")}`;
@@ -128,14 +126,12 @@ export function GroupRow(props: GroupRowProps) {
     const recorded = props.preview;
     if (recorded && "text" in recorded) {
       if (recorded.text) {
-        if (locale() === "zh-CN") {
-          const code = failureCodeOf(undefined, recorded.text);
-          if (code === "budget_exceeded") {
-            const copy = budgetFailureCopy(recorded.text, locale());
-            return plainPreview(t(copy.key, copy.params));
-          }
-          if (code !== null) return plainPreview(t(failureKey(code)));
+        const code = failureCodeOf(undefined, recorded.text);
+        if (code === "budget_exceeded") {
+          const copy = budgetFailureCopy(recorded.text, locale());
+          return plainPreview(t(copy.key, copy.params));
         }
+        if (code !== null) return plainPreview(t(failureKey(code)));
         return plainPreview(recorded.text);
       }
       if (recorded.card) return t("roster.app");

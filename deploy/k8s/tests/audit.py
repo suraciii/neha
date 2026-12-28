@@ -89,7 +89,7 @@ POOL_CLUSTER_POD_CIDR = "10.244.0.0/16"
 EDGE_POOL_GATEWAY_PORT = 443
 POOL_GATEWAY_PORT = 7337
 COMPUTE_POOL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
-# The public Ingress split. Ordinary traffic is buffered and capped at 36 MiB
+# The public Ingress split. Ordinary traffic is buffered and capped at 110 MiB
 # on every host, while the exact Operator-only import rule streams without a
 # body cap on the root host only. cluster-single must not render the import
 # Ingress because SingleOrigin rejects every Space import.
@@ -4625,7 +4625,7 @@ def validate_public_ingress_split(
 ) -> None:
     """Checks the public Ingresses one Cluster render exposes.
 
-    `neha-gateway` carries ordinary buffered traffic under a 36 MiB body cap
+    `neha-gateway` carries ordinary buffered traffic under a 110 MiB body cap
     on every public host. The multi-Space Cluster also renders the exact
     Operator-only import rule, which streams without a body cap on the root
     host only and never on the wildcard; cluster-single must not render it.
@@ -4820,7 +4820,7 @@ def audit_public_ingress_split(
     validate_public_ingress_split(cluster_single, "cluster-single", multi_space=False)
     audit_public_ingress_negative_controls(cluster, cluster_single)
     print(
-        "Public Ingress audit passed: buffered 36 MiB neha-gateway on every "
+        "Public Ingress audit passed: buffered 110 MiB neha-gateway on every "
         "host, the exact uncapped root-host import rule in the multi-Space "
         "Cluster only, and no import Ingress in cluster-single."
     )

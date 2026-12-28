@@ -146,9 +146,14 @@ pub fn budget_pressure(
         return BudgetPressure::Normal;
     }
 
-    let wall_clock_pressure = wall_clock_bounds(deadline, started_at, wall_clock)
+    let bounds = wall_clock_bounds(deadline, started_at, wall_clock);
+    if bounds.is_some_and(|(deadline, _)| now >= deadline) {
+        return BudgetPressure::Normal;
+    }
+
+    let wall_clock_pressure = bounds
         .and_then(|(deadline, total)| {
-            if now >= deadline || total.is_zero() {
+            if total.is_zero() {
                 return None;
             }
             let remaining_micros = deadline

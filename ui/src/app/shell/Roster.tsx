@@ -760,14 +760,12 @@ export default function Roster(props: RosterProps) {
     const recorded = props.previews[chat.id];
     if (recorded && "text" in recorded) {
       if (recorded.text) {
-        if (locale() === "zh-CN") {
-          const code = failureCodeOf(undefined, recorded.text);
-          if (code === "budget_exceeded") {
-            const copy = budgetFailureCopy(recorded.text, locale());
-            return plainPreview(t(copy.key, copy.params));
-          }
-          if (code !== null) return plainPreview(t(failureKey(code)));
+        const code = failureCodeOf(undefined, recorded.text);
+        if (code === "budget_exceeded") {
+          const copy = budgetFailureCopy(recorded.text, locale());
+          return plainPreview(t(copy.key, copy.params));
         }
+        if (code !== null) return plainPreview(t(failureKey(code)));
         return plainPreview(recorded.text);
       }
       if (recorded.card) return t("roster.app");

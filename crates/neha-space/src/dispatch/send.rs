@@ -490,6 +490,9 @@ async fn prepare_primary_template_import(
     }) else {
         return Ok(None);
     };
+    if file.size > neha::template::MAX_BOT_TEMPLATE_BYTES as u64 {
+        return Ok(None);
+    }
     let file = file.clone();
     let Ok(bytes) = context.blobs.get(&file.sha256).await else {
         return Ok(None);
@@ -2866,6 +2869,65 @@ mod tests {
                 .unwrap(),
             None,
             "no hard-blocked template bytes are stored"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oversized_template_file_is_ignored_before_reading_blob_bytes() {
+        let (space, owner, _bot, chat) = primary_fixture().await;
+        let account = account(owner);
+        // Store valid small template bytes but record `size` above the 2 MiB
+        // template cap so removing the pre-read size guard would read the blob
+        // and stage an import Card instead of falling through to a normal Run.
+        let bytes = template_bytes(&["Prefer trains to flights."]);
+        let sha256 = space
+            .plane
+            .blobs
+            .put(bytes::Bytes::copy_from_slice(&bytes))
+            .await
+            .unwrap();
+        let file = neha::id::Id::new();
+        space
+            .record(
+                neha::id::Id::new(),
+                "send-add-oversized-template",
+                vec![EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": file,
+                        "chat": chat,
+                        "name": "huge.neha-bot",
+                        "media_type": "application/json",
+                        "size": neha::template::MAX_BOT_TEMPLATE_BYTES as u64 + 1,
+                        "sha256": sha256,
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+
+        let outcome = send(
+            &space,
+            &account,
+            "oversized-template-send",
+            send_arguments(chat, vec![file], "Import this oversized template."),
+        )
+        .await;
+        assert_ordinary_send(&outcome);
+        let canonical = neha::template::parse_bot_template(&bytes)
+            .unwrap()
+            .to_canonical_bytes()
+            .unwrap();
+        assert_eq!(
+            space
+                .plane
+                .blobs
+                .get_bot_template(&neha::blob::digest(&canonical))
+                .await
+                .unwrap(),
+            None,
+            "an oversized .neha-bot attachment must not stage or store a template"
         );
     }
 
