@@ -2292,7 +2292,7 @@ mod tests {
                 neha_loop::tools::CREATE_GROUP.to_owned(),
                 neha_loop::tools::PRESENT_ACTION.to_owned(),
             ],
-            query: None,
+            ..Default::default()
         });
         let answer: serde_json::Value = serde_json::from_str(&loaded.text).unwrap();
         assert_eq!(

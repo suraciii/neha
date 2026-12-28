@@ -966,8 +966,11 @@ pub fn transfer_file_spec() -> ToolSpec {
 /// The most tools one `load_tools` call loads.
 const MAX_LOAD_TOOLS: usize = 16;
 
-/// The longest tool name or search query, in characters.
+/// The longest tool name, group name, or search query, in characters.
 const MAX_LOAD_CHARS: usize = 200;
+
+/// The largest pagination offset accepted by `load_tools`.
+const MAX_LOAD_OFFSET: usize = 10_000;
 
 /// Returns the on-demand tool loader, which a run offers when its discovered
 /// MCP catalog is larger than its direct-exposure limit or it may load one
@@ -976,10 +979,10 @@ const MAX_LOAD_CHARS: usize = 200;
 pub fn load_tools_spec() -> ToolSpec {
     ToolSpec {
         name: LOAD_TOOLS.to_owned(),
-        description: "Load the schemas of MCP and the built-in `neha` (Space management), \
-                      `automation`, `document`, `skill`, and `template` tools into this Run's \
-                      tool list before calling them. Pass exact catalog names in `tools` (e.g. \
-                      `skill_save`), or a `query` to search names and descriptions."
+        description: "Load on-demand MCP and built-in (`neha`, `automation`, `document`, \
+                      `skill`, `template`) tool schemas before calling them. Pass exact names \
+                      in `tools`, a `group` to list one server/group, or `query` (with \
+                      optional `offset`) to search."
             .to_owned(),
         parameters: json!({
             "type": "object",
@@ -1000,6 +1003,18 @@ pub fn load_tools_spec() -> ToolSpec {
                     "minLength": 1,
                     "maxLength": MAX_LOAD_CHARS,
                     "description": "Optional keyword search across group and server names, tool names, and descriptions."
+                },
+                "group": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_LOAD_CHARS,
+                    "description": "Optional exact MCP server name (e.g. 'linear', 'computer:dev') or built-in group name (e.g. 'neha', 'automation') to list or scope `query` to."
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": MAX_LOAD_OFFSET,
+                    "description": "Optional zero-based offset into search/group matches. Pass `next_offset` from a previous response to read the next page."
                 }
             },
             "additionalProperties": false
@@ -1047,12 +1062,16 @@ impl Call {
 }
 
 /// What one `load_tools` call asks for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoadToolsCall {
     /// The exact catalog, model-facing, or built-in names to load, in request order.
     pub tools: Vec<String>,
     /// A keyword search over group and server names, tool names, and descriptions.
     pub query: Option<String>,
+    /// An exact MCP server name or built-in group name to list or scope `query` to.
+    pub group: Option<String>,
+    /// Zero-based pagination offset for `query`/`group` matches.
+    pub offset: Option<usize>,
 }
 
 /// A tool call the Space serves without its Computer running it as a plain
@@ -1672,7 +1691,7 @@ fn load_tools_arguments(arguments: &str) -> Result<LoadToolsCall, String> {
         .ok_or_else(|| "load_tools takes an object".to_owned())?;
     if let Some(unknown) = object
         .keys()
-        .find(|key| !matches!(key.as_str(), "tools" | "query"))
+        .find(|key| !matches!(key.as_str(), "tools" | "query" | "group" | "offset"))
     {
         return Err(format!("load_tools does not take {unknown:?}"));
     }
@@ -1723,11 +1742,48 @@ fn load_tools_arguments(arguments: &str) -> Result<LoadToolsCall, String> {
         }
         Some(_) => return Err("load_tools `query` must be a string".to_owned()),
     };
-    if tools.is_empty() && query.is_none() {
-        return Err("load_tools needs at least one tool name or a query".to_owned());
+    let group = match object.get("group") {
+        None => None,
+        Some(serde_json::Value::String(group)) => {
+            if group.is_empty() {
+                return Err("a load_tools group is empty".to_owned());
+            }
+            if group.chars().count() > MAX_LOAD_CHARS {
+                return Err(format!(
+                    "a tool group is at most {MAX_LOAD_CHARS} characters"
+                ));
+            }
+            let group = group.trim();
+            (!group.is_empty()).then(|| group.to_owned())
+        }
+        Some(_) => return Err("load_tools `group` must be a string".to_owned()),
+    };
+    let offset = match object.get("offset") {
+        None => None,
+        Some(serde_json::Value::Number(number)) => {
+            let Some(value) = number.as_u64() else {
+                return Err("load_tools `offset` must be a non-negative integer".to_owned());
+            };
+            let Ok(value) = usize::try_from(value) else {
+                return Err(format!("load_tools `offset` is at most {MAX_LOAD_OFFSET}"));
+            };
+            if value > MAX_LOAD_OFFSET {
+                return Err(format!("load_tools `offset` is at most {MAX_LOAD_OFFSET}"));
+            }
+            Some(value)
+        }
+        Some(_) => return Err("load_tools `offset` must be a non-negative integer".to_owned()),
+    };
+    if tools.is_empty() && query.is_none() && group.is_none() {
+        return Err("load_tools needs at least one tool name, a query, or a group".to_owned());
     }
 
-    Ok(LoadToolsCall { tools, query })
+    Ok(LoadToolsCall {
+        tools,
+        query,
+        group,
+        offset,
+    })
 }
 
 /// Turns one raw tool call into a Computer action.

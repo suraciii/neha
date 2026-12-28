@@ -2625,6 +2625,7 @@ impl Recorder for RunRecorder<'_, '_> {
         step: u32,
         call: &LoopCall,
         request: &LoadToolsCall,
+        offered: &[neha_loop::model::ToolSpec],
     ) -> Result<LoadedTools, LoopError> {
         // A call the record already answered answers from that answer and
         // never writes a second event. The Space rebuilds the schemas from the
@@ -2674,11 +2675,17 @@ impl Recorder for RunRecorder<'_, '_> {
         let mut effective = request.clone();
         let mut expanded = Vec::with_capacity(request.tools.len());
         let mut errors: Vec<Value> = Vec::new();
+        let mut attempted_pending: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         for name in &request.tools {
             let Some(group) = self.mcp.pending_computer_group(name).cloned() else {
                 expanded.push(name.clone());
                 continue;
             };
+            let canonical_group = group.server_name.to_ascii_lowercase();
+            if !attempted_pending.insert(canonical_group) {
+                continue;
+            }
             match self.discover_pending_computer_server(&group).await {
                 Ok(()) => {
                     let server_id =
@@ -2688,8 +2695,17 @@ impl Recorder for RunRecorder<'_, '_> {
                 Err(error) => errors.push(json!({"server": name, "error": error})),
             }
         }
+        if let Some(group_name) = request.group.as_deref().map(str::trim)
+            && let Some(group) = self.mcp.pending_computer_group(group_name).cloned()
+            && attempted_pending.insert(group.server_name.to_ascii_lowercase())
+            && let Err(error) = self.discover_pending_computer_server(&group).await
+        {
+            errors.push(json!({"server": group_name, "error": error}));
+        }
         effective.tools = expanded;
-        let mut loaded = self.mcp.load(&effective);
+        let offered_names: std::collections::HashSet<&str> =
+            offered.iter().map(|spec| spec.name.as_str()).collect();
+        let mut loaded = self.mcp.load_with_offered(&effective, &offered_names);
         if !errors.is_empty()
             && let Ok(mut value) = serde_json::from_str::<Value>(&loaded.text)
         {

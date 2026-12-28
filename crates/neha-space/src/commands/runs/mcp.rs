@@ -1495,6 +1495,7 @@ pub(crate) async fn discover_tools(
     found.extend(computer_found);
     unavailable_mcps.extend(computer_unavailable);
     let mut catalog = McpCatalog::build(found)
+        .with_context_window(context_window)
         .with_pending_computer(computer_pending)
         .with_truncated_servers(truncated_servers);
     if manages_space {
