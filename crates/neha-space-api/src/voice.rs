@@ -133,6 +133,11 @@ pub enum VoiceClientFrame {
     ClientInfo {
         /// Whether the client has an echo-cancellation reference.
         aec_active: bool,
+        /// The audio formats this client can decode, when it can do more than
+        /// 24 kHz Int16LE PCM (`pcm`, `mp3`). Omitted by older clients.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        audio_formats: Option<Vec<String>>,
     },
     /// Keeps the socket alive.
     Ping,
@@ -171,6 +176,11 @@ pub enum VoiceServerFrame {
     TurnDetection {
         /// Whether the Space still drives utterances from upstream VAD.
         server_vad: bool,
+    },
+    /// The audio format of the binary frames that follow, when it changes.
+    AudioFormat {
+        /// `pcm` (24 kHz Int16LE) or `mp3`.
+        format: String,
     },
     /// The conversation's state changed.
     State {

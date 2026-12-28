@@ -4,6 +4,36 @@
 
 use super::*;
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// The HTTP speech format one voice conversation has negotiated so far.
+///
+/// Every HTTP sentence of the conversation shares it: once a sentence falls
+/// back from pcm to mp3, later sentences request mp3 directly.
+#[derive(Clone)]
+pub(super) struct NegotiatedFormat(Arc<AtomicU8>);
+
+impl NegotiatedFormat {
+    pub(super) fn new() -> Self {
+        Self(Arc::new(AtomicU8::new(0)))
+    }
+
+    pub(super) fn get(&self) -> SpeechAudioFormat {
+        match self.0.load(Ordering::Relaxed) {
+            1 => SpeechAudioFormat::Mpeg,
+            _ => SpeechAudioFormat::Pcm,
+        }
+    }
+
+    pub(super) fn set(&self, format: SpeechAudioFormat) {
+        let value = match format {
+            SpeechAudioFormat::Pcm => 0,
+            SpeechAudioFormat::Mpeg => 1,
+        };
+        self.0.store(value, Ordering::Relaxed);
+    }
+}
+
 /// How a conversation synthesizes its sentences.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TtsWire {
@@ -30,6 +60,8 @@ pub(super) struct TtsPlan {
     /// The voice the session query asked for; `None` uses the Model's own
     /// default.
     pub(super) voice: Option<String>,
+    /// The format this conversation's HTTP sentences have negotiated.
+    pub(super) format: NegotiatedFormat,
 }
 
 /// Why one sentence was not, or no longer is, spoken.
@@ -91,6 +123,10 @@ pub(super) struct Synthesis {
     pub(super) target: Target,
     pub(super) wire: TtsWire,
     pub(super) voice: Option<String>,
+    /// The conversation's shared HTTP format negotiation.
+    pub(super) negotiated: NegotiatedFormat,
+    /// Whether the client advertised that it can decode mp3.
+    pub(super) allow_mp3: bool,
     pub(super) text: String,
     pub(super) seq: u32,
     pub(super) epoch: u64,
@@ -232,6 +268,7 @@ async fn forward(
     synthesis: &Synthesis,
     epoch_rx: &mut watch::Receiver<u64>,
     bytes: Vec<u8>,
+    format: SpeechAudioFormat,
 ) -> Result<(), TtsFailure> {
     let sent = tokio::select! {
         _ = epoch_rx.changed() => false,
@@ -241,6 +278,7 @@ async fn forward(
                 epoch: synthesis.epoch,
                 seq: synthesis.seq,
                 bytes,
+                format,
             }) => sent.is_ok(),
     };
     if sent {
@@ -256,36 +294,38 @@ pub(super) async fn speak_http(
     billing: &mut Billing,
     epoch_rx: &mut watch::Receiver<u64>,
 ) -> Result<(), TtsFailure> {
-    let provider = synthesis.target.provider_id.to_string();
-    let request = SynthesizeRequest {
-        base_url: &synthesis.target.base_url,
-        api_key: &synthesis.target.api_key,
-        model: &synthesis.target.model_name,
-        provider: &provider,
-        provider_scope: synthesis.target.scope,
-        protocol: synthesis.target.protocol,
-        input: &synthesis.text,
-        voice: synthesis
-            .voice
-            .as_deref()
-            .or_else(|| default_voice_for(&synthesis.target.model_name))
-            .or_else(|| {
-                // A CosyVoice sentence that fell back to the HTTP endpoint
-                // still needs the model-family voice it would have used on
-                // the socket.
-                streaming_tts_kind(&synthesis.target.model_name)
-                    .and_then(|_| default_cosyvoice_voice(&synthesis.target.model_name))
-            }),
-        format: SpeechAudioFormat::Pcm,
+    let requested = if synthesis.allow_mp3 {
+        synthesis.negotiated.get()
+    } else {
+        SpeechAudioFormat::Pcm
     };
-    let stream = tokio::select! {
+    let voice = synthesis
+        .voice
+        .as_deref()
+        .or_else(|| default_voice_for(&synthesis.target.model_name))
+        .or_else(|| {
+            // A CosyVoice sentence that fell back to the HTTP endpoint
+            // still needs the model-family voice it would have used on
+            // the socket.
+            streaming_tts_kind(&synthesis.target.model_name)
+                .and_then(|_| default_cosyvoice_voice(&synthesis.target.model_name))
+        });
+    let (stream, format) = tokio::select! {
         _ = epoch_rx.changed() => return Err(TtsFailure::Superseded),
-        stream = synthesis.server.model.synthesize_stream(request) => {
-            stream.map_err(TtsFailure::Upstream)?
-        }
+        synthesized = synthesize_with_format_fallback(
+            &synthesis.server,
+            &synthesis.target,
+            &synthesis.text,
+            voice,
+            requested,
+            synthesis.allow_mp3,
+        ) => synthesized.map_err(TtsFailure::Upstream)?,
     };
     if *epoch_rx.borrow() != synthesis.epoch {
         return Err(TtsFailure::Superseded);
+    }
+    if synthesis.allow_mp3 && format == SpeechAudioFormat::Mpeg {
+        synthesis.negotiated.set(SpeechAudioFormat::Mpeg);
     }
     // The Provider accepted the sentence: the attempt is billed now, before
     // the first byte, so a disconnect mid-sentence cannot lose the row.
@@ -301,7 +341,7 @@ pub(super) async fn speak_http(
             },
         };
         if !chunk.is_empty() {
-            forward(synthesis, epoch_rx, chunk).await?;
+            forward(synthesis, epoch_rx, chunk, format).await?;
         }
     }
     Ok(())
@@ -350,7 +390,7 @@ async fn speak_cosyvoice(
                 // billed: a task that failed before it costs nothing.
                 billing.record().await;
                 spoken = true;
-                forward(synthesis, epoch_rx, bytes).await?;
+                forward(synthesis, epoch_rx, bytes, SpeechAudioFormat::Pcm).await?;
             }
             TtsEvent::Audio(_) => {}
             TtsEvent::SentenceStarted { .. } | TtsEvent::SentenceEnded { .. } => {}

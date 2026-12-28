@@ -374,6 +374,24 @@ function decodePcmChunk(
   return { samples, carry: nextCarry };
 }
 
+type PlaybackAudioFormat = "pcm" | "mp3";
+
+// One MP3 sentence collects its binary chunks until the Space's `audio_end`,
+// then decodes as a whole through the serial decode chain.
+interface Mp3Sentence {
+  seq: number;
+  chunks: Uint8Array[];
+  ended: boolean;
+}
+
+// A PCM sentence that arrived while an earlier MP3 sentence was still
+// buffering or decoding stays in arrival order until it can play.
+interface HeldPcmSentence {
+  seq: number;
+  chunks: Uint8Array[];
+  ended: boolean;
+}
+
 function failureFromServerCode(code: string, message?: string): VoiceSessionFailure {
   switch (code) {
     case "no_model":
@@ -478,6 +496,15 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   let nextPlaybackToken = 0;
   let playbackQueuedMs = 0;
   let deferredListening = false;
+  // The Space sends `audio_format` before the first frame of a new format;
+  // every sentence is wholly PCM or wholly MP3. A new session starts at PCM.
+  let playbackFormat: PlaybackAudioFormat = "pcm";
+  // In-flight MP3 work captures this epoch: barge-in or a cleared queue bumps
+  // it, so a late decode result is dropped instead of playing over new speech.
+  let playbackEpoch = 0;
+  let decodeChain: Promise<void> = Promise.resolve();
+  const mp3Sentences = new Map<number, Mp3Sentence>();
+  const heldPcmSentences = new Map<number, HeldPcmSentence>();
 
   // A closed spoken utterance waits for its final transcript before another
   // start can replace the in-flight transcription.
@@ -565,15 +592,110 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     playbackQueuedMs = 0;
   }
 
+  function resetPendingPlayback(): void {
+    mp3Sentences.clear();
+    heldPcmSentences.clear();
+    playbackEpoch += 1;
+    decodeChain = Promise.resolve();
+  }
+
   function resetPlaybackState(): void {
     clearPlaybackTracking();
     speakingSeq = null;
     playbackCarry = null;
     playbackCarrySeq = null;
+    resetPendingPlayback();
+  }
+
+  function hasPendingPlaybackItems(): boolean {
+    return mp3Sentences.size > 0 || heldPcmSentences.size > 0;
   }
 
   function localPlaybackActive(): boolean {
-    return playbackAudio || playbackDraining;
+    return playbackAudio || playbackDraining || hasPendingPlaybackItems();
+  }
+
+  // Whether an MP3 sentence earlier in this reply is still buffering, decoding,
+  // or waiting to post; later PCM frames must not overtake it.
+  function hasPendingMp3Before(seq: number): boolean {
+    for (const pending of mp3Sentences.keys()) {
+      if (pending < seq) return true;
+    }
+    return false;
+  }
+
+  function playbackContextRate(): number {
+    const rate = playbackContext?.sampleRate;
+    return typeof rate === "number" && rate > 0 ? rate : VOICE_SESSION_PLAYBACK_RATE;
+  }
+
+  function postPcmSamples(samples: Float32Array, playbackRate: number): void {
+    if (playbackNode === null) return;
+    const buffer = samples.buffer as ArrayBuffer;
+    try {
+      playbackNode.port.postMessage({ type: "pcm", buffer }, [buffer]);
+      playbackAudio = true;
+      playbackAudioGeneration += 1;
+      playbackQueuedMs += (samples.length / playbackRate) * 1000;
+      if (playbackDraining) armPlaybackDrainTimer();
+    } catch {
+      // A closed port cannot play; the next sentence still queues normally.
+    }
+  }
+
+  function postPlaybackDrain(): void {
+    if (playbackNode === null) return;
+    const message: { type: "drain"; id?: number } = { type: "drain" };
+    if (playbackAudio) {
+      const token = ++nextPlaybackToken;
+      message.id = token;
+      playbackDrainToken = token;
+      playbackDrainGeneration = playbackAudioGeneration;
+      playbackDraining = true;
+      armPlaybackDrainTimer();
+    }
+    try {
+      playbackNode.port.postMessage(message);
+    } catch {
+      // A closed port has nothing left to play.
+    }
+  }
+
+  function feedPcmChunk(seq: number, payload: Uint8Array): void {
+    if (playbackNode === null || playbackContext === null) return;
+    if (playbackCarrySeq !== seq) {
+      playbackCarry = null;
+      playbackCarrySeq = seq;
+    }
+    const decoded = decodePcmChunk(payload, playbackCarry);
+    playbackCarry = decoded.carry;
+    if (decoded.samples.length === 0) return;
+    const playbackRate = playbackContextRate();
+    const samples =
+      playbackRate === VOICE_SESSION_PLAYBACK_RATE
+        ? decoded.samples
+        : resampleLinear(decoded.samples, VOICE_SESSION_PLAYBACK_RATE, playbackRate);
+    if (samples.length === 0) return;
+    postPcmSamples(samples, playbackRate);
+  }
+
+  // Flushes every held PCM sentence whose MP3 predecessors have already
+  // posted, preserving both the sentence order and each frame's boundaries.
+  function flushHeldPcm(): void {
+    if (heldPcmSentences.size === 0) return;
+    const entries = [...heldPcmSentences.values()].sort((left, right) => left.seq - right.seq);
+    for (const entry of entries) {
+      if (hasPendingMp3Before(entry.seq)) break;
+      heldPcmSentences.delete(entry.seq);
+      for (const chunk of entry.chunks) feedPcmChunk(entry.seq, chunk);
+      if (entry.ended) postPlaybackDrain();
+    }
+    settleDeferredWhenIdle();
+  }
+
+  function settleDeferredWhenIdle(): void {
+    if (closed || localPlaybackActive()) return;
+    if (deferredListening) settleLocalPlayback();
   }
 
   // Applies the listening state the Space announced while local audio was
@@ -616,6 +738,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   // the Bot's own tail. An active reply with an echo reference keeps its
   // deliberate barge-in path.
   function playbackBlocksHandsFree(): boolean {
+    // An MP3 sentence being buffered, decoded, or waiting behind an earlier
+    // sentence has no samples in the worklet yet but is still the Bot's voice
+    // about to play; keep the microphone from opening on it.
+    if (hasPendingPlaybackItems()) return true;
     if (deferredListening || playbackDraining) return true;
     if (playbackAudio) return !(serverState === "speaking" && aecActive);
     return false;
@@ -675,6 +801,79 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     }
   }
 
+  function decodedToMono(decoded: AudioBuffer, targetRate: number): Float32Array {
+    const length = Math.max(0, Math.trunc(decoded.length));
+    const channelCount = Math.max(1, Math.trunc(decoded.numberOfChannels));
+    const mono = new Float32Array(length);
+    for (let channel = 0; channel < channelCount; channel += 1) {
+      const data = decoded.getChannelData(channel);
+      const count = Math.min(length, data.length);
+      for (let index = 0; index < count; index += 1) {
+        mono[index] = (mono[index] ?? 0) + (data[index] ?? 0) / channelCount;
+      }
+    }
+    const sourceRate = decoded.sampleRate;
+    if (typeof sourceRate !== "number" || !Number.isFinite(sourceRate) || sourceRate <= 0) {
+      return mono;
+    }
+    return sourceRate === targetRate ? mono : resampleLinear(mono, sourceRate, targetRate);
+  }
+
+  function scheduleMp3Decode(seq: number): void {
+    const epoch = playbackEpoch;
+    decodeChain = decodeChain.then(() => decodeMp3Sentence(seq, epoch)).catch(() => undefined);
+  }
+
+  async function decodeMp3Sentence(seq: number, epoch: number): Promise<void> {
+    const entry = mp3Sentences.get(seq);
+    if (entry === undefined || closed || epoch !== playbackEpoch) return;
+    const context = playbackContext;
+    const playbackRate = playbackContextRate();
+    let samples: Float32Array | null = null;
+    try {
+      if (context === null || typeof context.decodeAudioData !== "function") {
+        throw new Error("decodeAudioData is unavailable");
+      }
+      let total = 0;
+      for (const chunk of entry.chunks) total += chunk.length;
+      const joined = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of entry.chunks) {
+        joined.set(chunk, offset);
+        offset += chunk.length;
+      }
+      const decoded = await context.decodeAudioData(joined.buffer as ArrayBuffer);
+      samples = decodedToMono(decoded, playbackRate);
+    } catch {
+      samples = null;
+    }
+    if (closed || epoch !== playbackEpoch || mp3Sentences.get(seq) !== entry) return;
+    mp3Sentences.delete(seq);
+    if (samples === null) {
+      // One broken sentence must not silence the rest of the reply.
+      callbacks.onError?.({ kind: "tts-failed", recoverable: true });
+      flushHeldPcm();
+      settleDeferredWhenIdle();
+      return;
+    }
+    if (samples.length > 0) postPcmSamples(samples, playbackRate);
+    postPlaybackDrain();
+    flushHeldPcm();
+  }
+
+  function handleAudioFormat(frame: Record<string, unknown>): void {
+    // A format announcement is session-wide, not bound to the cancelled audio:
+    // barge-in still drops the old reply's binary frames, but the next reply
+    // must be read in the format the Space just announced.
+    if (closed) return;
+    const format = frame.format;
+    if (format !== "pcm" && format !== "mp3") return;
+    playbackFormat = format;
+    // A partial PCM sample belongs to the old format; never carry it across.
+    playbackCarry = null;
+    playbackCarrySeq = null;
+  }
+
   function armPlaybackDrainTimer(): void {
     clearPlaybackDrainTimer();
     const delay =
@@ -682,6 +881,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     playbackDrainTimer = setTimeout(() => {
       playbackDrainTimer = null;
       if (!localPlaybackActive()) return;
+      if (hasPendingPlaybackItems()) resetPendingPlayback();
       // A lost `ended` must not strand the Dock in Speaking forever.
       settleLocalPlayback();
     }, delay);
@@ -832,6 +1032,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     prebuffer = [];
     resetNoiseGate();
     replyDone = false;
+    playbackFormat = "pcm";
     resetPlaybackState();
     deferredListening = false;
   }
@@ -1137,20 +1338,25 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     const seq = numberValue(frame.seq);
     if (seq === null) return;
     if (speakingSeq === null || seq !== speakingSeq || playbackNode === null) return;
-    const message: { type: "drain"; id?: number } = { type: "drain" };
-    if (playbackAudio) {
-      const token = ++nextPlaybackToken;
-      message.id = token;
-      playbackDrainToken = token;
-      playbackDrainGeneration = playbackAudioGeneration;
-      playbackDraining = true;
-      armPlaybackDrainTimer();
+    if (playbackFormat === "mp3") {
+      const entry = mp3Sentences.get(seq);
+      if (entry !== undefined && !entry.ended) {
+        entry.ended = true;
+        scheduleMp3Decode(seq);
+      }
+      return;
     }
-    try {
-      playbackNode.port.postMessage(message);
-    } catch {
-      // A closed port has nothing left to play.
+    if (hasPendingMp3Before(seq) || heldPcmSentences.has(seq)) {
+      let held = heldPcmSentences.get(seq);
+      if (held === undefined) {
+        held = { seq, chunks: [], ended: false };
+        heldPcmSentences.set(seq, held);
+      }
+      held.ended = true;
+      if (!hasPendingMp3Before(seq)) flushHeldPcm();
+      return;
     }
+    postPlaybackDrain();
   }
 
   function handleDone(): void {
@@ -1221,32 +1427,26 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     if (seq > speakingSeq) speakingSeq = seq;
     const payload = bytes.subarray(4);
     if (payload.length === 0 || playbackNode === null || playbackContext === null) return;
-    if (playbackCarrySeq !== seq) {
-      playbackCarry = null;
-      playbackCarrySeq = seq;
+    if (playbackFormat === "mp3") {
+      let entry = mp3Sentences.get(seq);
+      if (entry === undefined) {
+        entry = { seq, chunks: [], ended: false };
+        mp3Sentences.set(seq, entry);
+      }
+      entry.chunks.push(payload.slice());
+      return;
     }
-    const decoded = decodePcmChunk(payload, playbackCarry);
-    playbackCarry = decoded.carry;
-    if (decoded.samples.length === 0) return;
-    const playbackRate =
-      typeof playbackContext.sampleRate === "number" && playbackContext.sampleRate > 0
-        ? playbackContext.sampleRate
-        : VOICE_SESSION_PLAYBACK_RATE;
-    const samples =
-      playbackRate === VOICE_SESSION_PLAYBACK_RATE
-        ? decoded.samples
-        : resampleLinear(decoded.samples, VOICE_SESSION_PLAYBACK_RATE, playbackRate);
-    if (samples.length === 0) return;
-    const buffer = samples.buffer as ArrayBuffer;
-    try {
-      playbackNode.port.postMessage({ type: "pcm", buffer }, [buffer]);
-      playbackAudio = true;
-      playbackAudioGeneration += 1;
-      playbackQueuedMs += (samples.length / playbackRate) * 1000;
-      if (playbackDraining) armPlaybackDrainTimer();
-    } catch {
-      // A closed port cannot play; the next sentence still queues normally.
+    if (hasPendingMp3Before(seq) || heldPcmSentences.has(seq)) {
+      let held = heldPcmSentences.get(seq);
+      if (held === undefined) {
+        held = { seq, chunks: [], ended: false };
+        heldPcmSentences.set(seq, held);
+      }
+      held.chunks.push(payload.slice());
+      if (!hasPendingMp3Before(seq)) flushHeldPcm();
+      return;
     }
+    feedPcmChunk(seq, payload);
   }
 
   function handlePlayerMessage(data: unknown): void {
@@ -1254,6 +1454,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     const message = data as { type?: unknown; id?: unknown } | null | undefined;
     if (!message || typeof message !== "object" || message.type !== "ended") return;
     if (!localPlaybackActive()) return;
+    // Buffered or decoding sentences still owe audio; wait for the drain that
+    // follows them instead of settling early on a previous sentence's ended.
+    if (hasPendingPlaybackItems()) return;
     const id = message.id;
     if (playbackDrainToken !== null) {
       if (id !== undefined && id !== null && id !== playbackDrainToken) return;
@@ -1281,6 +1484,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
         break;
       case "turn_detection":
         applyServerVad(frame.server_vad === true);
+        break;
+      case "audio_format":
+        handleAudioFormat(frame);
         break;
       case "state":
         handleStateFrame(frame);
@@ -1386,9 +1592,20 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   // The Space filters its own speech out of the transcript, so it needs the
   // truth about this browser's echo reference: without one, a hands-free room
   // can hear the Bot and any text can be the room's copy of it.
+  function clientAudioFormats(): Array<string> | undefined {
+    if (playbackContext === null) return undefined;
+    if (typeof playbackContext.decodeAudioData !== "function") return undefined;
+    return ["pcm", "mp3"];
+  }
+
   function reportAec(active: boolean): void {
     aecActive = active;
-    sendFrame({ type: "client_info", aec_active: active });
+    const audioFormats = clientAudioFormats();
+    sendFrame({
+      type: "client_info",
+      aec_active: active,
+      ...(audioFormats === undefined ? {} : { audio_formats: audioFormats }),
+    });
     callbacks.onAec?.(active);
   }
 

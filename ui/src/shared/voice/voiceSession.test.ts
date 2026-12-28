@@ -95,12 +95,38 @@ class FakeWorkletNode {
   }
 }
 
+function fakeAudioBuffer(channels: Float32Array[], sampleRate = 24000): AudioBuffer {
+  const length = channels[0]?.length ?? 0;
+  return {
+    length,
+    numberOfChannels: channels.length,
+    sampleRate,
+    duration: length / sampleRate,
+    getChannelData: (channel: number) => channels[channel] ?? new Float32Array(0),
+    copyFromChannel: () => undefined,
+    copyToChannel: () => undefined,
+  } as unknown as AudioBuffer;
+}
+
+async function defaultDecode(bytes: Uint8Array): Promise<AudioBuffer> {
+  const samples = new Float32Array(bytes.length);
+  for (let index = 0; index < bytes.length; index += 1) {
+    samples[index] = (bytes[index] ?? 0) / 255;
+  }
+  return fakeAudioBuffer([samples], 24000);
+}
+
 class FakeContext {
   static instances: FakeContext[] = [];
+  // The playback context's decoder is what lets a session advertise MP3;
+  // tests can turn it off to model an older browser.
+  static decodeSupported = true;
+  static decodeHandler: (bytes: Uint8Array) => Promise<AudioBuffer> = defaultDecode;
   readonly sampleRate: number;
   readonly destination = { kind: "context-destination" };
   readonly modules: string[] = [];
   readonly audioWorklet: { addModule: (url: string) => Promise<void> };
+  readonly decodeAudioData?: ReturnType<typeof vi.fn>;
   readonly streamDestination = {
     kind: "stream-destination",
     stream: {
@@ -113,6 +139,11 @@ class FakeContext {
 
   constructor(options?: { sampleRate?: number }) {
     this.sampleRate = options?.sampleRate ?? 44100;
+    if (FakeContext.decodeSupported) {
+      this.decodeAudioData = vi.fn(async (buffer: ArrayBuffer) =>
+        FakeContext.decodeHandler(new Uint8Array(buffer)),
+      );
+    }
     const modules = this.modules;
     this.audioWorklet = {
       addModule: vi.fn(async (url: string) => {
@@ -355,6 +386,8 @@ function playbackCalls(playback: FakeWorkletNode, type: string): Array<Record<st
 beforeEach(() => {
   FakeWorkletNode.instances = [];
   FakeContext.instances = [];
+  FakeContext.decodeSupported = true;
+  FakeContext.decodeHandler = defaultDecode;
   FakePeer.instances = [];
   FakePeer.connectOnAnswer = true;
   FakePeer.failOnAnswer = false;
@@ -487,7 +520,11 @@ describe("voice session transport", () => {
     expect(env.callbacks.onAec).toHaveBeenCalledWith(true);
     expect(env.session.aecActive()).toBe(true);
     // The Space's echo filter relies on the client's real echo reference.
-    expect(env.transport.jsonFrames()).toContainEqual({ type: "client_info", aec_active: true });
+    expect(env.transport.jsonFrames()).toContainEqual({
+      type: "client_info",
+      aec_active: true,
+      audio_formats: ["pcm", "mp3"],
+    });
     expect(env.session.phase()).toBe("listening");
     expect(worklet("neha-pcm-player").connections).toEqual([playbackContext?.streamDestination]);
   });
@@ -1528,6 +1565,307 @@ describe("server-VAD continuous streaming", () => {
   });
 });
 
+describe("audio formats and MP3 playback", () => {
+  function pendingDecode(): {
+    promise: Promise<AudioBuffer>;
+    resolve: (value: AudioBuffer) => void;
+    reject: (reason?: unknown) => void;
+  } {
+    let resolve: (value: AudioBuffer) => void = () => undefined;
+    let reject: (reason?: unknown) => void = () => undefined;
+    const promise = new Promise<AudioBuffer>((done, fail) => {
+      resolve = done;
+      reject = fail;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it("advertises MP3 in client_info only when the playback context can decode", async () => {
+    const capable = setup();
+    await open(capable);
+    expect(capable.transport.jsonFrames()).toContainEqual({
+      type: "client_info",
+      aec_active: true,
+      audio_formats: ["pcm", "mp3"],
+    });
+    capable.session.hangUp();
+
+    FakeContext.decodeSupported = false;
+    const pcmOnly = setup({ RTCPeerConnection: undefined });
+    await open(pcmOnly);
+    const info = pcmOnly.transport.jsonFrames().find((frame) => frame.type === "client_info");
+    expect(info).toEqual({ type: "client_info", aec_active: false });
+    expect(info !== undefined && "audio_formats" in info).toBe(false);
+    pcmOnly.session.hangUp();
+  });
+
+  it("switches formats on audio_format, including while barge-in awaits acknowledgment", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    let decodeCalls = 0;
+    let decodedBytes: Uint8Array | null = null;
+    FakeContext.decodeHandler = async (bytes) => {
+      decodeCalls += 1;
+      decodedBytes = bytes;
+      return fakeAudioBuffer([new Float32Array([0.75])], 24000);
+    };
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "First." });
+    env.transport.message({ type: "audio_format", format: "ogg" });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(1);
+
+    // While a barge-in awaits the Space's acknowledgment, binary frames are
+    // still dropped, but a format announcement applies to the next reply.
+    env.session.bargeIn();
+    env.transport.message({ type: "audio_format", format: "mp3" });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    env.transport.message({ type: "state", state: "listening" });
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Second." });
+    env.transport.binary(serverAudioBytes(1, [1, 2]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+    await flush();
+    expect(decodeCalls).toBe(1);
+    expect(decodedBytes === null ? null : Array.from(decodedBytes)).toEqual([1, 2]);
+    const calls = playbackCalls(playback, "pcm");
+    expect(calls).toHaveLength(2);
+    expect(Array.from(new Float32Array(calls[1]?.buffer as ArrayBuffer))).toEqual([0.75]);
+
+    // Switching back to PCM during a later barge-in also applies.
+    env.session.bargeIn();
+    env.transport.message({ type: "audio_format", format: "pcm" });
+    env.transport.message({ type: "state", state: "listening" });
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Third." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(3);
+    env.session.hangUp();
+  });
+
+  it("buffers an MP3 sentence until audio_end, decodes it, and waits for playback before listening", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    let decodedBytes: Uint8Array | null = null;
+    FakeContext.decodeHandler = async (bytes) => {
+      decodedBytes = bytes;
+      return fakeAudioBuffer([new Float32Array([0.25, -0.25])], 24000);
+    };
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "MP3 sentence." });
+    env.transport.message({ type: "audio_format", format: "mp3" });
+    env.transport.binary(serverAudioBytes(1, [1, 2, 3]));
+    env.transport.binary(serverAudioBytes(1, [4, 5]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(0);
+
+    env.transport.message({ type: "audio_end", seq: 1 });
+    await flush();
+    expect(decodedBytes === null ? null : Array.from(decodedBytes)).toEqual([1, 2, 3, 4, 5]);
+    const chunks = playbackCalls(playback, "pcm");
+    expect(chunks).toHaveLength(1);
+    expect(Array.from(new Float32Array(chunks[0]?.buffer as ArrayBuffer))).toEqual([0.25, -0.25]);
+    expect(playbackCalls(playback, "drain")).toHaveLength(1);
+
+    // The reply end waits for the decoded audio to render.
+    env.transport.message({ type: "done" });
+    env.transport.message({ type: "state", state: "listening" });
+    expect(env.session.phase()).toBe("speaking");
+    playback.port.onmessage?.({ data: { type: "ended" } });
+    expect(env.session.phase()).toBe("listening");
+    expect(env.session.state()).toBe("listening");
+    env.session.hangUp();
+  });
+
+  it("blocks hands-free capture while an MP3 sentence is buffering or decoding", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    const decode = pendingDecode();
+    FakeContext.decodeHandler = () => decode.promise;
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Decoding." });
+    env.transport.message({ type: "audio_format", format: "mp3" });
+    env.transport.binary(serverAudioBytes(1, [1, 2]));
+
+    // Buffering: no samples have reached the worklet yet, so hands-free must
+    // not open an utterance on the room's own noise.
+    emitCapture(0.2, pcmFrame(1));
+    emitCapture(0.2, pcmFrame(2));
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+
+    // Decoding: still nothing to play, still blocked.
+    env.transport.message({ type: "audio_end", seq: 1 });
+    emitCapture(0.2, pcmFrame(3));
+    emitCapture(0.2, pcmFrame(4));
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+
+    decode.resolve(fakeAudioBuffer([new Float32Array([0.25])], 24000));
+    await flush();
+    expect(playbackCalls(playback, "pcm")).toHaveLength(1);
+
+    // Draining: hands-free waits for the player to finish the decoded sentence.
+    emitCapture(0.2, pcmFrame(5));
+    emitCapture(0.2, pcmFrame(6));
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    playback.port.onmessage?.({ data: { type: "ended" } });
+
+    emitCapture(0.2, pcmFrame(7));
+    emitCapture(0.2, pcmFrame(8));
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "hands_free" });
+    env.session.hangUp();
+  });
+
+  it("mixes MP3 channels to mono and resamples to the playback context rate", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    FakeContext.decodeHandler = async () =>
+      fakeAudioBuffer(
+        [new Float32Array([0.5, 0.5, 0.5, 0.5]), new Float32Array([-0.25, -0.25, -0.25, -0.25])],
+        48000,
+      );
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Stereo." });
+    env.transport.message({ type: "audio_format", format: "mp3" });
+    env.transport.binary(serverAudioBytes(1, [9]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+    await flush();
+
+    const chunks = playbackCalls(playback, "pcm");
+    expect(chunks).toHaveLength(1);
+    const samples = new Float32Array(chunks[0]?.buffer as ArrayBuffer);
+    // Four mono frames at 48 kHz become two at the 24 kHz playback rate.
+    expect(samples).toHaveLength(2);
+    expect(Array.from(samples)).toEqual([0.125, 0.125]);
+    env.session.hangUp();
+  });
+
+  it("holds a PCM sentence behind a pending MP3 sentence to keep playback order", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    const decode = pendingDecode();
+    FakeContext.decodeHandler = () => decode.promise;
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "MP3 first." });
+    env.transport.message({ type: "audio_format", format: "mp3" });
+    env.transport.binary(serverAudioBytes(1, [1, 2]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+
+    env.transport.message({ type: "speaking", seq: 2, text: "PCM second." });
+    env.transport.message({ type: "audio_format", format: "pcm" });
+    env.transport.binary(serverAudio(2, [0x4000]));
+    env.transport.message({ type: "audio_end", seq: 2 });
+    await flush();
+    expect(playbackCalls(playback, "pcm")).toHaveLength(0);
+
+    decode.resolve(fakeAudioBuffer([new Float32Array([0.25])], 24000));
+    await flush();
+    const chunks = playbackCalls(playback, "pcm");
+    expect(chunks).toHaveLength(2);
+    expect(Array.from(new Float32Array(chunks[0]?.buffer as ArrayBuffer))).toEqual([0.25]);
+    expect(Array.from(new Float32Array(chunks[1]?.buffer as ArrayBuffer))).toEqual([0.5]);
+    expect(playbackCalls(playback, "drain")).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("barge-in clears pending MP3 buffers and drops a late decode result", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    const oldDecode = pendingDecode();
+    let decodeCalls = 0;
+    FakeContext.decodeHandler = () => {
+      decodeCalls += 1;
+      return decodeCalls === 1
+        ? oldDecode.promise
+        : Promise.resolve(fakeAudioBuffer([new Float32Array([0.75])], 24000));
+    };
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Old reply." });
+    env.transport.message({ type: "audio_format", format: "mp3" });
+    env.transport.binary(serverAudioBytes(1, [1, 2]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+    env.transport.message({ type: "speaking", seq: 2, text: "Old tail." });
+    env.transport.binary(serverAudioBytes(2, [3, 4]));
+    await flush();
+
+    env.session.bargeIn();
+    expect(playbackCalls(playback, "stop")).toHaveLength(1);
+    oldDecode.resolve(fakeAudioBuffer([new Float32Array([1])], 24000));
+    await flush();
+    expect(playbackCalls(playback, "pcm")).toHaveLength(0);
+    expect(env.callbacks.onError).not.toHaveBeenCalled();
+
+    // A fresh reply after the interruption still decodes and plays.
+    env.transport.message({ type: "state", state: "listening" });
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "New reply." });
+    env.transport.binary(serverAudioBytes(1, [7]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+    await flush();
+    const chunks = playbackCalls(playback, "pcm");
+    expect(chunks).toHaveLength(1);
+    expect(Array.from(new Float32Array(chunks[0]?.buffer as ArrayBuffer))).toEqual([0.75]);
+    env.session.hangUp();
+  });
+
+  it("reports a recoverable tts-failed error when MP3 decoding fails and unblocks the next sentence", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    const decode = pendingDecode();
+    FakeContext.decodeHandler = () => decode.promise;
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Broken." });
+    env.transport.message({ type: "audio_format", format: "mp3" });
+    env.transport.binary(serverAudioBytes(1, [1, 2]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+
+    env.transport.message({ type: "speaking", seq: 2, text: "Next." });
+    env.transport.message({ type: "audio_format", format: "pcm" });
+    env.transport.binary(serverAudio(2, [0x4000]));
+    env.transport.message({ type: "audio_end", seq: 2 });
+    await flush();
+    expect(playbackCalls(playback, "pcm")).toHaveLength(0);
+
+    decode.reject(new Error("broken mp3"));
+    await flush();
+    expect(env.callbacks.onError).toHaveBeenLastCalledWith({
+      kind: "tts-failed",
+      recoverable: true,
+    });
+    expect(env.callbacks.onClose).not.toHaveBeenCalled();
+    const chunks = playbackCalls(playback, "pcm");
+    expect(chunks).toHaveLength(1);
+    expect(Array.from(new Float32Array(chunks[0]?.buffer as ArrayBuffer))).toEqual([0.5]);
+    env.session.hangUp();
+  });
+
+  it("advertises PCM only without decodeAudioData and handles MP3 frames safely", async () => {
+    FakeContext.decodeSupported = false;
+    const env = setup();
+    await open(env);
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "MP3?" });
+    env.transport.message({ type: "audio_format", format: "mp3" });
+    env.transport.binary(serverAudioBytes(1, [1, 2]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+    await flush();
+    expect(env.callbacks.onClose).not.toHaveBeenCalled();
+    expect(playbackCalls(worklet("neha-pcm-player"), "pcm")).toHaveLength(0);
+    expect(env.callbacks.onError).toHaveBeenLastCalledWith({
+      kind: "tts-failed",
+      recoverable: true,
+    });
+    env.session.hangUp();
+  });
+});
+
 describe("voice session lifecycle and echo cancellation", () => {
   it("releases the microphone, socket, audio contexts, and loopback on hangUp", async () => {
     const env = setup();
@@ -1589,7 +1927,11 @@ describe("voice session lifecycle and echo cancellation", () => {
     await open(env);
     expect(env.callbacks.onAec).toHaveBeenCalledWith(false);
     expect(env.session.aecActive()).toBe(false);
-    expect(env.transport.jsonFrames()).toContainEqual({ type: "client_info", aec_active: false });
+    expect(env.transport.jsonFrames()).toContainEqual({
+      type: "client_info",
+      aec_active: false,
+      audio_formats: ["pcm", "mp3"],
+    });
     const playback = worklet("neha-pcm-player");
     const playbackContext = FakeContext.instances[1];
     expect(playback.connections).toEqual([playbackContext?.destination]);

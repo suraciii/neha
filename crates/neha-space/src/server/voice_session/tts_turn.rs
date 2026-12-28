@@ -2,9 +2,11 @@
 //! turn, sentence mapping, per-sentence billing, and HTTP fallback.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Mutex as StdMutex;
 
 use super::tts::{Billing, speak_http};
 use super::*;
+use tokio::sync::Notify;
 
 /// How many characters of a provider sentence text can be ignored when
 /// comparing it with the server's queued sentences.
@@ -303,6 +305,9 @@ enum TurnCommand {
 pub(super) struct TtsTurn {
     commands: mpsc::UnboundedSender<TurnCommand>,
     abort: AbortHandle,
+    /// Wakes an in-flight HTTP fallback when its sentence is dropped.
+    cancelled: Arc<Notify>,
+    cancelled_seqs: Arc<StdMutex<BTreeSet<u32>>>,
     /// The playback epoch this turn belongs to; a newer epoch makes it stale.
     pub(super) epoch: u64,
     /// Whether an End was sent; no new sentence may enter this turn.
@@ -328,6 +333,13 @@ impl TtsTurn {
     }
 
     pub(super) fn drop_seqs(&self, seqs: BTreeSet<u32>) {
+        if seqs.is_empty() {
+            return;
+        }
+        if let Ok(mut cancelled) = self.cancelled_seqs.lock() {
+            cancelled.extend(seqs.iter().copied());
+        }
+        self.cancelled.notify_one();
         let _ = self.commands.send(TurnCommand::Drop(seqs));
     }
 
@@ -351,6 +363,8 @@ pub(super) struct TtsTurnConfig {
     pub(super) bot_name: String,
     pub(super) target: Target,
     pub(super) voice: Option<String>,
+    pub(super) negotiated: NegotiatedFormat,
+    pub(super) allow_mp3: bool,
     pub(super) epoch: u64,
     pub(super) epoch_rx: watch::Receiver<u64>,
     pub(super) audio: mpsc::Sender<AudioEvent>,
@@ -360,12 +374,20 @@ pub(super) struct TtsTurnConfig {
 pub(super) fn spawn_tts_turn(config: TtsTurnConfig) -> TtsTurn {
     let (commands, receiver) = mpsc::unbounded_channel();
     let epoch = config.epoch;
+    let cancelled = Arc::new(Notify::new());
+    let cancelled_seqs = Arc::new(StdMutex::new(BTreeSet::new()));
+    let turn_cancelled = Arc::clone(&cancelled);
+    let turn_cancelled_seqs = Arc::clone(&cancelled_seqs);
     let task = tokio::spawn(async move {
-        Turn::new(config, receiver).run().await;
+        Turn::new(config, receiver, turn_cancelled, turn_cancelled_seqs)
+            .run()
+            .await;
     });
     TtsTurn {
         commands,
         abort: task.abort_handle(),
+        cancelled,
+        cancelled_seqs,
         epoch,
         ending: false,
     }
@@ -400,6 +422,10 @@ struct Turn {
     bot_name: String,
     target: Target,
     voice: Option<String>,
+    negotiated: NegotiatedFormat,
+    allow_mp3: bool,
+    cancelled: Arc<Notify>,
+    cancelled_seqs: Arc<StdMutex<BTreeSet<u32>>>,
     epoch: u64,
     epoch_rx: watch::Receiver<u64>,
     audio: mpsc::Sender<AudioEvent>,
@@ -420,7 +446,12 @@ struct Turn {
 }
 
 impl Turn {
-    fn new(config: TtsTurnConfig, commands: mpsc::UnboundedReceiver<TurnCommand>) -> Self {
+    fn new(
+        config: TtsTurnConfig,
+        commands: mpsc::UnboundedReceiver<TurnCommand>,
+        cancelled: Arc<Notify>,
+        cancelled_seqs: Arc<StdMutex<BTreeSet<u32>>>,
+    ) -> Self {
         Self {
             server: config.server,
             account: config.account,
@@ -429,6 +460,10 @@ impl Turn {
             bot_name: config.bot_name,
             target: config.target,
             voice: config.voice,
+            negotiated: config.negotiated,
+            allow_mp3: config.allow_mp3,
+            cancelled,
+            cancelled_seqs,
             epoch: config.epoch,
             epoch_rx: config.epoch_rx,
             audio: config.audio,
@@ -466,16 +501,16 @@ impl Turn {
             }
             tokio::select! {
                 biased;
+                command = self.commands.recv() => match command {
+                    Some(command) => self.on_command(command).await,
+                    None => return,
+                },
                 event = next_turn_event(&mut self.session_events) => match event {
                     Some(event) => self.on_event(event).await,
                     None => {
                         self.session_events = None;
                         self.on_session_failure(None).await;
                     }
-                },
-                command = self.commands.recv() => match command {
-                    Some(command) => self.on_command(command).await,
-                    None => return,
                 },
                 _ = self.epoch_rx.changed() => return,
             }
@@ -705,6 +740,11 @@ impl Turn {
     }
 
     async fn synthesize_http(&mut self, input: Input) {
+        if self.is_cancelled(input.seq) {
+            self.billings.remove(&input.seq);
+            self.emit_done(input.seq, Err(TtsFailure::Superseded)).await;
+            return;
+        }
         let mut billing = match self.billings.remove(&input.seq) {
             Some(billing) => billing,
             None => {
@@ -726,6 +766,8 @@ impl Turn {
             target: self.target.clone(),
             wire: TtsWire::Http,
             voice: self.voice.clone(),
+            negotiated: self.negotiated.clone(),
+            allow_mp3: self.allow_mp3,
             text: input.text,
             seq: input.seq,
             epoch: self.epoch,
@@ -733,7 +775,14 @@ impl Turn {
             audio: self.audio.clone(),
         };
         let mut epoch_rx = self.epoch_rx.clone();
-        let result = speak_http(&synthesis, &mut billing, &mut epoch_rx).await;
+        let cancelled = Arc::clone(&self.cancelled);
+        let cancelled_seqs = Arc::clone(&self.cancelled_seqs);
+        let result = tokio::select! {
+            result = speak_http(&synthesis, &mut billing, &mut epoch_rx) => result,
+            () = wait_until_cancelled(&cancelled, &cancelled_seqs, input.seq) => {
+                Err(TtsFailure::Superseded)
+            }
+        };
         drop(billing);
         if !self.epoch_current() {
             self.stop = true;
@@ -741,9 +790,22 @@ impl Turn {
         }
         match result {
             Ok(()) => self.emit_done(input.seq, Ok(())).await,
-            Err(TtsFailure::Superseded) => self.stop = true,
+            Err(TtsFailure::Superseded) => {
+                if self.epoch_current() {
+                    self.emit_done(input.seq, Err(TtsFailure::Superseded)).await;
+                } else {
+                    self.stop = true;
+                }
+            }
             Err(failure) => self.emit_done(input.seq, Err(failure)).await,
         }
+    }
+
+    fn is_cancelled(&self, seq: u32) -> bool {
+        self.cancelled_seqs
+            .lock()
+            .map(|cancelled| cancelled.contains(&seq))
+            .unwrap_or(false)
     }
 
     async fn send_audio(&mut self, event: AudioEvent) -> bool {
@@ -844,6 +906,7 @@ impl Turn {
                 epoch: self.epoch,
                 seq,
                 bytes,
+                format: SpeechAudioFormat::Pcm,
             })
             .await
         {
@@ -950,6 +1013,25 @@ async fn next_turn_event(
     match events.as_mut() {
         Some(events) => events.recv().await,
         None => std::future::pending::<Option<TtsEvent>>().await,
+    }
+}
+
+/// Resolves once `seq` was dropped from the conversation while this turn was
+/// serving an HTTP fallback.
+async fn wait_until_cancelled(
+    cancelled: &Arc<Notify>,
+    cancelled_seqs: &Arc<StdMutex<BTreeSet<u32>>>,
+    seq: u32,
+) {
+    loop {
+        if cancelled_seqs
+            .lock()
+            .map(|set| set.contains(&seq))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        cancelled.notified().await;
     }
 }
 
