@@ -1,0 +1,221 @@
+//! Wire shapes of the voice endpoints and the realtime conversation socket.
+//!
+//! The Space builds these answers from the same speech Model catalog the
+//! dictation, read-aloud, and voice conversation calls resolve, so the client
+//! reads one typed contract instead of hand-copied shapes.
+
+use neha::id::Id;
+use neha::usage::ProviderScope;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// One speech Model the Space can run for dictation, read-aloud, or a voice
+/// conversation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "voice.ts")]
+pub struct VoiceModelOption {
+    /// The Provider that serves the Model.
+    pub provider_id: Id,
+    /// The Provider's display name.
+    pub provider_name: String,
+    /// Whether the Provider belongs to the User, the Space, or the Deployment.
+    pub provider_scope: ProviderScope,
+    /// The Model's identifier in the Space.
+    pub model_id: Id,
+    /// The name the Provider expects.
+    pub model: String,
+    /// The name the Settings page shows.
+    pub display_name: String,
+}
+
+/// The Models of one speech role, in the order the automatic choice follows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "voice.ts")]
+pub struct VoiceRoleConfig {
+    /// Whether any Model of this role is connected.
+    pub available: bool,
+    /// The automatic pick, when one exists.
+    pub auto: Option<VoiceModelOption>,
+    /// Every Model of this role the reader may use.
+    pub models: Vec<VoiceModelOption>,
+}
+
+/// The answer to `GET /api/voice/config`.
+///
+/// The transcription fields stay at the top level as before; `tts` is the
+/// additive text-to-speech half an older Space omits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "voice.ts")]
+pub struct VoiceConfig {
+    /// Whether a speech-to-text Model is connected.
+    pub available: bool,
+    /// The automatic speech-to-text pick, when one exists.
+    pub auto: Option<VoiceModelOption>,
+    /// Every speech-to-text Model the reader may use.
+    pub models: Vec<VoiceModelOption>,
+    /// The text-to-speech choices; an older Space omits them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub tts: Option<VoiceRoleConfig>,
+}
+
+/// The body of `POST /api/voice/speech`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "voice.ts")]
+#[serde(deny_unknown_fields)]
+pub struct VoiceSpeechRequest {
+    /// The reply text to read.
+    pub text: String,
+    /// The Bot whose reply is read, for visibility and ledger attribution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub bot_id: Option<Id>,
+    /// The Message being read; a log correlation only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub message_id: Option<Id>,
+    /// The Provider of an explicit Model override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub provider: Option<Id>,
+    /// The Model of an explicit Model override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub model: Option<Id>,
+    /// The voice to speak in; absent uses the Model's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub voice: Option<String>,
+    /// The audio format, `pcm` (the default) or `mp3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub format: Option<String>,
+}
+
+/// One transcription answer: the raw transcript and its optional tidied text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "voice.ts")]
+pub struct VoiceTranscribeResult {
+    /// The transcript exactly as the Provider returned it.
+    pub raw_text: String,
+    /// The transcript the composer inserts, tidied when polish was asked for.
+    pub text: String,
+}
+
+/// One frame a client sends on `/api/voice/session`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "voice.ts")]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum VoiceClientFrame {
+    /// Opens one utterance in the named mode.
+    Start {
+        /// `hands_free` or `push_to_talk`; unknown values keep the current mode.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        mode: Option<String>,
+    },
+    /// Ends the utterance and starts its transcription.
+    Stop,
+    /// Drops the uncommitted utterance without transcribing it.
+    Cancel,
+    /// Stops the Bot's speech and lets the listener interrupt.
+    BargeIn,
+    /// Changes the client's speaking mode.
+    Mode {
+        /// `hands_free` or `push_to_talk`; unknown values keep the current mode.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        mode: Option<String>,
+    },
+    /// Reports device facts the Space keeps for this conversation.
+    ClientInfo {
+        /// Whether the client has an echo-cancellation reference.
+        aec_active: bool,
+    },
+    /// Keeps the socket alive.
+    Ping,
+}
+
+/// One frame the Space sends on `/api/voice/session`.
+///
+/// Audio itself travels as binary frames after the first four bytes of the
+/// sentence's sequence number; every JSON frame is one of these.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "voice.ts")]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum VoiceServerFrame {
+    /// The session is live and names the Models it resolved.
+    Ready {
+        /// The speech-to-text Model's name.
+        stt: Option<String>,
+        /// The speech synthesis Model's name.
+        tts: Option<String>,
+        /// Whether transcription streams as the listener speaks.
+        streaming_stt: bool,
+        /// `cosyvoice` or `http`.
+        tts_wire: Option<String>,
+        /// The conversation's starting mode.
+        mode: String,
+    },
+    /// The conversation's state changed.
+    State {
+        /// `listening`, `thinking`, `speaking`, `working`, or `waiting`.
+        state: String,
+        /// What the Bot is working on, when the state names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        detail: Option<String>,
+    },
+    /// The conversation hit a refusal or failure.
+    Error {
+        /// The stable error code.
+        code: String,
+        /// The sentence the Dock shows.
+        message: String,
+        /// Whether the error ended the utterance's own transcription and the
+        /// client may release its next-utterance gate.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        utterance: Option<bool>,
+        /// Whether the error refused a `start` while the previous transcript
+        /// was still pending.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        start_refused: Option<bool>,
+    },
+    /// The answer to a `ping`.
+    Pong,
+    /// The listener's words as they are recognized.
+    PartialTranscript {
+        /// The unfinished transcript so far.
+        text: String,
+    },
+    /// The listener's committed words.
+    FinalTranscript {
+        /// The committed transcript.
+        text: String,
+    },
+    /// The utterance produced no words.
+    TranscriptEmpty,
+    /// A screen wait the Dock must show; only a Question is answerable by voice.
+    Waiting {
+        /// `approval`, `question`, `credential`, or `control_request`.
+        kind: String,
+        /// The one-sentence brief the Dock shows.
+        summary: String,
+    },
+    /// One sentence started playing; its text is the echo reference.
+    Speaking {
+        /// The sentence's sequence number.
+        seq: u32,
+        /// The sentence's spoken text.
+        text: String,
+    },
+    /// One sentence's audio ended.
+    AudioEnd {
+        /// The sentence's sequence number.
+        seq: u32,
+    },
+    /// The reply finished and the Dock returns to listening.
+    Done,
+}

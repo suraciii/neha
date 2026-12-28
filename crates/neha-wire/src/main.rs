@@ -649,6 +649,14 @@ fn main() {
         neha_space_api::responses::SkillDraftView,
         neha_space_api::responses::SkillSaveUndoResult,
         neha_space_api::directory::SpaceDirectoryMember,
+        // The voice endpoints and the live conversation socket.
+        neha_space_api::voice::VoiceClientFrame,
+        neha_space_api::voice::VoiceConfig,
+        neha_space_api::voice::VoiceModelOption,
+        neha_space_api::voice::VoiceRoleConfig,
+        neha_space_api::voice::VoiceServerFrame,
+        neha_space_api::voice::VoiceSpeechRequest,
+        neha_space_api::voice::VoiceTranscribeResult,
     );
     // The browser client states this version in its hello frame and the Space
     // refuses another; exporting it here keeps the two from drifting apart.

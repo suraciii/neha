@@ -12,5 +12,6 @@ pub mod identity;
 pub mod plugins;
 pub mod responses;
 pub mod state;
+pub mod voice;
 
 pub use bootstrap::SpaceBootstrap;
