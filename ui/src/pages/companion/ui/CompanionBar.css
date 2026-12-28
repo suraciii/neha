@@ -18,10 +18,12 @@
   }
 
   .companion-bar__shell {
-    display: grid;
+    display: flex;
+    flex-direction: column;
     gap: var(--gap-cluster);
     width: 100%;
     max-width: 556px;
+    max-height: calc(100vh - var(--sp-6));
   }
 
   .companion-bar__head {
@@ -222,9 +224,11 @@
     --attention-soft: var(--card-pill-active);
     --accent-line: var(--card-line);
     --attention-line: var(--card-line);
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    display: flex;
+    flex-direction: column;
     gap: var(--gap-cluster);
+    min-height: 0;
+    flex: 0 1 auto;
     padding: var(--sp-3) var(--sp-4);
     border-radius: var(--r-xl);
     background: var(--card-surface);
@@ -237,6 +241,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--gap-cluster);
+    flex: none;
   }
 
   .companion-bar__reply-status {
@@ -256,7 +261,9 @@
   }
 
   .companion-bar__reply-body {
-    max-height: 360px;
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 300px;
     overflow-y: auto;
     min-width: 0;
     user-select: text;

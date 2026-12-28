@@ -4555,7 +4555,8 @@ const app = {
   "settings.companion.title": "Desktop companion",
   "settings.companion.note": "Reach your Bots from any window without switching away.",
   "settings.companion.orb": "Show floating Bot on desktop",
-  "settings.companion.orb.note": "Click to ask quickly, or right-click to switch Bots and hide.",
+  "settings.companion.orb.note":
+    "Click to open Quick Ask, or right-click for Point and Chat, Bot switching, and hide.",
   "settings.companion.shortcut": "Quick Ask shortcut",
   "settings.companion.shortcut.note": "Opens Quick Ask from anywhere on this computer.",
   "settings.companion.shortcut.off": "Off",

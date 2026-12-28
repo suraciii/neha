@@ -796,6 +796,23 @@ test("companion Pin state machine, blur auto-dismiss recovery, orb toggle, bar d
     // 6. Sign-out resets barPinned cleanly.
     shell.updateCompanionSnapshot(selection.LOCAL_KEY, { signedIn: false, bots: [] });
     assert.equal(shell.companionStateView().barPinned, false);
+
+    // 7. focusBarWindow never resurrects a hidden or disabled bar on pickerCancel.
+    shell.closeCompanionBar();
+    assert.equal(barWin.visible, false);
+    shell.handleCompanionAction({ type: "pickerCancel", closeIfEmpty: false });
+    assert.equal(barWin.visible, false);
+    shell.setCompanionSettings({ enabled: false });
+    shell.handleCompanionAction({ type: "pickerCancel", closeIfEmpty: false });
+    assert.equal(barWin.visible, false);
+
+    // 8. buildOrbContextMenuTemplate includes Point and Chat when provided.
+    const menu = buildOrbContextMenuTemplate({
+      locale: "en-US",
+      onQuickAsk: () => {},
+      onPointAndChat: () => {},
+    });
+    assert.equal(menu[1]?.label, "Point and Chat…");
   } finally {
     shell.destroyCompanion();
   }

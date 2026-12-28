@@ -405,5 +405,66 @@ describe("CompanionBar", () => {
     // Escape on a Pinned bar with picker closed does not close the bar.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(actions).not.toContainEqual({ type: "closeBar" });
+
+    // Arming Enter during capture is disarmed if the user cancels with Escape or types a note,
+    // and never fires an unintended send when capture ends without a new chip.
+    const sendCountBefore = actions.filter((a) => a.type === "sendMessage").length;
+    for (const listener of listeners) {
+      listener(
+        sampleState({
+          barPinned: true,
+          picker: {
+            active: true,
+            permissions: { supported: true, accessibility: true, screenRecording: true },
+            target: null,
+            capturing: true,
+            error: null,
+          },
+          contexts: [
+            {
+              id: "ctx-exam",
+              appName: "Chrome",
+              windowTitle: "Exam #15",
+              role: "region",
+              label: "Exam #15",
+              url: null,
+              textPreview: "",
+              bounds: { x: 10, y: 10, width: 300, height: 200 },
+              image: null,
+            },
+          ],
+        }),
+      );
+    }
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    for (const listener of listeners) {
+      listener(
+        sampleState({
+          barPinned: true,
+          picker: {
+            active: false,
+            permissions: { supported: true, accessibility: true, screenRecording: true },
+            target: null,
+            capturing: false,
+            error: null,
+          },
+          contexts: [
+            {
+              id: "ctx-exam",
+              appName: "Chrome",
+              windowTitle: "Exam #15",
+              role: "region",
+              label: "Exam #15",
+              url: null,
+              textPreview: "",
+              bounds: { x: 10, y: 10, width: 300, height: 200 },
+              image: null,
+            },
+          ],
+        }),
+      );
+    }
+    expect(actions.filter((a) => a.type === "sendMessage")).toHaveLength(sendCountBefore);
   });
 });

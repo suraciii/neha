@@ -992,9 +992,8 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   function focusBarWindow() {
-    if (!barWindow || barWindow.isDestroyed()) return;
+    if (!isEnabled() || !barWindow || barWindow.isDestroyed() || !barWindow.isVisible?.()) return;
     setBarDodging(false);
-    barWindow.show?.();
     if (typeof barWindow.setAlwaysOnTop === "function") {
       barWindow.setAlwaysOnTop(true, "pop-up-menu");
     }
@@ -1236,8 +1235,10 @@ function createCompanionShell({ ctx, electron, lib }) {
       if (!barWindow || barWindow.isDestroyed()) return { ok: false };
       const current = barWindow.getBounds();
       let candidate;
+      let displayAnchor;
       if (barDragGrab && screen && typeof screen.getCursorScreenPoint === "function") {
         const cursor = screen.getCursorScreenPoint();
+        displayAnchor = cursor;
         candidate = {
           x: cursor.x - barDragGrab.offsetX,
           y: cursor.y - barDragGrab.offsetY,
@@ -1246,8 +1247,9 @@ function createCompanionShell({ ctx, electron, lib }) {
         const dx = typeof action.dx === "number" && Number.isFinite(action.dx) ? action.dx : 0;
         const dy = typeof action.dy === "number" && Number.isFinite(action.dy) ? action.dy : 0;
         candidate = { x: current.x + dx, y: current.y + dy };
+        displayAnchor = candidate;
       }
-      const workArea = displayWorkAreaFor(candidate);
+      const workArea = displayWorkAreaFor(displayAnchor);
       const nextBounds = computeBarBounds({
         workArea,
         barWidth: current.width,
@@ -1493,7 +1495,7 @@ function createCompanionShell({ ctx, electron, lib }) {
           workArea,
           barWidth: current.width,
           barHeight,
-          preferred: preferredBarPosition ?? { x: current.x, y: current.y },
+          preferred: preferredBarPosition,
         });
         barWindow.setBounds(nextBounds);
       }

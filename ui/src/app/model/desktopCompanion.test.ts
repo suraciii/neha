@@ -278,4 +278,106 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       dispose();
     }
   });
+
+  it("ignores stale overlapping handleSend completions and falls back to actionLabel when summary is null", async () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+
+    const pendingResolvers: Array<{
+      resolve: (value: unknown) => void;
+      reject: (reason: unknown) => void;
+    }> = [];
+    const commands = {
+      supportsVoiceInput: () => false,
+      supportsVoiceSession: () => false,
+      command: vi.fn(
+        () =>
+          new Promise((resolve, reject) => {
+            pendingResolvers.push({ resolve, reject });
+          }),
+      ),
+    } as unknown as Commands;
+
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    let controller!: ReturnType<typeof installDesktopCompanion>;
+    const dispose = createRoot((disposeRoot) => {
+      controller = installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+
+    try {
+      flush();
+      relay.send?.({ type: "send", botId: "b1", text: "First", requestId: "cmp-1" });
+      await Promise.resolve();
+      relay.send?.({ type: "send", botId: "b1", text: "Second", requestId: "cmp-2" });
+      await Promise.resolve();
+
+      // Stale send #1 rejects; send #2's state and pending buffer stay untouched.
+      pendingResolvers[0]?.reject(new Error("stale failure"));
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(received[received.length - 1]?.reply?.requestId).toBe("cmp-2");
+      expect(received[received.length - 1]?.reply?.status).toBe("sending");
+
+      // Event with no liveActionSummary falls back to actionLabel.
+      controller.onRecordEvent({
+        seq: 1,
+        kind: "neha.action.started",
+        at: 1,
+        data: { run: "run-2", tool: "custom_mcp_tool", server: "grades", arguments: {} },
+      } as never);
+      pendingResolvers[1]?.resolve({ message: "m2", targets: [{ run: "run-2" }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+
+      const afterSecond = received[received.length - 1]?.reply;
+      expect(afterSecond?.requestId).toBe("cmp-2");
+      expect(afterSecond?.status).toBe("working");
+      expect(afterSecond?.activity).toBeTruthy();
+    } finally {
+      dispose();
+    }
+  });
 });

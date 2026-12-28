@@ -69,7 +69,9 @@ export default function CompanionBar() {
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [spaceMenuOpen, setSpaceMenuOpen] = createSignal(false);
   const [sending, setSending] = createSignal(false);
-  const [pendingAutoSubmit, setPendingAutoSubmit] = createSignal(false);
+  const [pendingAutoSubmitIds, setPendingAutoSubmitIds] = createSignal<ReadonlySet<string> | null>(
+    null,
+  );
   let lastReportedDrafting = false;
   let cleanupBarDrag: (() => void) | null = null;
   let replyBodyRef: HTMLDivElement | undefined;
@@ -151,6 +153,9 @@ export default function CompanionBar() {
         receivedPush = true;
         const prev = state();
         setState(next);
+        if (prev?.activeSpaceKey !== next.activeSpaceKey || !next.signedIn) {
+          setPendingAutoSubmitIds(null);
+        }
         if (
           !next.reply ||
           next.reply.status !== "sending" ||
@@ -189,13 +194,16 @@ export default function CompanionBar() {
         return;
       }
       if (pickerState()?.active) {
+        setPendingAutoSubmitIds(null);
         void bridge?.act({ type: "pickerCancel", closeIfEmpty: false });
         return;
       }
       if (isPinned()) {
+        setPendingAutoSubmitIds(null);
         inputRef?.blur();
         return;
       }
+      setPendingAutoSubmitIds(null);
       void bridge?.act({ type: "closeBar" });
     };
     const onLinkClick = (event: MouseEvent) => {
@@ -253,13 +261,15 @@ export default function CompanionBar() {
   createEffect(
     () => ({
       capturing: pickerState()?.capturing === true,
-      pending: pendingAutoSubmit(),
+      armedIds: pendingAutoSubmitIds(),
       error: pickerState()?.error ?? null,
+      chips: contexts(),
     }),
-    ({ capturing, pending, error }) => {
-      if (capturing || !pending) return;
-      setPendingAutoSubmit(false);
+    ({ capturing, armedIds, error, chips }) => {
+      if (capturing || armedIds === null) return;
+      setPendingAutoSubmitIds(null);
       if (error) return;
+      if (!chips.some((chip) => !armedIds.has(chip.id))) return;
       untrack(() => {
         void submit();
       });
@@ -322,6 +332,7 @@ export default function CompanionBar() {
 
   function selectBot(botId: string) {
     setMenuOpen(false);
+    setPendingAutoSubmitIds(null);
     setState((prev) => (prev ? { ...prev, activeBotId: botId } : prev));
     void bridge?.act({ type: "selectBot", botId });
     inputRef?.focus();
@@ -349,7 +360,7 @@ export default function CompanionBar() {
     }
     const requestId = `cmp-${Date.now()}`;
     setSending(true);
-    setPendingAutoSubmit(false);
+    setPendingAutoSubmitIds(null);
     // Dispatch `sendMessage` before clearing the local draft so the desktop
     // shell atomically transitions `barDrafting` -> `barSubmitting` without
     // broadcasting an empty gap frame to the companion orb.
@@ -390,7 +401,7 @@ export default function CompanionBar() {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       if (pickerState()?.capturing === true) {
-        setPendingAutoSubmit(true);
+        setPendingAutoSubmitIds(new Set(contexts().map((chip) => chip.id)));
         return;
       }
       void submit();
@@ -510,7 +521,10 @@ export default function CompanionBar() {
             <IconButton
               icon="x"
               label={t("companion.bar.close")}
-              onClick={() => void bridge?.act({ type: "closeBar" })}
+              onClick={() => {
+                setPendingAutoSubmitIds(null);
+                void bridge?.act({ type: "closeBar" });
+              }}
             />
           </div>
         </div>
@@ -606,12 +620,18 @@ export default function CompanionBar() {
             value={draft()}
             placeholder={placeholder()}
             disabled={bots().length === 0}
-            onCompositionStart={() => setComposing(true)}
+            onCompositionStart={() => {
+              setPendingAutoSubmitIds(null);
+              setComposing(true);
+            }}
             onCompositionEnd={(event) => {
               setComposing(false);
               setDraft(event.currentTarget.value);
             }}
-            onInput={(event) => setDraft(event.currentTarget.value)}
+            onInput={(event) => {
+              setPendingAutoSubmitIds(null);
+              setDraft(event.currentTarget.value);
+            }}
             onKeyDown={handleKeyDown}
             onPaste={(event) => void handlePaste(event)}
           />
@@ -724,7 +744,7 @@ export default function CompanionBar() {
           open={spaceMenuOpen() && (state()?.spaces.length ?? 0) > 1}
           label={t("companion.bar.spaceSwitch")}
           onClose={() => setSpaceMenuOpen(false)}
-          align="end"
+          align="start"
           minWidth={200}
           maxWidth={320}
           panelRef={(element) => {
@@ -740,6 +760,7 @@ export default function CompanionBar() {
                 iconEnd={space.active ? "check" : undefined}
                 onSelect={() => {
                   setSpaceMenuOpen(false);
+                  setPendingAutoSubmitIds(null);
                   void bridge?.act({ type: "switchSpace", key: space.key });
                 }}
               />

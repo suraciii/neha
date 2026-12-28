@@ -132,6 +132,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   let trackedBotId: string | null = null;
   let awaitingRunId = false;
   let pendingRunEvents: RecordEvent[] = [];
+  let sendSeq = 0;
 
   function findChatForBot(botId: string): Chat | null {
     return deps.chatState.chats.find((chat) => chat.bot === botId) ?? null;
@@ -282,6 +283,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   }
 
   async function handleSend(command: Extract<CompanionCommand, { type: "send" }>): Promise<void> {
+    const seq = ++sendSeq;
     const bot = deps.chatState.bots.find((known) => known.id === command.botId);
     if (!bot) {
       setReply({
@@ -298,6 +300,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       return;
     }
     const chat = await ensureChatForBot(bot.id);
+    if (seq !== sendSeq) return;
     if (!chat) {
       setReply({
         requestId: command.requestId,
@@ -337,12 +340,14 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         const file = decodeBase64File(chip.image);
         if (!file) continue;
         const uploaded = await api.uploadFile(chat.id, file, file.name, file.type);
+        if (seq !== sendSeq) return;
         uploadedIds.push(uploaded.id);
       }
       if (command.attachment) {
         const file = decodeBase64File(command.attachment);
         if (file) {
           const uploaded = await api.uploadFile(chat.id, file, file.name, file.type);
+          if (seq !== sendSeq) return;
           uploadedIds.push(uploaded.id);
         }
       }
@@ -354,6 +359,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         in_flight_mode: deps.inFlightMode(),
         locale: locale(),
       });
+      if (seq !== sendSeq) return;
       const firstTarget = result.targets[0];
       if (firstTarget?.run) trackedRunId = firstTarget.run;
       setReply((current) => {
@@ -371,6 +377,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         applyRecordEvent(queued);
       }
     } catch (reason) {
+      if (seq !== sendSeq) return;
       setReply({
         requestId: command.requestId,
         botId: bot.id,
@@ -383,8 +390,10 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         error: reason instanceof Error ? reason.message : "Could not send message.",
       });
     } finally {
-      awaitingRunId = false;
-      pendingRunEvents = [];
+      if (seq === sendSeq) {
+        awaitingRunId = false;
+        pendingRunEvents = [];
+      }
     }
   }
 
@@ -426,6 +435,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     () => deps.shellState.account === null,
     (signedOut) => {
       if (!signedOut) return;
+      sendSeq += 1;
       trackedRunId = null;
       trackedChatId = null;
       trackedBotId = null;
