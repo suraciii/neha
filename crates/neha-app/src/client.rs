@@ -1234,7 +1234,7 @@ impl BotSession {
 
     /// Uploads one File into the token's Chat.
     pub async fn upload(&self, path: &Path) -> Result<FileSummary> {
-        let body = open_upload_body(path).await?;
+        let (body, len) = open_upload_body(path).await?;
         let name = path
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
@@ -1249,6 +1249,7 @@ impl BotSession {
                 ),
             ])
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .header(reqwest::header::CONTENT_LENGTH, len)
             .bearer_auth(&self.token)
             .body(body)
             .send()
@@ -1557,7 +1558,7 @@ impl BotSession {
 /// The size is checked before anything leaves this machine, so a File the
 /// Space cannot hold never starts an upload.
 pub async fn upload_file(credential: &Credential, chat: Id, path: &Path) -> Result<FileSummary> {
-    let body = open_upload_body(path).await?;
+    let (body, len) = open_upload_body(path).await?;
     let name = path
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
@@ -1572,6 +1573,7 @@ pub async fn upload_file(credential: &Credential, chat: Id, path: &Path) -> Resu
             ),
         ])
         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+        .header(reqwest::header::CONTENT_LENGTH, len)
         .bearer_auth(&credential.token)
         .body(body)
         .send()
@@ -1799,13 +1801,13 @@ pub async fn export_space(credential: &Credential, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Opens a File for streamed upload, refusing one larger than the Space holds
-/// without buffering its bytes in memory.
+/// Opens a File for streamed upload with its declared length, refusing one
+/// larger than the Space holds without buffering its bytes in memory.
 ///
-/// The stream is capped at `MAX_FILE_BYTES + 1` bytes so a file that grows
-/// concurrently after `metadata()` never streams unbounded bytes while still
-/// letting the Space reject it cleanly with 413 instead of silently truncating.
-async fn open_upload_body(path: &Path) -> Result<reqwest::Body> {
+/// The stream is capped at the declared `len` (`<= MAX_FILE_BYTES`) so
+/// `Content-Length` always matches the streamed body and a concurrently
+/// growing file never sends unbounded bytes.
+async fn open_upload_body(path: &Path) -> Result<(reqwest::Body, u64)> {
     use tokio::io::AsyncReadExt as _;
 
     let file = tokio::fs::File::open(path)
@@ -1818,15 +1820,16 @@ async fn open_upload_body(path: &Path) -> Result<reqwest::Body> {
     if !metadata.is_file() {
         bail!("{} is not a file", path.display());
     }
-    if metadata.len() > MAX_FILE_BYTES {
+    let len = metadata.len();
+    if len > MAX_FILE_BYTES {
         bail!(
-            "{} is {} bytes; a File can be at most {MAX_FILE_BYTES} bytes",
+            "{} is {len} bytes; a File can be at most {MAX_FILE_BYTES} bytes",
             path.display(),
-            metadata.len()
         );
     }
-    Ok(reqwest::Body::wrap_stream(
-        tokio_util::io::ReaderStream::new(file.take(MAX_FILE_BYTES + 1)),
+    Ok((
+        reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file.take(len))),
+        len,
     ))
 }
 
@@ -2220,7 +2223,7 @@ pub mod test_support {
         super::read_page_for_upload(path)
     }
 
-    pub async fn open_upload_body(path: &Path) -> anyhow::Result<reqwest::Body> {
+    pub async fn open_upload_body(path: &Path) -> anyhow::Result<(reqwest::Body, u64)> {
         super::open_upload_body(path).await
     }
 

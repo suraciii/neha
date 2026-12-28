@@ -623,7 +623,7 @@ impl BotSession {
     /// Uploads one File into the token's Chat and returns what the Space
     /// recorded, validated as the same `FileSummary` the full CLI reads.
     async fn upload(&self, path: &Path) -> Result<FileSummary> {
-        let body = open_upload_body(path).await?;
+        let (body, len) = open_upload_body(path).await?;
         let name = path
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
@@ -638,6 +638,7 @@ impl BotSession {
                     ),
                 ])
                 .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                .header(reqwest::header::CONTENT_LENGTH, len)
                 .bearer_auth(&self.token)
                 .body(body)
                 .send()
@@ -1025,13 +1026,13 @@ async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
     bail!("the Space refused ({code}): {message}");
 }
 
-/// Opens a File for streamed upload, refusing one larger than the Space holds
-/// without buffering its bytes in memory.
+/// Opens a File for streamed upload with its declared length, refusing one
+/// larger than the Space holds without buffering its bytes in memory.
 ///
-/// The stream reads 64 KiB chunks capped at `MAX_FILE_BYTES + 1` bytes so a
-/// file that grows after `metadata()` stays bounded while still tripping the
-/// Space's 413 check instead of silently truncating.
-async fn open_upload_body(path: &Path) -> Result<reqwest::Body> {
+/// The stream reads 64 KiB chunks capped at the declared `len`
+/// (`<= MAX_FILE_BYTES`) so `Content-Length` always matches the streamed body
+/// and a concurrently growing file never sends unbounded bytes.
+async fn open_upload_body(path: &Path) -> Result<(reqwest::Body, u64)> {
     use tokio::io::AsyncReadExt as _;
 
     let file = tokio::fs::File::open(path)
@@ -1044,15 +1045,15 @@ async fn open_upload_body(path: &Path) -> Result<reqwest::Body> {
     if !metadata.is_file() {
         bail!("{} is not a file", path.display());
     }
-    if metadata.len() > neha::file::MAX_FILE_BYTES {
+    let len = metadata.len();
+    if len > neha::file::MAX_FILE_BYTES {
         bail!(
-            "{} is {} bytes; a File can be at most {} bytes",
+            "{} is {len} bytes; a File can be at most {} bytes",
             path.display(),
-            metadata.len(),
             neha::file::MAX_FILE_BYTES
         );
     }
-    let limited = file.take(neha::file::MAX_FILE_BYTES + 1);
+    let limited = file.take(len);
     let stream = futures_util::stream::try_unfold(limited, |mut reader| async move {
         let mut chunk = vec![0u8; 64 * 1024];
         let read = reader.read(&mut chunk).await?;
@@ -1062,7 +1063,7 @@ async fn open_upload_body(path: &Path) -> Result<reqwest::Body> {
         chunk.truncate(read);
         Ok(Some((chunk, reader)))
     });
-    Ok(reqwest::Body::wrap_stream(stream))
+    Ok((reqwest::Body::wrap_stream(stream), len))
 }
 
 /// Reads a Page HTML file for upload, refusing anything larger than
