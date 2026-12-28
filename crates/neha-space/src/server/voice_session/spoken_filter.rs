@@ -285,22 +285,23 @@ impl SpokenFilter {
             out.push(character);
             return;
         }
-        self.push_token_char(character, out);
+        if !character.is_ascii() {
+            // URLs and paths are ASCII tokens; a character of another script
+            // ends the token, so CJK prose flows without waiting for a space
+            // and a slash inside it never looks like a path.
+            self.flush_token(out);
+            out.push(character);
+            return;
+        }
+        self.push_token_char(character);
     }
 
-    fn push_token_char(&mut self, character: char, out: &mut String) {
+    fn push_token_char(&mut self, character: char) {
         if self.token_dropped {
             return;
         }
         self.token.push(character);
-        if !self.token.chars().any(|character| character.is_ascii()) {
-            // A token made only of another script can never be a URL or a
-            // path, so CJK prose flows without waiting for a word boundary.
-            out.push_str(&self.token);
-            self.token.clear();
-            return;
-        }
-        if self.token.chars().count() > OVERLONG_LINK_CHARS && is_bare_link(&self.token) {
+        if self.token.len() > OVERLONG_LINK_CHARS && is_bare_link(&self.token) {
             self.token.clear();
             self.token_dropped = true;
         }
@@ -326,10 +327,35 @@ impl SpokenFilter {
     }
 }
 
-/// Whether one bare token is a URL or a file path.
+/// Whether one bare token starts like a URL or a file path.
+///
+/// Only a token that begins with a URL scheme, `www.`, a rooted path (`/`,
+/// `~/`, `./`, `../`, `\\`), or a Windows drive path is a bare link. A
+/// Markdown link's `[text](url)` token or a prose token that merely contains
+/// a slash is left to the existing inline cleanup, so its anchor text is
+/// kept.
 fn is_bare_link(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
-    lower.contains("://") || lower.contains("www.") || lower.contains('/') || lower.contains('\\')
+    if lower.starts_with("www.")
+        || lower.starts_with('/')
+        || lower.starts_with("~/")
+        || lower.starts_with("./")
+        || lower.starts_with("../")
+        || lower.starts_with("\\\\")
+    {
+        return true;
+    }
+    if let Some(index) = lower.find("://") {
+        return index > 0
+            && lower[..index]
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'));
+    }
+    let bytes = lower.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
 }
 
 /// The sentence splitter and the spoken filter together, so every place that
@@ -530,6 +556,43 @@ mod tests {
             long_word,
             "a long word without link punctuation is spoken"
         );
+    }
+
+    #[test]
+    fn markdown_links_keep_their_anchor_and_other_scripts_are_token_boundaries() {
+        // A Markdown link's URL is not a bare token: the filter must not drop
+        // the whole `[anchor](url)` word and lose the anchor text.
+        for reply in [
+            "Read [the documentation](https://docs.example.com/guide/with/a/very/long/path) for more.",
+            "[README](https://github.com/org/repo/blob/main/docs/README.md) explains it.",
+        ] {
+            assert_eq!(
+                feed_whole(reply),
+                reply,
+                "the Markdown link reaches the inline cleanup intact"
+            );
+            assert_eq!(
+                feed_by_char(&mut SpokenFilter::new(), reply),
+                reply,
+                "a delta may split the Markdown link at any character"
+            );
+        }
+
+        // A slash inside Chinese/Japanese prose is punctuation, not the start
+        // of a long bare path: the sentence must survive whole, whether it is
+        // split by delta or not.
+        for reply in [
+            "根据今年的数据，亚洲/太平洋地区的增长尤为显著，这给投资者带来了新的机会和挑战，也带来了更多的不确定性和风险。",
+            "根据2024年的数据，亚洲/太平洋地区的增长尤为显著，这给投资者带来了新的机会和挑战。",
+            "客户端/服务端之间的 TCP/IP 连接需要重新建立，然后再继续处理后面的请求和响应。",
+        ] {
+            assert_eq!(feed_whole(reply), reply, "{reply}");
+            assert_eq!(
+                feed_by_char(&mut SpokenFilter::new(), reply),
+                reply,
+                "{reply}"
+            );
+        }
     }
 
     #[test]

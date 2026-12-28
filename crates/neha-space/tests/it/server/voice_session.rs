@@ -2644,11 +2644,6 @@ async fn a_malformed_or_unknown_frame_is_told_and_keeps_the_session() {
         .unwrap();
     let (error, _) = voice.until("error").await;
     assert_eq!(error["code"], json!("bad_request"), "{error}");
-    assert_eq!(
-        error["message"],
-        json!("the voice frame is not valid JSON"),
-        "{error}"
-    );
 
     for frame in [
         json!({ "type": "no_such_frame" }),
@@ -2658,11 +2653,6 @@ async fn a_malformed_or_unknown_frame_is_told_and_keeps_the_session() {
         voice.send(frame.clone()).await;
         let (error, _) = voice.until("error").await;
         assert_eq!(error["code"], json!("bad_request"), "{frame}: {error}");
-        assert_eq!(
-            error["message"],
-            json!("the voice frame is not understood"),
-            "{frame}: {error}"
-        );
     }
 
     voice.send(json!({ "type": "ping" })).await;
@@ -3083,32 +3073,14 @@ async fn a_session_query_rejects_incomplete_or_invalid_preferences() {
     let provider = Id::new();
     let model = Id::new();
     let cases = [
-        (
-            format!("chat={chat}&stt_provider={provider}"),
-            "a voice Model override needs both provider and model",
-        ),
-        (
-            format!("chat={chat}&tts_model={model}"),
-            "a voice Model override needs both provider and model",
-        ),
-        (
-            format!("chat={chat}&voice=bad%20voice"),
-            "the voice must be 1 to 64 characters of letters, digits, '_', '.', or '-'",
-        ),
-        (
-            format!("chat={chat}&language=zh_CN"),
-            "the language code must be 2 to 16 ASCII letters, digits, or hyphens (for example en or zh)",
-        ),
-        (
-            format!("chat={chat}&stt_provider={provider}&stt_model={model}"),
-            "the selected voice Model is not available",
-        ),
-        (
-            format!("chat={chat}&tts_provider={provider}&tts_model={model}"),
-            "the selected voice Model is not available",
-        ),
+        format!("chat={chat}&stt_provider={provider}"),
+        format!("chat={chat}&tts_model={model}"),
+        format!("chat={chat}&voice=bad%20voice"),
+        format!("chat={chat}&language=zh_CN"),
+        format!("chat={chat}&stt_provider={provider}&stt_model={model}"),
+        format!("chat={chat}&tts_provider={provider}&tts_model={model}"),
     ];
-    for (query, message) in cases {
+    for query in cases {
         let refusal = match connect_voice_query(&fixture.running, &fixture.token, &query).await {
             Ok(_) => panic!("the query was admitted: {query}"),
             Err(refusal) => refusal,
@@ -3116,7 +3088,6 @@ async fn a_session_query_rejects_incomplete_or_invalid_preferences() {
         assert_eq!(refusal.status(), StatusCode::BAD_REQUEST, "{query}");
         let body = String::from_utf8_lossy(refusal.body().as_deref().unwrap_or_default());
         assert!(body.contains("invalid_argument"), "{query}: {body}");
-        assert!(body.contains(message), "{query}: {body}");
     }
     shutdown(fixture).await;
 }

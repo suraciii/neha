@@ -675,8 +675,8 @@ impl Conversation {
         }
     }
 
-    /// Tells the client a sentence started; its text lets the client filter
-    /// its own playback out of the microphone.
+    /// Tells the client a sentence started; its text is remembered by the
+    /// Space's echo guard as the reference for what the microphone may hear.
     async fn announce(&mut self, seq: u32, text: &str) {
         // Trailing speech of an earlier reply must not hide a wait that has
         // already arrived: the listener still answers on screen.
