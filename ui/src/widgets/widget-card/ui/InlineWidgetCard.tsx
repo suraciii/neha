@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type { Card, PromoteWidgetResult, SendOutcome } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { externalLink } from "@/shared/lib/domain";
+import { byteSize, escapeControls } from "@/shared/lib/format";
 import { openShortcutLayer, type ResolvedTheme, resolvedTheme } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import CardPlaceholder from "@/shared/ui/CardPlaceholder";
@@ -20,8 +20,10 @@ import {
   clampWidgetHeight,
   DEFAULT_WIDGET_HEIGHT,
   MAX_PROPOSED_MESSAGE_CHARS,
+  MAX_WIDGET_COPY_CHARS,
   MAX_WIDGET_DOWNLOAD_BYTES,
   safeWidgetDownloadMeta,
+  safeWidgetExternalUrl,
   widgetCardReference,
   widgetExportFilename,
 } from "../model/widgetCardReference";
@@ -51,6 +53,12 @@ interface SandboxPayload {
   message?: unknown;
 }
 
+interface PendingDownload {
+  filename: string;
+  mime: string;
+  bytes: Uint8Array<ArrayBuffer>;
+}
+
 function sandboxTargetOrigin(): string {
   if (typeof window === "undefined") return "*";
   const origin = window.location.origin;
@@ -75,6 +83,8 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
   const [proposedText, setProposedText] = createSignal<string | null>(null);
   const [sendingProposal, setSendingProposal] = createSignal(false);
   const [proposalError, setProposalError] = createSignal(false);
+  const [pendingLink, setPendingLink] = createSignal<string | null>(null);
+  const [pendingDownload, setPendingDownload] = createSignal<PendingDownload | null>(null);
 
   const [promoting, setPromoting] = createSignal(false);
   const [promoted, setPromoted] = createSignal<PromoteWidgetResult | null>(null);
@@ -92,6 +102,12 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
   let latestAssets: LoadedWidgetAssets | null = null;
   let latestTheme: ResolvedTheme = "light";
   let isExpandedSnapshot = false;
+
+  function openExpanded() {
+    if (!active()) activate(true);
+    setExpanded(true);
+    queueMicrotask(() => expandButtonRef?.focus());
+  }
 
   function closeExpanded() {
     setExpanded(false);
@@ -275,6 +291,7 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
     if (!payload || typeof payload !== "object") return;
     switch (payload.type) {
       case "resize": {
+        if (isExpandedSnapshot) break;
         if (typeof payload.height === "number" && Number.isFinite(payload.height)) {
           setHeight(clampWidgetHeight(payload.height));
         }
@@ -291,6 +308,15 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
       }
       case "copy": {
         if (typeof payload.text !== "string") return;
+        if (payload.text.length > MAX_WIDGET_COPY_CHARS) return;
+        if (
+          typeof navigator !== "undefined" &&
+          "userActivation" in navigator &&
+          navigator.userActivation &&
+          !navigator.userActivation.isActive
+        ) {
+          return;
+        }
         const text = payload.text;
         if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
           void navigator.clipboard
@@ -309,13 +335,13 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
         if (meta === null || typeof payload.content !== "string") return;
         const bytes = new TextEncoder().encode(payload.content);
         if (bytes.byteLength > MAX_WIDGET_DOWNLOAD_BYTES) return;
-        triggerBlobDownload(meta.filename, bytes, meta.mime);
+        setPendingDownload({ filename: meta.filename, mime: meta.mime, bytes });
         break;
       }
       case "open-link": {
-        const safe = externalLink(payload.url);
-        if (safe !== null && typeof window !== "undefined") {
-          window.open(safe, "_blank", "noopener,noreferrer");
+        const safe = safeWidgetExternalUrl(payload.url);
+        if (safe !== null) {
+          setPendingLink(safe);
         }
         break;
       }
@@ -412,194 +438,267 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
   return (
     <Show when={parsed()} fallback={<CardPlaceholder kind={props.card.kind} />}>
       {(ref) => (
-        <section
-          ref={(el) => {
-            containerRef = el;
-          }}
-          class={`card widget-card${expanded() ? " widget-card--expanded" : ""}`}
-          aria-label={ref().input.title}
-        >
-          <header class="widget-card__head">
-            <div class="widget-card__title-wrap">
-              <span class="widget-card__title">{ref().input.title}</span>
-              <Show when={copiedNotice()}>
-                <span class="widget-card__status" role="status">
-                  {t("widget.copied")}
-                </span>
-              </Show>
-            </div>
-            <div class="widget-card__actions">
-              <Show when={props.canPromote !== false}>
-                <Show
-                  when={promoted()}
-                  fallback={
-                    <IconButton
-                      icon="file"
-                      size="xs"
+        <>
+          <Show when={expanded()}>
+            <div
+              class="widget-card__scrim"
+              data-widget-scrim=""
+              aria-hidden="true"
+              onClick={closeExpanded}
+            />
+          </Show>
+          {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal is set only alongside role="dialog" while expanded. */}
+          <section
+            ref={(el) => {
+              containerRef = el;
+            }}
+            class={`card widget-card${expanded() ? " widget-card--expanded" : ""}`}
+            role={expanded() ? "dialog" : undefined}
+            aria-modal={expanded() ? "true" : undefined}
+            aria-label={ref().input.title}
+          >
+            <header class="widget-card__head">
+              <div class="widget-card__title-wrap">
+                <span class="widget-card__title">{ref().input.title}</span>
+                <Show when={copiedNotice()}>
+                  <span class="widget-card__status" role="status">
+                    {t("widget.copied")}
+                  </span>
+                </Show>
+              </div>
+              <div class="widget-card__actions">
+                <Show when={props.canPromote !== false}>
+                  <Show
+                    when={promoted()}
+                    fallback={
+                      <IconButton
+                        icon="file"
+                        size="xs"
+                        variant="quiet"
+                        label={t("widget.savePage")}
+                        loading={promoting()}
+                        onClick={() => void handlePromote()}
+                      />
+                    }
+                  >
+                    {(saved) => (
+                      <span class="widget-card__saved">
+                        <Icon name="check" size="xs" />
+                        <span>{t("widget.savedPage")}</span>
+                        <Show when={props.onOpenPage}>
+                          {(openPage) => (
+                            <Button
+                              variant="link"
+                              size="sm"
+                              onClick={() => openPage()(saved().page)}
+                            >
+                              {t("widget.openPage")}
+                            </Button>
+                          )}
+                        </Show>
+                      </span>
+                    )}
+                  </Show>
+                </Show>
+                <IconButton
+                  icon="download"
+                  size="xs"
+                  variant="quiet"
+                  label={t("widget.exportHtml")}
+                  onClick={() => void handleExportHtml()}
+                />
+                <IconButton
+                  ref={(el) => {
+                    expandButtonRef = el;
+                  }}
+                  icon={expanded() ? "collapse" : "expand"}
+                  size="xs"
+                  variant="quiet"
+                  label={expanded() ? t("widget.collapse") : t("widget.expand")}
+                  ariaExpanded={expanded()}
+                  onClick={() => {
+                    if (expanded()) {
+                      closeExpanded();
+                    } else {
+                      openExpanded();
+                    }
+                  }}
+                />
+              </div>
+            </header>
+
+            <div
+              class="widget-card__viewport"
+              style={expanded() ? undefined : { height: `${height()}px` }}
+            >
+              <Show
+                when={active()}
+                fallback={
+                  <div class="widget-card__dehydrated">
+                    <Show when={ref().input.description}>
+                      {(desc) => <p class="widget-card__desc">{desc()}</p>}
+                    </Show>
+                    <Button variant="quiet" size="sm" onClick={() => activate(false)}>
+                      {t("widget.load")}
+                    </Button>
+                  </div>
+                }
+              >
+                <Show when={loading()}>
+                  <p class="widget-card__notice" role="status">
+                    {t("widget.loading")}
+                  </p>
+                </Show>
+                <Show when={loadError()}>
+                  <div class="widget-card__notice">
+                    <span>{t("widget.loadFailed")}</span>
+                    <Button
                       variant="quiet"
-                      label={t("widget.savePage")}
-                      loading={promoting()}
-                      onClick={() => void handlePromote()}
-                    />
-                  }
-                >
-                  {(saved) => (
-                    <span class="widget-card__saved">
-                      <Icon name="check" size="xs" />
-                      <span>{t("widget.savedPage")}</span>
-                      <Show when={props.onOpenPage}>
-                        {(openPage) => (
-                          <Button variant="link" size="sm" onClick={() => openPage()(saved().page)}>
-                            {t("widget.openPage")}
-                          </Button>
-                        )}
-                      </Show>
-                    </span>
-                  )}
+                      size="sm"
+                      onClick={() => setAttempt((count) => count + 1)}
+                    >
+                      {t("widget.retry")}
+                    </Button>
+                  </div>
+                </Show>
+                <Show when={navigated()}>
+                  <div class="widget-card__notice" role="alert">
+                    <span>{t("widget.navigated")}</span>
+                    <Button variant="quiet" size="sm" onClick={handleReload}>
+                      {t("widget.reload")}
+                    </Button>
+                  </div>
+                </Show>
+                <Show when={!loadError() && !navigated()}>
+                  <iframe
+                    ref={(el) => {
+                      frameRef = el;
+                    }}
+                    class="widget-card__frame"
+                    src={`${WIDGET_SANDBOX_URL}?r=${reloadSeq()}`}
+                    title={ref().input.title}
+                  />
                 </Show>
               </Show>
-              <IconButton
-                icon="download"
-                size="xs"
-                variant="quiet"
-                label={t("widget.exportHtml")}
-                onClick={() => void handleExportHtml()}
-              />
-              <IconButton
-                ref={(el) => {
-                  expandButtonRef = el;
-                }}
-                icon={expanded() ? "collapse" : "expand"}
-                size="xs"
-                variant="quiet"
-                label={expanded() ? t("widget.collapse") : t("widget.expand")}
-                ariaExpanded={expanded()}
-                onClick={() => {
-                  if (expanded()) {
-                    closeExpanded();
-                  } else {
-                    if (!active()) activate(true);
-                    setExpanded(true);
-                  }
-                }}
-              />
             </div>
-          </header>
 
-          <div
-            class="widget-card__viewport"
-            style={expanded() ? undefined : { height: `${height()}px` }}
-          >
-            <Show
-              when={active()}
-              fallback={
-                <div class="widget-card__dehydrated">
-                  <Show when={ref().input.description}>
-                    {(desc) => <p class="widget-card__desc">{desc()}</p>}
-                  </Show>
-                  <Button variant="quiet" size="sm" onClick={() => activate(false)}>
-                    {t("widget.load")}
-                  </Button>
-                </div>
-              }
-            >
-              <Show when={loading()}>
-                <p class="widget-card__notice" role="status">
-                  {t("widget.loading")}
-                </p>
-              </Show>
-              <Show when={loadError()}>
-                <div class="widget-card__notice">
-                  <span>{t("widget.loadFailed")}</span>
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    onClick={() => setAttempt((count) => count + 1)}
-                  >
-                    {t("widget.retry")}
-                  </Button>
-                </div>
-              </Show>
-              <Show when={navigated()}>
-                <div class="widget-card__notice" role="alert">
-                  <span>{t("widget.navigated")}</span>
-                  <Button variant="quiet" size="sm" onClick={handleReload}>
-                    {t("widget.reload")}
-                  </Button>
-                </div>
-              </Show>
-              <Show when={!loadError() && !navigated()}>
-                <iframe
-                  ref={(el) => {
-                    frameRef = el;
-                  }}
-                  class="widget-card__frame"
-                  src={`${WIDGET_SANDBOX_URL}?r=${reloadSeq()}`}
-                  title={ref().input.title}
-                />
-              </Show>
+            <Show when={runtimeError() || promoteError() || exportError()}>
+              <p class="widget-card__error" role="alert">
+                {promoteError()
+                  ? t("widget.savePageFailed")
+                  : exportError()
+                    ? t("widget.exportFailed")
+                    : t("widget.runtimeError")}
+              </p>
             </Show>
-          </div>
 
-          <Show when={runtimeError() || promoteError() || exportError()}>
-            <p class="widget-card__error" role="alert">
-              {promoteError()
-                ? t("widget.savePageFailed")
-                : exportError()
-                  ? t("widget.exportFailed")
-                  : t("widget.runtimeError")}
-            </p>
-          </Show>
+            <Show when={proposedText()}>
+              {(proposal) => (
+                <section class="widget-card__proposal" aria-label={t("widget.propose.title")}>
+                  <div class="widget-card__proposal-copy">
+                    <span class="widget-card__proposal-label">{t("widget.propose.title")}</span>
+                    <p class="widget-card__proposal-text">{proposal()}</p>
+                    <Show when={proposalError()}>
+                      <span class="widget-card__error" role="alert">
+                        {t("widget.propose.failed")}
+                      </span>
+                    </Show>
+                  </div>
+                  <div class="widget-card__proposal-actions">
+                    <Show when={props.onSend}>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        loading={sendingProposal()}
+                        onClick={() => void handleSendProposal()}
+                      >
+                        {t("widget.propose.send")}
+                      </Button>
+                    </Show>
+                    <Show when={props.onPrompt}>
+                      <Button
+                        variant={props.onSend ? "quiet" : "primary"}
+                        size="sm"
+                        disabled={sendingProposal()}
+                        onClick={handleEditProposal}
+                      >
+                        {t("widget.propose.edit")}
+                      </Button>
+                    </Show>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={sendingProposal()}
+                      onClick={() => {
+                        setProposedText(null);
+                        setProposalError(false);
+                      }}
+                    >
+                      {t("widget.propose.dismiss")}
+                    </Button>
+                  </div>
+                </section>
+              )}
+            </Show>
 
-          <Show when={proposedText()}>
-            {(proposal) => (
-              <section class="widget-card__proposal" aria-label={t("widget.propose.title")}>
-                <div class="widget-card__proposal-copy">
-                  <span class="widget-card__proposal-label">{t("widget.propose.title")}</span>
-                  <p class="widget-card__proposal-text">{proposal()}</p>
-                  <Show when={proposalError()}>
-                    <span class="widget-card__error" role="alert">
-                      {t("widget.propose.failed")}
-                    </span>
-                  </Show>
-                </div>
-                <div class="widget-card__proposal-actions">
-                  <Show when={props.onSend}>
+            <Show when={pendingLink()}>
+              {(url) => (
+                <section class="widget-card__proposal" aria-label={t("widget.openLink.title")}>
+                  <div class="widget-card__proposal-copy">
+                    <span class="widget-card__proposal-label">{t("widget.openLink.title")}</span>
+                    <p class="widget-card__proposal-text widget-card__proposal-mono">
+                      {escapeControls(url())}
+                    </p>
+                  </div>
+                  <div class="widget-card__proposal-actions">
                     <Button
                       variant="primary"
                       size="sm"
-                      loading={sendingProposal()}
-                      onClick={() => void handleSendProposal()}
+                      href={url()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => setPendingLink(null)}
                     >
-                      {t("widget.propose.send")}
+                      {t("widget.openLink.open")}
                     </Button>
-                  </Show>
-                  <Show when={props.onPrompt}>
+                    <Button variant="ghost" size="sm" onClick={() => setPendingLink(null)}>
+                      {t("widget.propose.dismiss")}
+                    </Button>
+                  </div>
+                </section>
+              )}
+            </Show>
+
+            <Show when={pendingDownload()}>
+              {(download) => (
+                <section class="widget-card__proposal" aria-label={t("widget.download.title")}>
+                  <div class="widget-card__proposal-copy">
+                    <span class="widget-card__proposal-label">{t("widget.download.title")}</span>
+                    <p class="widget-card__proposal-text widget-card__proposal-mono">
+                      {`${escapeControls(download().filename)} (${byteSize(download().bytes.byteLength)})`}
+                    </p>
+                  </div>
+                  <div class="widget-card__proposal-actions">
                     <Button
-                      variant={props.onSend ? "quiet" : "primary"}
+                      variant="primary"
                       size="sm"
-                      disabled={sendingProposal()}
-                      onClick={handleEditProposal}
+                      onClick={() => {
+                        const current = download();
+                        triggerBlobDownload(current.filename, current.bytes, current.mime);
+                        setPendingDownload(null);
+                      }}
                     >
-                      {t("widget.propose.edit")}
+                      {t("widget.download.confirm")}
                     </Button>
-                  </Show>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={sendingProposal()}
-                    onClick={() => {
-                      setProposedText(null);
-                      setProposalError(false);
-                    }}
-                  >
-                    {t("widget.propose.dismiss")}
-                  </Button>
-                </div>
-              </section>
-            )}
-          </Show>
-        </section>
+                    <Button variant="ghost" size="sm" onClick={() => setPendingDownload(null)}>
+                      {t("widget.propose.dismiss")}
+                    </Button>
+                  </div>
+                </section>
+              )}
+            </Show>
+          </section>
+        </>
       )}
     </Show>
   );

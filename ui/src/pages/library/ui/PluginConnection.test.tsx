@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { McpServer } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
@@ -389,5 +389,50 @@ describe("PluginConnection credential scope", () => {
     );
     expect(labels).not.toContain(t("plugins.connection.useToken"));
     expect(labels).not.toContain(t("integrations.signIn"));
+  });
+
+  it("preserves in-progress token input and manual collapse across background mcp_list refreshes", async () => {
+    const authNeeded: McpServer = {
+      ...disconnected,
+      reason: "auth_required",
+    };
+    const [servers, setServers] = createSignal<McpServer[]>([{ ...authNeeded }]);
+    const onOAuthInfo = vi.fn(async () => oauthInfo());
+    const view = render(() => (
+      <PluginConnection
+        servers={servers()}
+        accountId="u1"
+        isAdmin={true}
+        members={1}
+        busy={false}
+        scope="space"
+        onScopeChange={vi.fn()}
+        onSignIn={vi.fn(async () => {})}
+        onConnect={vi.fn(async () => {})}
+        onRetry={vi.fn(async () => {})}
+        onOAuthInfo={onOAuthInfo}
+        onOAuthClientSet={vi.fn(async () => true)}
+        onOAuthClientClear={vi.fn(async () => true)}
+      />
+    ));
+    flush();
+
+    await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
+    const input = element<HTMLInputElement>(view, 'input[name="connection_token_s1"]');
+    flush(() => fireEvent.input(input, { target: { value: "ghp_in_progress_pat" } }));
+    expect(input.value).toBe("ghp_in_progress_pat");
+
+    // Simulate a background mcp_list refresh delivering a new array reference
+    // with the same server ID and connection state.
+    flush(() => setServers([{ ...authNeeded }]));
+    expect(element<HTMLInputElement>(view, 'input[name="connection_token_s1"]').value).toBe(
+      "ghp_in_progress_pat",
+    );
+
+    // Manually collapsing the token form must stay collapsed across refreshes.
+    flush(() => fireEvent.click(button(view, t("plugins.connection.useToken"))));
+    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
+    flush(() => setServers([{ ...authNeeded }]));
+    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
   });
 });

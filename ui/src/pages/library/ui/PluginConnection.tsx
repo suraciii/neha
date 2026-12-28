@@ -146,12 +146,24 @@ export default function PluginConnection(props: PluginConnectionProps) {
   // prompt waits for the answer instead of flickering during the request.
   const showSecretRequired = () => !props.busy && needsSecret() && oauthInteracted();
 
+  let lastResetSignature: string | undefined;
   createEffect(
-    () => [props.servers, props.isAdmin, props.accountId] as const,
-    ([servers]) => {
+    () =>
+      `${props.accountId}|${props.isAdmin}|${props.servers
+        .map((server) => `${server.server}:${server.connected}`)
+        .join(",")}`,
+    (signature) => {
+      if (signature === lastResetSignature) return;
+      lastResetSignature = signature;
       manuallyClosed.clear();
       setConnecting(null);
       setToken("");
+    },
+  );
+
+  createEffect(
+    () => [props.servers, props.isAdmin, props.accountId] as const,
+    ([servers]) => {
       untrack(() => {
         for (const server of servers) {
           if (

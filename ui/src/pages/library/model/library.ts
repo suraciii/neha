@@ -942,8 +942,25 @@ export function createLibrary(deps: LibraryDeps) {
       if (surface !== "dialog") setLibraryError(message);
       return { plugin: null, error: message };
     }
-    if (packages().some((known) => known.name === entry.name)) {
-      return { plugin: null, error: null };
+    const existing = packages().find((known) => known.name === entry.name);
+    if (existing !== undefined) {
+      installSubmitInFlight = true;
+      beginLibraryWork();
+      if (surface !== "dialog") setBrowseError(null);
+      try {
+        const detail = await readPackage(existing.plugin, true);
+        if (detail === null) {
+          const message = options.displayName
+            ? t("plugins.install.failed", { name: options.displayName })
+            : t("error.generic");
+          if (surface !== "dialog") setBrowseError(message);
+          return { plugin: null, error: message };
+        }
+        return { plugin: detail, error: null };
+      } finally {
+        installSubmitInFlight = false;
+        endLibraryWork();
+      }
     }
     const base = browseBase(entry, browseView());
     if (base === null) return { plugin: null, error: null };

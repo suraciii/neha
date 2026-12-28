@@ -54,10 +54,12 @@ final class SpaceWebViewClient extends WebViewClient {
                 activity.showError();
                 return true;
             }
+            if (!request.isForMainFrame()) return true;
             activity.openExternal(url);
             return true;
         }
         if (scheme.equals("about")) return false;
+        if (!request.isForMainFrame()) return true;
         activity.openExternal(url);
         return true;
     }

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  AccountCreditSummary,
   Bot,
   BotAccess,
   BotTemplateStatusResult,
@@ -12,6 +13,7 @@ import type {
   McpServer,
   MemoryList,
   Model,
+  Provider,
   ResponseMode,
   Skill,
   User,
@@ -46,6 +48,8 @@ interface Options {
   mobile?: boolean;
   memories?: MemoryList;
   models?: Model[];
+  providers?: Provider[];
+  deploymentCredit?: AccountCreditSummary | null;
   allowPersonalProviders?: boolean;
   computer?: Computer | null;
   computers?: Computer[];
@@ -135,7 +139,8 @@ function renderPanel(options: Options = {}) {
       computer={options.computer ?? null}
       computers={options.computers ?? []}
       models={options.models ?? []}
-      providers={[]}
+      providers={options.providers ?? []}
+      deploymentCredit={options.deploymentCredit}
       allowPersonalProviders={options.allowPersonalProviders}
       rules={[]}
       memories={options.memories ?? memories()}
@@ -2332,6 +2337,120 @@ describe("sharing a Bot", () => {
     );
     createInvite.mockRestore();
     Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("hides the one-click default model switch in Share when the default is credit-blocked or unusable", async () => {
+    const base = space.models[0];
+    if (!base) throw new Error("no default Model");
+    const personalModel: Model = {
+      ...base,
+      id: "m-personal",
+      name: "personal-fast",
+      display_name: "Personal Fast",
+      scope: "personal",
+      is_default: false,
+    };
+    const paidDeploymentDefault: Model = {
+      ...base,
+      id: "m-deploy-paid",
+      name: "deploy-paid",
+      display_name: "Deployment Paid",
+      scope: "deployment",
+      is_default: true,
+      tools: true,
+      pricing: { input: 2_500_000, output: 10_000_000 },
+    };
+    const freeDeploymentDefault: Model = {
+      ...base,
+      id: "m-deploy-free",
+      name: "deploy-free",
+      display_name: "Deployment Free",
+      scope: "deployment",
+      is_default: true,
+      tools: true,
+      pricing: { input: 0, output: 0 },
+    };
+    const disabledDefault: Model = {
+      ...base,
+      id: "m-disabled",
+      name: "space-disabled",
+      display_name: "Space Disabled",
+      scope: "space",
+      is_default: true,
+      tools: true,
+      overrides: { enabled: false },
+    };
+    const nonToolDefault: Model = {
+      ...base,
+      id: "m-notools",
+      name: "space-notools",
+      display_name: "Space NoTools",
+      scope: "space",
+      is_default: true,
+      tools: false,
+    };
+    const botWithPersonal: Bot = {
+      ...space.bot,
+      model: "m-personal",
+      uses_personal_model: true,
+    };
+
+    const credit = (overrides: Partial<AccountCreditSummary> = {}): AccountCreditSummary => ({
+      granted_micro_usd: 1_000_000,
+      spent_micro_usd: 500_000,
+      compute_spent_micro_usd: 0,
+      model_spent_micro_usd: 500_000,
+      remaining_micro_usd: 500_000,
+      low_credit: false,
+      exhausted: false,
+      suspended: false,
+      global_paused: false,
+      ...overrides,
+    });
+    const cases: {
+      models: Model[];
+      deploymentCredit: AccountCreditSummary | null;
+    }[] = [
+      {
+        models: [personalModel, paidDeploymentDefault],
+        deploymentCredit: credit({
+          spent_micro_usd: 1_000_000,
+          model_spent_micro_usd: 1_000_000,
+          remaining_micro_usd: 0,
+          exhausted: true,
+        }),
+      },
+      {
+        models: [personalModel, freeDeploymentDefault],
+        deploymentCredit: credit({ global_paused: true }),
+      },
+      {
+        models: [personalModel, freeDeploymentDefault],
+        deploymentCredit: credit({ suspended: true }),
+      },
+      { models: [personalModel, disabledDefault], deploymentCredit: null },
+      { models: [personalModel, nonToolDefault], deploymentCredit: null },
+    ];
+
+    for (const scenario of cases) {
+      const view = renderPanel({
+        bot: botWithPersonal,
+        users: spaceUsers(member("u2", "Grace")),
+        models: scenario.models,
+        deploymentCredit: scenario.deploymentCredit,
+      });
+      openShare(view);
+      flush(() => fireEvent.click(shareAvatar("u2")));
+      await waitFor(() =>
+        expect(shareSheet().querySelector("[data-personal-model-note]")).toBeTruthy(),
+      );
+      expect(shareSheet().querySelector("[data-bot-share-use-default-model]")).toBeNull();
+      const switchBtn = [...shareSheet().querySelectorAll<HTMLButtonElement>("button")].find(
+        (btn) => btn.textContent?.trim() === t("bot.share.switchModel"),
+      );
+      expect(switchBtn).toBeTruthy();
+      cleanup();
+    }
   });
 
   it("keeps the Group response mode on the home, saving and rolling back independently", async () => {

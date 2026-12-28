@@ -178,12 +178,7 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
     function sendHeight(explicit) {
       var h = typeof explicit === "number" && isFinite(explicit)
         ? Math.ceil(explicit)
-        : Math.ceil(
-            Math.max(
-              document.body ? document.body.scrollHeight : 0,
-              document.documentElement ? document.documentElement.scrollHeight : 0
-            )
-          );
+        : Math.ceil(document.body ? document.body.scrollHeight : 0);
       if (h <= 0 || h === lastHeight) return;
       lastHeight = h;
       try {
@@ -256,7 +251,6 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
         try {
           var ro = new ResizeObserver(scheduleMeasure);
           ro.observe(document.body);
-          ro.observe(document.documentElement);
         } catch (_) {}
       }
     });
@@ -409,10 +403,8 @@ pub(crate) const STANDALONE_NEHA_SHIM: &str = r##"(function () {
   var ALLOWED_EXT = {
     ".csv": "text/csv;charset=utf-8",
     ".json": "application/json;charset=utf-8",
-    ".svg": "image/svg+xml;charset=utf-8",
     ".txt": "text/plain;charset=utf-8",
-    ".md": "text/markdown;charset=utf-8",
-    ".html": "text/html;charset=utf-8"
+    ".md": "text/markdown;charset=utf-8"
   };
   var MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024;
   var mq = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
@@ -1019,6 +1011,10 @@ mod tests {
         assert!(WIDGET_SANDBOX_PAGE.contains("connect-src 'none'"));
         assert!(WIDGET_SANDBOX_PAGE.contains("proposeMessage"));
         assert!(WIDGET_SANDBOX_PAGE.contains("onThemeChange"));
+        assert!(!WIDGET_SANDBOX_PAGE.contains("documentElement.scrollHeight"));
+        assert!(!WIDGET_SANDBOX_PAGE.contains("ro.observe(document.documentElement)"));
+        assert!(!STANDALONE_NEHA_SHIM.contains("\".html\""));
+        assert!(!STANDALONE_NEHA_SHIM.contains("\".svg\""));
     }
 
     #[test]

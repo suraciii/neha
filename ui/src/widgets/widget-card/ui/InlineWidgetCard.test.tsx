@@ -1,10 +1,13 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Card, SendOutcome } from "@/shared/api";
 import { assembleExportHtml, clearWidgetAssetCache } from "../model/widgetAssets";
 import {
   clampWidgetHeight,
+  MAX_WIDGET_COPY_CHARS,
   safeWidgetDownloadFilename,
+  safeWidgetExternalUrl,
   WIDGET_CARD_KIND,
   widgetCardReference,
 } from "../model/widgetCardReference";
@@ -55,11 +58,29 @@ describe("widgetCardReference & helpers", () => {
     expect(clampWidgetHeight(undefined)).toBe(320);
 
     expect(safeWidgetDownloadFilename("report.csv")).toBe("report.csv");
-    expect(safeWidgetDownloadFilename("../dir/chart.SVG")).toBe("chart.SVG");
+    expect(safeWidgetDownloadFilename("../dir/data.JSON")).toBe("data.JSON");
+    expect(safeWidgetDownloadFilename("notes.md")).toBe("notes.md");
+    expect(safeWidgetDownloadFilename("log.txt")).toBe("log.txt");
+    expect(safeWidgetDownloadFilename("../dir/chart.SVG")).toBeNull();
+    expect(safeWidgetDownloadFilename("page.html")).toBeNull();
     expect(safeWidgetDownloadFilename("payload.exe")).toBeNull();
     expect(safeWidgetDownloadFilename("script.sh")).toBeNull();
     expect(safeWidgetDownloadFilename("run.js")).toBeNull();
     expect(safeWidgetDownloadFilename(".hidden.txt")).toBeNull();
+  });
+
+  it("restricts widget external links to https and loopback http without credentials or controls", () => {
+    expect(safeWidgetExternalUrl("https://example.com/docs?q=1")).toBe(
+      "https://example.com/docs?q=1",
+    );
+    expect(safeWidgetExternalUrl("http://localhost:3000/app")).toBe("http://localhost:3000/app");
+    expect(safeWidgetExternalUrl("http://127.0.0.1:8080/")).toBe("http://127.0.0.1:8080/");
+    expect(safeWidgetExternalUrl("http://[::1]:8080/")).toBe("http://[::1]:8080/");
+    expect(safeWidgetExternalUrl("mailto:user@example.com")).toBeNull();
+    expect(safeWidgetExternalUrl("http://example.com/insecure")).toBeNull();
+    expect(safeWidgetExternalUrl("https://user:pass@example.com/")).toBeNull();
+    expect(safeWidgetExternalUrl("https://example.com/a\nb")).toBeNull();
+    expect(safeWidgetExternalUrl(`https://example.com/${"a".repeat(4100)}`)).toBeNull();
   });
 
   it("assembles standalone export HTML without $ replacement corruption or header bypass", () => {
@@ -217,5 +238,212 @@ describe("InlineWidgetCard", () => {
       }),
     );
     expect(view.container.textContent).not.toContain("Should be ignored");
+  });
+
+  it("gates open-link behind host confirmation with a real anchor and rejects disallowed schemes", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>links</div>", { status: 200 })),
+    );
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const view = render(() => <InlineWidgetCard card={widgetCard()} messageId="msg-link" />);
+    const frame = (await waitFor(() => view.getByTitle("Compound Interest"))) as HTMLIFrameElement;
+
+    // Disallowed schemes (mailto:, plain http:) never surface a confirmation bar.
+    for (const bad of ["mailto:a@example.com", "http://evil.example/phish"]) {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: { neha: "widget-message", payload: { type: "open-link", url: bad } },
+        }),
+      );
+    }
+    expect(view.queryByRole("link", { name: "Open link" })).toBeNull();
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // Valid https link shows a confirmation bar with an anchor and never calls window.open.
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.contentWindow,
+        data: {
+          neha: "widget-message",
+          payload: { type: "open-link", url: "https://example.com/report" },
+        },
+      }),
+    );
+    const link = (await waitFor(() =>
+      view.getByRole("link", { name: "Open link" }),
+    )) as HTMLAnchorElement;
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(link.getAttribute("href")).toBe("https://example.com/report");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(view.container.textContent).toContain("https://example.com/report");
+
+    flush(() => fireEvent.click(link));
+    expect(view.queryByRole("link", { name: "Open link" })).toBeNull();
+  });
+
+  it("gates download behind host confirmation and rejects active markup formats", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>download</div>", { status: 200 })),
+    );
+    const createObjectURL = vi.fn(() => "blob:test-download");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL,
+      revokeObjectURL,
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    const view = render(() => <InlineWidgetCard card={widgetCard()} messageId="msg-dl" />);
+    const frame = (await waitFor(() => view.getByTitle("Compound Interest"))) as HTMLIFrameElement;
+
+    // Active markup extensions (.html, .svg) are rejected.
+    for (const filename of ["evil.html", "chart.svg"]) {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: {
+            neha: "widget-message",
+            payload: { type: "download", filename, content: "<script>alert(1)</script>" },
+          },
+        }),
+      );
+    }
+    expect(view.queryByRole("button", { name: "Download" })).toBeNull();
+
+    // Safe CSV download waits for explicit user confirmation.
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.contentWindow,
+        data: {
+          neha: "widget-message",
+          payload: { type: "download", filename: "rates.csv", content: "year,rate\n10,7.5\n" },
+        },
+      }),
+    );
+    const confirmBtn = await waitFor(() => view.getByRole("button", { name: "Download" }));
+    expect(view.container.textContent).toContain("rates.csv");
+    expect(view.container.textContent).toContain("17 B");
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(clickSpy).not.toHaveBeenCalled();
+
+    flush(() => fireEvent.click(confirmBtn));
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("button", { name: "Download" })).toBeNull();
+  });
+
+  it("requires active userActivation and caps copy payloads at 100k chars", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>copy</div>", { status: 200 })),
+    );
+    const writeText = vi.fn(async () => {});
+    const originalClipboard = navigator.clipboard;
+    const originalActivation = (navigator as { userActivation?: unknown }).userActivation;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      const view = render(() => <InlineWidgetCard card={widgetCard()} messageId="msg-copy" />);
+      const frame = (await waitFor(() =>
+        view.getByTitle("Compound Interest"),
+      )) as HTMLIFrameElement;
+
+      Object.defineProperty(navigator, "userActivation", {
+        configurable: true,
+        value: { isActive: false },
+      });
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: { neha: "widget-message", payload: { type: "copy", text: "blocked" } },
+        }),
+      );
+      expect(writeText).not.toHaveBeenCalled();
+
+      Object.defineProperty(navigator, "userActivation", {
+        configurable: true,
+        value: { isActive: true },
+      });
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: {
+            neha: "widget-message",
+            payload: { type: "copy", text: "x".repeat(MAX_WIDGET_COPY_CHARS + 1) },
+          },
+        }),
+      );
+      expect(writeText).not.toHaveBeenCalled();
+
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: { neha: "widget-message", payload: { type: "copy", text: "allowed" } },
+        }),
+      );
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("allowed"));
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+      if (originalActivation === undefined) {
+        Reflect.deleteProperty(navigator, "userActivation");
+      } else {
+        Object.defineProperty(navigator, "userActivation", {
+          configurable: true,
+          value: originalActivation,
+        });
+      }
+    }
+  });
+
+  it("sets dialog semantics, renders a scrim, moves focus, and ignores resize while expanded", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>expand</div>", { status: 200 })),
+    );
+    const view = render(() => <InlineWidgetCard card={widgetCard()} messageId="msg-expand" />);
+    const frame = (await waitFor(() => view.getByTitle("Compound Interest"))) as HTMLIFrameElement;
+
+    const expandBtn = view.getByRole("button", { name: "Expand" });
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(view.container.querySelector("[data-widget-scrim]")).toBeNull();
+
+    flush(() => fireEvent.click(expandBtn));
+    const dialog = view.getByRole("dialog", { name: "Compound Interest" });
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    const scrim = view.container.querySelector("[data-widget-scrim]");
+    expect(scrim).not.toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.getByRole("button", { name: "Close expanded view" }),
+      ),
+    );
+
+    // Resize messages received while fullscreen must not latch inline height to 560px.
+    flush(() =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: { neha: "widget-message", payload: { type: "resize", height: 900 } },
+        }),
+      ),
+    );
+
+    flush(() => fireEvent.click(scrim as HTMLElement));
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(view.container.querySelector("[data-widget-scrim]")).toBeNull();
+    expect((frame.parentElement as HTMLElement).style.height).toBe("360px");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Expand" })),
+    );
   });
 });

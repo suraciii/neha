@@ -2277,6 +2277,10 @@ const app = {
   "widget.propose.edit": "Edit",
   "widget.propose.dismiss": "Dismiss",
   "widget.propose.failed": "Message could not be sent.",
+  "widget.openLink.title": "Open this link?",
+  "widget.openLink.open": "Open link",
+  "widget.download.title": "Download this file?",
+  "widget.download.confirm": "Download",
   "page.export.print": "Print or save as PDF",
   "page.export.print.failed":
     "Printing could not start. Download the page and print it from your computer instead.",

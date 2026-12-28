@@ -319,6 +319,29 @@ describe("Plugins Discover", () => {
     expect(element(view, "[data-package-detail]").querySelector('[role="alert"]')).toBeNull();
   });
 
+  it("opens the installed package on retry after a 1-click install hits a transient detail-read failure", async () => {
+    const { ProtocolError } = await import("@/shared/api");
+    space.refuse.plugin_detail = new ProtocolError("unavailable", "try again");
+    const view = await boot();
+
+    click(rowButton(row(view, "context7"), "Install"));
+    await waitFor(() => expect(space.packages.some((pkg) => pkg.name === "context7")).toBe(true));
+    const retryBtn = await waitFor(() => button(view, "Try again"));
+    const installCallsBeforeRetry = space.asked.filter(
+      (name) => name === "plugin_install_index",
+    ).length;
+
+    delete space.refuse.plugin_detail;
+    click(retryBtn);
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
+    );
+    expect(element(view, "[data-package-detail]").querySelector('[role="alert"]')).toBeNull();
+    expect(space.asked.filter((name) => name === "plugin_install_index")).toHaveLength(
+      installCallsBeforeRetry,
+    );
+  });
+
   it("clears a stale built-in install retry handler when a subsequent unrelated Discover error occurs", async () => {
     const { ProtocolError } = await import("@/shared/api");
     space.refuse.plugin_install_index = new ProtocolError("unavailable", "try again");
