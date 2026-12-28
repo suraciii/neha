@@ -190,6 +190,8 @@ pub(super) enum AudioEvent {
         seq: u32,
         result: Result<(), TtsFailure>,
     },
+    /// Every sentence of one CosyVoice turn ended and its socket closed.
+    TurnEnded { epoch: u64 },
 }
 
 /// One thing the listener said, as it arrives.

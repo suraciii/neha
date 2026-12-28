@@ -292,6 +292,19 @@ Models, and a failed realtime session keep the local gate and the existing
 start/finish frames; a failed realtime session falls back without ending the
 conversation.
 
+**Streaming speech synthesis.** For a CosyVoice Model, the Space opens one synthesis
+session when a spoken reply starts and keeps it for that reply: later sentences
+arrive on the same connection, and a step pause (for example while a tool runs)
+finishes the current synthesis task while keeping the connection for the next
+sentence. The first sentence can be split earlier, at a comma or other
+punctuation after a few characters; later sentences are merged more generously,
+so the reply starts sooner while subsequent sentences arrive together. If the
+synthesis session fails before producing audio for the current sentence, that
+sentence and the rest of the reply use the speech endpoint once; a failure after
+audio began ends that sentence without retrying it. Barge-in closes the
+synthesis session. Each accepted sentence still writes its own `speech` ledger
+row.
+
 **Echo and microphones.** Hands-free conversation asks the browser for echo
 cancellation and gates capture locally; on browsers that cannot provide a
 loopback echo reference the Dock still works, but echo from the Bot's own

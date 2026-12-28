@@ -43,6 +43,17 @@ pub(super) struct Conversation {
     /// a Done that was already queued for one is ignored so it cannot free a
     /// slot a second time.
     pub(super) aborted_tts: BTreeSet<u32>,
+    /// The active CosyVoice turn; one socket serves every sentence until the
+    /// speaker turn ends or playback stops.
+    pub(super) tts_turn: Option<TtsTurn>,
+    /// Sentences fed to the turn and not yet Done.
+    pub(super) tts_turn_seqs: BTreeSet<u32>,
+    /// A RunStep paused the turn's task; the socket stays open for the next
+    /// text.
+    pub(super) tts_pause_pending: bool,
+    /// The speaker turn has no more speech: close the turn after every
+    /// queued sentence was fed and finished.
+    pub(super) tts_end_pending: bool,
     /// Whether a realtime transcription attempt already failed in this
     /// conversation; the recording endpoint serves the rest of it.
     pub(super) stt_fallback: bool,
@@ -117,6 +128,9 @@ impl Drop for Conversation {
         }
         for (_, task) in self.tts_tasks.drain() {
             task.abort();
+        }
+        if let Some(turn) = self.tts_turn.take() {
+            turn.abort();
         }
     }
 }
@@ -543,6 +557,7 @@ impl Conversation {
         if self.speak_run == Some(run) {
             self.working_tool = None;
             self.working_announced = false;
+            self.prewarm_tts_turn();
             let sentences = self.spoken.push(text);
             for sentence in sentences {
                 self.enqueue_sentence(sentence, run);
@@ -572,12 +587,22 @@ impl Conversation {
         }
         self.spoken.reset();
         let dropped = self.speech.drop_unsent_for(run);
+        let mut turn_drops = BTreeSet::new();
         for seq in dropped {
-            if let Some(task) = self.tts_tasks.remove(&seq) {
+            if self.tts_turn_seqs.remove(&seq) {
+                self.synthesizing = self.synthesizing.saturating_sub(1);
+                self.aborted_tts.insert(seq);
+                turn_drops.insert(seq);
+            } else if let Some(task) = self.tts_tasks.remove(&seq) {
                 task.abort();
                 self.aborted_tts.insert(seq);
                 self.synthesizing = self.synthesizing.saturating_sub(1);
             }
+        }
+        if !turn_drops.is_empty()
+            && let Some(turn) = &self.tts_turn
+        {
+            turn.drop_seqs(turn_drops);
         }
         self.pump();
     }
@@ -599,7 +624,8 @@ impl Conversation {
         self.pump();
     }
 
-    /// Starts synthesizing queued sentences, up to the concurrency bound.
+    /// Starts synthesizing queued sentences: HTTP spawns one task per
+    /// sentence, while a CosyVoice turn receives every due sentence in order.
     fn pump(&mut self) {
         let Some((target, wire, voice)) = self
             .tts
@@ -608,6 +634,10 @@ impl Conversation {
         else {
             return;
         };
+        if wire == TtsWire::Cosyvoice {
+            self.pump_cosyvoice_turn();
+            return;
+        }
         let slots = MAX_SYNTHESIZING.saturating_sub(self.synthesizing);
         let due: Vec<(u32, String)> = self.speech.due(slots).collect();
         for (seq, text) in due {
@@ -628,6 +658,121 @@ impl Conversation {
                 audio: self.audio.clone(),
             });
             self.tts_tasks.insert(seq, task);
+        }
+    }
+
+    /// Starts a turn's connection early when a speaker reply begins.
+    fn prewarm_tts_turn(&mut self) {
+        self.clear_stale_tts_turn();
+        if !self
+            .tts
+            .as_ref()
+            .is_some_and(|plan| plan.wire == TtsWire::Cosyvoice)
+        {
+            return;
+        }
+        if self.tts_turn.as_ref().is_some_and(|turn| turn.ending) {
+            return;
+        }
+        self.ensure_tts_turn(true);
+    }
+
+    /// Creates the turn for this speaker, optionally connecting its task
+    /// before the first sentence is known.
+    fn ensure_tts_turn(&mut self, prewarm: bool) {
+        self.clear_stale_tts_turn();
+        if self.tts_turn.is_some() {
+            return;
+        }
+        let Some(plan) = self.tts.as_ref() else {
+            return;
+        };
+        if plan.wire != TtsWire::Cosyvoice {
+            return;
+        }
+        let turn = spawn_tts_turn(TtsTurnConfig {
+            server: Arc::clone(&self.server),
+            account: self.account.id,
+            chat: self.chat,
+            bot: self.bot,
+            bot_name: self.bot_name.clone(),
+            target: plan.target.clone(),
+            voice: plan.voice.clone(),
+            epoch: *self.epoch.borrow(),
+            epoch_rx: self.epoch.subscribe(),
+            audio: self.audio.clone(),
+        });
+        if prewarm {
+            turn.prewarm();
+        }
+        self.tts_turn = Some(turn);
+    }
+
+    /// Feeds every due sentence to the CosyVoice turn and flushes a pending
+    /// pause or end once no queued sentence remains unstarted.
+    fn pump_cosyvoice_turn(&mut self) {
+        self.clear_stale_tts_turn();
+        if self.tts_turn.as_ref().is_some_and(|turn| turn.ending) {
+            return;
+        }
+        let due: Vec<(u32, String)> = self.speech.due(usize::MAX).collect();
+        if due.is_empty() {
+            if self.tts_turn.is_none() {
+                self.tts_pause_pending = false;
+                self.tts_end_pending = false;
+                return;
+            }
+            self.flush_tts_turn_flags();
+            return;
+        }
+        self.ensure_tts_turn(false);
+        for (seq, text) in due {
+            self.speech.start(seq);
+            self.synthesizing += 1;
+            self.tts_turn_seqs.insert(seq);
+            if let Some(turn) = &self.tts_turn {
+                turn.sentence(seq, text);
+            }
+        }
+        self.flush_tts_turn_flags();
+    }
+
+    /// Drops a turn whose playback epoch was superseded by a barge-in or
+    /// stop_work; its task already returned and closed its socket.
+    fn clear_stale_tts_turn(&mut self) {
+        let current = *self.epoch.borrow();
+        if self
+            .tts_turn
+            .as_ref()
+            .is_some_and(|turn| turn.epoch != current)
+        {
+            self.tts_turn = None;
+            self.tts_turn_seqs.clear();
+            self.tts_pause_pending = false;
+            self.tts_end_pending = false;
+        }
+    }
+
+    /// Sends the pending Pause or End only after every queued sentence was
+    /// fed to the turn.
+    fn flush_tts_turn_flags(&mut self) {
+        if self.tts_turn.as_ref().is_some_and(|turn| turn.ending) {
+            return;
+        }
+        if self.speech.due(1).next().is_some() {
+            return;
+        }
+        if self.tts_end_pending {
+            self.tts_pause_pending = false;
+            self.tts_end_pending = false;
+            if let Some(turn) = self.tts_turn.as_mut() {
+                turn.end();
+            }
+        } else if self.tts_pause_pending {
+            self.tts_pause_pending = false;
+            if let Some(turn) = self.tts_turn.as_ref() {
+                turn.pause();
+            }
         }
     }
 
@@ -681,7 +826,9 @@ impl Conversation {
                     // not free a second one.
                     return;
                 }
-                self.tts_tasks.remove(&seq);
+                if !self.tts_turn_seqs.remove(&seq) {
+                    self.tts_tasks.remove(&seq);
+                }
                 let _ = retire_synthesis(epoch == current, &mut self.synthesizing);
                 let is_head = self
                     .speech
@@ -695,6 +842,19 @@ impl Conversation {
                     pending.failed = result.err();
                 }
                 self.advance().await;
+                self.pump();
+                self.settle().await;
+            }
+            AudioEvent::TurnEnded { epoch } => {
+                if epoch != current {
+                    return;
+                }
+                if let Some(turn) = self.tts_turn.take() {
+                    drop(turn);
+                }
+                let leftover = self.tts_turn_seqs.len();
+                self.tts_turn_seqs.clear();
+                self.synthesizing = self.synthesizing.saturating_sub(leftover);
                 self.pump();
                 self.settle().await;
             }
@@ -977,6 +1137,13 @@ impl Conversation {
             // A step that ends on tool calls, or a Run that ends, completes
             // the text before it: the unfinished sentence is spoken too.
             EventKind::RunStep if tracked && self.speak_run == Some(run) => {
+                if self
+                    .tts
+                    .as_ref()
+                    .is_some_and(|plan| plan.wire == TtsWire::Cosyvoice)
+                {
+                    self.tts_pause_pending = true;
+                }
                 self.flush_sentences(run);
             }
             EventKind::RunFinished => {
@@ -986,6 +1153,13 @@ impl Conversation {
                 let was_speaker = self.speak_run == Some(run);
                 if was_speaker {
                     self.speak_run = None;
+                    if self
+                        .tts
+                        .as_ref()
+                        .is_some_and(|plan| plan.wire == TtsWire::Cosyvoice)
+                    {
+                        self.tts_end_pending = true;
+                    }
                     self.flush_sentences(run);
                 }
                 if track.eligible && !track.quiet && !track.deferred_text.is_empty() {
