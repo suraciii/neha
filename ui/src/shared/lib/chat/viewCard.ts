@@ -433,3 +433,54 @@ export function viewCardPlainText(card: Card | null | undefined): string | undef
   const text = lines.join("\n").trim();
   return text === "" ? undefined : text;
 }
+
+function widgetCardFields(card: Card | null | undefined): {
+  title: string;
+  description?: string;
+} | null {
+  if (!card || card.kind !== "widget") return null;
+  if (card.input === null || typeof card.input !== "object" || Array.isArray(card.input)) {
+    return null;
+  }
+  const raw = card.input as Record<string, unknown>;
+  if (typeof raw.title !== "string" || raw.title.trim() === "") return null;
+  const description =
+    typeof raw.description === "string" && raw.description.trim() !== ""
+      ? raw.description.trim()
+      : undefined;
+  return { title: raw.title.trim(), description };
+}
+
+/**
+ * Single-line summary of a `widget` Card for live chat and thread previews.
+ */
+export function widgetCardSummary(card: Card | null | undefined): string {
+  const fields = widgetCardFields(card);
+  if (!fields) return "";
+  return fields.description
+    ? `${fields.title} — ${fields.description.replace(/\s+/g, " ")}`
+    : fields.title;
+}
+
+/**
+ * Plain-text copy projection for a `widget` Card on card-only turns.
+ */
+export function widgetCardPlainText(card: Card | null | undefined): string | undefined {
+  const fields = widgetCardFields(card);
+  if (!fields) return undefined;
+  return fields.description ? `${fields.title}\n${fields.description}` : fields.title;
+}
+
+/**
+ * Single-line summary of a `view` or `widget` Card for live previews.
+ */
+export function cardSummary(card: Card | null | undefined): string {
+  return viewCardSummary(card) || widgetCardSummary(card);
+}
+
+/**
+ * Plain-text copy projection of a `view` or `widget` Card.
+ */
+export function cardPlainText(card: Card | null | undefined): string | undefined {
+  return viewCardPlainText(card) ?? widgetCardPlainText(card);
+}

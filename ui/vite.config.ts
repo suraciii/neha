@@ -118,13 +118,47 @@ function hashStaticAssets(): Plugin {
   };
 }
 
+// Copies the curated offline widget runtime libraries (Chart.js, KaTeX, D3)
+// into `dist/widget-libs/` during production builds so `neha-space` serves
+// them from `'self'` and inlines them when promoting a widget to a Page with
+// zero external CDN requests. `@font-face` rules are stripped from `katex.css`
+// because opaque `srcdoc` frames cannot fetch relative font files.
+function bundleWidgetLibs(): Plugin {
+  const uiDir = fileURLToPath(new URL(".", import.meta.url));
+  let isBuild = false;
+  return {
+    name: "neha-bundle-widget-libs",
+    configResolved(config) {
+      isBuild = config.command === "build";
+    },
+    generateBundle() {
+      if (!isBuild) return;
+      const files: Array<{ fileName: string; from: string; stripFontFace?: boolean }> = [
+        { fileName: "widget-libs/chart.js", from: "node_modules/chart.js/dist/chart.umd.min.js" },
+        { fileName: "widget-libs/katex.js", from: "node_modules/katex/dist/katex.min.js" },
+        {
+          fileName: "widget-libs/katex.css",
+          from: "node_modules/katex/dist/katex.min.css",
+          stripFontFace: true,
+        },
+        { fileName: "widget-libs/d3.js", from: "node_modules/d3/dist/d3.min.js" },
+      ];
+      for (const entry of files) {
+        const raw = readFileSync(resolve(uiDir, entry.from), "utf8");
+        const source = entry.stripFontFace ? raw.replace(/@font-face\{[^}]*\}/g, "") : raw;
+        this.emitFile({ type: "asset", fileName: entry.fileName, source });
+      }
+    },
+  };
+}
+
 export default defineConfig({
   css: {
     // Vite 8 bundles Lightning CSS. The native nesting and the cascade layers
     // the client authors are lowered here, and one compressor handles both.
     transformer: "lightningcss",
   },
-  plugins: [solid(), deferEntryStyles(), hashStaticAssets()],
+  plugins: [solid(), deferEntryStyles(), hashStaticAssets(), bundleWidgetLibs()],
   resolve: {
     // The client is organized by Feature-Sliced Design; `@/` names `src/` so a
     // slice can be imported without counting directory levels.

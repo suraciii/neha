@@ -2,7 +2,7 @@
 // shows, and the row identity a refresh must keep.
 
 import type { Card, Handoff, Message, Preview } from "@/shared/api";
-import { messageFiles, viewCardSummary } from "@/shared/lib/chat";
+import { cardSummary, messageFiles } from "@/shared/lib/chat";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
 import { SKILL_SAVE_CARD_KIND } from "./skillSave";
 
@@ -119,7 +119,7 @@ export function prependEarlierMessages(previous: Message[], earlier: Message[]):
 // What the roster shows for one Message: a Chat's preview names the Message
 // `previewableMessage` picks, while the composer previews its optimistic one.
 export function previewOf(message: Message): Preview {
-  const text = message.text.trim() === "" ? viewCardSummary(message.card) : message.text;
+  const text = message.text.trim() === "" ? cardSummary(message.card) : message.text;
   return {
     text,
     file: messageFiles(message).length > 0,

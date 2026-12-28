@@ -126,6 +126,7 @@ pub(crate) use startup::protected_ui_paths_from_lookup;
 #[doc(hidden)]
 pub use startup::{DelegatedSpaceOptions, SpaceOptions, protected_ui_paths_from_env};
 use viewer::screen;
+use widget_sandbox::{widget_asset, widget_content, widget_promote, widget_sandbox};
 
 mod attention;
 mod auth;
@@ -159,6 +160,7 @@ mod thumbnails;
 mod viewer;
 mod voice;
 mod voice_session;
+mod widget_sandbox;
 
 /// How long a browser session cookie lasts: 400 days.
 const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;

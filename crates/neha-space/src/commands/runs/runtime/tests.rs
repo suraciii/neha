@@ -28,6 +28,7 @@ use neha_ssh::{SshRuntime, SshTarget};
 
 mod screen;
 mod view_card;
+mod widget_card;
 
 #[tokio::test]
 async fn web_fetch_refuses_invalid_and_secret_bearing_urls_before_network_access() {

@@ -249,7 +249,7 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
     if (event.kind === "neha.message.added") {
       if (
         event.data.run != null &&
-        event.data.card?.kind === "view" &&
+        (event.data.card?.kind === "view" || event.data.card?.kind === "widget") &&
         typeof event.data.message === "string" &&
         event.data.message !== ""
       ) {

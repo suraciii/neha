@@ -1,0 +1,1094 @@
+//! Zero-network sandbox, offline asset delivery, content read, and Page
+//! promotion routes for inline interactive HTML widgets (`kind = "widget"`).
+//!
+//! Security model:
+//! - `GET /api/widgets/sandbox` serves the fixed double-iframe relay proxy
+//!   under a strict zero-network Content Security Policy (`connect-src 'none'`,
+//!   no `https:`, no `http:`, no `frame-src`). Because the host UI fetches and
+//!   caches whitelisted offline assets from `'self'` and passes them over the
+//!   initial `mount` message, neither the outer proxy nor the inner opaque
+//!   `srcdoc` document can issue any network request at all.
+//! - `GET /api/widgets/assets/{name}` serves only the allowlisted offline
+//!   widget assets (`base.css`, `chart.js`, `katex.js`, `katex.css`, `d3.js`).
+//! - `GET /api/widgets/{file_id}/content` enforces conversation read access
+//!   (`reads_container`) and `text/html+neha-widget` media type, returning raw
+//!   HTML bytes with `Content-Security-Policy: default-src 'none'` and
+//!   `X-Content-Type-Options: nosniff`.
+//! - `POST /api/widgets/{message_id}/promote` reads the widget's HTML Blob,
+//!   bundles `neha-widget-base.css`, declared `libs`, and a standalone
+//!   `window.neha` shim into a 100% offline self-contained HTML Page, and
+//!   appends `PageCreated` + `PageSaved` without mutating the immutable
+//!   original widget Message event.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path as PathParams, State};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use neha::id::Id;
+use neha::record::{
+    Author, EventDraft, EventKind, GroupRole, MAX_PAGE_BYTES, MAX_PAGE_TITLE_BYTES,
+    PAGE_MEDIA_TYPE, PageCreated, PageSaved, PromoteWidgetResult, WIDGET_CARD_KIND,
+    WidgetCardInput, WidgetLib, WidgetTheme, check_page_title, is_widget_media_type,
+};
+use neha_record::state::{ContainerKind, State as RecordState, StateAccess as _};
+use neha_record_sql::store::AppendRequest;
+
+use crate::commands;
+use crate::commit::store_error;
+use crate::error::ApiError;
+
+use super::SpaceServer;
+use super::client::Authed;
+
+/// Neha's built-in paper-and-ink base stylesheet for `theme = "app"` widgets
+/// and promoted Pages.
+pub(crate) const NEHA_WIDGET_BASE_CSS: &str = include_str!("widget_assets/neha-widget-base.css");
+
+/// Strict zero-network Content Security Policy applied to BOTH the outer
+/// `/api/widgets/sandbox` proxy response header and the inner opaque `srcdoc`
+/// widget document.
+pub(crate) const WIDGET_SANDBOX_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+
+/// Policy placed in the inner `srcdoc` `<meta http-equiv="Content-Security-Policy">`
+/// (omits `frame-ancestors`, which browsers ignore inside `<meta>`).
+const WIDGET_INNER_META_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+/// The fixed same-origin proxy page that mounts one inline interactive widget
+/// inside an opaque-origin `srcdoc` iframe with `MessageChannel` isolation,
+/// navigation fuse, `Escape` forwarding, and the `window.neha` bridge SDK.
+pub(crate) const WIDGET_SANDBOX_PAGE: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Neha widget sandbox</title>
+<style>
+html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
+</style>
+</head>
+<body>
+<template id="neha-widget-frame"><iframe sandbox="allow-scripts" style="position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent"></iframe></template>
+<script>
+(function () {
+  "use strict";
+  var parentWindow = window.parent;
+  var inner = null;
+  var mounted = false;
+  var inert = false;
+  var port = null;
+
+  function post(message) {
+    try {
+      parentWindow.postMessage(message, "*");
+    } catch (_) {}
+  }
+
+  function escapeScript(code) {
+    return String(code).replace(/<\/script/gi, "<\\/script");
+  }
+
+  function escapeStyle(css) {
+    return String(css).replace(/<\/style/gi, "<\\/style");
+  }
+
+  function escapeAttribute(value) {
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+
+  // Trusted bootstrap injected ahead of the widget's own markup inside the
+  // opaque-origin srcdoc iframe. Opens a one-time MessageChannel, replaces
+  // window.parent with a scoped stand-in, installs window.neha, and wires
+  // automatic ResizeObserver height measurement + Escape forwarding.
+  function widgetRelay(initialTheme) {
+    "use strict";
+    var hostWindow = window.parent;
+    var sendToHost = hostWindow.postMessage.bind(hostWindow);
+    var currentTheme = initialTheme === "dark" ? "dark" : "light";
+    var themeListeners = [];
+
+    try {
+      document.documentElement.setAttribute("data-neha-theme", currentTheme);
+    } catch (_) {}
+
+    window.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape") return;
+      try {
+        sendToHost({ __nehaEscape: true }, "*");
+      } catch (_) {}
+    }, true);
+
+    var channel = new MessageChannel();
+    var widgetPort = channel.port1;
+    var hostPort = channel.port2;
+
+    class Bridge extends EventTarget {
+      postMessage(message, _targetOrigin, transfer) {
+        widgetPort.postMessage(message, Array.isArray(transfer) ? transfer : []);
+      }
+    }
+    var widgetParent = new Bridge();
+
+    function applyTheme(next) {
+      if (next !== "light" && next !== "dark") return;
+      if (next === currentTheme) return;
+      currentTheme = next;
+      try {
+        document.documentElement.setAttribute("data-neha-theme", currentTheme);
+      } catch (_) {}
+      for (var i = 0; i < themeListeners.length; i++) {
+        try {
+          themeListeners[i](currentTheme);
+        } catch (_) {}
+      }
+    }
+
+    widgetPort.onmessage = function (event) {
+      var data = event.data;
+      if (data && typeof data === "object" && data.type === "theme") {
+        applyTheme(data.theme);
+        return;
+      }
+      var message = new MessageEvent("message", {
+        data: data,
+        source: widgetPort,
+      });
+      Object.defineProperty(message, "source", { value: widgetParent });
+      window.dispatchEvent(message);
+    };
+
+    try {
+      Object.defineProperty(window, "parent", {
+        value: widgetParent,
+        configurable: true,
+      });
+    } catch (_) {
+      window.parent = widgetParent;
+    }
+
+    var lastHeight = 0;
+    var rafPending = false;
+    function sendHeight(explicit) {
+      var h = typeof explicit === "number" && isFinite(explicit)
+        ? Math.ceil(explicit)
+        : Math.ceil(
+            Math.max(
+              document.body ? document.body.scrollHeight : 0,
+              document.documentElement ? document.documentElement.scrollHeight : 0
+            )
+          );
+      if (h <= 0 || h === lastHeight) return;
+      lastHeight = h;
+      try {
+        widgetPort.postMessage({ type: "resize", height: h });
+      } catch (_) {}
+    }
+
+    function scheduleMeasure() {
+      if (rafPending) return;
+      rafPending = true;
+      (window.requestAnimationFrame || setTimeout)(function () {
+        rafPending = false;
+        sendHeight();
+      }, 16);
+    }
+
+    var sdk = Object.freeze({
+      get theme() {
+        return currentTheme;
+      },
+      onThemeChange: function (cb) {
+        if (typeof cb !== "function") return function () {};
+        themeListeners.push(cb);
+        return function () {
+          var idx = themeListeners.indexOf(cb);
+          if (idx >= 0) themeListeners.splice(idx, 1);
+        };
+      },
+      resize: function (heightPx) {
+        sendHeight(Number(heightPx));
+      },
+      proposeMessage: function (text) {
+        if (typeof text !== "string") return;
+        widgetPort.postMessage({ type: "propose-message", text: text });
+      },
+      copy: function (text) {
+        if (typeof text !== "string") return;
+        widgetPort.postMessage({ type: "copy", text: text });
+      },
+      download: function (filename, content, mimeType) {
+        widgetPort.postMessage({
+          type: "download",
+          filename: String(filename || "export.txt"),
+          content: String(content || ""),
+          mimeType: typeof mimeType === "string" ? mimeType : "text/plain",
+        });
+      },
+      openLink: function (url) {
+        if (typeof url !== "string") return;
+        widgetPort.postMessage({ type: "open-link", url: url });
+      },
+    });
+
+    try {
+      Object.defineProperty(window, "neha", {
+        value: sdk,
+        writable: false,
+        configurable: false,
+      });
+    } catch (_) {
+      window.neha = sdk;
+    }
+
+    window.addEventListener("DOMContentLoaded", function () {
+      try {
+        document.documentElement.setAttribute("data-neha-theme", currentTheme);
+      } catch (_) {}
+      scheduleMeasure();
+      if (typeof ResizeObserver === "function" && document.body) {
+        try {
+          var ro = new ResizeObserver(scheduleMeasure);
+          ro.observe(document.body);
+          ro.observe(document.documentElement);
+        } catch (_) {}
+      }
+    });
+    window.addEventListener("load", scheduleMeasure);
+    window.addEventListener("error", function (event) {
+      try {
+        widgetPort.postMessage({
+          type: "runtime-error",
+          message: String((event && event.message) || "Script error"),
+        });
+      } catch (_) {}
+    });
+
+    sendToHost({ __nehaPort: true }, "*", [hostPort]);
+  }
+
+  function closePort() {
+    if (!port) return;
+    try {
+      port.close();
+    } catch (_) {}
+    port = null;
+  }
+
+  function navigated() {
+    if (inert) return;
+    inert = true;
+    closePort();
+    post({ neha: "widget-navigation" });
+    if (inner) {
+      try {
+        inner.setAttribute("srcdoc", "");
+      } catch (_) {}
+    }
+  }
+
+  function buildSrcdoc(data) {
+    var theme = data.resolvedTheme === "dark" ? "dark" : "light";
+    var cspMeta =
+      '<meta charset="utf-8">' +
+      '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<meta http-equiv="Content-Security-Policy" content="' +
+      escapeAttribute(
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      ) +
+      '">';
+    var headParts = [cspMeta];
+    if (typeof data.baseCss === "string" && data.baseCss.length > 0) {
+      headParts.push("<style>" + escapeStyle(data.baseCss) + "</style>");
+    }
+    if (Array.isArray(data.libStyles)) {
+      for (var i = 0; i < data.libStyles.length; i++) {
+        if (typeof data.libStyles[i] === "string" && data.libStyles[i].length > 0) {
+          headParts.push("<style>" + escapeStyle(data.libStyles[i]) + "</style>");
+        }
+      }
+    }
+    headParts.push(
+      "<scr" +
+        "ipt>(" +
+        widgetRelay.toString() +
+        ")(" +
+        JSON.stringify(theme) +
+        ");</scr" +
+        "ipt>"
+    );
+    if (Array.isArray(data.libScripts)) {
+      for (var j = 0; j < data.libScripts.length; j++) {
+        if (typeof data.libScripts[j] === "string" && data.libScripts[j].length > 0) {
+          headParts.push("<scr" + "ipt>" + escapeScript(data.libScripts[j]) + "</scr" + "ipt>");
+        }
+      }
+    }
+    var prelude = headParts.join("\n");
+    // Strip only an optional leading <!doctype ...> and prepend the trusted
+    // CSP/style/relay/library prelude unconditionally ahead of any untrusted
+    // widget markup. Never search untrusted HTML for <head>/<html> (which can
+    // be shadowed by comments, <title>, <header>, or missing tags) and never
+    // pass bundled library code as a String.prototype.replace replacement
+    // string (where `$&`, `` $` ``, `$1` in Chart.js/KaTeX/D3 corrupt output).
+    var stripped = data.html.replace(/^\s*<!doctype\s+[^>]*>/i, "");
+    return "<!doctype html>\n" + prelude + "\n" + stripped;
+  }
+
+  function mount(data) {
+    if (mounted) return;
+    if (typeof data.html !== "string") return;
+    mounted = true;
+    var template = document.getElementById("neha-widget-frame");
+    var frame = template.content.firstElementChild.cloneNode(true);
+    frame.srcdoc = buildSrcdoc(data);
+    var firstLoad = true;
+    frame.addEventListener("load", function () {
+      if (firstLoad) {
+        firstLoad = false;
+        return;
+      }
+      navigated();
+    });
+    inner = frame;
+    document.body.appendChild(frame);
+  }
+
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (event.source === parentWindow) {
+      if (!data || typeof data !== "object") return;
+      if (data.neha === "mount") {
+        mount(data);
+        return;
+      }
+      if (inert) return;
+      if (data.neha === "widget-theme" && port) {
+        try {
+          port.postMessage({ type: "theme", theme: data.theme });
+        } catch (_) {}
+      }
+      return;
+    }
+    if (!inner || event.source !== inner.contentWindow) return;
+    if (inert) return;
+    if (data && typeof data === "object" && data.__nehaEscape === true) {
+      post({ neha: "widget-escape" });
+      return;
+    }
+    if (data && typeof data === "object" && data.__nehaPort === true && !port) {
+      if (!event.ports || event.ports.length !== 1) return;
+      port = event.ports[0];
+      port.onmessage = function (message) {
+        if (inert) return;
+        post({ neha: "widget-message", payload: message.data });
+      };
+      post({ neha: "widget-mounted" });
+    }
+  });
+
+  post({ neha: "widget-ready" });
+})();
+</script>
+</body>
+</html>
+"##;
+
+/// Standalone `window.neha` shim injected into promoted Pages and exported
+/// HTML files so widgets never throw when opened outside the chat sandbox.
+/// Served at `/api/widgets/assets/shim.js` as the single authoritative copy
+/// shared by server-side promotion and client-side Export HTML.
+pub(crate) const STANDALONE_NEHA_SHIM: &str = r##"(function () {
+  "use strict";
+  var ALLOWED_EXT = {
+    ".csv": "text/csv;charset=utf-8",
+    ".json": "application/json;charset=utf-8",
+    ".svg": "image/svg+xml;charset=utf-8",
+    ".txt": "text/plain;charset=utf-8",
+    ".md": "text/markdown;charset=utf-8",
+    ".html": "text/html;charset=utf-8"
+  };
+  var MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024;
+  var mq = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  var currentTheme = (mq && mq.matches) ? "dark" : "light";
+  var listeners = [];
+  function applyTheme(next) {
+    if (next !== "light" && next !== "dark") return;
+    currentTheme = next;
+    try { document.documentElement.setAttribute("data-neha-theme", currentTheme); } catch (_) {}
+    for (var i = 0; i < listeners.length; i++) {
+      try { listeners[i](currentTheme); } catch (_) {}
+    }
+  }
+  function safeDownloadMeta(raw) {
+    if (typeof raw !== "string") return null;
+    var cleaned = raw.replace(/[\r\n\t\0]/g, "").replace(/^.*[/\\]/, "").trim();
+    if (!cleaned || cleaned.charAt(0) === "." || cleaned.length > 120) return null;
+    var dot = cleaned.lastIndexOf(".");
+    if (dot <= 0) return null;
+    var ext = cleaned.slice(dot).toLowerCase();
+    var mime = ALLOWED_EXT[ext];
+    return mime ? { filename: cleaned, mime: mime } : null;
+  }
+  function safeExternalUrl(raw) {
+    if (typeof raw !== "string") return null;
+    var trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 4096 || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+    try {
+      var parsed = new URL(trimmed);
+      if (parsed.username || parsed.password) return null;
+      if (parsed.protocol === "https:") return parsed.href;
+      if (
+        parsed.protocol === "http:" &&
+        (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "[::1]")
+      ) {
+        return parsed.href;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+  applyTheme(currentTheme);
+  if (mq && typeof mq.addEventListener === "function") {
+    mq.addEventListener("change", function (e) { applyTheme(e.matches ? "dark" : "light"); });
+  }
+  window.addEventListener("message", function (event) {
+    var d = event && event.data;
+    if (d && typeof d === "object" && d.type === "neha-theme" && (d.theme === "light" || d.theme === "dark")) {
+      applyTheme(d.theme);
+    }
+  });
+  var sdk = Object.freeze({
+    get theme() { return currentTheme; },
+    onThemeChange: function (cb) {
+      if (typeof cb !== "function") return function () {};
+      listeners.push(cb);
+      return function () {
+        var idx = listeners.indexOf(cb);
+        if (idx >= 0) listeners.splice(idx, 1);
+      };
+    },
+    resize: function () {},
+    proposeMessage: function () {},
+    copy: function (text) {
+      try { if (navigator.clipboard) navigator.clipboard.writeText(String(text)).catch(function () {}); } catch (_) {}
+    },
+    download: function (filename, content) {
+      try {
+        var meta = safeDownloadMeta(filename);
+        if (!meta || typeof content !== "string") return;
+        var bytes = typeof TextEncoder === "function" ? new TextEncoder().encode(content) : null;
+        if (bytes ? bytes.byteLength > MAX_DOWNLOAD_BYTES : content.length * 4 > MAX_DOWNLOAD_BYTES) return;
+        var blob = new Blob([bytes || content], { type: meta.mime });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = meta.filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      } catch (_) {}
+    },
+    openLink: function (url) {
+      var safe = safeExternalUrl(url);
+      if (safe) {
+        try { window.open(safe, "_blank", "noopener,noreferrer"); } catch (_) {}
+      }
+    },
+  });
+  try {
+    Object.defineProperty(window, "neha", { value: sdk, writable: false, configurable: false });
+  } catch (_) {
+    window.neha = sdk;
+  }
+})();"##;
+
+/// Serves the zero-network widget sandbox relay page (`GET /api/widgets/sandbox`).
+pub(super) async fn widget_sandbox() -> Response {
+    (
+        [
+            (CONTENT_TYPE, "text/html; charset=utf-8".to_owned()),
+            (CACHE_CONTROL, "no-store".to_owned()),
+            (
+                HeaderName::from_static("content-security-policy"),
+                WIDGET_SANDBOX_CSP.to_owned(),
+            ),
+            (
+                HeaderName::from_static("x-frame-options"),
+                "SAMEORIGIN".to_owned(),
+            ),
+            (
+                HeaderName::from_static("x-content-type-options"),
+                "nosniff".to_owned(),
+            ),
+        ],
+        WIDGET_SANDBOX_PAGE,
+    )
+        .into_response()
+}
+
+/// Resolves one allowlisted offline widget asset file from `server.ui/widget-libs/`.
+async fn read_bundled_widget_lib(server: &SpaceServer, file_name: &str) -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(ui_dir) = &server.ui {
+        candidates.push(ui_dir.join("widget-libs").join(file_name));
+    }
+    for path in candidates {
+        if let Ok(bytes) = tokio::fs::read(&path).await
+            && let Ok(text) = String::from_utf8(bytes)
+        {
+            return Some(text);
+        }
+    }
+    None
+}
+
+/// Serves one whitelisted offline widget runtime asset (`GET /api/widgets/assets/{name}`).
+pub(super) async fn widget_asset(
+    State(server): State<Arc<SpaceServer>>,
+    PathParams(name): PathParams<String>,
+) -> Result<Response, ApiError> {
+    let (content_type, body) = match name.as_str() {
+        "base.css" => ("text/css; charset=utf-8", NEHA_WIDGET_BASE_CSS.to_owned()),
+        "shim.js" => (
+            "text/javascript; charset=utf-8",
+            STANDALONE_NEHA_SHIM.to_owned(),
+        ),
+        "chart.js" => (
+            "text/javascript; charset=utf-8",
+            read_bundled_widget_lib(&server, "chart.js")
+                .await
+                .ok_or_else(|| ApiError::not_found("widget asset not bundled"))?,
+        ),
+        "katex.js" => (
+            "text/javascript; charset=utf-8",
+            read_bundled_widget_lib(&server, "katex.js")
+                .await
+                .ok_or_else(|| ApiError::not_found("widget asset not bundled"))?,
+        ),
+        "katex.css" => (
+            "text/css; charset=utf-8",
+            read_bundled_widget_lib(&server, "katex.css")
+                .await
+                .ok_or_else(|| ApiError::not_found("widget asset not bundled"))?,
+        ),
+        "d3.js" => (
+            "text/javascript; charset=utf-8",
+            read_bundled_widget_lib(&server, "d3.js")
+                .await
+                .ok_or_else(|| ApiError::not_found("widget asset not bundled"))?,
+        ),
+        _ => return Err(ApiError::not_found("no such widget asset")),
+    };
+
+    let mut response = (StatusCode::OK, body).into_response();
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=3600"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    Ok(response)
+}
+
+/// Serves the raw HTML bytes of one inline widget File (`GET /api/widgets/{file_id}/content`).
+///
+/// Enforces authenticated session + `reads_container(file.chat, account.id)` +
+/// `text/html+neha-widget` media type, and locks down the response with
+/// `Content-Security-Policy: default-src 'none'` so direct browser navigation
+/// to this endpoint can never execute scripts on the Space origin.
+pub(super) async fn widget_content(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    PathParams(file_id): PathParams<String>,
+) -> Result<Response, ApiError> {
+    let file_id = file_id
+        .parse::<Id>()
+        .map_err(|_| ApiError::not_found("no such widget"))?;
+    let file = server
+        .store
+        .reader()
+        .file_by_id(file_id)
+        .await
+        .map_err(|_| ApiError::internal("the widget could not be read"))?
+        .ok_or_else(|| ApiError::not_found("no such widget"))?;
+    if !is_widget_media_type(&file.media_type) {
+        return Err(ApiError::not_found("no such widget"));
+    }
+    {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.reads_container(file.chat, account.id) {
+            return Err(ApiError::not_found("no such widget"));
+        }
+    }
+    let bytes = server
+        .blobs
+        .get(&file.sha256)
+        .await
+        .map_err(|_| ApiError::not_found("no such widget"))?;
+    let mut response = (StatusCode::OK, bytes).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static("default-src 'none'"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    Ok(response)
+}
+
+/// Promotes one inline widget Card into a durable, 100% self-contained
+/// standalone Page (`POST /api/widgets/{message_id}/promote`).
+///
+/// Never mutates the original immutable `MessageAdded` event; inlines
+/// `neha-widget-base.css` (when `theme == "app"`), declared offline `libs`,
+/// and the standalone `window.neha` shim so Public Pages (`/p/<token>`) and
+/// HTML exports work completely offline.
+pub(super) async fn widget_promote(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    PathParams(message_id): PathParams<String>,
+) -> Result<Json<PromoteWidgetResult>, ApiError> {
+    let message_id = message_id
+        .parse::<Id>()
+        .map_err(|_| ApiError::not_found("no such widget"))?;
+    let context = server.command_context();
+    commands::admit_write_gate(&context, account.id, true).await?;
+
+    let message = server
+        .store
+        .reader()
+        .message_by_id(message_id)
+        .await
+        .map_err(|_| ApiError::internal("the widget message could not be read"))?
+        .ok_or_else(|| ApiError::not_found("no such widget"))?;
+    let Some(card) = message.card.as_ref() else {
+        return Err(ApiError::not_found("no such widget"));
+    };
+    if card.kind != WIDGET_CARD_KIND {
+        return Err(ApiError::not_found("no such widget"));
+    }
+    let Some(file_id) = card.file else {
+        return Err(ApiError::not_found("no such widget"));
+    };
+    let widget_input = card
+        .input
+        .as_ref()
+        .and_then(|input| WidgetCardInput::from_json_value(input).ok())
+        .ok_or_else(|| ApiError::not_found("no such widget"))?;
+
+    let bot_id = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let bot_id = match message.author {
+            Author::Bot(bot) => bot,
+            Author::User(_) => state
+                .chats
+                .get(&message.chat)
+                .map(|chat| chat.bot)
+                .ok_or_else(|| ApiError::not_found("no such widget"))?,
+        };
+        check_widget_promote_access(&state, message.chat, account.id, bot_id)?;
+        bot_id
+    };
+
+    let file = server
+        .store
+        .reader()
+        .file_by_id(file_id)
+        .await
+        .map_err(|_| ApiError::internal("the widget file could not be read"))?
+        .ok_or_else(|| ApiError::not_found("no such widget"))?;
+    if file.chat != message.chat || !is_widget_media_type(&file.media_type) {
+        return Err(ApiError::not_found("no such widget"));
+    }
+    let raw_bytes = server
+        .blobs
+        .get(&file.sha256)
+        .await
+        .map_err(|_| ApiError::not_found("no such widget"))?;
+    let raw_html = String::from_utf8(raw_bytes)
+        .map_err(|_| ApiError::internal("the widget HTML is not valid UTF-8"))?;
+
+    let mut lib_styles: Vec<String> = Vec::new();
+    let mut lib_scripts: Vec<String> = Vec::new();
+    for lib in &widget_input.libs {
+        match lib {
+            WidgetLib::ChartJs => {
+                if let Some(js) = read_bundled_widget_lib(&server, "chart.js").await {
+                    lib_scripts.push(js);
+                }
+            }
+            WidgetLib::Katex => {
+                if let Some(css) = read_bundled_widget_lib(&server, "katex.css").await {
+                    lib_styles.push(css);
+                }
+                if let Some(js) = read_bundled_widget_lib(&server, "katex.js").await {
+                    lib_scripts.push(js);
+                }
+            }
+            WidgetLib::D3 => {
+                if let Some(js) = read_bundled_widget_lib(&server, "d3.js").await {
+                    lib_scripts.push(js);
+                }
+            }
+        }
+    }
+
+    let standalone =
+        assemble_standalone_widget_html(&raw_html, &widget_input, &lib_styles, &lib_scripts);
+    let standalone_bytes = standalone.into_bytes();
+    if standalone_bytes.is_empty() || standalone_bytes.len() as u64 > MAX_PAGE_BYTES {
+        return Err(ApiError::invalid_argument(
+            "the promoted Page exceeds the 2 MiB Page limit",
+        ));
+    }
+
+    let title = truncate_page_title(widget_input.title.trim());
+    check_page_title(&title).map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+
+    let _library = server.locks.library().await;
+    let _reservation = server
+        .file_quota
+        .reserve(server.store.as_ref(), standalone_bytes.len() as u64)
+        .await?;
+    let sha256 = server.blobs.put_slice(&standalone_bytes).await?;
+
+    // Re-check write, archive, and Bot liveness under the library lock right
+    // before commit so concurrent role revocations, archives, or Bot deletions
+    // never slip through.
+    {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        check_widget_promote_access(&state, message.chat, account.id, bot_id)?;
+    }
+
+    let page = Id::new();
+    let version = 1u32;
+    let created = EventDraft::new(
+        EventKind::PageCreated,
+        Author::Bot(bot_id),
+        serde_json::to_value(PageCreated {
+            page,
+            owner: account.id,
+            bot: bot_id,
+            source_chat: message.chat,
+            title: title.clone(),
+        })
+        .map_err(|error| ApiError::internal(error.to_string()))?,
+    )
+    .acting(account.id);
+    let saved = EventDraft::new(
+        EventKind::PageSaved,
+        Author::Bot(bot_id),
+        serde_json::to_value(PageSaved {
+            page,
+            version,
+            media_type: PAGE_MEDIA_TYPE.to_owned(),
+            size: standalone_bytes.len() as u64,
+            sha256,
+        })
+        .map_err(|error| ApiError::internal(error.to_string()))?,
+    )
+    .acting(account.id);
+
+    let result = PromoteWidgetResult {
+        page,
+        title,
+        version,
+        chat: message.chat,
+    };
+    let command_id = Id::new();
+    let fingerprint = format!("widget.promote:{}:{message_id}:{page}", account.id);
+    let result_json =
+        serde_json::to_value(&result).map_err(|error| ApiError::internal(error.to_string()))?;
+    server
+        .store
+        .append(
+            AppendRequest::new(command_id, fingerprint, vec![created, saved])
+                .with_result(result_json),
+        )
+        .await
+        .map_err(store_error)?;
+
+    Ok(Json(result))
+}
+
+/// Checks whether `account` may promote a widget in `chat` authored by `bot_id`
+/// into a durable Page.
+///
+/// Mirrors `require_file_post` so read-only Group/Board members cannot publish
+/// shared Pages, archived containers reject writes with `409 Conflict`, and a
+/// deleted Bot returns `404 Not Found` before writing any Blob or event.
+fn check_widget_promote_access(
+    state: &RecordState,
+    chat: Id,
+    account: Id,
+    bot_id: Id,
+) -> Result<(), ApiError> {
+    if !state.reads_container(chat, account) {
+        return Err(ApiError::not_found("no such widget"));
+    }
+    if state.container_archived(chat) {
+        let label = match state.container_kind(chat) {
+            Some(ContainerKind::Group) => "the Group is archived",
+            _ => "the Board is archived",
+        };
+        return Err(ApiError::conflict(label));
+    }
+    if state.is_threaded_container(chat)
+        && !state
+            .container_role(chat, account)
+            .is_some_and(|role| role.includes(GroupRole::Post))
+    {
+        return Err(ApiError::forbidden(
+            "a reader cannot save a Page in this Group or Board",
+        ));
+    }
+    if !state.bots.contains_key(&bot_id) {
+        return Err(ApiError::not_found("no such widget"));
+    }
+    Ok(())
+}
+
+/// Truncates a widget title cleanly on a UTF-8 character boundary to fit
+/// [`MAX_PAGE_TITLE_BYTES`] (200 bytes) so 67–100 character CJK titles promote
+/// without failing Page title validation.
+fn truncate_page_title(title: &str) -> String {
+    if title.len() <= MAX_PAGE_TITLE_BYTES {
+        return title.to_owned();
+    }
+    let mut end = 0;
+    for (idx, ch) in title.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > MAX_PAGE_TITLE_BYTES {
+            break;
+        }
+        end = next;
+    }
+    title[..end].trim_end().to_owned()
+}
+
+/// Assembles a 100% self-contained standalone HTML document from a widget's
+/// raw HTML, metadata, and bundled offline assets.
+pub(crate) fn assemble_standalone_widget_html(
+    raw_html: &str,
+    input: &WidgetCardInput,
+    lib_styles: &[String],
+    lib_scripts: &[String],
+) -> String {
+    let mut head = String::new();
+    head.push_str("<meta charset=\"utf-8\">\n");
+    head.push_str("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n");
+    head.push_str(&format!(
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"{WIDGET_INNER_META_CSP}\">\n"
+    ));
+    head.push_str(&format!("<title>{}</title>\n", escape_html(&input.title)));
+    if input.theme == WidgetTheme::App {
+        head.push_str("<style>\n");
+        head.push_str(&escape_style_tag(NEHA_WIDGET_BASE_CSS));
+        head.push_str("\n</style>\n");
+    }
+    for css in lib_styles {
+        if !css.is_empty() {
+            head.push_str("<style>\n");
+            head.push_str(&escape_style_tag(css));
+            head.push_str("\n</style>\n");
+        }
+    }
+    head.push_str("<script>\n");
+    head.push_str(&escape_script_tag(STANDALONE_NEHA_SHIM));
+    head.push_str("\n</script>\n");
+    for js in lib_scripts {
+        if !js.is_empty() {
+            head.push_str("<script>\n");
+            head.push_str(&escape_script_tag(js));
+            head.push_str("\n</script>\n");
+        }
+    }
+
+    // Strip only an optional leading `<!doctype ...>` and emit the trusted
+    // prelude unconditionally ahead of any untrusted widget markup. HTML5 tree
+    // construction opens `<head>` for leading metadata/styles/scripts and merges
+    // any subsequent `<html>`/`<head>` tags, so comments, `<title>`, `<header>`,
+    // or missing `<html>` tags can never shadow or bypass the CSP or shim.
+    let stripped = strip_leading_doctype(raw_html);
+    format!("<!doctype html>\n{head}{stripped}\n")
+}
+
+fn strip_leading_doctype(html: &str) -> &str {
+    let trimmed = html.trim_start();
+    let prefix: String = trimmed
+        .chars()
+        .take(10)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if prefix.starts_with("<!doctype")
+        && let Some(end) = trimmed.find('>')
+    {
+        return trimmed[end + 1..].trim_start_matches(['\r', '\n']);
+    }
+    html
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn escape_script_tag(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let lower = code.to_ascii_lowercase();
+    let mut cursor = 0;
+    while let Some(pos) = lower[cursor..].find("</script") {
+        let abs = cursor + pos;
+        out.push_str(&code[cursor..abs]);
+        out.push_str("<\\/script");
+        cursor = abs + "</script".len();
+    }
+    out.push_str(&code[cursor..]);
+    out
+}
+
+fn escape_style_tag(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let lower = css.to_ascii_lowercase();
+    let mut cursor = 0;
+    while let Some(pos) = lower[cursor..].find("</style") {
+        let abs = cursor + pos;
+        out.push_str(&css[cursor..abs]);
+        out.push_str("<\\/style");
+        cursor = abs + "</style".len();
+    }
+    out.push_str(&css[cursor..]);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widget_sandbox_csp_forbids_all_external_network_and_frames() {
+        assert!(WIDGET_SANDBOX_CSP.contains("default-src 'none'"));
+        assert!(WIDGET_SANDBOX_CSP.contains("connect-src 'none'"));
+        assert!(WIDGET_SANDBOX_CSP.contains("frame-src 'none'"));
+        assert!(WIDGET_SANDBOX_CSP.contains("object-src 'none'"));
+        assert!(WIDGET_SANDBOX_CSP.contains("base-uri 'none'"));
+        assert!(WIDGET_SANDBOX_CSP.contains("form-action 'none'"));
+        assert!(WIDGET_SANDBOX_CSP.contains("frame-ancestors 'self'"));
+        assert!(!WIDGET_SANDBOX_CSP.contains("https:"));
+        assert!(!WIDGET_SANDBOX_CSP.contains("http:"));
+        assert!(!WIDGET_SANDBOX_CSP.contains("blob:"));
+    }
+
+    #[test]
+    fn widget_sandbox_page_keeps_strict_sandbox_and_zero_network_inner_csp() {
+        assert!(WIDGET_SANDBOX_PAGE.contains(r#"sandbox="allow-scripts""#));
+        assert!(!WIDGET_SANDBOX_PAGE.contains("allow-same-origin"));
+        assert!(!WIDGET_SANDBOX_PAGE.contains("allow-top-navigation"));
+        assert!(!WIDGET_SANDBOX_PAGE.contains("allow-popups"));
+        assert!(WIDGET_SANDBOX_PAGE.contains("connect-src 'none'"));
+        assert!(WIDGET_SANDBOX_PAGE.contains("proposeMessage"));
+        assert!(WIDGET_SANDBOX_PAGE.contains("onThemeChange"));
+    }
+
+    #[test]
+    fn standalone_assembler_inlines_base_css_libs_shim_and_escapes_closing_tags() {
+        let input = WidgetCardInput {
+            title: "ROI <Calc>".to_owned(),
+            description: Some("Interactive model".to_owned()),
+            height: None,
+            libs: vec![WidgetLib::ChartJs],
+            theme: WidgetTheme::App,
+        };
+        let doc = assemble_standalone_widget_html(
+            "<div>hello</div>",
+            &input,
+            &["body{color:red}</style>".to_owned()],
+            &["window.Chart=1;/*</script>*/".to_owned()],
+        );
+        assert!(doc.starts_with("<!doctype html>"));
+        assert!(doc.contains("<title>ROI &lt;Calc&gt;</title>"));
+        assert!(doc.contains("--ground: #ffffff;"));
+        assert!(doc.contains("window.Chart=1;/*<\\/script>*/"));
+        assert!(doc.contains("body{color:red}<\\/style>"));
+        assert!(doc.contains("proposeMessage: function () {}"));
+        assert!(doc.contains("<div>hello</div>"));
+
+        let isolated = WidgetCardInput {
+            theme: WidgetTheme::Isolated,
+            ..input
+        };
+        let isolated_doc = assemble_standalone_widget_html(
+            "<!doctype html><html><head></head><body>ok</body></html>",
+            &isolated,
+            &[],
+            &[],
+        );
+        assert!(!isolated_doc.contains("--ground: #ffffff;"));
+        assert!(isolated_doc.contains("<body>ok</body>"));
+
+        // Tricky HTML edge cases: missing <html>/<head>, comment-shadowed <head>,
+        // <header> tag, and `$&`/`$`/`$1` replacement tokens in bundled JS.
+        for tricky in [
+            "<!doctype html><script>alert(1)</script>",
+            "<!doctype html><!-- <head> --><header>Title</header><div>ok</div>",
+        ] {
+            let assembled = assemble_standalone_widget_html(
+                tricky,
+                &isolated,
+                &[],
+                &["var s = '$& $` $1';".to_owned()],
+            );
+            assert!(assembled.starts_with("<!doctype html>\n<meta charset=\"utf-8\">"));
+            let csp_pos = assembled
+                .find("Content-Security-Policy")
+                .expect("CSP meta present");
+            let shim_pos = assembled
+                .find("proposeMessage: function () {}")
+                .expect("shim present");
+            let lib_pos = assembled
+                .find("var s = '$& $` $1';")
+                .expect("lib preserved verbatim without $ substitution");
+            let body_pos = assembled
+                .find(strip_leading_doctype(tricky))
+                .expect("widget bytes preserved");
+            assert!(csp_pos < shim_pos && shim_pos < lib_pos && lib_pos < body_pos);
+        }
+
+        // 100-char CJK title (300 UTF-8 bytes) truncates cleanly to <= 200 UTF-8 bytes.
+        let cjk_title = "复".repeat(100);
+        let truncated = truncate_page_title(&cjk_title);
+        assert!(truncated.len() <= MAX_PAGE_TITLE_BYTES);
+        assert!(check_page_title(&truncated).is_ok());
+    }
+}

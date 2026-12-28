@@ -32,11 +32,11 @@ use super::{
     TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs, bot_template_specs,
     control_request_spec, granted_output, is_automation, is_bot_template, is_builtin, is_computer,
     is_control_request, is_credential, is_load_tools, is_memory, is_plan, is_present_action,
-    is_present_card, is_question, is_screen, is_self_container, is_skill_save, is_space_management,
-    is_web, list_output, load_tools_spec, multi_computer_specs, observes_screen,
-    observes_screen_result, parse, parse_skill_save, plan_output, present_action_spec,
-    request_output, screen_specs, self_container_specs, skill_save_spec, space_management_specs,
-    specs, vault,
+    is_present_card, is_present_widget, is_question, is_screen, is_self_container, is_skill_save,
+    is_space_management, is_web, list_output, load_tools_spec, multi_computer_specs,
+    observes_screen, observes_screen_result, parse, parse_skill_save, plan_output,
+    present_action_spec, request_output, screen_specs, self_container_specs, skill_save_spec,
+    space_management_specs, specs, vault,
 };
 
 #[test]
@@ -128,6 +128,7 @@ fn only_computer_tools_take_a_lasting_rule() {
             is_space_management(name),
             is_present_action(name),
             is_present_card(name),
+            is_present_widget(name),
             is_bot_template(name),
             is_skill_save(name),
             is_self_container(name),
@@ -917,7 +918,7 @@ fn skill_save_parses_into_its_space_call() {
 fn every_tool_has_a_strict_schema() {
     use super::{ShellTarget, specs_for};
 
-    assert_eq!(specs().len(), 37);
+    assert_eq!(specs().len(), 38);
     assert_eq!(super::automation_specs().len(), 6);
     assert_eq!(super::document_specs().len(), 3);
     assert_eq!(screen_specs().len(), 2);
@@ -955,7 +956,7 @@ fn every_tool_has_a_strict_schema() {
         ShellTarget::Mixed,
     ] {
         let declared = specs_for(target);
-        assert_eq!(declared.len(), 37);
+        assert_eq!(declared.len(), 38);
         for spec in declared
             .iter()
             .chain(screen_specs().iter())
@@ -1962,12 +1963,12 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        96,
+        97,
         "the built-in vocabulary plus edit_file, space_list_members, space_create_invitation, \
-         present_action, present_card, library_search, task_plan, task_attach, \
+         present_action, present_card, present_widget, library_search, task_plan, task_attach, \
          task_set_state, bot_template_inspect, space_update_computer, bot_template_stage, \
          skill_save, create_board, create_group, list_my_groups, create_task, \
-         and the three on-demand document tools leaves 96 built-in slots after \
+         and the three on-demand document tools leaves 97 built-in slots after \
          delete_credential is retired"
     );
     for name in super::SELF_CONTAINER_NAMES {

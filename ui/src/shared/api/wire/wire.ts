@@ -77,6 +77,7 @@ import type {
   PageCardReference,
   PlanEntry,
   PlanState,
+  PromoteWidgetResult,
   QuestionDecision,
   QuestionInput,
   RunOrigin,
@@ -109,6 +110,9 @@ import type {
   WebActivityKind,
   WebActivityRecord,
   WebSource,
+  WidgetCardInput,
+  WidgetLib,
+  WidgetTheme,
   ApprovalReason as WireApprovalReason,
 } from "@/generated/record";
 
@@ -431,6 +435,7 @@ export type {
   PluginSetup,
   PluginView,
   PricingStatus,
+  PromoteWidgetResult,
   ProviderAdd,
   ProviderDiscoveryMode,
   ProviderProtocol,
@@ -530,6 +535,9 @@ export type {
   WebSearchSettingsView,
   WebSearchTestResult,
   WebSource,
+  WidgetCardInput,
+  WidgetLib,
+  WidgetTheme,
 };
 
 export type Provider = Omit<ProviderView, "scope" | "enabled"> & {

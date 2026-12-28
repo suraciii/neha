@@ -5,10 +5,10 @@ import type { Bot, OutgoingDraftValues, RecordEvent, RunWait } from "@/shared/ap
 import {
   approvalAudience,
   approvalRequested,
+  cardSummary,
   isAudienceApproval,
   readOutgoingDraftValues,
   readQuestionInput,
-  viewCardSummary,
 } from "@/shared/lib/chat";
 import { webActionSources, webActivitiesOf } from "@/shared/lib/tools";
 import { usageFrom } from "@/shared/lib/usage";
@@ -135,7 +135,7 @@ function foldBoardMessageUnread(
       mentionedSelf,
       actingSelf,
       author: event.author,
-      text: text.trim() === "" ? viewCardSummary(card) : text,
+      text: text.trim() === "" ? cardSummary(card) : text,
       file: carriedFiles.length > 0,
       card: card !== null,
       at: event.at,
@@ -670,7 +670,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // a read.
     if (previewableCard(card)) {
       setPreview(host.setChatState, chat, {
-        text: text.trim() === "" ? viewCardSummary(card) : text,
+        text: text.trim() === "" ? cardSummary(card) : text,
         file: carriedFiles.length > 0,
         card: card !== null,
         at: event.at,
@@ -753,7 +753,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
           mentionedSelf,
           actingSelf,
           author: event.author,
-          text: text.trim() === "" ? viewCardSummary(card) : text,
+          text: text.trim() === "" ? cardSummary(card) : text,
           file: carriedFiles.length > 0,
           card: card !== null,
           at: event.at,
@@ -788,7 +788,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
             mentionedSelf: false,
             actingSelf,
             author: event.author,
-            text: text.trim() === "" ? viewCardSummary(card) : text,
+            text: text.trim() === "" ? cardSummary(card) : text,
             file: carriedFiles.length > 0,
             card: card !== null,
             at: event.at,

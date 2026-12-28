@@ -418,34 +418,33 @@ fn web_search_unavailable_prompt(
 fn presentation_prompt(ssh_home: bool) -> String {
     let (examples, page_sentence) = if ssh_home {
         (
-            "a multi-field lookup (\"Tomorrow's weather\" with temp, rain, wind, humidity; \
-             travel; quotes; schedules), key metrics, comparisons, or curated link lists",
+            "a multi-field lookup (weather, travel, quotes, schedules), metrics, comparisons, \
+             or link lists",
             "",
         )
     } else {
         (
-            "a multi-field lookup (\"Tomorrow's weather\" with temp, rain, wind, humidity; \
-             travel; quotes; schedules), key metrics, comparisons, curated link lists, or a \
-             pre-action check with local screenshots (`neha file put`)",
-            " Save full reports, wide tables, or interactive views as a Page.",
+            "a multi-field lookup (weather, travel, quotes, schedules), metrics, comparisons, \
+             link lists, or a pre-action check with local screenshots (`neha file put`)",
+            " Save full reports or wide tables as a Page.",
         )
     };
     format!(
         "\n\nPresentation: use 1–2 sentences of prose for a single fact, yes/no answer \
          (e.g. \"Will it rain tomorrow?\"), or explanation. When a reply would turn into a \
          bullet list of 3+ `label: value` facts or items—such as {examples}—use `present_card` \
-         instead of prose bullets. Keep Cards compact (1–2 headline `metric`s, a few \
-         `detail`s, `fold`/`tabs` for extras); do not repeat the Card's details in your text \
-         reply—add at most one short line of context or follow-up, or end with no extra prose \
-         if the Card stands alone. Use fenced ```mermaid (`flowchart`, `sequence`, `state`, \
-         `class`, `er`) or ```vega-lite (with inline `data.values`, never external `url` or \
-         `image` marks) when a diagram or chart clarifies faster than words.{page_sentence}"
+         instead of prose bullets. Keep Cards compact (`metric`/`detail`/`fold`/`tabs`); \
+         do not repeat the Card's details in prose—add at most one short line, or end with no \
+         extra prose if the Card stands alone. For interactive tools, calculators, live charts, \
+         or custom SVG visuals, read `neha:doc` `visual-page` and call `present_widget`. Use \
+         fenced ```mermaid (`flowchart`, `sequence`, `state`, `class`, `er`) or ```vega-lite \
+         (inline `data.values`, never external `url`/`image`) for quick static diagrams.{page_sentence}"
     )
 }
 
 /// Concise messaging-channel guidance used instead of [`presentation_prompt`]
 /// when replying to a plain-text external channel (WeChat or Telegram).
-const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card` and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
+const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card`, `present_widget`, and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
 
 /// Conversational reply-style contract for Main Runs (never injected into
 /// Subagents), keeping chat crisp, human-like, and free of report-style tables.
@@ -4277,6 +4276,8 @@ fn reference_visible(
         // never saves one, and a Run that read outside content still reads
         // the guide: the save itself decides whether to ask for confirmation.
         ("neha:doc", "skill-authoring") => scene.owner_chat && !scene.threaded && !scene.subagent,
+        // Interactive inline widgets are offered to every non-Subagent Run.
+        ("neha:doc", "visual-page") => !scene.subagent,
         _ => false,
     }
 }
@@ -4936,29 +4937,33 @@ mod tests {
         };
         assert_eq!(
             refs(scene(false, false, false, false)),
-            ["computers", "collaboration"]
+            ["computers", "collaboration", "visual-page"]
         );
         assert_eq!(
             refs(scene(true, false, false, false)),
-            ["computers", "collaboration"]
+            ["computers", "collaboration", "visual-page"]
         );
         assert_eq!(
             refs(scene(true, true, false, false)),
-            ["computers", "collaboration", "primary-bot"]
+            ["computers", "collaboration", "primary-bot", "visual-page"]
         );
         assert_eq!(refs(scene(true, true, true, false)), ["collaboration"]);
-        // A private-Chat SSH Run with no management role reads only computers;
-        // a threaded SSH Run still learns the collaboration and handoff rules.
-        assert_eq!(refs(scene(false, false, false, true)), ["computers"]);
+        // A private-Chat SSH Run with no management role reads computers and
+        // visual-page (present_widget runs in the Space, no CLI needed); a
+        // threaded SSH Run still learns the collaboration and handoff rules.
+        assert_eq!(
+            refs(scene(false, false, false, true)),
+            ["computers", "visual-page"]
+        );
         assert_eq!(
             refs(scene(true, false, false, true)),
-            ["computers", "collaboration"]
+            ["computers", "collaboration", "visual-page"]
         );
         // An SSH manager is offered collaboration and primary-bot even in a
         // private Chat, where only the Primary Bot reads them.
         assert_eq!(
             refs(scene(false, true, false, true)),
-            ["computers", "collaboration", "primary-bot"]
+            ["computers", "collaboration", "primary-bot", "visual-page"]
         );
         let none: Vec<&str> = Vec::new();
         assert_eq!(refs(scene(true, true, true, true)), none);
@@ -4976,7 +4981,7 @@ mod tests {
         };
         assert_eq!(
             refs(with_screen),
-            ["computers", "collaboration", "computer-use"]
+            ["computers", "collaboration", "computer-use", "visual-page"]
         );
         let with_hosted_browser = GuideScene {
             threaded: false,
@@ -4989,10 +4994,15 @@ mod tests {
         };
         assert_eq!(
             refs(with_hosted_browser),
-            ["computers", "collaboration", "hosted-browser"]
+            [
+                "computers",
+                "collaboration",
+                "hosted-browser",
+                "visual-page"
+            ]
         );
-        // Both UI guides stay hidden from a Subagent even on UI-capable Runs:
-        // Subagents are offered no screen, browser, or application tools.
+        // All UI guides stay hidden from a Subagent even on UI-capable Runs:
+        // Subagents are offered no screen, browser, widget, or application tools.
         let subagent_refs = refs(GuideScene {
             threaded: true,
             manages_space: false,
@@ -5004,6 +5014,7 @@ mod tests {
         });
         assert!(!subagent_refs.contains(&"computer-use"));
         assert!(!subagent_refs.contains(&"hosted-browser"));
+        assert!(!subagent_refs.contains(&"visual-page"));
     }
 
     #[test]
@@ -6248,6 +6259,24 @@ mod tests {
             "claimed",
             "state",
             "start_run",
+            // Interactive widget fields and runtime terms used by the
+            // `visual-page` guide.
+            "visual-page",
+            "libs",
+            "theme",
+            "app",
+            "isolated",
+            "height",
+            "html",
+            "katex",
+            "d3",
+            "connect-src",
+            "neha-widget-base",
+            "var",
+            "font-variant-numeric",
+            "max-width",
+            "window",
+            "ResizeObserver",
         ];
         let mut texts = Vec::new();
         for guide in neha::guides::GUIDES {

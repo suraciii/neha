@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use neha::id::Id;
 use neha::record::{
     Author, ChatCreated, Compacted, Event, FileAdded, FileDeleted, MessageAdded, PAGE_CARD_KIND,
-    PageCardReference, VIEW_CARD_KIND, ViewCardInput,
+    PageCardReference, VIEW_CARD_KIND, ViewCardInput, WIDGET_CARD_KIND, WidgetCardInput,
 };
 use neha::seq::Seq;
 use serde::{Deserialize, Serialize};
@@ -357,7 +357,7 @@ pub(super) fn apply_thread_message<C: ColdAccess>(
     let preview = {
         let line = preview_line(&message.text);
         if line.is_empty() {
-            view_card_summary(message.card.as_ref())
+            card_summary(message.card.as_ref())
                 .map(|summary| preview_line(&summary))
                 .unwrap_or_default()
         } else {
@@ -548,31 +548,77 @@ pub fn view_card_summary(card: Option<&neha::record::CardData>) -> Option<String
     (!summary.trim().is_empty()).then_some(summary)
 }
 
-/// Returns one Message's searchable text: its prose plus any declarative `view` Card.
+/// Returns the authoritative plain-text rendering of a `widget` Card, if present.
+#[must_use]
+pub fn widget_card_plain_text(card: Option<&neha::record::CardData>) -> Option<String> {
+    let card = card?;
+    if card.kind != WIDGET_CARD_KIND {
+        return None;
+    }
+    let input = WidgetCardInput::from_json_value(card.input.as_ref()?).ok()?;
+    let text = input.plain_text();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Returns the single-line summary of a `widget` Card for Thread and Chat previews.
+#[must_use]
+pub fn widget_card_summary(card: Option<&neha::record::CardData>) -> Option<String> {
+    let card = card?;
+    if card.kind != WIDGET_CARD_KIND {
+        return None;
+    }
+    let input = WidgetCardInput::from_json_value(card.input.as_ref()?).ok()?;
+    let summary = input.summary_line();
+    (!summary.trim().is_empty()).then_some(summary)
+}
+
+/// Returns the compact history line for a `widget` Card replayed into later turns.
+#[must_use]
+pub fn widget_card_model_line(card: Option<&neha::record::CardData>) -> Option<String> {
+    let card = card?;
+    if card.kind != WIDGET_CARD_KIND {
+        return None;
+    }
+    let input = WidgetCardInput::from_json_value(card.input.as_ref()?).ok()?;
+    Some(input.model_history_line())
+}
+
+/// Returns the single-line summary of a `view` or `widget` Card for previews.
+#[must_use]
+pub fn card_summary(card: Option<&neha::record::CardData>) -> Option<String> {
+    view_card_summary(card).or_else(|| widget_card_summary(card))
+}
+
+/// Returns one Message's searchable text: its prose plus any `view` or `widget` Card.
 ///
 /// Used both when indexing `messages.text_folded` and when extracting search
 /// snippets/previews so indexing and snippet rendering cannot drift.
 #[must_use]
 pub fn searchable_message_text(message: &MessageView) -> std::borrow::Cow<'_, str> {
-    match view_card_plain_text(message.card.as_ref()) {
+    let card_text = view_card_plain_text(message.card.as_ref())
+        .or_else(|| widget_card_plain_text(message.card.as_ref()));
+    match card_text {
         Some(card_text) if message.text.trim().is_empty() => std::borrow::Cow::Owned(card_text),
         Some(card_text) => std::borrow::Cow::Owned(format!("{}\n\n{card_text}", message.text)),
         None => std::borrow::Cow::Borrowed(&message.text),
     }
 }
 
-/// Renders one Message (text, any `view` Card, and its File lines) as the
-/// Model reads it on later turns.
+/// Renders one Message (text, any `view` or `widget` Card, and its File lines)
+/// as the Model reads it on later turns.
 #[must_use]
 pub fn format_message_for_model<'a>(
     message: &MessageView,
     files: impl IntoIterator<Item = &'a FileView>,
 ) -> String {
     let base = format_message_text(&message.text, files);
-    let Some(card_text) = view_card_plain_text(message.card.as_ref()) else {
+    let card_block = if let Some(card_text) = view_card_plain_text(message.card.as_ref()) {
+        format!("[Card]\n{card_text}")
+    } else if let Some(widget_line) = widget_card_model_line(message.card.as_ref()) {
+        widget_line
+    } else {
         return base;
     };
-    let card_block = format!("[Card]\n{card_text}");
     if base.trim().is_empty() {
         card_block
     } else {

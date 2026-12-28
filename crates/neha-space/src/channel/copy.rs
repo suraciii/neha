@@ -592,6 +592,38 @@ pub(crate) fn app_card_summary(locale: ChannelLocale, title: &str, origin: Optio
     }
 }
 
+pub(crate) fn widget_card_summary(
+    locale: ChannelLocale,
+    title: &str,
+    description: Option<&str>,
+    origin: Option<&str>,
+) -> String {
+    let body = match description.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(description) => format!("{title}\n{description}"),
+        None => title.to_owned(),
+    };
+    match (locale, origin) {
+        (ChannelLocale::Zh, Some(origin)) => {
+            format!(
+                "交互组件：{body}\n请在 Neha 客户端打开查看：{}",
+                origin.trim_end_matches('/')
+            )
+        }
+        (ChannelLocale::Zh, None) => {
+            format!("交互组件：{body}（请在 Neha 客户端打开查看）")
+        }
+        (ChannelLocale::En, Some(origin)) => {
+            format!(
+                "Interactive widget: {body}\nOpen in Neha: {}",
+                origin.trim_end_matches('/')
+            )
+        }
+        (ChannelLocale::En, None) => {
+            format!("Interactive widget: {body} (open Neha to interact)")
+        }
+    }
+}
+
 pub(crate) fn interactive_view_card_hint(locale: ChannelLocale, origin: Option<&str>) -> String {
     match (locale, origin) {
         (ChannelLocale::Zh, Some(origin)) => {

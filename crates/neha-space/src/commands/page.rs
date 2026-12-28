@@ -1132,6 +1132,7 @@ async fn check_pinnable(
             .file_by_id(item_id)
             .await
             .map_err(store_error)?
+            .filter(|file| !neha::record::is_widget_media_type(&file.media_type))
             .map(LibraryItem::File),
     };
     let Some(item) = item else {

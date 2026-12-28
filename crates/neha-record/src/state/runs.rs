@@ -1484,17 +1484,18 @@ impl State {
         })
     }
 
-    /// Whether `view` successfully presented at least one declarative `view` Card.
+    /// Whether `view` successfully presented at least one `view` or `widget` Card.
     #[must_use]
     pub fn view_presented_view_card(view: &crate::state::RunView) -> bool {
         view.actions.iter().any(|action| {
             action.server.is_none()
-                && action.tool == neha::tool::PRESENT_CARD
+                && (action.tool == neha::tool::PRESENT_CARD
+                    || action.tool == neha::tool::PRESENT_WIDGET)
                 && action.status == ActionStatus::Succeeded
         })
     }
 
-    /// Whether `view` presented a declarative `view` Card and read no newer
+    /// Whether `view` presented a `view` or `widget` Card and read no newer
     /// User steer afterward, so the Run may end cleanly without trailing prose.
     #[must_use]
     pub fn view_presented_view_card_without_later_steer(
@@ -1506,7 +1507,8 @@ impl State {
             .iter()
             .filter(|action| {
                 action.server.is_none()
-                    && action.tool == neha::tool::PRESENT_CARD
+                    && (action.tool == neha::tool::PRESENT_CARD
+                        || action.tool == neha::tool::PRESENT_WIDGET)
                     && action.status == ActionStatus::Succeeded
             })
             .map(|action| action.step)

@@ -13,7 +13,8 @@ use neha::record::{
     ACTION_CARD_KIND, ActionCardInput, ActionTarget, Author, BoardOpen, GroupMemberRef, GroupOpen,
     GroupPrincipal, GroupRole, INVITATION_CARD_KIND, InvitationCardReference, PluginsTab,
     SKILL_SAVE_CARD_KIND, SettingsSection, SkillLibrary, SkillSaveCardReference,
-    SkillSaveCardState, SkillSaveReason, VIEW_CARD_KIND, ViewCardInput,
+    SkillSaveCardState, SkillSaveReason, VIEW_CARD_KIND, ViewCardInput, WIDGET_CARD_KIND,
+    WidgetCardInput,
 };
 use neha::seq::Seq;
 use neha::surface::{
@@ -1783,6 +1784,18 @@ fn card_rows(message: &MessageView, escape: bool) -> Vec<String> {
                     .lines()
                     .map(|line| format!("  {}", show(line)))
                     .collect()
+            })
+            .unwrap_or_default(),
+        WIDGET_CARD_KIND => WidgetCardInput::from_json_value(input)
+            .ok()
+            .map(|widget| {
+                let mut rows = vec![format!("  Interactive widget: {}", show(&widget.title))];
+                if let Some(description) = widget.description.as_deref() {
+                    for line in description.lines() {
+                        rows.push(format!("  {}", show(line)));
+                    }
+                }
+                rows
             })
             .unwrap_or_default(),
         SKILL_SAVE_CARD_KIND => SkillSaveCardReference::from_json_value(input)
