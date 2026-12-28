@@ -305,6 +305,21 @@ audio began ends that sentence without retrying it. Barge-in closes the
 synthesis session. Each accepted sentence still writes its own `speech` ledger
 row.
 
+When an HTTP speech synthesis request for PCM is refused with a client error
+(4xx other than authorization or rate limiting), the Space retries that sentence
+once as MP3 if the browser can decode it. A current browser decodes each MP3
+sentence in order before queueing it, and the same reply reuses the MP3 format
+for later HTTP sentences without another failed PCM attempt; an older browser
+that has not reported MP3 support never receives MP3. CosyVoice replies are
+always PCM; an MP3 fallback sentence inside a CosyVoice reply is decoded in
+order like an HTTP reply's.
+
+If a long reply produces more than about 1 MiB of audio that has not started
+playing yet, the Space keeps the prefix that is already in order, skips the tail
+sentences, and speaks one short localized notice (**The details are in the
+chat.**) after the prefix instead of silently
+dropping part of the reply. The Chat message still holds the full text.
+
 **Echo and microphones.** Hands-free conversation asks the browser for echo
 cancellation and gates capture locally; on browsers that cannot provide a
 loopback echo reference the Dock still works, but echo from the Bot's own

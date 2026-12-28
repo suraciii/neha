@@ -903,24 +903,36 @@ pub(super) async fn speech(
     let spoken = speech_text(&server, account.id, &request.text).await;
     let chars = u64::try_from(spoken.text.chars().count()).unwrap_or(u64::MAX);
 
-    let provider = target.provider_id.to_string();
-    let (stream, format) =
-        match synthesize(&server, &target, &provider, &request, &spoken.text).await {
-            Ok(synthesized) => synthesized,
-            Err((api_error, kind, status)) => {
-                tracing::warn!(
-                    target: "neha::voice",
-                    event = "voice.speech",
-                    ok = false,
-                    error_kind = kind,
-                    status = status,
-                    provider_scope = target.scope.as_str(),
-                    model = %target.model_name,
-                    "voice speech failed"
-                );
-                return Err(api_error);
-            }
-        };
+    let voice = request
+        .voice
+        .as_deref()
+        .or_else(|| default_voice_for(&target.model_name));
+    let (stream, format) = match synthesize_with_format_fallback(
+        &server,
+        &target,
+        &spoken.text,
+        voice,
+        request.format,
+        true,
+    )
+    .await
+    {
+        Ok(synthesized) => synthesized,
+        Err(error) => {
+            let (api_error, kind, status) = voice_error(error, SYNTHESIS);
+            tracing::warn!(
+                target: "neha::voice",
+                event = "voice.speech",
+                ok = false,
+                error_kind = kind,
+                status = status,
+                provider_scope = target.scope.as_str(),
+                model = %target.model_name,
+                "voice speech failed"
+            );
+            return Err(api_error);
+        }
+    };
     // The Provider accepted the text: the attempt is billed now, before the
     // first byte reaches the client, so a disconnect mid-stream cannot lose
     // the row. Dropping the reservation here releases the in-flight quota;
@@ -1539,28 +1551,44 @@ pub(super) fn voice_error(
 
 /// Synthesizes one spoken script, falling back from pcm to mp3 once.
 ///
-/// The first request asks for the client's format. Some OpenAI-compatible
-/// Providers cannot answer `pcm`; when such a Provider refuses it with a 4xx
-/// that is neither an authorization nor a rate-limit refusal, the text is
-/// asked for once more as `mp3` and the response names the format that was
-/// served. A client that asked for `mp3` is never retried.
-async fn synthesize(
+/// Shared by read-aloud and the voice conversation's HTTP sentences. The
+/// first request asks for `format`; when `format` is pcm, `allow_mp3` is true,
+/// and the Provider refuses the format with a 4xx that is neither an
+/// authorization nor a rate-limit refusal, the text is asked for once more as
+/// `mp3` and the response names the format that was served. A request that
+/// already asked for mp3, or a caller that did not advertise mp3 support, is
+/// never retried.
+pub(super) async fn synthesize_with_format_fallback(
     server: &SpaceServer,
     target: &Target,
-    provider: &str,
-    request: &SpeechRequest,
     input: &str,
-) -> Result<(SynthesizeStream, SpeechAudioFormat), (ApiError, &'static str, Option<u16>)> {
-    let build = |format| synthesize_request(target, provider, request, input, format);
-    match server.model.synthesize_stream(build(request.format)).await {
+    voice: Option<&str>,
+    format: SpeechAudioFormat,
+    allow_mp3: bool,
+) -> Result<(SynthesizeStream, SpeechAudioFormat), ModelError> {
+    let provider = target.provider_id.to_string();
+    let build = |format| SynthesizeRequest {
+        base_url: &target.base_url,
+        api_key: &target.api_key,
+        model: &target.model_name,
+        provider: &provider,
+        provider_scope: target.scope,
+        protocol: target.protocol,
+        input,
+        voice,
+        format,
+    };
+    match server.model.synthesize_stream(build(format)).await {
+        Ok(stream) => return Ok((stream, format)),
         // Only a refusal of the format itself is worth a second attempt; an
         // authorization or rate-limit refusal, or a server failure, answers
         // the same way in every format.
-        Ok(stream) => return Ok((stream, request.format)),
-        Err(ModelError::Request {
-            status: 400..=499, ..
-        }) if request.format == SpeechAudioFormat::Pcm => {}
-        Err(error) => return Err(voice_error(error, SYNTHESIS)),
+        Err(ModelError::Request { status, .. })
+            if format == SpeechAudioFormat::Pcm
+                && allow_mp3
+                && (400..=499).contains(&status)
+                && !matches!(status, 401 | 403 | 429) => {}
+        Err(error) => return Err(error),
     }
     tracing::info!(
         target: "neha::voice",
@@ -1569,14 +1597,11 @@ async fn synthesize(
         model = %target.model_name,
         "the Provider refused pcm; asking for mp3 once"
     );
-    match server
+    let stream = server
         .model
         .synthesize_stream(build(SpeechAudioFormat::Mpeg))
-        .await
-    {
-        Ok(stream) => Ok((stream, SpeechAudioFormat::Mpeg)),
-        Err(error) => Err(voice_error(error, SYNTHESIS)),
-    }
+        .await?;
+    Ok((stream, SpeechAudioFormat::Mpeg))
 }
 
 /// Returns the voice a Model requires when the client asks for none.
@@ -1591,30 +1616,6 @@ pub(super) fn default_voice_for(model: &str) -> Option<&'static str> {
         "tts-1" | "tts-1-hd" | "gpt-4o-mini-tts" | "gpt-4o-tts"
     ) || (name.contains("gpt-4o") && name.contains("tts"));
     openai_tts.then_some(DEFAULT_SPEECH_VOICE)
-}
-
-/// Builds one synthesis request for `format`.
-fn synthesize_request<'a>(
-    target: &'a Target,
-    provider: &'a str,
-    request: &'a SpeechRequest,
-    input: &'a str,
-    format: SpeechAudioFormat,
-) -> SynthesizeRequest<'a> {
-    SynthesizeRequest {
-        base_url: &target.base_url,
-        api_key: &target.api_key,
-        model: &target.model_name,
-        provider,
-        provider_scope: target.scope,
-        protocol: target.protocol,
-        input,
-        voice: request
-            .voice
-            .as_deref()
-            .or_else(|| default_voice_for(&target.model_name)),
-        format,
-    }
 }
 
 /// Wraps one synthesis stream in the audio response.

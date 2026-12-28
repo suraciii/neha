@@ -183,6 +183,7 @@ pub(super) enum AudioEvent {
         epoch: u64,
         seq: u32,
         bytes: Vec<u8>,
+        format: SpeechAudioFormat,
     },
     /// The sentence's synthesis ended.
     Done {
@@ -386,6 +387,8 @@ pub(super) struct Pending {
     /// The Run whose reply this sentence speaks; a Provider restart drops
     /// only that Run's unsent sentences.
     pub(super) owner: Id,
+    /// The audio container of this sentence's chunks.
+    pub(super) format: SpeechAudioFormat,
     /// Whether a task started synthesizing it.
     pub(super) started: bool,
     /// Audio the task sent before the sentence's turn came.
@@ -401,9 +404,22 @@ pub(super) struct Head {
     pub(super) text: String,
     /// The Run whose reply this sentence speaks.
     pub(super) owner: Id,
+    /// The audio container of this sentence's chunks.
+    pub(super) format: SpeechAudioFormat,
     /// Whether the client was told the sentence started; a sentence that
     /// produced no audio never is.
     pub(super) announced: bool,
+}
+
+/// One waiting sentence removed when buffered audio backpressure truncates
+/// the tail of a reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DroppedSentence {
+    pub(super) seq: u32,
+    /// Whether a synthesis task had already started for it.
+    pub(super) started: bool,
+    /// The Run whose reply this sentence belonged to.
+    pub(super) owner: Id,
 }
 
 /// The sentences of one reply, spoken in order.
@@ -420,6 +436,9 @@ pub(super) struct Speech {
     pub(super) head: Option<Head>,
     /// Bytes of audio held for sentences waiting their turn.
     pub(super) buffered_bytes: usize,
+    /// The truncation notice queued for this reply; it is protected from
+    /// tail truncation so repeated backpressure cannot drop or re-synthesize it.
+    notice_seq: Option<u32>,
 }
 
 impl Speech {
@@ -431,6 +450,7 @@ impl Speech {
             dropped: BTreeSet::new(),
             head: None,
             buffered_bytes: 0,
+            notice_seq: None,
         }
     }
 
@@ -443,6 +463,7 @@ impl Speech {
             Pending {
                 text,
                 owner,
+                format: SpeechAudioFormat::Pcm,
                 started: false,
                 chunks: VecDeque::new(),
                 done: false,
@@ -450,6 +471,22 @@ impl Speech {
             },
         );
         seq
+    }
+
+    /// Queues the short truncation notice and marks it protected from tail
+    /// truncation.
+    pub(super) fn push_notice(&mut self, text: String, owner: Id) -> u32 {
+        let seq = self.push(text, owner);
+        self.notice_seq = Some(seq);
+        seq
+    }
+
+    /// Whether the truncation notice still waits or is being sent.
+    pub(super) fn notice_pending(&self) -> bool {
+        self.notice_seq.is_some_and(|seq| {
+            self.waiting.contains_key(&seq)
+                || self.head.as_ref().is_some_and(|head| head.seq == seq)
+        })
     }
 
     /// The sentences to start synthesizing, oldest first.
@@ -493,6 +530,9 @@ impl Speech {
 
     /// Removes one sentence and its buffered audio.
     fn forget(&mut self, seq: u32) {
+        if self.notice_seq == Some(seq) {
+            self.notice_seq = None;
+        }
         if let Some(pending) = self.waiting.remove(&seq) {
             self.buffered_bytes = self.buffered_bytes.saturating_sub(
                 pending
@@ -505,21 +545,48 @@ impl Speech {
         self.dropped.insert(seq);
     }
 
-    /// Buffers audio of a sentence not being sent yet, dropping the oldest
-    /// waiting sentence when the buffer is full.
-    pub(super) fn buffer(&mut self, seq: u32, bytes: Vec<u8>) {
+    /// Buffers audio of a sentence not being sent yet.
+    ///
+    /// When the buffer passes the queue limit, the earliest waiting sentences
+    /// are preserved as the spoken prefix and the tail is truncated, leaving
+    /// room for the conversation's short notice. Returns the dropped
+    /// sentences in sequence order so their tasks can be cancelled.
+    pub(super) fn buffer(
+        &mut self,
+        seq: u32,
+        bytes: Vec<u8>,
+        format: SpeechAudioFormat,
+    ) -> Vec<DroppedSentence> {
         if let Some(pending) = self.waiting.get_mut(&seq) {
+            pending.format = format;
             self.buffered_bytes += bytes.len();
             pending.chunks.push_back(bytes);
         }
-        while self.buffered_bytes > MAX_QUEUED_AUDIO_BYTES {
-            // The oldest waiting sentence goes whole; the head stays.
-            let head = self.head.as_ref().map(|head| head.seq);
-            let Some(oldest) = self.waiting.keys().copied().find(|seq| Some(*seq) != head) else {
+        if self.buffered_bytes <= MAX_QUEUED_AUDIO_BYTES {
+            return Vec::new();
+        }
+        let budget = MAX_QUEUED_AUDIO_BYTES.saturating_sub(TRUNCATION_NOTICE_RESERVE_BYTES);
+        let mut dropped = Vec::new();
+        while self.buffered_bytes > budget {
+            let Some((&seq, pending)) = self
+                .waiting
+                .iter()
+                .rev()
+                .find(|(seq, _)| Some(**seq) != self.notice_seq)
+            else {
                 break;
             };
-            self.forget(oldest);
+            let started = pending.started;
+            let owner = pending.owner;
+            self.forget(seq);
+            dropped.push(DroppedSentence {
+                seq,
+                started,
+                owner,
+            });
         }
+        dropped.reverse();
+        dropped
     }
 
     /// Whether every queued sentence was sent or dropped.
@@ -645,12 +712,18 @@ pub(super) fn voice_decision(text: &str, options: &[String], multi: bool) -> Que
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{EchoGuard, Head, Speech, WaitSet, Waiting, matching_option, voice_decision, wav};
-    use crate::server::voice_session::PCM16_BYTES_PER_MS;
+    use super::{
+        DroppedSentence, EchoGuard, Head, Speech, WaitSet, Waiting, matching_option,
+        voice_decision, wav,
+    };
+    use crate::server::voice_session::{
+        MAX_QUEUED_AUDIO_BYTES, PCM16_BYTES_PER_MS, TRUNCATION_NOTICE_RESERVE_BYTES,
+    };
     use neha::id::Id;
     use neha::record::{
         QuestionAnswer, QuestionDecision, QuestionField, QuestionFieldKind, QuestionInput,
     };
+    use neha_model_client::SpeechAudioFormat;
 
     #[test]
     fn a_recording_is_wrapped_as_a_16k_mono_wav() {
@@ -831,6 +904,7 @@ mod tests {
             seq: head,
             text: "A head still playing.".to_owned(),
             owner: first,
+            format: SpeechAudioFormat::Pcm,
             announced: true,
         });
         speech.start(head);
@@ -845,6 +919,145 @@ mod tests {
             "another Run's queued reply survives the restart"
         );
         assert!(!speech.waiting.contains_key(&tail));
+    }
+
+    #[test]
+    fn backpressure_preserves_the_prefix_and_drops_the_tail_with_started_flags() {
+        let mut speech = Speech::new();
+        let owner = Id::new();
+        for text in ["First.", "Second.", "Third.", "Fourth."] {
+            speech.push(text.to_owned(), owner);
+        }
+        for seq in 1..=3 {
+            speech.start(seq);
+        }
+        let chunk = 400 * 1024;
+        assert!(
+            speech
+                .buffer(1, vec![0; chunk], SpeechAudioFormat::Pcm)
+                .is_empty()
+        );
+        assert!(
+            speech
+                .buffer(2, vec![0; chunk], SpeechAudioFormat::Pcm)
+                .is_empty()
+        );
+        let dropped = speech.buffer(3, vec![0; chunk], SpeechAudioFormat::Pcm);
+        assert_eq!(
+            dropped,
+            vec![
+                DroppedSentence {
+                    seq: 3,
+                    started: true,
+                    owner,
+                },
+                DroppedSentence {
+                    seq: 4,
+                    started: false,
+                    owner,
+                },
+            ],
+            "the tail is dropped in sequence order; unstarted sentences report started=false"
+        );
+        assert!(speech.waiting.contains_key(&1));
+        assert!(speech.waiting.contains_key(&2));
+        assert!(!speech.waiting.contains_key(&3));
+        assert!(!speech.waiting.contains_key(&4));
+        assert_eq!(speech.buffered_bytes, 800 * 1024);
+        assert!(speech.buffered_bytes <= MAX_QUEUED_AUDIO_BYTES - TRUNCATION_NOTICE_RESERVE_BYTES);
+
+        let notice = speech.push("The details are in the chat.".to_owned(), owner);
+        assert!(
+            speech
+                .buffer(notice, vec![0; 120 * 1024], SpeechAudioFormat::Pcm)
+                .is_empty(),
+            "the notice reserve leaves room under the hard queue limit"
+        );
+        assert!(speech.buffered_bytes <= MAX_QUEUED_AUDIO_BYTES);
+        assert!(speech.waiting.contains_key(&notice));
+    }
+
+    #[test]
+    fn buffered_audio_remembers_its_format() {
+        let mut speech = Speech::new();
+        let seq = speech.push("An mp3 sentence.".to_owned(), Id::new());
+        assert_eq!(
+            speech.waiting.get(&seq).map(|pending| pending.format),
+            Some(SpeechAudioFormat::Pcm)
+        );
+        assert!(
+            speech
+                .buffer(seq, vec![0x49, 0x44], SpeechAudioFormat::Mpeg)
+                .is_empty()
+        );
+        assert_eq!(
+            speech.waiting.get(&seq).map(|pending| pending.format),
+            Some(SpeechAudioFormat::Mpeg)
+        );
+    }
+
+    #[test]
+    fn repeated_backpressure_never_drops_or_requeues_the_notice() {
+        let mut speech = Speech::new();
+        let owner = Id::new();
+        let prefix = speech.push("A preserved prefix.".to_owned(), owner);
+        let tail = speech.push("A truncated tail.".to_owned(), owner);
+        speech.start(prefix);
+        speech.start(tail);
+        let chunk = 600 * 1024;
+        assert!(
+            speech
+                .buffer(prefix, vec![0; chunk], SpeechAudioFormat::Pcm)
+                .is_empty()
+        );
+        let dropped = speech.buffer(tail, vec![0; 700 * 1024], SpeechAudioFormat::Pcm);
+        assert_eq!(
+            dropped,
+            vec![DroppedSentence {
+                seq: tail,
+                started: true,
+                owner,
+            }],
+            "the first truncation drops the queued tail"
+        );
+        let notice = speech.push_notice("The details are in the chat.".to_owned(), owner);
+        speech.start(notice);
+        assert!(
+            speech
+                .buffer(notice, vec![0; 4], SpeechAudioFormat::Pcm)
+                .is_empty()
+        );
+
+        let dropped = speech.buffer(prefix, vec![0; chunk], SpeechAudioFormat::Pcm);
+        assert_eq!(
+            dropped,
+            vec![DroppedSentence {
+                seq: prefix,
+                started: true,
+                owner,
+            }],
+            "the second truncation drops the prefix instead of the protected notice"
+        );
+        assert!(speech.waiting.contains_key(&notice));
+        assert!(speech.notice_pending());
+        assert_eq!(speech.buffered_bytes, 4);
+        assert_eq!(
+            speech
+                .waiting
+                .get(&notice)
+                .map(|pending| pending.chunks.len()),
+            Some(1),
+            "the notice is not dropped or re-enqueued"
+        );
+
+        let dropped = speech.buffer(
+            notice,
+            vec![0; MAX_QUEUED_AUDIO_BYTES],
+            SpeechAudioFormat::Pcm,
+        );
+        assert!(dropped.is_empty(), "an oversized notice is still protected");
+        assert!(speech.waiting.contains_key(&notice));
+        assert!(speech.notice_pending());
     }
 
     #[test]

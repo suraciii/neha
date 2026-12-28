@@ -16,7 +16,12 @@ mode?: string | null, } | { "type": "client_info",
 /**
  * Whether the client has an echo-cancellation reference.
  */
-aec_active: boolean, } | { "type": "ping" };
+aec_active: boolean,
+/**
+ * The audio formats this client can decode, when it can do more than
+ * 24 kHz Int16LE PCM (`pcm`, `mp3`). Omitted by older clients.
+ */
+audio_formats?: Array<string> | null, } | { "type": "ping" };
 
 /**
  * The answer to `GET /api/voice/config`.
@@ -124,7 +129,11 @@ server_vad?: boolean | null, } | { "type": "turn_detection",
 /**
  * Whether the Space still drives utterances from upstream VAD.
  */
-server_vad: boolean, } | { "type": "state",
+server_vad: boolean, } | { "type": "audio_format",
+/**
+ * `pcm` (24 kHz Int16LE) or `mp3`.
+ */
+format: string, } | { "type": "state",
 /**
  * `listening`, `thinking`, `speaking`, `working`, or `waiting`.
  */
