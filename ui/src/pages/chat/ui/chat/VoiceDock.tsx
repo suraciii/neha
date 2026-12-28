@@ -38,6 +38,13 @@ export interface VoiceDockProps {
   level: VoiceSessionLevel;
   waiting: VoiceSessionWait | null;
   error: VoiceSessionFailure | null;
+  // The unfinished utterance heard so far, shown as a quiet preview line when
+  // the Space reports a partial transcript. Cleared by the Composer on a
+  // final transcript, a close, or a reset.
+  transcript?: string | null;
+  // Whether this browser's echo reference is active; false means hands-free
+  // speech may hear the Bot, so the Dock suggests headphones or hold-to-talk.
+  aecActive?: boolean;
   // Whether a waiting Question is the only pending wait, so a spoken answer
   // can be accepted; otherwise the Card is the only answer.
   canAnswerAloud?: boolean;
@@ -215,6 +222,13 @@ export default function VoiceDock(props: VoiceDockProps) {
     !connecting() && !ended() && !pausedWait() && (props.phase === "speaking" || !props.muted);
   const showMicOff = () =>
     !connecting() && !ended() && (pausedWait() || (props.muted && props.phase !== "speaking"));
+  // Only a non-blank unfinished transcript takes the reserved preview line;
+  // the slot itself is always there so appearing and clearing never shifts
+  // the Dock or the Message stream below it.
+  const previewText = () => {
+    const text = props.transcript ?? "";
+    return text.trim() === "" ? null : text;
+  };
 
   function stateText(): string {
     if (ended()) return t("chatActions.voiceDock.ended");
@@ -264,6 +278,9 @@ export default function VoiceDock(props: VoiceDockProps) {
         ? t("chatActions.voiceDock.releaseToSend")
         : t("chatActions.voiceDock.holdHint");
     }
+    // No higher-priority state is speaking: a hands-free conversation without
+    // an echo reference says so here, where the listening hint would sit.
+    if (props.aecActive === false) return t("chatActions.voiceDock.aecUnavailable");
     return t("chatActions.voiceDock.listeningHint");
   }
 
@@ -435,6 +452,15 @@ export default function VoiceDock(props: VoiceDockProps) {
         lastFocused = event.target;
       }}
     >
+      <div class="voice-dock__preview-slot" data-voice-preview-slot>
+        <Show when={previewText()}>
+          {(text) => (
+            <p class="voice-dock__preview" aria-live="off">
+              {text()}
+            </p>
+          )}
+        </Show>
+      </div>
       <div class="voice-dock__row">
         <span class="voice-dock__indicator" aria-hidden="true">
           <Show when={connecting()}>

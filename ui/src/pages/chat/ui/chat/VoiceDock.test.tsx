@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VoiceSessionMode } from "@/shared/dictation";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import type {
   VoiceSessionFailure,
   VoiceSessionLevel,
@@ -27,6 +27,8 @@ function mount(
     phase?: VoiceSessionPhase;
     botName?: string;
     canAnswerAloud?: boolean;
+    transcript?: string | null;
+    aecActive?: boolean;
   } = {},
 ) {
   const [phase, setPhase] = createSignal<VoiceSessionPhase>(options.phase ?? "listening");
@@ -35,6 +37,8 @@ function mount(
   const [waiting, setWaiting] = createSignal<VoiceSessionWait | null>(null);
   const [error, setError] = createSignal<VoiceSessionFailure | null>(null);
   const [level, setLevel] = createSignal<VoiceSessionLevel>({ rms: 0, peak: 0 });
+  const [transcript, setTranscript] = createSignal<string | null>(options.transcript ?? null);
+  const [aecActive, setAecActive] = createSignal<boolean | undefined>(options.aecActive);
   const [waitInView, setWaitInView] = createSignal(false);
   const session = fakeSession();
   const onExit = vi.fn();
@@ -51,6 +55,8 @@ function mount(
       level={level()}
       waiting={waiting()}
       error={error()}
+      transcript={transcript()}
+      aecActive={aecActive()}
       canAnswerAloud={options.canAnswerAloud}
       waitInView={() => waitInView()}
       canJumpToWait={() => true}
@@ -73,6 +79,8 @@ function mount(
     setWaiting: (value: VoiceSessionWait | null) => flush(() => setWaiting(value)),
     setError: (value: VoiceSessionFailure | null) => flush(() => setError(value)),
     setLevel: (value: VoiceSessionLevel) => flush(() => setLevel(value)),
+    setTranscript: (value: string | null) => flush(() => setTranscript(value)),
+    setAecActive: (value: boolean | undefined) => flush(() => setAecActive(value)),
     setWaitInView: (value: boolean) => flush(() => setWaitInView(value)),
   };
 }
@@ -406,6 +414,81 @@ describe("VoiceDock", () => {
     // Quieter frames shrink back down rather than staying at the peak.
     dock.setLevel({ rms: 0.02, peak: 0.1 });
     expect(transforms()).not.toEqual(quiet);
+  });
+
+  it("shows the unfinished transcript as one quiet preview line and clears it", () => {
+    const dock = mount();
+    const paragraphs = () => dock.view.container.querySelectorAll("p");
+    // The reserved slot is always there so appearing and clearing never move
+    // the Dock or the Message stream.
+    expect(dock.view.container.querySelector("[data-voice-preview-slot]")).not.toBeNull();
+    expect(paragraphs()).toHaveLength(2);
+
+    dock.setTranscript("remind me to");
+    const preview = dock.view.getByText("remind me to");
+    expect(preview.getAttribute("role")).toBeNull();
+    expect(preview.getAttribute("aria-live")).toBe("off");
+    expect(paragraphs()).toHaveLength(3);
+    // The live status line keeps naming the state instead of repeating speech.
+    expect(dock.view.getByText("Scout is listening")).toBeTruthy();
+
+    dock.setTranscript("remind me to call Ada");
+    expect(dock.view.getByText("remind me to call Ada")).toBeTruthy();
+    expect(dock.view.queryByText("remind me to")).toBeNull();
+
+    dock.setTranscript(null);
+    expect(dock.view.queryByText("remind me to call Ada")).toBeNull();
+    expect(paragraphs()).toHaveLength(2);
+    dock.setTranscript("   ");
+    expect(paragraphs()).toHaveLength(2);
+  });
+
+  it("suggests headphones or hold-to-talk when hands-free has no echo cancellation", () => {
+    const dock = mount({ mode: "hands_free", aecActive: false });
+    const aecHint = () => t("chatActions.voiceDock.aecUnavailable");
+    expect(dock.view.getByText(aecHint())).toBeTruthy();
+
+    // An unknown AEC result (not reported yet) never shows the echo advice.
+    dock.setAecActive(undefined);
+    expect(dock.view.queryByText(aecHint())).toBeNull();
+    expect(dock.view.getByText(t("chatActions.voiceDock.listeningHint"))).toBeTruthy();
+
+    dock.setAecActive(false);
+    expect(dock.view.getByText(aecHint())).toBeTruthy();
+    dock.setAecActive(true);
+    expect(dock.view.queryByText(aecHint())).toBeNull();
+    expect(dock.view.getByText(t("chatActions.voiceDock.listeningHint"))).toBeTruthy();
+    dock.setAecActive(false);
+    expect(dock.view.getByText(aecHint())).toBeTruthy();
+
+    // Hold-to-talk no longer needs the echo advice.
+    dock.setMode("push_to_talk");
+    expect(dock.view.queryByText(aecHint())).toBeNull();
+    expect(dock.view.getByText(t("chatActions.voiceDock.holdHint"))).toBeTruthy();
+    dock.setMode("hands_free");
+
+    // Waiting questions and approvals, speaking, working, and mute keep their
+    // own higher-priority guidance.
+    dock.setWaiting({ kind: "approval", summary: "Run the command" });
+    dock.setPhase("waiting");
+    expect(dock.view.queryByText(aecHint())).toBeNull();
+    expect(dock.view.getByText(t("chatActions.voiceDock.waitingApproval"))).toBeTruthy();
+    dock.setWaiting({ kind: "question", summary: "Which file?" });
+    expect(dock.view.queryByText(aecHint())).toBeNull();
+    expect(dock.view.getByText(t("chatActions.voiceDock.answerAloudHint"))).toBeTruthy();
+    dock.setWaiting(null);
+    expect(dock.view.queryByText(t("chatActions.voiceDock.answerAloudHint"))).toBeNull();
+
+    for (const phase of ["speaking", "thinking", "working"] as const) {
+      dock.setPhase(phase);
+      expect(dock.view.queryByText(aecHint())).toBeNull();
+      expect(dock.view.getByText(t("chatActions.voiceDock.interruptHint"))).toBeTruthy();
+    }
+    dock.setPhase("listening");
+    expect(dock.view.getByText(aecHint())).toBeTruthy();
+    dock.setMuted(true);
+    expect(dock.view.queryByText(aecHint())).toBeNull();
+    expect(dock.view.getByText(t("chatActions.voiceDock.mutedHint"))).toBeTruthy();
   });
 
   it("moves focus into the dock and hangs up on Escape", async () => {

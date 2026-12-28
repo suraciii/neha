@@ -581,7 +581,7 @@ export default function BotPanel(props: BotPanelProps) {
     return channelStateLabel(current.status, names || channelName(current.kind));
   };
   const [thinkingPreference, setThinkingPreference] = createSignal<ThinkingLevel | null>(null);
-  // The reading voice is a device preference, not a Bot field: the owner's
+  // The reading voice is a device preference, not a Bot field: any reader's
   // choice stays in this browser and never travels through bot_update.
   const CUSTOM_VOICE = "__custom__";
   const [voice, setVoice] = createSignal(
@@ -2068,43 +2068,31 @@ export default function BotPanel(props: BotPanelProps) {
                     </div>
                     <div class="bot-settings__row" data-bot-row="voice">
                       <Icon name="volume" size="md" />
-                      <Show
-                        when={isOwner()}
-                        fallback={
-                          <>
-                            <span class="bot-settings__row-label">{t("bot.settings.voice")}</span>
-                            <span class="bot-settings__row-value">
-                              {voice() === "" ? t("bot.settings.voice.default") : voice()}
-                            </span>
-                          </>
-                        }
-                      >
-                        <label class="bot-settings__row-label" for="bot-voice">
-                          {t("bot.settings.voice")}
-                        </label>
-                        <div class="bot-settings__row-value bot-settings__voice">
-                          <Select
-                            id="bot-voice"
-                            name="bot_voice"
-                            size="sm"
-                            inline
-                            ariaLabel={t("bot.settings.voice")}
-                            value={voiceCustom() ? CUSTOM_VOICE : voice()}
-                            onChange={(event) => chooseVoice(event.currentTarget.value)}
-                          >
-                            <option value="">{t("bot.settings.voice.default")}</option>
-                            <For each={SPEECH_VOICES}>
-                              {(option) => <option value={option}>{option}</option>}
-                            </For>
-                            <Show when={voice() !== "" && !SPEECH_VOICES.includes(voice())}>
-                              <option value={voice()}>{voice()}</option>
-                            </Show>
-                            <option value={CUSTOM_VOICE}>{t("bot.settings.voice.custom")}</option>
-                          </Select>
-                        </div>
-                      </Show>
+                      <label class="bot-settings__row-label" for="bot-voice">
+                        {t("bot.settings.voice")}
+                      </label>
+                      <div class="bot-settings__row-value bot-settings__voice">
+                        <Select
+                          id="bot-voice"
+                          name="bot_voice"
+                          size="sm"
+                          inline
+                          ariaLabel={t("bot.settings.voice")}
+                          value={voiceCustom() ? CUSTOM_VOICE : voice()}
+                          onChange={(event) => chooseVoice(event.currentTarget.value)}
+                        >
+                          <option value="">{t("bot.settings.voice.default")}</option>
+                          <For each={SPEECH_VOICES}>
+                            {(option) => <option value={option}>{option}</option>}
+                          </For>
+                          <Show when={voice() !== "" && !SPEECH_VOICES.includes(voice())}>
+                            <option value={voice()}>{voice()}</option>
+                          </Show>
+                          <option value={CUSTOM_VOICE}>{t("bot.settings.voice.custom")}</option>
+                        </Select>
+                      </div>
                     </div>
-                    <Show when={isOwner() && voiceCustom()}>
+                    <Show when={voiceCustom()}>
                       <div class="bot-settings__custom">
                         <Input
                           id="bot-voice-custom"

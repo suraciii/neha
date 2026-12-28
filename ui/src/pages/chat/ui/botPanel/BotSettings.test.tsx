@@ -2680,18 +2680,30 @@ describe("the Bot's reading voice", () => {
     reopened.unmount();
   });
 
-  it("shows the voice read-only to another User", () => {
+  it("lets another member choose the voice on this device", () => {
     setBotVoiceChoice(space.bot.id, "echo");
     const view = renderPanel({ bot: { ...space.bot, owner: "u2" } });
-    expect(view.container.querySelector('select[name="bot_voice"]')).toBeNull();
-    expect(view.container.querySelector('[data-bot-row="voice"]')?.textContent).toContain("echo");
+    const select = voiceSelect(view);
+    expect(select.value).toBe("echo");
+
+    flush(() => fireEvent.change(select, { target: { value: "nova" } }));
+    expect(botVoiceChoice(space.bot.id)).toBe("nova");
+    expect(JSON.parse(localStorage.getItem("neha.voice.speech.botVoice") ?? "null")).toEqual({
+      [space.bot.id]: "nova",
+    });
+
+    flush(() => fireEvent.change(select, { target: { value: "__custom__" } }));
+    const input = view.container.querySelector<HTMLInputElement>('input[name="bot_voice_custom"]');
+    expect(input).not.toBeNull();
+    flush(() => fireEvent.input(input as HTMLInputElement, { target: { value: "longxiaochun" } }));
+    expect(botVoiceChoice(space.bot.id)).toBe("longxiaochun");
+    expect(voiceSelect(view).value).toBe("__custom__");
     view.unmount();
 
-    setBotVoiceChoice(space.bot.id, null);
-    const defaults = renderPanel({ bot: { ...space.bot, owner: "u2" } });
-    expect(defaults.container.querySelector('[data-bot-row="voice"]')?.textContent).toContain(
-      t("bot.settings.voice.default"),
-    );
+    // The model stays the owner's field even though the voice is local.
+    const model = renderPanel({ bot: { ...space.bot, owner: "u2" } });
+    expect(model.container.querySelector('[data-bot-row="model"] select')).toBeNull();
+    model.unmount();
   });
 });
 

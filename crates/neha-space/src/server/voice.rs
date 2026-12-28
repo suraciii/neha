@@ -21,7 +21,7 @@ use axum::extract::rejection::{BytesRejection, FailedToBufferBody, QueryRejectio
 use axum::extract::{Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use neha::billing::{CallEstimate, UsageMeter as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
@@ -36,7 +36,10 @@ use neha_model_client::{
 };
 use neha_record::billing::{DeploymentModelCatalog, RunUsageMeter, provider_label};
 use neha_record::state::{ModelView, ProviderView, State as RecordState, StateAccess as _};
-use serde::{Deserialize, Serialize};
+use neha_space_api::voice::{
+    VoiceConfig, VoiceModelOption, VoiceRoleConfig, VoiceSpeechRequest, VoiceTranscribeResult,
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::assist_llm::{
@@ -100,47 +103,15 @@ drop code blocks, tables, links, and addresses. Use natural short sentences a li
 follow, with no Markdown. The Names list holds people, Bots, and Boards you may use to spell \
 proper nouns; never read the list itself. Reply with only the spoken script.";
 
-/// One speech Model a client may select, for transcription or synthesis.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(super) struct VoiceModelOption {
-    provider_id: Id,
-    provider_name: String,
-    provider_scope: ProviderScope,
-    model_id: Id,
-    model: String,
-    display_name: String,
-}
-
-/// The Models of one speech role, in the order the automatic choice follows.
-#[derive(Debug, Serialize)]
-pub(super) struct VoiceRoleConfig {
-    available: bool,
-    auto: Option<VoiceModelOption>,
-    models: Vec<VoiceModelOption>,
-}
-
-impl VoiceRoleConfig {
-    /// Projects ordered candidates into the wire shape.
-    fn new(candidates: Vec<Candidate>) -> Self {
-        let models: Vec<VoiceModelOption> = candidates.iter().map(Candidate::option).collect();
-        let auto = models.first().cloned();
-        Self {
-            available: auto.is_some(),
-            auto,
-            models,
-        }
+/// Projects ordered candidates into the wire shape of one speech role.
+fn role_config(candidates: Vec<Candidate>) -> VoiceRoleConfig {
+    let models: Vec<VoiceModelOption> = candidates.iter().map(Candidate::option).collect();
+    let auto = models.first().cloned();
+    VoiceRoleConfig {
+        available: auto.is_some(),
+        auto,
+        models,
     }
-}
-
-/// The answer to `GET /api/voice/config`.
-///
-/// The transcription fields stay at the top level as before; `tts` is the
-/// additive text-to-speech half.
-#[derive(Debug, Serialize)]
-pub(super) struct VoiceConfigResponse {
-    #[serde(flatten)]
-    transcribe: VoiceRoleConfig,
-    tts: VoiceRoleConfig,
 }
 
 /// One speech Model of one role the acting Account may call.
@@ -218,27 +189,6 @@ pub(super) struct TranscribeQuery {
     details: Option<String>,
 }
 
-/// The JSON body of one read-aloud request.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SpeechBody {
-    /// The reply text to read.
-    text: String,
-    /// The Bot whose reply is read, for visibility and ledger attribution.
-    bot_id: Option<Id>,
-    /// The Message being read; a log correlation only.
-    message_id: Option<Id>,
-    /// The Provider of an explicit Model override.
-    provider: Option<Id>,
-    /// The Model of an explicit Model override.
-    model: Option<Id>,
-    /// The voice to speak in; absent uses OpenAI's default voice for its TTS
-    /// family, and stays off the wire for other Providers.
-    voice: Option<String>,
-    /// The audio format, `pcm` (the default) or `mp3`.
-    format: Option<String>,
-}
-
 /// One read-aloud request, validated.
 struct SpeechRequest {
     text: String,
@@ -268,17 +218,24 @@ impl SpeechRequest {
                 ));
             }
         };
-        let body: SpeechBody = serde_json::from_slice(&bytes).map_err(|_| {
+        let body: VoiceSpeechRequest = serde_json::from_slice(&bytes).map_err(|_| {
             ApiError::invalid_argument("the speech request body is not a valid speech request")
         })?;
-        body.validate()
+        Self::validate(body)
     }
-}
 
-impl SpeechBody {
     /// Validates every field and normalizes the text and voice.
-    fn validate(self) -> Result<SpeechRequest, ApiError> {
-        let text = self.text.trim();
+    fn validate(body: VoiceSpeechRequest) -> Result<Self, ApiError> {
+        let VoiceSpeechRequest {
+            text,
+            bot_id,
+            message_id,
+            provider,
+            model,
+            voice,
+            format,
+        } = body;
+        let text = text.trim();
         if text.is_empty() {
             return Err(ApiError::invalid_argument("the text to read is empty"));
         }
@@ -292,13 +249,13 @@ impl SpeechBody {
                 "the text to read contains a NUL character",
             ));
         }
-        let format = match self.format.as_deref() {
+        let format = match format.as_deref() {
             None => SpeechAudioFormat::Pcm,
             Some(format) => SpeechAudioFormat::from_request(format).ok_or_else(|| {
                 ApiError::invalid_argument("the audio format must be either pcm or mp3")
             })?,
         };
-        let voice = match self.voice.as_deref().map(str::trim) {
+        let voice = match voice.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(voice) if acceptable_voice(voice) => Some(voice.to_owned()),
             Some(_) => {
@@ -307,7 +264,7 @@ impl SpeechBody {
                 ));
             }
         };
-        let (provider, model) = match (self.provider, self.model) {
+        let (provider, model) = match (provider, model) {
             (Some(provider), Some(model)) => (Some(provider), Some(model)),
             (None, None) => (None, None),
             _ => {
@@ -316,10 +273,10 @@ impl SpeechBody {
                 ));
             }
         };
-        Ok(SpeechRequest {
+        Ok(Self {
             text: text.to_owned(),
-            bot_id: self.bot_id,
-            message_id: self.message_id,
+            bot_id,
+            message_id,
             provider,
             model,
             voice,
@@ -339,11 +296,14 @@ struct Spoken {
 pub(super) async fn config(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
-) -> Result<Json<VoiceConfigResponse>, ApiError> {
+) -> Result<Json<VoiceConfig>, ApiError> {
     let (transcribe, synthesize) = all_candidates(&server, account.id).await?;
-    Ok(Json(VoiceConfigResponse {
-        transcribe: VoiceRoleConfig::new(transcribe),
-        tts: VoiceRoleConfig::new(synthesize),
+    let transcribe = role_config(transcribe);
+    Ok(Json(VoiceConfig {
+        available: transcribe.available,
+        auto: transcribe.auto,
+        models: transcribe.models,
+        tts: Some(role_config(synthesize)),
     }))
 }
 
@@ -354,7 +314,7 @@ pub(super) async fn transcribe(
     headers: HeaderMap,
     query: Result<Query<TranscribeQuery>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     {
         let context = server.command_context();
         crate::commands::admit_write_gate(&context, account.id, true).await?;
@@ -379,7 +339,7 @@ pub(super) async fn bot_transcribe(
     headers: HeaderMap,
     query: Result<Query<TranscribeQuery>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let (token, _) = super::files::bot_bearer(&server, &headers).await?;
     let bot_name = {
         let state = server
@@ -431,7 +391,7 @@ async fn execute_transcribe(
     body: Result<Bytes, BytesRejection>,
     allow_polish: bool,
     include_metadata: bool,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let media_type = normalize_content_type(headers)?;
     let bytes = recording_bytes(body)?;
     let Query(query) = query
@@ -562,10 +522,7 @@ async fn execute_transcribe(
         "voice transcription finished"
     );
     if !details {
-        return Ok(Json(json!({
-            "raw_text": raw_text,
-            "text": text,
-        })));
+        return Ok(Json(VoiceTranscribeResult { raw_text, text }).into_response());
     }
     let mut payload = serde_json::Map::new();
     payload.insert("raw_text".to_owned(), json!(raw_text));
@@ -581,7 +538,7 @@ async fn execute_transcribe(
     if timestamps {
         payload.insert("segments".to_owned(), json!(segments));
     }
-    Ok(Json(Value::Object(payload)))
+    Ok(Json(Value::Object(payload)).into_response())
 }
 
 /// How one transcription request picks its Model.
@@ -592,7 +549,7 @@ enum TranscribeSelection {
 }
 
 /// Validates an optional ISO-639 language hint (e.g. `en`, `zh`, `zh-CN`).
-fn parse_language_hint(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+pub(super) fn parse_language_hint(raw: Option<&str>) -> Result<Option<String>, ApiError> {
     let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
@@ -1691,7 +1648,7 @@ fn speakable_bot(server: &SpaceServer, account: Id, bot: Id) -> Result<(Id, Stri
 }
 
 /// Returns whether a voice name is a plain Provider voice identifier.
-fn acceptable_voice(voice: &str) -> bool {
+pub(super) fn acceptable_voice(voice: &str) -> bool {
     !voice.is_empty()
         && voice.chars().count() <= MAX_SPEECH_VOICE_CHARS
         && voice.chars().all(|character| {

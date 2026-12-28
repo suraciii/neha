@@ -27,6 +27,9 @@ impl TtsWire {
 pub(super) struct TtsPlan {
     pub(super) target: Target,
     pub(super) wire: TtsWire,
+    /// The voice the session query asked for; `None` uses the Model's own
+    /// default.
+    pub(super) voice: Option<String>,
 }
 
 /// Why one sentence was not, or no longer is, spoken.
@@ -87,6 +90,7 @@ pub(super) struct Synthesis {
     pub(super) bot_name: String,
     pub(super) target: Target,
     pub(super) wire: TtsWire,
+    pub(super) voice: Option<String>,
     pub(super) text: String,
     pub(super) seq: u32,
     pub(super) epoch: u64,
@@ -260,12 +264,17 @@ async fn speak_http(
         provider_scope: synthesis.target.scope,
         protocol: synthesis.target.protocol,
         input: &synthesis.text,
-        voice: default_voice_for(&synthesis.target.model_name).or_else(|| {
-            // A CosyVoice sentence that fell back to the HTTP endpoint still
-            // needs the model-family voice it would have used on the socket.
-            streaming_tts_kind(&synthesis.target.model_name)
-                .and_then(|_| default_cosyvoice_voice(&synthesis.target.model_name))
-        }),
+        voice: synthesis
+            .voice
+            .as_deref()
+            .or_else(|| default_voice_for(&synthesis.target.model_name))
+            .or_else(|| {
+                // A CosyVoice sentence that fell back to the HTTP endpoint
+                // still needs the model-family voice it would have used on
+                // the socket.
+                streaming_tts_kind(&synthesis.target.model_name)
+                    .and_then(|_| default_cosyvoice_voice(&synthesis.target.model_name))
+            }),
         format: SpeechAudioFormat::Pcm,
     };
     let stream = tokio::select! {
@@ -311,7 +320,7 @@ async fn speak_cosyvoice(
         provider: &provider,
         provider_scope: synthesis.target.scope,
         protocol: synthesis.target.protocol,
-        voice: None,
+        voice: synthesis.voice.as_deref(),
         sample_rate: PLAYBACK_SAMPLE_RATE,
     };
     let mut session = tokio::select! {

@@ -107,6 +107,8 @@ const chatActions = {
   "chatActions.voiceDock.connecting": "Connecting…",
   "chatActions.voiceDock.ended": "Voice conversation ended",
   "chatActions.voiceDock.listeningHint": "Sent when you finish speaking",
+  "chatActions.voiceDock.aecUnavailable":
+    "No echo cancellation in this browser. Use headphones, or switch to Hold to talk.",
   "chatActions.voiceDock.holdHint": "Hold to talk, release to send",
   "chatActions.voiceDock.interruptHint": "Interrupting stops this task",
   "chatActions.voiceDock.mutedHint": "You can still hear replies",

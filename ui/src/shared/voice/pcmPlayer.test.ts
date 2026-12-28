@@ -12,7 +12,11 @@ import {
 class FakeAudioContext {
   static instances: FakeAudioContext[] = [];
   static loadWorklet: (url: string) => Promise<void> = async () => undefined;
+  // The rate the browser actually granted, even when a different rate was
+  // requested; tests set 48 kHz to model a browser that ignores 24 kHz.
+  static sampleRateOverride: number | undefined = undefined;
   state = "suspended";
+  sampleRate: number;
   destination = { name: "destination" };
   audioWorklet: { addModule: ReturnType<typeof vi.fn> };
   resume = vi.fn(async () => {
@@ -23,6 +27,7 @@ class FakeAudioContext {
   });
 
   constructor(readonly options?: AudioContextOptions) {
+    this.sampleRate = FakeAudioContext.sampleRateOverride ?? options?.sampleRate ?? 24000;
     this.audioWorklet = {
       addModule: vi.fn((url: string) => FakeAudioContext.loadWorklet(url)),
     };
@@ -143,6 +148,7 @@ function postedPcmCalls(worklet: FakeAudioWorkletNode): Array<{ buffer: ArrayBuf
 beforeEach(() => {
   FakeAudioContext.instances = [];
   FakeAudioContext.loadWorklet = async () => undefined;
+  FakeAudioContext.sampleRateOverride = undefined;
   FakeAudioWorkletNode.instances = [];
   FakeAudio.instances = [];
   FakeAudio.nextPlay = () => Promise.resolve();
@@ -373,6 +379,34 @@ describe("PCM playback", () => {
     expect(Array.from(new Float32Array(chunks[0]?.buffer ?? new ArrayBuffer(0)))).toEqual([
       0.5, -0.5,
     ]);
+    expect(states).toEqual([{ status: "loading" }, { status: "playing" }]);
+  });
+
+  it("resamples a 24 kHz stream to a 48 kHz context while keeping its duration", async () => {
+    FakeAudioContext.sampleRateOverride = 48000;
+    const states: SpeakState[] = [];
+    const samples = Array.from({ length: 240 }, (_, index) =>
+      Math.round(Math.sin(index / 8) * 16000),
+    );
+    speak({ id: "m1", start: async () => pcmResponse([bytesOf(samples)]) }, (state) =>
+      states.push(state),
+    );
+    await settle();
+    const context = FakeAudioContext.instances[0];
+    if (!context) throw new Error("no AudioContext");
+    expect(context.options).toEqual({ sampleRate: 24000 });
+    expect(context.sampleRate).toBe(48000);
+    const worklet = FakeAudioWorkletNode.instances[0];
+    if (!worklet) throw new Error("no AudioWorkletNode");
+    const chunks = postedPcmCalls(worklet);
+    expect(chunks).toHaveLength(1);
+    const rendered = new Float32Array(chunks[0]?.buffer ?? new ArrayBuffer(0));
+    // 240 samples at 24 kHz is 10 ms; at 48 kHz the same speech is 480 samples.
+    expect(rendered).toHaveLength(480);
+    expect(rendered.length / 48000).toBeCloseTo(samples.length / 24000, 10);
+    // The waveform keeps its shape: the first sample and the peak stay close.
+    expect(rendered[0]).toBeCloseTo(samples[0]! / 32768, 5);
+    expect(Math.max(...rendered)).toBeCloseTo(Math.max(...samples) / 32768, 2);
     expect(states).toEqual([{ status: "loading" }, { status: "playing" }]);
   });
 

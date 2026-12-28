@@ -4,14 +4,17 @@
 //
 // The module owns the whole session: the WebSocket, the microphone capture
 // worklet, the playback worklet, local energy gating (hands-free) or
-// hold-to-talk, the loopback echo cancellation reference, and the text echo
-// filter that drops transcripts echoing the Bot's own speech. It imports no
-// page code and takes every browser primitive through injection seams so the
-// state machine runs in tests without a browser or a server.
+// hold-to-talk, and the loopback echo cancellation reference. Echo filtering
+// lives in the Space: the client reports its real AEC state and forwards every
+// transcript it receives. It imports no page code and takes every browser
+// primitive through injection seams so the state machine runs in tests without
+// a browser or a server.
 
+import type { VoiceClientFrame } from "@/generated/voice";
 import type { VoiceSessionMode } from "@/shared/dictation";
-import { PlaybackEchoGuard } from "./echoFilter";
+import { claimAudioChannel } from "./coordinator";
 import { LoopbackAec } from "./loopbackAec";
+import { resampleLinear } from "./resample";
 
 export type VoiceSessionState = "listening" | "thinking" | "speaking" | "working" | "waiting";
 
@@ -76,6 +79,9 @@ export interface VoiceSessionCallbacks {
   onPhase?: (phase: VoiceSessionPhase) => void;
   onState?: (state: VoiceSessionState, detail?: string) => void;
   onTranscript?: (transcript: VoiceSessionTranscript) => void;
+  // The unfinished utterance was abandoned (an empty acknowledgment, an
+  // utterance-scoped error, or a barge-in): any partial preview is stale.
+  onTranscriptClear?: () => void;
   onWaiting?: (waiting: VoiceSessionWait | null) => void;
   onError?: (failure: VoiceSessionFailure) => void;
   onLevel?: (level: VoiceSessionLevel) => void;
@@ -114,7 +120,19 @@ export interface VoiceVadOptions {
   prebufferFrames: number;
 }
 
-export interface VoiceSessionOptions {
+// The optional speech preferences this Device passes to the Space through the
+// session query. Each one is omitted from the URL when unset, so the Space
+// falls back to its own automatic choice.
+export interface VoiceSessionPreferences {
+  sttProviderId?: string;
+  sttModelId?: string;
+  ttsProviderId?: string;
+  ttsModelId?: string;
+  voice?: string;
+  language?: string;
+}
+
+export interface VoiceSessionOptions extends VoiceSessionPreferences {
   chatId: string;
   // The Device's preference; omitted lets the Space's ready frame choose.
   mode?: VoiceSessionMode;
@@ -128,14 +146,12 @@ export interface VoiceSessionOptions {
   mediaDevices?: Pick<Navigator, "mediaDevices">["mediaDevices"];
   RTCPeerConnection?: typeof RTCPeerConnection;
   createAudio?: (stream: MediaStream) => HTMLAudioElement | null;
-  now?: () => number;
   handshakeTimeoutMs?: number;
   pingIntervalMs?: number;
   finalTimeoutMs?: number;
   bargeAckTimeoutMs?: number;
   playbackDrainTimeoutMs?: number;
   vad?: Partial<VoiceVadOptions>;
-  echoGuard?: PlaybackEchoGuard;
 }
 
 export interface VoiceSession {
@@ -181,7 +197,18 @@ export const VOICE_SESSION_VAD: VoiceVadOptions = {
   prebufferFrames: 12,
 };
 
-export function voiceSessionUrl(chatId: string, location?: VoiceLocation | null): string {
+function appendPreference(parts: string[], key: string, value: string | undefined): void {
+  if (value === undefined) return;
+  const trimmed = value.trim();
+  if (trimmed === "") return;
+  parts.push(`${key}=${encodeURIComponent(trimmed)}`);
+}
+
+export function voiceSessionUrl(
+  chatId: string,
+  location?: VoiceLocation | null,
+  preferences: VoiceSessionPreferences = {},
+): string {
   const loc =
     location ??
     (typeof globalThis !== "undefined" && "location" in globalThis
@@ -190,7 +217,14 @@ export function voiceSessionUrl(chatId: string, location?: VoiceLocation | null)
   const protocol = loc?.protocol ?? "http:";
   const host = loc?.host ?? "localhost";
   const secure = protocol === "https:" || protocol === "wss:";
-  return `${secure ? "wss:" : "ws:"}//${host}/api/voice/session?chat=${encodeURIComponent(chatId)}`;
+  const parts = [`chat=${encodeURIComponent(chatId)}`];
+  appendPreference(parts, "stt_provider", preferences.sttProviderId);
+  appendPreference(parts, "stt_model", preferences.sttModelId);
+  appendPreference(parts, "tts_provider", preferences.ttsProviderId);
+  appendPreference(parts, "tts_model", preferences.ttsModelId);
+  appendPreference(parts, "voice", preferences.voice);
+  appendPreference(parts, "language", preferences.language);
+  return `${secure ? "wss:" : "ws:"}//${host}/api/voice/session?${parts.join("&")}`;
 }
 
 type WebAudioScope = typeof globalThis & {
@@ -321,27 +355,6 @@ function decodePcmChunk(
   return { samples, carry: nextCarry };
 }
 
-// The playback context should be 24 kHz; a browser that ignored the rate gets
-// a linear resample so speech keeps its tempo instead of playing too fast.
-function resamplePlayback(samples: Float32Array, toRate: number): Float32Array {
-  if (samples.length === 0 || toRate <= 0 || toRate === VOICE_SESSION_PLAYBACK_RATE) {
-    return samples;
-  }
-  const ratio = VOICE_SESSION_PLAYBACK_RATE / toRate;
-  const length = Math.max(1, Math.round(samples.length / ratio));
-  const out = new Float32Array(length);
-  for (let index = 0; index < length; index += 1) {
-    const position = index * ratio;
-    const lower = Math.min(Math.floor(position), samples.length - 1);
-    const upper = Math.min(lower + 1, samples.length - 1);
-    const fraction = position - Math.floor(position);
-    const first = samples[lower] ?? 0;
-    const second = samples[upper] ?? first;
-    out[index] = first + (second - first) * fraction;
-  }
-  return out;
-}
-
 function failureFromServerCode(code: string, message?: string): VoiceSessionFailure {
   switch (code) {
     case "no_model":
@@ -372,8 +385,6 @@ function browserTransport(url: string): VoiceTransport {
 
 export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   const callbacks = options.callbacks ?? {};
-  const now = options.now ?? (() => Date.now());
-  const echoGuard = options.echoGuard ?? new PlaybackEchoGuard({ now });
   const vad: VoiceVadOptions = { ...VOICE_SESSION_VAD, ...options.vad };
   const handshakeTimeoutMs = options.handshakeTimeoutMs ?? VOICE_SESSION_HANDSHAKE_TIMEOUT_MS;
   const pingIntervalMs = options.pingIntervalMs ?? VOICE_SESSION_PING_INTERVAL_MS;
@@ -505,7 +516,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
 
   function sendBargeIn(): void {
     if (closed || transport === null || !wsOpen) return;
-    sendJson({ type: "barge_in" });
+    sendFrame({ type: "barge_in" });
     armBargePending();
   }
 
@@ -597,11 +608,14 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   function startPing(): void {
     if (pingTimer !== null) return;
     pingTimer = setInterval(() => {
-      sendJson({ type: "ping" });
+      sendFrame({ type: "ping" });
     }, pingIntervalMs);
   }
 
-  function sendJson(frame: unknown): void {
+  // Every control frame the client sends is one of the generated
+  // `VoiceClientFrame` shapes, so a renamed field fails the type check instead
+  // of surprising an older or newer Space at runtime.
+  function sendFrame(frame: VoiceClientFrame): void {
     if (closed || transport === null || !wsOpen) return;
     try {
       transport.send(JSON.stringify(frame));
@@ -816,8 +830,15 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     speechFrames = 0;
     silenceFrames = 0;
     prebuffer = [];
-    sendJson({ type: "stop" });
-    if (hadSpeech) armAwaitingFinal();
+    if (hadSpeech) {
+      sendFrame({ type: "stop" });
+      armAwaitingFinal();
+    } else {
+      // Nothing was spoken: abandon the reserved utterance on the Space rather
+      // than asking it to transcribe silence, and do not hold the next start.
+      sendFrame({ type: "cancel" });
+      callbacks.onTranscriptClear?.();
+    }
   }
 
   function beginUtterance(source: VoiceSessionMode, flushPrebuffer: boolean): void {
@@ -834,7 +855,8 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       sendBargeIn();
       clearPlayback();
     }
-    sendJson({ type: "start", mode: source });
+    callbacks.onTranscriptClear?.();
+    sendFrame({ type: "start", mode: source });
     utteranceActive = true;
     utteranceHadSpeech = false;
     speechFrames = 0;
@@ -939,9 +961,8 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   function handleTranscript(kind: "partial" | "final", raw: unknown): void {
     const text = typeof raw === "string" ? raw : "";
     if (text.trim() === "") return;
-    // Speech that matches a sentence the Bot is still speaking is the room
-    // hearing the Bot, not the User: drop it before the surface shows it.
-    if (echoGuard.isEcho(text)) return;
+    // Echo filtering belongs to the Space, which compares the transcript with
+    // the sentences it recently sent; whatever arrives here is the User's.
     callbacks.onTranscript?.({ kind, text });
   }
 
@@ -997,8 +1018,6 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     speakingSeq = seq;
     playbackCarry = null;
     playbackCarrySeq = seq;
-    const text = typeof frame.text === "string" ? frame.text : "";
-    echoGuard.remember(text);
   }
 
   function handleAudioEnd(frame: Record<string, unknown>): void {
@@ -1051,7 +1070,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     // Only an error that ended the utterance's own transcription releases the
     // next-utterance gate; a TTS/run error from other work must not let a new
     // start overtake the still-running transcription.
-    if (frame.utterance === true || code === "stt_failed") clearAwaitingFinal();
+    if (frame.utterance === true || code === "stt_failed") {
+      clearAwaitingFinal();
+      callbacks.onTranscriptClear?.();
+    }
     if (frame.start_refused === true) {
       // The previous utterance is still transcribing; drop only the local
       // utterance this rejected start had opened and re-arm the original
@@ -1096,7 +1118,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     const samples =
       playbackRate === VOICE_SESSION_PLAYBACK_RATE
         ? decoded.samples
-        : resamplePlayback(decoded.samples, playbackRate);
+        : resampleLinear(decoded.samples, VOICE_SESSION_PLAYBACK_RATE, playbackRate);
     if (samples.length === 0) return;
     const buffer = samples.buffer as ArrayBuffer;
     try {
@@ -1154,6 +1176,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
         // The utterance ended without words; there is no transcript to show,
         // but the next utterance may start.
         clearAwaitingFinal();
+        callbacks.onTranscriptClear?.();
         break;
       case "speaking":
         handleSpeaking(frame);
@@ -1214,7 +1237,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       mode = readyMode;
       callbacks.onMode?.(mode);
     }
-    if (mode !== info.mode) sendJson({ type: "mode", mode });
+    if (mode !== info.mode) sendFrame({ type: "mode", mode });
     startPing();
     callbacks.onReady?.(info);
     void setupAudio(setupGeneration);
@@ -1236,6 +1259,15 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       playbackNode = null;
       return false;
     }
+  }
+
+  // The Space filters its own speech out of the transcript, so it needs the
+  // truth about this browser's echo reference: without one, a hands-free room
+  // can hear the Bot and any text can be the room's copy of it.
+  function reportAec(active: boolean): void {
+    aecActive = active;
+    sendFrame({ type: "client_info", aec_active: active });
+    callbacks.onAec?.(active);
   }
 
   async function startLoopback(gen: number): Promise<void> {
@@ -1260,11 +1292,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     if (!active) {
       if (loopback === instance) loopback = null;
       instance.close();
-      aecActive = false;
-      callbacks.onAec?.(false);
+      reportAec(false);
       return;
     }
-    aecActive = true;
     if (playbackNode !== null) {
       try {
         playbackNode.disconnect();
@@ -1274,7 +1304,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
         // than throwing during setup.
       }
     }
-    callbacks.onAec?.(true);
+    reportAec(true);
   }
 
   async function startMicrophone(gen: number): Promise<void> {
@@ -1387,6 +1417,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     silenceFrames = 0;
     prebuffer = [];
     clearAwaitingFinal();
+    callbacks.onTranscriptClear?.();
     sendBargeIn();
     clearPlayback();
   }
@@ -1400,7 +1431,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     silenceFrames = 0;
     prebuffer = [];
     callbacks.onMode?.(mode);
-    if (ready !== null) sendJson({ type: "mode", mode });
+    if (ready !== null) sendFrame({ type: "mode", mode });
   }
 
   function setMuted(next: boolean): void {
@@ -1465,7 +1496,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
 
     let socket: VoiceTransport;
     try {
-      const url = options.url ?? voiceSessionUrl(options.chatId, options.location);
+      const url = options.url ?? voiceSessionUrl(options.chatId, options.location, options);
       socket = (options.createTransport ?? browserTransport)(url);
     } catch {
       failFatal({ kind: "network", recoverable: true });
@@ -1528,6 +1559,10 @@ export function currentVoiceSession(): VoiceSession | null {
 }
 
 export function openVoiceSession(options: VoiceSessionOptions): VoiceSession {
+  // A live conversation owns the speakers and the microphone: claiming the
+  // voice-session channel stops read-aloud and any inline audio file. The
+  // previous session, if any, is hung up below like before.
+  const releaseChannel = claimAudioChannel("voice-session", stopVoiceSession);
   stopVoiceSession();
   const callbacks = options.callbacks;
   let session: VoiceSession;
@@ -1537,6 +1572,9 @@ export function openVoiceSession(options: VoiceSessionOptions): VoiceSession {
       ...callbacks,
       onClose: (close) => {
         if (currentSession === session) currentSession = null;
+        // The release is token-scoped, so a session closed after a newer one
+        // claimed the channel leaves the newer claim alone.
+        releaseChannel();
         callbacks?.onClose?.(close);
       },
     },

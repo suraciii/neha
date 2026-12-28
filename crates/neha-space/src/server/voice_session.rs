@@ -38,8 +38,9 @@ use neha_model_client::{
     SttDialect, SttEvent, SynthesizeRequest, TranscribeReply, TranscribeRequest, TtsEvent,
 };
 use neha_record::billing::RunUsageMeter;
+use neha_space_api::voice::{VoiceClientFrame, VoiceServerFrame};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::OwnedMutexGuard;
 use tokio::sync::watch;
 use tokio::sync::{mpsc, oneshot};
@@ -48,13 +49,15 @@ use tokio::task::AbortHandle;
 use super::sessions::revocation_ends;
 use super::socket::stopping_close;
 use super::voice::{
-    TRANSCRIPTION, Target, choose_candidate, conversation_candidates, default_voice_for,
-    http_transcription_target, resolve_target, strip_inline, usage_meter, voice_error,
+    TRANSCRIPTION, Target, acceptable_voice, choose_candidate, conversation_candidates,
+    default_voice_for, http_transcription_target, parse_language_hint, resolve_target,
+    strip_inline, usage_meter, voice_error,
 };
 use super::{AcceptedSocket, ApiError, Authed, SCREEN_WRITE_LIMIT, SpaceServer};
 
 mod conversation;
 mod sentence;
+mod spoken_filter;
 mod state;
 mod stt;
 mod tts;
@@ -63,8 +66,9 @@ mod tts;
 use self::conversation::Conversation;
 #[allow(unused_imports)]
 pub(crate) use self::sentence::SentenceSplitter;
+use self::spoken_filter::SpokenStream;
 use self::state::{
-    AudioEvent, ClientFrame, Head, LoopEvent, ReplyEvent, RunTrack, Speech, Utterance, WaitEntry,
+    AudioEvent, EchoGuard, Head, LoopEvent, ReplyEvent, RunTrack, Speech, Utterance, WaitEntry,
     WaitSet, Waiting, read_chat_state, speak_eligible, voice_decision, waiting_run, wav,
 };
 use self::stt::SttPlan;
@@ -125,10 +129,59 @@ const NORMAL_CLOSE: u16 = 1000;
 /// The playback sample rate every sentence is synthesized at.
 const PLAYBACK_SAMPLE_RATE: u32 = 24_000;
 
-/// The query of one voice session: the Chat the conversation is in.
+/// The query of one voice session: the Chat the conversation is in and the
+/// speech preferences the client chose for it.
 #[derive(Debug, Deserialize)]
 pub(super) struct SessionQuery {
     chat: Id,
+    stt_provider: Option<Id>,
+    stt_model: Option<Id>,
+    tts_provider: Option<Id>,
+    tts_model: Option<Id>,
+    voice: Option<String>,
+    language: Option<String>,
+}
+
+/// The validated speech preferences of one session.
+struct SessionPreferences {
+    /// The explicit transcription Model, when one was chosen.
+    stt: Option<(Id, Id)>,
+    /// The explicit synthesis Model, when one was chosen.
+    tts: Option<(Id, Id)>,
+    /// The explicit synthesis voice, when one was chosen.
+    voice: Option<String>,
+    /// The language hint the transcription Providers expect.
+    language: Option<String>,
+}
+
+impl SessionPreferences {
+    /// Validates the query with the same rules as the dictation and read-aloud
+    /// endpoints: a Model override names both ids, a voice is a plain
+    /// Provider voice name, and a language is an ISO-639 hint.
+    fn from_query(query: &SessionQuery) -> Result<Self, ApiError> {
+        let pair = |provider: Option<Id>, model: Option<Id>| match (provider, model) {
+            (Some(provider), Some(model)) => Ok(Some((provider, model))),
+            (None, None) => Ok(None),
+            _ => Err(ApiError::invalid_argument(
+                "a voice Model override needs both provider and model",
+            )),
+        };
+        let voice = match query.voice.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(voice) if acceptable_voice(voice) => Some(voice.to_owned()),
+            Some(_) => {
+                return Err(ApiError::invalid_argument(
+                    "the voice must be 1 to 64 characters of letters, digits, '_', '.', or '-'",
+                ));
+            }
+        };
+        Ok(Self {
+            stt: pair(query.stt_provider, query.stt_model)?,
+            tts: pair(query.tts_provider, query.tts_model)?,
+            voice,
+            language: parse_language_hint(query.language.as_deref())?,
+        })
+    }
 }
 
 /// Serves one realtime voice conversation.
@@ -149,6 +202,7 @@ pub(super) async fn session(
 ) -> Result<Response, ApiError> {
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the voice session needs the chat to talk in"))?;
+    let preferences = SessionPreferences::from_query(&query)?;
     let chat = query.chat;
     {
         let context = server.command_context();
@@ -175,7 +229,7 @@ pub(super) async fn session(
                 )
             })?,
     )));
-    let (stt, tts) = conversation_targets(&server, account.id).await?;
+    let (stt, tts) = conversation_targets(&server, account.id, &preferences).await?;
     tracing::info!(
         target: "neha::voice",
         event = "voice.session.open",
@@ -243,14 +297,16 @@ fn voice_chat(server: &SpaceServer, account: Id, chat: Id) -> Result<(Id, String
     Ok((bot.id, bot.name.clone()))
 }
 
-/// Resolves the conversation's speech Models: the automatic transcription
-/// and synthesis candidates, or `None` when none is connected.
+/// Resolves the conversation's speech Models: the chosen or automatic
+/// transcription and synthesis candidates, or `None` when none is connected
+/// and none was chosen.
 async fn conversation_targets(
     server: &SpaceServer,
     account: Id,
+    preferences: &SessionPreferences,
 ) -> Result<(Option<SttPlan>, Option<TtsPlan>), ApiError> {
     let (transcribe, synthesize) = conversation_candidates(server, account).await?;
-    let stt = match choose_candidate(transcribe, None, "") {
+    let stt = match choose_candidate(transcribe, preferences.stt, "") {
         Ok(candidate) => {
             let target = resolve_target(server, &candidate, SpeechRole::Transcribe).await?;
             let streaming = candidate.streams_transcription();
@@ -268,12 +324,15 @@ async fn conversation_targets(
                 target,
                 streaming,
                 fallback,
+                language: preferences.language.clone(),
             })
         }
-        Err(error) if error.code() == ErrorCode::InvalidArgument => None,
+        Err(error) if preferences.stt.is_none() && error.code() == ErrorCode::InvalidArgument => {
+            None
+        }
         Err(error) => return Err(error),
     };
-    let tts = match choose_candidate(synthesize, None, "") {
+    let tts = match choose_candidate(synthesize, preferences.tts, "") {
         Ok(candidate) => {
             let target = resolve_target(server, &candidate, SpeechRole::Synthesize).await?;
             Some(TtsPlan {
@@ -282,9 +341,12 @@ async fn conversation_targets(
                     None => TtsWire::Http,
                 },
                 target,
+                voice: preferences.voice.clone(),
             })
         }
-        Err(error) if error.code() == ErrorCode::InvalidArgument => None,
+        Err(error) if preferences.tts.is_none() && error.code() == ErrorCode::InvalidArgument => {
+            None
+        }
         Err(error) => return Err(error),
     };
     Ok((stt, tts))
@@ -425,7 +487,8 @@ async fn serve(setup: SessionSetup) {
         stt_generation: 0,
         utterance: Utterance::new(),
         finalizing: false,
-        splitter: SentenceSplitter::new(),
+        spoken: SpokenStream::new(),
+        echo_guard: EchoGuard::new(),
         speech: Speech::new(),
         runs: HashMap::new(),
         speak_run: None,
@@ -486,14 +549,22 @@ async fn serve(setup: SessionSetup) {
             .await;
         log_refused(&server, chat, bot, code, started);
     } else {
-        let frame = text_frame(json!({
-            "type": "ready",
-            "stt": conversation.stt.as_ref().map(|plan| plan.target.model_name.as_str()),
-            "tts": conversation.tts.as_ref().map(|plan| plan.target.model_name.as_str()),
-            "streaming_stt": conversation.stt.as_ref().is_some_and(|plan| plan.streaming),
-            "tts_wire": conversation.tts.as_ref().map(|plan| plan.wire.as_str()),
-            "mode": conversation.mode,
-        }));
+        let frame = text_frame(VoiceServerFrame::Ready {
+            stt: conversation
+                .stt
+                .as_ref()
+                .map(|plan| plan.target.model_name.clone()),
+            tts: conversation
+                .tts
+                .as_ref()
+                .map(|plan| plan.target.model_name.clone()),
+            streaming_stt: conversation.stt.as_ref().is_some_and(|plan| plan.streaming),
+            tts_wire: conversation
+                .tts
+                .as_ref()
+                .map(|plan| plan.wire.as_str().to_owned()),
+            mode: conversation.mode.to_owned(),
+        });
         if out.send(frame).await.is_ok() {
             conversation.announce_hydrated_waits().await;
             run_loop(
@@ -719,24 +790,22 @@ fn log_refused(server: &SpaceServer, chat: Id, bot: Id, code: &str, started: Ins
 }
 
 /// Builds one JSON text frame.
-fn text_frame(value: Value) -> Message {
-    Message::Text(value.to_string().into())
-}
-
-/// Builds the frame that tells the conversation's state.
-fn state_frame(state: &str, detail: Option<&str>) -> Message {
-    let mut frame = serde_json::Map::new();
-    frame.insert("type".to_owned(), json!("state"));
-    frame.insert("state".to_owned(), json!(state));
-    if let Some(detail) = detail {
-        frame.insert("detail".to_owned(), json!(detail));
-    }
-    text_frame(Value::Object(frame))
+fn text_frame(frame: VoiceServerFrame) -> Message {
+    Message::Text(
+        serde_json::to_string(&frame)
+            .expect("a voice server frame serializes")
+            .into(),
+    )
 }
 
 /// Builds one error frame.
 fn error_frame(code: &str, message: &str) -> Message {
-    text_frame(json!({ "type": "error", "code": code, "message": message }))
+    text_frame(VoiceServerFrame::Error {
+        code: code.to_owned(),
+        message: message.to_owned(),
+        utterance: None,
+        start_refused: None,
+    })
 }
 
 /// Builds one audio frame: the sentence's sequence number, then its PCM.

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { claimAudioChannel } from "./coordinator";
 import {
   createVoiceSession,
   currentVoiceSession,
@@ -202,6 +203,7 @@ interface CallbackMocks {
   onPhase: ReturnType<typeof vi.fn>;
   onState: ReturnType<typeof vi.fn>;
   onTranscript: ReturnType<typeof vi.fn>;
+  onTranscriptClear: ReturnType<typeof vi.fn>;
   onWaiting: ReturnType<typeof vi.fn>;
   onError: ReturnType<typeof vi.fn>;
   onLevel: ReturnType<typeof vi.fn>;
@@ -231,6 +233,7 @@ function makeCallbacks(): CallbackMocks {
     onPhase: vi.fn(),
     onState: vi.fn(),
     onTranscript: vi.fn(),
+    onTranscriptClear: vi.fn(),
     onWaiting: vi.fn(),
     onError: vi.fn(),
     onLevel: vi.fn(),
@@ -375,6 +378,61 @@ describe("voice session transport", () => {
     expect(voiceSessionUrl("abc", { protocol: "http:", host: "localhost:8080" })).toBe(
       "ws://localhost:8080/api/voice/session?chat=abc",
     );
+    expect(
+      voiceSessionUrl(
+        "chat 1",
+        { protocol: "https:", host: "space.example" },
+        {
+          sttProviderId: "p openai",
+          sttModelId: "m-stt",
+          ttsProviderId: "p-tts",
+          ttsModelId: "m-tts",
+          voice: "nova",
+          language: "zh-CN",
+        },
+      ),
+    ).toBe(
+      "wss://space.example/api/voice/session?chat=chat%201&stt_provider=p%20openai&stt_model=m-stt&tts_provider=p-tts&tts_model=m-tts&voice=nova&language=zh-CN",
+    );
+    // Unset or blank preferences leave no key behind, keeping the old Space's
+    // query contract intact.
+    expect(
+      voiceSessionUrl(
+        "abc",
+        { protocol: "http:", host: "localhost:8080" },
+        {
+          sttProviderId: "",
+          sttModelId: "  ",
+          ttsProviderId: undefined,
+          voice: "nova",
+        },
+      ),
+    ).toBe("ws://localhost:8080/api/voice/session?chat=abc&voice=nova");
+  });
+
+  it("passes the Device speech preferences through the session URL", async () => {
+    const env = setup({
+      sttProviderId: "p-stt",
+      sttModelId: "m-stt",
+      ttsProviderId: "p-tts",
+      ttsModelId: "m-tts",
+      voice: "nova",
+      language: "en-US",
+    });
+    await open(env);
+    expect(env.transportFactory).toHaveBeenCalledWith(
+      "wss://space.example/api/voice/session?chat=chat%201&stt_provider=p-stt&stt_model=m-stt&tts_provider=p-tts&tts_model=m-tts&voice=nova&language=en-US",
+    );
+    env.session.hangUp();
+  });
+
+  it("leaves the speech preference keys out of the URL when none are set", async () => {
+    const env = setup();
+    await open(env);
+    expect(env.transportFactory).toHaveBeenCalledWith(
+      "wss://space.example/api/voice/session?chat=chat%201",
+    );
+    env.session.hangUp();
   });
 
   it("connects, greets, and starts 16 kHz capture inside the gesture stack", async () => {
@@ -419,6 +477,8 @@ describe("voice session transport", () => {
     ]);
     expect(env.callbacks.onAec).toHaveBeenCalledWith(true);
     expect(env.session.aecActive()).toBe(true);
+    // The Space's echo filter relies on the client's real echo reference.
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "client_info", aec_active: true });
     expect(env.session.phase()).toBe("listening");
     expect(worklet("neha-pcm-player").connections).toEqual([playbackContext?.streamDestination]);
   });
@@ -655,41 +715,38 @@ describe("voice session capture and playback", () => {
     expect(playbackCalls(playback, "pcm")).toHaveLength(4);
 
     // Barge-in clears the queue at once and stops accepting the old sentence.
+    env.callbacks.onTranscriptClear.mockClear();
     env.session.bargeIn();
+    expect(env.callbacks.onTranscriptClear).toHaveBeenCalledTimes(1);
     expect(playbackCalls(playback, "stop")).toHaveLength(1);
     expect(env.transport.jsonFrames()).toContainEqual({ type: "barge_in" });
     env.transport.binary(serverAudio(1, [0x4000]));
     expect(playbackCalls(playback, "pcm")).toHaveLength(4);
   });
 
-  it("drops transcripts that echo the Bot's own speech", async () => {
-    let now = 1000;
-    const env = setup({ now: () => now });
+  it("forwards transcripts verbatim and leaves echo filtering to the Space", async () => {
+    const env = setup();
     await open(env);
     env.transport.message({ type: "speaking", seq: 1, text: "The weather is nice today." });
 
     env.transport.message({ type: "partial_transcript", text: "the weather is" });
-    expect(env.callbacks.onTranscript).not.toHaveBeenCalled();
-    env.transport.message({ type: "partial_transcript", text: "please open the notes" });
     expect(env.callbacks.onTranscript).toHaveBeenLastCalledWith({
       kind: "partial",
-      text: "please open the notes",
+      text: "the weather is",
     });
-    env.transport.message({ type: "final_transcript", text: "The weather is nice today" });
-    expect(env.callbacks.onTranscript).toHaveBeenCalledTimes(1);
-    env.transport.message({ type: "final_transcript", text: "please open the notes" });
-    expect(env.callbacks.onTranscript).toHaveBeenLastCalledWith({
-      kind: "final",
-      text: "please open the notes",
-    });
-
-    // Outside the playback window the same words are a fresh request.
-    now = 20_000;
     env.transport.message({ type: "final_transcript", text: "The weather is nice today" });
     expect(env.callbacks.onTranscript).toHaveBeenLastCalledWith({
       kind: "final",
       text: "The weather is nice today",
     });
+
+    // An echo the Space recognized ends as an empty acknowledgment, with no
+    // transcript forwarded and no new gate to hold.
+    env.callbacks.onTranscript.mockClear();
+    env.callbacks.onTranscriptClear.mockClear();
+    env.transport.message({ type: "transcript_empty" });
+    expect(env.callbacks.onTranscript).not.toHaveBeenCalled();
+    expect(env.callbacks.onTranscriptClear).toHaveBeenCalledTimes(1);
   });
 
   it("reports state, waiting, and done transitions and drops waiting after it resolves", async () => {
@@ -771,11 +828,43 @@ describe("voice session capture and playback", () => {
     const before = env.callbacks.onError.mock.calls.length;
     env.session.pressStart();
     env.session.pressEnd();
+    expect(env.transport.jsonFrames().filter((frame) => frame.type === "stop")).toHaveLength(1);
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "cancel" });
     expect(env.callbacks.onError.mock.calls.length).toBe(before + 1);
     expect(env.callbacks.onError).toHaveBeenLastCalledWith({
       kind: "no-speech",
       recoverable: true,
     });
+    // A cancelled utterance holds no final gate: the next press starts at once.
+    env.session.pressStart();
+    expect(env.transport.jsonFrames().filter((frame) => frame.type === "start")).toHaveLength(3);
+    env.session.pressEnd();
+  });
+
+  it("cancels a silent hold-to-talk release even after a long quiet hold", async () => {
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { mode: "push_to_talk" });
+    const starts = () => env.transport.jsonFrames().filter((frame) => frame.type === "start");
+
+    env.session.pressStart();
+    // More quiet frames than the hands-free silence threshold; a held button
+    // still owns the utterance until it is released.
+    for (let frame = 0; frame < 60; frame += 1) emitCapture(0.001, pcmFrame(frame + 1));
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "stop")).toBe(false);
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "cancel")).toBe(false);
+
+    env.session.pressEnd();
+    expect(env.transport.jsonFrames().filter((frame) => frame.type === "cancel")).toHaveLength(1);
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "stop")).toBe(false);
+    expect(env.callbacks.onError).toHaveBeenLastCalledWith({
+      kind: "no-speech",
+      recoverable: true,
+    });
+
+    // No awaiting-final gate remains from the cancelled utterance.
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+    env.session.pressEnd();
   });
 
   it("stops sending frames while muted and resumes after unmuting", async () => {
@@ -1149,6 +1238,7 @@ describe("voice session lifecycle and echo cancellation", () => {
     await open(env);
     expect(env.callbacks.onAec).toHaveBeenCalledWith(false);
     expect(env.session.aecActive()).toBe(false);
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "client_info", aec_active: false });
     const playback = worklet("neha-pcm-player");
     const playbackContext = FakeContext.instances[1];
     expect(playback.connections).toEqual([playbackContext?.destination]);
@@ -1182,6 +1272,26 @@ describe("voice session lifecycle and echo cancellation", () => {
     expect(playback.connections).toEqual([playbackContext?.streamDestination]);
     expect(env.audio.play).toHaveBeenCalledTimes(1);
     expect(FakePeer.instances[0]?.config).toEqual({ iceServers: [] });
+  });
+
+  it("takes the audio channel when a session opens, stopping read-aloud", async () => {
+    const stopReadAloud = vi.fn();
+    const release = claimAudioChannel("read-aloud", stopReadAloud);
+    const env = setup({ useSingleton: true });
+    expect(stopReadAloud).toHaveBeenCalledTimes(1);
+    await open(env);
+    release();
+    env.session.hangUp();
+  });
+
+  it("takes the audio channel when a session opens, stopping an inline player", async () => {
+    const stopFile = vi.fn();
+    const release = claimAudioChannel("file-player", stopFile);
+    const env = setup({ useSingleton: true });
+    expect(stopFile).toHaveBeenCalledTimes(1);
+    await open(env);
+    release();
+    env.session.hangUp();
   });
 
   it("falls back when loopback negotiation fails", async () => {

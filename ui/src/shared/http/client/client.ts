@@ -35,6 +35,7 @@ import type {
 } from "@/generated/host";
 import type { SpaceBootstrap } from "@/generated/space";
 import type { FileSummary } from "@/generated/surface";
+import type { VoiceConfig, VoiceSpeechRequest, VoiceTranscribeResult } from "@/generated/voice";
 import type {
   Account,
   ApiErrorBody,
@@ -68,6 +69,15 @@ export type {
   SessionView,
 } from "@/generated/host";
 export type { SpaceBootstrap } from "@/generated/space";
+export type {
+  VoiceClientFrame,
+  VoiceConfig,
+  VoiceModelOption,
+  VoiceRoleConfig,
+  VoiceServerFrame,
+  VoiceSpeechRequest,
+  VoiceTranscribeResult,
+} from "@/generated/voice";
 
 /**
  * A passkey as an older Space may answer it: the name, the current-session
@@ -108,55 +118,8 @@ export type EmailOtpResult = (HostAccount & { created?: boolean; url?: string })
 
 export type OpenRegisterResult = HostAccount & { url?: string };
 
-/** One speech Model the Space can run for dictation or read-aloud. */
-export interface VoiceModelOption {
-  provider_id: string;
-  provider_name: string;
-  provider_scope: "personal" | "space" | "deployment";
-  model_id: string;
-  model: string;
-  display_name: string;
-}
-
-/** The speech-to-text choices GET /api/voice/config resolves for this reader. */
-export interface VoiceConfig {
-  available: boolean;
-  auto: VoiceModelOption | null;
-  models: VoiceModelOption[];
-  /**
-   * The text-to-speech choices the same answer carries from the V2 Space. An
-   * older Space omits it, and Settings then shows no reading-aloud options.
-   */
-  tts?: VoiceTtsConfig;
-}
-
-/** The text-to-speech choices GET /api/voice/config resolves for this reader. */
-export interface VoiceTtsConfig {
-  available: boolean;
-  auto: VoiceModelOption | null;
-  models: VoiceModelOption[];
-}
-
-/**
- * One read-aloud request. The Provider and Model override the automatic speech
- * Model when both are present; the voice, message, and Bot are optional.
- */
-export interface VoiceSpeechRequest {
-  text: string;
-  bot_id?: string;
-  message_id?: string;
-  provider?: string;
-  model?: string;
-  voice?: string;
-  format?: "pcm" | "mp3";
-}
-
-/** One transcription answer: the raw transcript and its optional tidied text. */
-export interface VoiceTranscribeResult {
-  raw_text: string;
-  text: string;
-}
-
+// The client-side options for POST /api/voice/transcribe: the query fields the
+// Space reads beside the recorded body.
 export interface VoiceTranscribeOptions {
   polish: boolean;
   durationMs: number;

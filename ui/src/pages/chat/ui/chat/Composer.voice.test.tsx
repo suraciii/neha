@@ -365,6 +365,78 @@ describe("the composer's voice conversation entry", () => {
     held.view.unmount();
   });
 
+  it("passes the device speech choices and the Bot's voice to the session", async () => {
+    localStorage.setItem(
+      "neha.voice.dictation.stt",
+      JSON.stringify({ providerId: "p-stt", modelId: "m-stt" }),
+    );
+    localStorage.setItem(
+      "neha.voice.speech.tts",
+      JSON.stringify({ providerId: "p-tts", modelId: "m-tts" }),
+    );
+    localStorage.setItem(
+      "neha.voice.speech.botVoice",
+      JSON.stringify({ b1: "nova", other: "echo" }),
+    );
+
+    const chosen = mount();
+    const { options } = await openDock(chosen.container);
+    expect(options.sttProviderId).toBe("p-stt");
+    expect(options.sttModelId).toBe("m-stt");
+    expect(options.ttsProviderId).toBe("p-tts");
+    expect(options.ttsModelId).toBe("m-tts");
+    expect(options.voice).toBe("nova");
+    chosen.view.unmount();
+
+    localStorage.clear();
+    const automatic = mount();
+    const automaticSession = await openDock(automatic.container);
+    expect(automaticSession.options.sttProviderId).toBeUndefined();
+    expect(automaticSession.options.sttModelId).toBeUndefined();
+    expect(automaticSession.options.ttsProviderId).toBeUndefined();
+    expect(automaticSession.options.ttsModelId).toBeUndefined();
+    expect(automaticSession.options.voice).toBeUndefined();
+    automatic.view.unmount();
+  });
+
+  it("shows the live transcript preview and the echo-cancellation hint from the session", async () => {
+    const screen = mount();
+    const { options } = await openDock(screen.container);
+    const callbacks = options.callbacks as VoiceSessionCallbacks;
+    const preview = () => query(screen.container, ".voice-dock__preview");
+    const hint = () => query<HTMLElement>(screen.container, ".voice-dock__hint")?.textContent ?? "";
+
+    flush(() => callbacks.onPhase?.("listening"));
+    // AEC is unknown until the loopback reports back: the Dock keeps the
+    // ordinary listening hint and only suggests headphones on a definite false.
+    expect(hint()).toBe(t("chatActions.voiceDock.listeningHint"));
+    flush(() => callbacks.onAec?.(false));
+    expect(hint()).toBe(t("chatActions.voiceDock.aecUnavailable"));
+    flush(() => callbacks.onAec?.(true));
+    expect(hint()).toBe(t("chatActions.voiceDock.listeningHint"));
+
+    flush(() => callbacks.onTranscript?.({ kind: "partial", text: "remind me to" }));
+    expect(preview()?.textContent).toBe("remind me to");
+    flush(() => callbacks.onTranscript?.({ kind: "partial", text: "remind me to call Ada" }));
+    expect(preview()?.textContent).toBe("remind me to call Ada");
+    // A final transcript is committed by the Space; the preview clears.
+    flush(() => callbacks.onTranscript?.({ kind: "final", text: "Remind me to call Ada." }));
+    expect(preview()).toBeNull();
+
+    // An abandoned utterance clears the preview without a final transcript.
+    flush(() => callbacks.onTranscript?.({ kind: "partial", text: "never mind" }));
+    expect(preview()?.textContent).toBe("never mind");
+    flush(() => callbacks.onTranscriptClear?.());
+    expect(preview()).toBeNull();
+
+    // A close also clears the preview.
+    flush(() => callbacks.onTranscript?.({ kind: "partial", text: "one more thing" }));
+    expect(preview()).not.toBeNull();
+    flush(() => callbacks.onClose?.({ reason: "hangup" }));
+    await waitFor(() => expect(query(screen.container, ".voice-dock")).toBeNull());
+    expect(preview()).toBeNull();
+  });
+
   it("drives the dock from the session's callbacks", async () => {
     const screen = mount();
     const { options } = await openDock(screen.container);
