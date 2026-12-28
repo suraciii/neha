@@ -664,68 +664,134 @@ pub async fn read_projection_snapshot_with_batch(
             Ok(ReadResponse::DigestWatermark(watermark))
         }
         ReadRequest::ReadWatermarks { user, conversation } => {
-            // Always return the ('', '') baseline, all conversation-level rows
-            // (`thread_id = ''`), and all manually-unread thread marks
-            // (`manual_unread != 0`). Cap ordinary thread watermarks to the
-            // most recent 2,000 so connect snapshots stay bounded over time.
-            const ORDINARY_THREAD_WATERMARK_LIMIT: i64 = 2_000;
             let (batch_rows, batch) = read_batch_rows(batch_rows)?;
             let mut watermarks = Vec::new();
             let mut after: Option<(String, String)> = None;
-            loop {
-                let mut q = exec.sql();
-                q.push(
-                    "SELECT conversation_id, thread_id, read_seq, manual_unread, updated_at \
-                        FROM read_watermarks WHERE ",
-                )
-                .where_space()
-                .push("user_id = ")
-                .bind(user)
-                .push(" AND (thread_id = '' OR manual_unread != 0)");
-                if let Some(conversation) = conversation {
-                    q.push(" AND conversation_id IN ('', ")
-                        .bind(conversation)
-                        .push(")");
+            if let Some(conversation) = conversation {
+                // Single-Conversation reads (used by `read_mark_all_threads`)
+                // return the baseline plus every mark in that Conversation
+                // without applying the Space-wide ordinary thread cap.
+                loop {
+                    let mut q = exec.sql();
+                    q.push(
+                        "SELECT conversation_id, thread_id, read_seq, manual_unread, updated_at \
+                            FROM read_watermarks WHERE ",
+                    )
+                    .where_space()
+                    .push("user_id = ")
+                    .bind(user)
+                    .push(" AND conversation_id IN ('', ")
+                    .bind(conversation)
+                    .push(")");
+                    if let Some((conv, thread)) = after {
+                        q.push(" AND (conversation_id, thread_id) > (")
+                            .bind(conv)
+                            .push(", ")
+                            .bind(thread)
+                            .push(")");
+                    }
+                    q.push(" ORDER BY conversation_id, thread_id LIMIT ")
+                        .bind(batch);
+                    let rows = exec.fetch_all(q).await?;
+                    for row in &rows {
+                        watermarks.push(crate::store::auxiliary::read_watermark_from_row(row)?);
+                    }
+                    if rows.len() < batch_rows {
+                        break;
+                    }
+                    let last = rows.last().expect("a full watermark page");
+                    after = Some((last.get_str("conversation_id")?, last.get_str("thread_id")?));
                 }
-                if let Some((conv, thread)) = after {
-                    q.push(" AND (conversation_id, thread_id) > (")
-                        .bind(conv)
-                        .push(", ")
-                        .bind(thread)
-                        .push(")");
+            } else {
+                // Space-wide reads always return the ('', '') baseline, all
+                // conversation-level rows (`thread_id = ''`), and all
+                // manually-unread thread marks (`manual_unread != 0`), and cap
+                // ordinary thread watermarks to the most recent
+                // `ORDINARY_THREAD_WATERMARK_LIMIT` so connect snapshots stay
+                // bounded over time.
+                let ordinary_limit =
+                    i64::try_from(neha_record::store::read::ORDINARY_THREAD_WATERMARK_LIMIT)
+                        .expect("ordinary thread watermark limit fits i64");
+                loop {
+                    let mut q = exec.sql();
+                    q.push(
+                        "SELECT conversation_id, thread_id, read_seq, manual_unread, updated_at \
+                            FROM read_watermarks WHERE ",
+                    )
+                    .where_space()
+                    .push("user_id = ")
+                    .bind(user)
+                    .push(" AND (thread_id = '' OR manual_unread != 0)");
+                    if let Some((conv, thread)) = after {
+                        q.push(" AND (conversation_id, thread_id) > (")
+                            .bind(conv)
+                            .push(", ")
+                            .bind(thread)
+                            .push(")");
+                    }
+                    q.push(" ORDER BY conversation_id, thread_id LIMIT ")
+                        .bind(batch);
+                    let rows = exec.fetch_all(q).await?;
+                    for row in &rows {
+                        watermarks.push(crate::store::auxiliary::read_watermark_from_row(row)?);
+                    }
+                    if rows.len() < batch_rows {
+                        break;
+                    }
+                    let last = rows.last().expect("a full watermark page");
+                    after = Some((last.get_str("conversation_id")?, last.get_str("thread_id")?));
                 }
-                q.push(" ORDER BY conversation_id, thread_id LIMIT ")
-                    .bind(batch);
-                let rows = exec.fetch_all(q).await?;
-                for row in &rows {
+                let mut threads = exec.sql();
+                threads
+                    .push(
+                        "SELECT conversation_id, thread_id, read_seq, manual_unread, updated_at \
+                            FROM read_watermarks WHERE ",
+                    )
+                    .where_space()
+                    .push("user_id = ")
+                    .bind(user)
+                    .push(" AND thread_id != '' AND manual_unread = 0")
+                    .push(
+                        " ORDER BY read_seq DESC, updated_at DESC, conversation_id ASC, thread_id ASC LIMIT ",
+                    )
+                    .bind(ordinary_limit);
+                for row in &exec.fetch_all(threads).await? {
                     watermarks.push(crate::store::auxiliary::read_watermark_from_row(row)?);
                 }
-                if rows.len() < batch_rows {
-                    break;
+            }
+            watermarks.sort_by_key(|row| (row.conversation, row.thread));
+            Ok(ReadResponse::ReadWatermarks(watermarks))
+        }
+        ReadRequest::ReadWatermarksForThreads { user, targets } => {
+            if targets.is_empty() {
+                return Ok(ReadResponse::ReadWatermarks(Vec::new()));
+            }
+            let mut by_conv: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+            for (conv, tid) in targets {
+                by_conv.entry(conv).or_default().push(tid);
+            }
+            let mut watermarks = Vec::new();
+            for (conv, mut tids) in by_conv {
+                tids.sort();
+                tids.dedup();
+                for chunk in batch_chunks(exec.dialect(), &tids) {
+                    let thread_ids = id_strings(chunk);
+                    let mut q = exec.sql();
+                    q.push(
+                        "SELECT conversation_id, thread_id, read_seq, manual_unread, updated_at \
+                            FROM read_watermarks WHERE ",
+                    )
+                    .where_space()
+                    .push("user_id = ")
+                    .bind(user)
+                    .push(" AND conversation_id = ")
+                    .bind(conv)
+                    .push(" AND thread_id ")
+                    .in_strings(&thread_ids);
+                    for row in &exec.fetch_all(q).await? {
+                        watermarks.push(crate::store::auxiliary::read_watermark_from_row(row)?);
+                    }
                 }
-                let last = rows.last().expect("a full watermark page");
-                after = Some((last.get_str("conversation_id")?, last.get_str("thread_id")?));
-            }
-            let mut threads = exec.sql();
-            threads
-                .push(
-                    "SELECT conversation_id, thread_id, read_seq, manual_unread, updated_at \
-                        FROM read_watermarks WHERE ",
-                )
-                .where_space()
-                .push("user_id = ")
-                .bind(user)
-                .push(" AND thread_id != '' AND manual_unread = 0");
-            if let Some(conversation) = conversation {
-                threads.push(" AND conversation_id = ").bind(conversation);
-            }
-            threads
-                .push(
-                    " ORDER BY read_seq DESC, updated_at DESC, conversation_id ASC, thread_id ASC LIMIT ",
-                )
-                .bind(ORDINARY_THREAD_WATERMARK_LIMIT);
-            for row in &exec.fetch_all(threads).await? {
-                watermarks.push(crate::store::auxiliary::read_watermark_from_row(row)?);
             }
             watermarks.sort_by_key(|row| (row.conversation, row.thread));
             Ok(ReadResponse::ReadWatermarks(watermarks))

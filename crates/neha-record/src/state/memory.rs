@@ -173,8 +173,9 @@ where
         }
     }
     // A User's removal is the intent compaction must keep honoring after the
-    // event is pruned; a Bot clearing its own note leaves no tombstone.
-    if matches!(event.author, Author::User(_)) {
+    // event is pruned; a Bot clearing its own note or cleaning up an orphaned
+    // entry leaves no tombstone.
+    if !orphaned && matches!(event.author, Author::User(_)) {
         cold.tombstone_memory(&entry, event.seq);
     }
     cold.remove_memory(&data.memory);

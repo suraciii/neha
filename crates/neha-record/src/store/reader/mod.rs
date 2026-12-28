@@ -622,6 +622,21 @@ impl StoreReader {
             .read_watermarks()
     }
 
+    /// Reads the persisted read watermark rows for the named `(conversation, thread)` pairs.
+    pub async fn read_watermarks_for_threads(
+        &self,
+        user: Id,
+        targets: Vec<(Id, Id)>,
+    ) -> Result<Vec<ReadWatermark>, StoreError> {
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::ReadWatermarksForThreads { user, targets })
+            .await?
+            .read_watermarks()
+    }
+
     /// Reads the latest visible non-self Message per Conversation.
     pub async fn latest_non_self_messages(
         &self,

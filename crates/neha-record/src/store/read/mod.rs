@@ -51,6 +51,11 @@ pub use queries::{
     UnreadThreadSignal, history_list_limit, truncate_preview_text,
 };
 
+/// Maximum ordinary (non-`manual_unread`) Thread watermarks returned by a
+/// Space-wide `ReadWatermarks` read (`conversation = None`) so connect
+/// snapshots stay bounded.
+pub const ORDINARY_THREAD_WATERMARK_LIMIT: usize = 2_000;
+
 #[derive(Clone, Debug)]
 pub enum ReadRequest {
     Messages {
@@ -156,6 +161,10 @@ pub enum ReadRequest {
     ReadWatermarks {
         user: Id,
         conversation: Option<Id>,
+    },
+    ReadWatermarksForThreads {
+        user: Id,
+        targets: Vec<(Id, Id)>,
     },
     LatestNonSelfMessages {
         user: Id,
