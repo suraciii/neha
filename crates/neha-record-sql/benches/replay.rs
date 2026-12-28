@@ -731,10 +731,27 @@ async fn run_replay(events: usize) -> Result<ReplayReport, Box<dyn Error>> {
     })
 }
 
+/// Rebuilds every canonical projection table from the retained record through
+/// the explicit offline helper. Runtime open no longer replays `events`.
+async fn rebuild_projections_offline(db_path: &Path) -> Result<(), Box<dyn Error>> {
+    let options = SqliteConnectOptions::new()
+        .filename(db_path)
+        .busy_timeout(std::time::Duration::from_secs(30));
+    let mut connection = SqliteConnection::connect_with(&options).await?;
+    let mut transaction = connection.begin().await?;
+    neha_record_sql::store::projection_metadata::rebuild_projections_in_tx(
+        &mut neha_record_sql::db::DbExec::Sqlite(&mut transaction),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
 async fn run_certify(events: usize) -> Result<CertifyReport, Box<dyn Error>> {
     let dir = home_path(events);
     std::fs::create_dir_all(&dir)?;
     let db_path = dir.join("neha.sqlite3");
+    rebuild_projections_offline(&db_path).await?;
     let store = Arc::new(SqliteStore::open(&db_path).await?);
     let started = Instant::now();
     let projected = ProjectedStore::open(store).await?;
@@ -748,6 +765,7 @@ async fn run_cold_open(events: usize) -> Result<ColdOpenReport, Box<dyn Error>> 
     let dir = home_path(events);
     std::fs::create_dir_all(&dir)?;
     let db_path = dir.join("neha.sqlite3");
+    rebuild_projections_offline(&db_path).await?;
     let rss_before = resident_kib();
     let started = Instant::now();
     let store = Arc::new(SqliteStore::open(&db_path).await?);

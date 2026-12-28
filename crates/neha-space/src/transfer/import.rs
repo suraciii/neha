@@ -1003,7 +1003,10 @@ fn manifest_markers(
             "hot_state_manifest_version",
             HOT_STATE_MANIFEST_VERSION.to_owned(),
         ),
-        ("max_authority_kind_version", authority.to_string()),
+        (
+            "max_authority_kind_version",
+            neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
+        ),
     ])
 }
 
@@ -2468,12 +2471,7 @@ fn check_verify_report(
     report: &neha_record_sql::store::projection_metadata::SpaceVerifyReport,
     last_seq: i64,
 ) -> Result<(), TransferError> {
-    if report.last_seq != last_seq
-        || report.floor_seq != last_seq
-        || report.projection_seq != Some(last_seq)
-        || !neha_record::projection::manifest_version_compatible(report.manifest_version.as_deref())
-        || report.status != "ok"
-    {
+    if report.last_seq != last_seq || report.floor_seq != last_seq || report.status != "ok" {
         return Err(database_error(format!(
             "imported Space record failed verification (status {})",
             report.status

@@ -115,16 +115,8 @@ fn print_results(results: &[VerifiedSpaceEntry], json: bool) -> Result<()> {
     for entry in results {
         let report = &entry.report;
         println!(
-            "Space {}: status={} last_seq={} floor_seq={} events={} projection_seq={} manifest={}",
-            entry.space,
-            report.status,
-            report.last_seq,
-            report.floor_seq,
-            report.event_count,
-            report
-                .projection_seq
-                .map_or_else(|| "none".to_owned(), |seq| seq.to_string()),
-            report.manifest_version.as_deref().unwrap_or("none"),
+            "Space {}: status={} last_seq={} floor_seq={} events={}",
+            entry.space, report.status, report.last_seq, report.floor_seq, report.event_count,
         );
     }
     Ok(())

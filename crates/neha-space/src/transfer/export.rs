@@ -67,9 +67,6 @@ struct RawSourceMeta {
     space_scope: Option<String>,
     last_seq: Option<String>,
     floor_seq: Option<String>,
-    projection_seq: Option<String>,
-    hot_state_manifest_version: Option<String>,
-    max_authority_kind_version: Option<String>,
     used_bot_workspace_dirs: Vec<String>,
     min_reader_version: Option<String>,
 }
@@ -938,15 +935,6 @@ fn resolve_export_meta(
             "source meta.floor_seq {floor_seq} exceeds last_seq {last_seq}"
         )));
     }
-    let projection_seq = match raw.projection_seq.as_deref() {
-        None => 0,
-        Some(value) => parse_required_seq("meta", "projection_seq", Some(value))?,
-    };
-    if projection_seq != last_seq {
-        return Err(TransferError::source(format!(
-            "source projection_seq {projection_seq} does not match last_seq {last_seq}; the source projection is not current and must be opened or rebuilt before export"
-        )));
-    }
     let min_reader_raw = raw
         .min_reader_version
         .as_deref()
@@ -961,49 +949,6 @@ fn resolve_export_meta(
             "source meta.min_reader_version {min_reader_version} is outside 0..={SCHEMA_VERSION}"
         )));
     }
-    let hot_state_manifest_version = match raw.hot_state_manifest_version.as_deref() {
-        Some(value) => {
-            if value.parse::<i64>().is_err() {
-                return Err(TransferError::source(format!(
-                    "source meta.hot_state_manifest_version is not an integer: {value:?}"
-                )));
-            }
-            if !neha_record::projection::manifest_version_compatible(Some(value)) {
-                return Err(TransferError::source(format!(
-                    "source meta.hot_state_manifest_version {value:?} is not supported by this build"
-                )));
-            }
-            neha_record::projection::HOT_STATE_MANIFEST_VERSION.to_owned()
-        }
-        None if last_seq == 0 => neha_record::projection::HOT_STATE_MANIFEST_VERSION.to_owned(),
-        None => {
-            return Err(TransferError::source(
-                "source Space meta has no hot_state_manifest_version",
-            ));
-        }
-    };
-    let max_authority_kind_version = match raw.max_authority_kind_version.as_deref() {
-        Some(value) => {
-            let parsed: i64 = value.parse().map_err(|_| {
-                TransferError::source(format!(
-                    "source meta.max_authority_kind_version is not an integer: {value:?}"
-                ))
-            })?;
-            if !(0..=neha_record::projection::MAX_AUTHORITY_KIND_VERSION).contains(&parsed) {
-                return Err(TransferError::source(format!(
-                    "source meta.max_authority_kind_version {parsed} is outside 0..={}",
-                    neha_record::projection::MAX_AUTHORITY_KIND_VERSION
-                )));
-            }
-            value.to_owned()
-        }
-        None if last_seq == 0 => neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
-        None => {
-            return Err(TransferError::source(
-                "source Space meta has no max_authority_kind_version",
-            ));
-        }
-    };
     let used_bot_workspace_dirs = raw.used_bot_workspace_dirs;
     for directory in &used_bot_workspace_dirs {
         if directory.is_empty()
@@ -1022,9 +967,9 @@ fn resolve_export_meta(
         min_reader_version,
         last_seq,
         floor_seq,
-        projection_seq,
-        hot_state_manifest_version,
-        max_authority_kind_version,
+        projection_seq: last_seq,
+        hot_state_manifest_version: neha_record::projection::HOT_STATE_MANIFEST_VERSION.to_owned(),
+        max_authority_kind_version: neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
         used_bot_workspace_dirs,
     })
 }
@@ -1621,8 +1566,7 @@ async fn spool_sqlite(
 
     let marker_rows = sqlx::query(
         "SELECT key, value FROM meta WHERE key IN (\
-         'space_scope', 'last_seq', 'floor_seq', 'projection_seq', \
-         'hot_state_manifest_version', 'max_authority_kind_version', \
+         'space_scope', 'last_seq', 'floor_seq', \
          'min_reader_version')",
     )
     .fetch_all(&mut *connection)
@@ -1644,9 +1588,6 @@ async fn spool_sqlite(
             space_scope: markers.get("space_scope").cloned(),
             last_seq: markers.get("last_seq").cloned(),
             floor_seq: markers.get("floor_seq").cloned(),
-            projection_seq: markers.get("projection_seq").cloned(),
-            hot_state_manifest_version: markers.get("hot_state_manifest_version").cloned(),
-            max_authority_kind_version: markers.get("max_authority_kind_version").cloned(),
             used_bot_workspace_dirs,
             min_reader_version: markers.get("min_reader_version").cloned(),
         },
@@ -1995,8 +1936,7 @@ async fn spool_postgres(
 
     let marker_rows = sqlx::query(
         "SELECT key, value FROM meta WHERE space_id = $1::uuid AND key IN (\
-         'space_scope', 'floor_seq', 'projection_seq', \
-         'hot_state_manifest_version', 'max_authority_kind_version', \
+         'space_scope', 'floor_seq', \
          'min_reader_version')",
     )
     .bind(*space_id.as_uuid())
@@ -2032,9 +1972,6 @@ async fn spool_postgres(
             space_scope: markers.get("space_scope").cloned(),
             last_seq: Some(cursor.to_string()),
             floor_seq: markers.get("floor_seq").cloned(),
-            projection_seq: markers.get("projection_seq").cloned(),
-            hot_state_manifest_version: markers.get("hot_state_manifest_version").cloned(),
-            max_authority_kind_version: markers.get("max_authority_kind_version").cloned(),
             used_bot_workspace_dirs,
             min_reader_version: markers.get("min_reader_version").cloned(),
         },
@@ -3942,7 +3879,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, TransferError::InvalidSource(_)), "{error}");
 
-        // Projection marker lags behind last_seq.
         let pool = sqlx::SqlitePool::connect_with(
             sqlx::sqlite::SqliteConnectOptions::new()
                 .filename(&fixture.db_path)
@@ -3950,23 +3886,6 @@ mod tests {
         )
         .await
         .unwrap();
-        sqlx::query("UPDATE meta SET value = '5' WHERE key = 'projection_seq'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let error = export_sqlite_snapshot(
-            &fixture.db_path,
-            &fixture.blobs_dir,
-            &meta_for(&fixture),
-            &out,
-        )
-        .await
-        .unwrap_err();
-        assert!(matches!(error, TransferError::InvalidSource(_)), "{error}");
-        sqlx::query("UPDATE meta SET value = '7' WHERE key = 'projection_seq'")
-            .execute(&pool)
-            .await
-            .unwrap();
 
         // Database schema version is not this build's.
         sqlx::query("PRAGMA user_version = 60")
@@ -4029,7 +3948,7 @@ mod tests {
     }
 
     #[test]
-    fn export_manifest_reads_compatible_versions_and_writes_frozen_32() {
+    fn export_manifest_synthesizes_canonical_markers_from_last_seq() {
         let space_id = Id::new();
         let meta = SpaceExportMeta {
             space_id,
@@ -4038,44 +3957,29 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             host_schema_version: 18,
         };
-        let raw = |manifest: Option<&str>| RawSourceMeta {
+        let raw = |last_seq: Option<&str>| RawSourceMeta {
             schema_version: SCHEMA_VERSION,
             space_scope: Some(space_id.to_string()),
-            last_seq: Some("7".to_owned()),
+            last_seq: last_seq.map(str::to_owned),
             floor_seq: Some("0".to_owned()),
-            projection_seq: Some("7".to_owned()),
-            hot_state_manifest_version: manifest.map(str::to_owned),
-            max_authority_kind_version: Some(
-                neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
-            ),
             used_bot_workspace_dirs: Vec::new(),
             min_reader_version: Some(SCHEMA_VERSION.to_string()),
         };
-        for (input, expected) in [
-            (Some("32"), Some("32")),
-            (Some("33"), Some("32")),
-            (Some("31"), None),
-            (Some("032"), None),
-            (Some("+32"), None),
-            (Some("broken"), None),
-            (None, None),
-        ] {
-            let result = resolve_export_meta(&meta, raw(input));
-            match expected {
-                Some(version) => {
-                    let resolved = result
-                        .unwrap_or_else(|error| panic!("{input:?} must be readable: {error}"));
-                    assert_eq!(resolved.hot_state_manifest_version, version, "{input:?}");
-                }
-                None => {
-                    let error = result.expect_err(input.unwrap_or("missing"));
-                    assert!(
-                        matches!(error, TransferError::InvalidSource(_)),
-                        "{input:?}: unexpected error {error:?}"
-                    );
-                }
-            }
-        }
+        let resolved = resolve_export_meta(&meta, raw(Some("7"))).unwrap();
+        assert_eq!(resolved.projection_seq, 7);
+        assert_eq!(
+            resolved.hot_state_manifest_version,
+            neha_record::projection::HOT_STATE_MANIFEST_VERSION
+        );
+        assert_eq!(
+            resolved.max_authority_kind_version,
+            neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string()
+        );
+        let error = resolve_export_meta(&meta, raw(None)).unwrap_err();
+        assert!(
+            matches!(error, TransferError::InvalidSource(_)),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]

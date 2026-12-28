@@ -1572,6 +1572,7 @@ async fn a_restart_reads_a_steer_that_raced_a_recorded_answer() {
         .await
         .unwrap();
     store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
 
     let running = crate::start(home, 0).await.unwrap();
     for _ in 0..500 {
@@ -1789,6 +1790,7 @@ async fn a_restart_replays_a_consumed_steer_before_its_answer() {
         .await
         .unwrap();
     store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
 
     let running = crate::start(home, 0).await.unwrap();
     for _ in 0..500 {
@@ -2014,6 +2016,7 @@ async fn a_restart_never_ends_a_recorded_answer_while_a_steer_arrives() {
         .await
         .unwrap();
     store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
 
     // Hold the recovery after it planned the recorded answer's end and before
     // its gated write, then commit a steer in that interval.
@@ -2200,6 +2203,7 @@ async fn a_restart_reads_a_steer_whose_reply_never_landed() {
         .await
         .unwrap();
     store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
 
     let running = crate::start(home, 0).await.unwrap();
     for _ in 0..500 {

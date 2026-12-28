@@ -805,12 +805,12 @@ async fn a_long_history_streams_in_pages_without_gaps() {
         .await
         .unwrap();
     assert_eq!(appended.events.len(), 261);
-    // A raw append invalidates the projection marker; restart so the Space
-    // rebuilds and certifies the history (schema 70 commands cold-read folder
-    // reservations from the projection before they commit).
+    // A raw append leaves the canonical projection behind; rebuild it offline
+    // and certify the history before restarting the Space.
     drop(socket);
     running.shutdown().await;
     let home = Home::open(directory.path()).unwrap();
+    rebuild_projections_offline(&home).await;
     let running = crate::start(home, 0).await.unwrap();
     let (mut socket, _token) = admin(&running, &invite).await;
     // The first create also records the owner's Space Computer; a later

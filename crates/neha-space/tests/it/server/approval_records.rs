@@ -756,6 +756,7 @@ async fn a_pending_v18_grant_card_answers_once_against_a_daemon_without_grants()
         .await
         .unwrap();
     store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
 
     let restarted = crate::start(home, 0).await.unwrap();
     let token = sign_in(&restarted, "Ada").await;

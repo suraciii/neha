@@ -1488,6 +1488,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
         .await
         .unwrap();
     first.shutdown().await;
+    rebuild_projections_offline(&home).await;
 
     // The restore refuses to widen the old directory into a write root:
     // each run fails and the Bot asks the User to send the message again.
@@ -1921,10 +1922,12 @@ async fn a_restart_does_not_dispatch_the_action_a_completed_step_skipped() {
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
+    let restart_home = test_home(&root);
+    rebuild_projections_offline(&restart_home).await;
 
     // The restart reads the completed step: the approved action is consumed,
     // so the run continues at step 2 instead of running the old command.
-    let restarted = start(test_home(&root), 0).await.unwrap();
+    let restarted = start(restart_home, 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
     let finished = wait_run(&mut socket, run).await;
     assert_eq!(finished["status"], "succeeded", "{finished}");

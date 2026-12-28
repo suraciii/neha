@@ -377,7 +377,7 @@ async fn revoke_runtime_event_mutation(
 /// - `neha_prune_space_events(UUID, BIGINT, INT)` deletes at most `batch_limit`
 ///   bounded-retention event rows with `seq <= max_seq` once
 ///   `neha_schema.min_reader_version >= EVENT_RETENTION_SCHEMA_VERSION` and
-///   both `meta.floor_seq` and `meta.projection_seq` are `>= max_seq`.
+///   both `space_cursors.last_seq` and `meta.floor_seq` are `>= max_seq`.
 ///
 /// Offline `migrate-db --resume` deletes `events` through the owner connection
 /// directly and no longer needs any runtime GUC bypass. Every function
@@ -445,7 +445,6 @@ fn event_delete_guard_bodies() -> [(&'static str, String); 3] {
            min_reader BIGINT := NULL; \
            current_last BIGINT := NULL; \
            current_floor BIGINT := NULL; \
-           current_projection BIGINT := NULL; \
            deleted BIGINT := 0; \
          BEGIN \
            IF scoped IS NULL OR scoped IS DISTINCT FROM target_space THEN \
@@ -479,13 +478,6 @@ fn event_delete_guard_bodies() -> [(&'static str, String); 3] {
              RAISE EXCEPTION \
                'neha_prune_space_events: meta.floor_seq (%) must be >= max_seq (%) before pruning', \
                current_floor, max_seq; \
-           END IF; \
-           SELECT NULLIF(m.value, '')::BIGINT INTO current_projection \
-             FROM meta m WHERE m.space_id = target_space AND m.key = 'projection_seq'; \
-           IF current_projection IS NULL OR current_projection < max_seq THEN \
-             RAISE EXCEPTION \
-               'neha_prune_space_events: meta.projection_seq (%) must be >= max_seq (%) before pruning', \
-               current_projection, max_seq; \
            END IF; \
            WITH doomed AS ( \
              SELECT seq FROM events \

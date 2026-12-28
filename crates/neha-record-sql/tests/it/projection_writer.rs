@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, RunStatus, ScreenGeometry};
+use neha::record::{Author, EventDraft, EventKind, RunStatus};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::usage::{PricingStatus, ProviderScope, Usage, UsageCallKind};
@@ -114,6 +114,28 @@ async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) 
     let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     (directory, record, projected)
+}
+
+/// Rebuilds every canonical projection table from the retained record through
+/// the explicit offline helper, replacing the retired runtime rebuild.
+async fn rebuild_offline(record: &Store) {
+    let path = record
+        .database_file()
+        .expect("SQLite record path")
+        .to_path_buf();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .busy_timeout(std::time::Duration::from_secs(5));
+    let mut connection = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+        .await
+        .unwrap();
+    let mut tx = sqlx::Connection::begin(&mut connection).await.unwrap();
+    neha_record_sql::store::projection_metadata::rebuild_projections_in_tx(
+        &mut neha_sql::db::DbExec::Sqlite(&mut tx),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
 }
 
 async fn pool(directory: &tempfile::TempDir) -> sqlx::SqlitePool {
@@ -1156,7 +1178,7 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
     assert_eq!(survivor, 1, "the surviving Bot row must stay");
 
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_offline(&record).await;
     assert_eq!(count(&pool, "runs").await, 0);
     assert_eq!(count(&pool, "run_actions").await, 0);
     assert_eq!(thread_status(&pool, group_root).await, "idle");
@@ -1264,7 +1286,7 @@ async fn sqlite_bot_delete_in_one_batch_leaves_no_foreign_run_rows() {
     assert_eq!(count(&pool, "active_run_entries").await, 0);
 
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_offline(&record).await;
     assert_eq!(count(&pool, "runs").await, 0);
     assert_eq!(count(&pool, "run_actions").await, 0);
     pool.close().await;
@@ -1392,7 +1414,7 @@ async fn sqlite_user_removed_scopes_run_in_chat_reused_from_deleted_group() {
     );
 
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_offline(&record).await;
     assert_eq!(count(&pool, "runs").await, 0);
     pool.close().await;
 }
@@ -2201,220 +2223,6 @@ async fn sqlite_bot_reply_range_ignores_unrelated_rows() {
     );
     pool.close().await;
 }
-
-#[tokio::test]
-async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four() {
-    let (directory, record, projected) = sqlite_store().await;
-    let (drafts, _) = private_corpus();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:manifest-three".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    let expected: Vec<(String, String, i64)> = {
-        let pool = pool(&directory).await;
-        let rows = sqlx::query_as("SELECT message_id, text, seq FROM messages ORDER BY seq")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-        pool.close().await;
-        rows
-    };
-    assert_eq!(expected.len(), 2);
-    drop(projected);
-    drop(record);
-    {
-        let pool = pool(&directory).await;
-        sqlx::query("UPDATE meta SET value = '3' WHERE key = 'hot_state_manifest_version'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE messages SET text = 'corrupt'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM messages WHERE seq = ?")
-            .bind(expected[1].2)
-            .execute(&pool)
-            .await
-            .unwrap();
-        pool.close().await;
-    }
-
-    // Opening a manifest 3 database cannot trust the projection, so it
-    // replays from seq0 and signs the current manifest.
-    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
-    let projected = ProjectedStore::open(record).await.unwrap();
-    let pool = pool(&directory).await;
-    let manifest: Option<String> =
-        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'hot_state_manifest_version'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(manifest.as_deref(), Some(HOT_STATE_MANIFEST_VERSION));
-    assert_eq!(count(&pool, "messages").await, 2);
-    let rebuilt: Vec<(String, String, i64)> =
-        sqlx::query_as("SELECT message_id, text, seq FROM messages ORDER BY seq")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    assert_eq!(rebuilt, expected, "the replay restores the messages");
-    drop(projected);
-    pool.close().await;
-}
-
-/// The manifest the previous build wrote is not this build's manifest: a
-/// database signed with it must rebuild instead of trusting rows it cannot
-/// certify.
-#[tokio::test]
-async fn sqlite_a_manifest_fifteen_database_rebuilds_and_signs_the_current_manifest() {
-    let (directory, record, projected) = sqlite_store().await;
-    let (drafts, _) = private_corpus();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:manifest-fifteen".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    let expected: Vec<(String, String, i64)> = {
-        let pool = pool(&directory).await;
-        let rows = sqlx::query_as("SELECT message_id, text, seq FROM messages ORDER BY seq")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-        pool.close().await;
-        rows
-    };
-    assert_eq!(expected.len(), 2);
-    drop(projected);
-    drop(record);
-    {
-        let pool = pool(&directory).await;
-        // The previous build signed manifest 15. Corrupt the message rows so
-        // only a real seq0 replay can restore them.
-        sqlx::query("UPDATE meta SET value = '15' WHERE key = 'hot_state_manifest_version'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE messages SET text = 'corrupt'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        pool.close().await;
-    }
-
-    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
-    let projected = ProjectedStore::open(record).await.unwrap();
-    let pool = pool(&directory).await;
-    let manifest: Option<String> =
-        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'hot_state_manifest_version'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        manifest.as_deref(),
-        Some(HOT_STATE_MANIFEST_VERSION),
-        "a previous manifest cannot certify the projection this build writes"
-    );
-    let rebuilt: Vec<(String, String, i64)> =
-        sqlx::query_as("SELECT message_id, text, seq FROM messages ORDER BY seq")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        rebuilt, expected,
-        "opening a manifest 15 database replays from seq0"
-    );
-    drop(projected);
-    pool.close().await;
-}
-
-/// A projection written before the screen size was part of `ComputerDto` has
-/// no `screen_geometry` field to hydrate, so its manifest must be untrusted:
-/// opening it rebuilds from the record and keeps the recorded HD tier instead
-/// of showing Standard.
-#[tokio::test]
-async fn sqlite_a_manifest_twenty_eight_projection_rebuilds_and_recovers_the_screen_size() {
-    let (directory, record, projected) = sqlite_store().await;
-    let owner = Id::new();
-    let computer = Id::new();
-    let drafts = vec![
-        EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            json!({
-                "computer": computer,
-                "owner": owner,
-                "kind": "hosted",
-                "workspace": "/tmp/run",
-                "name": "Resizable",
-                "sharing": "shared",
-            }),
-        ),
-        EventDraft::new(
-            EventKind::ComputerUpdated,
-            Author::User(owner),
-            json!({
-                "computer": computer,
-                "sharing": "shared",
-                "screen_geometry": "hd",
-            }),
-        )
-        .at_version(2),
-    ];
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "projection:manifest-twenty-eight".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        projected.shared_state().read().unwrap().computers[&computer].screen_geometry,
-        Some(ScreenGeometry::Hd)
-    );
-    drop(projected);
-    drop(record);
-    {
-        let pool = pool(&directory).await;
-        // Sign the previous manifest and clear `screen_geometry`, so only a
-        // replay from the record can recover HD.
-        sqlx::query("UPDATE computers SET screen_geometry = NULL WHERE computer_id = ?")
-            .bind(computer.to_string())
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE meta SET value = '28' WHERE key = 'hot_state_manifest_version'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        pool.close().await;
-    }
-
-    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
-    let projected = ProjectedStore::open(record).await.unwrap();
-    let pool = pool(&directory).await;
-    let manifest: Option<String> =
-        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'hot_state_manifest_version'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(manifest.as_deref(), Some(HOT_STATE_MANIFEST_VERSION));
-    assert_eq!(
-        projected.shared_state().read().unwrap().computers[&computer].screen_geometry,
-        Some(ScreenGeometry::Hd),
-        "a manifest 28 projection cannot hydrate HD as Standard"
-    );
-    drop(projected);
-    pool.close().await;
-}
-
 struct CountingBase<'a> {
     state: &'a State,
     reads: Cell<usize>,
@@ -6067,7 +5875,7 @@ async fn sqlite_run_steers_survive_finish_rebuild_and_event_pruning() {
         .await
         .unwrap();
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_offline(&record).await;
     let replayed = sqlx::query_as::<_, (String, String, i64)>(
         "SELECT run_id, message_id, seq FROM run_steers ORDER BY run_id, message_id",
     )
@@ -6259,7 +6067,7 @@ async fn sqlite_run_steers_cascade_with_a_permanently_deleted_bot() {
     );
 
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_offline(&record).await;
     assert_eq!(count(&pool, "runs").await, 0);
     assert_eq!(
         count(&pool, "run_steers").await,

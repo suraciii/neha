@@ -1096,7 +1096,8 @@ mod tests {
         .await
         .unwrap();
         db.close().await;
-        store
+        let projected = ProjectedStore::open(store.clone()).await.unwrap();
+        projected
             .append(neha_space::AppendRequest::new(
                 Id::new(),
                 "migration:fixture",
@@ -1108,6 +1109,7 @@ mod tests {
             ))
             .await
             .unwrap();
+        drop(projected);
         let secrets = Secrets::load(&home, store.clone(), store.space_scope().to_owned())
             .await
             .unwrap();
@@ -1169,20 +1171,27 @@ mod tests {
         }
     }
 
+    /// Rebuilds every canonical projection table from the retained record
+    /// through the explicit offline helper and certifies the cursor marker.
     async fn materialize_sqlite_projections(root: &Path, space: Id) {
         let home = Home::open(root).unwrap();
         let store = Store::open_with_space(&home, Some(&space.to_string()))
             .await
             .unwrap();
-        let projected = ProjectedStore::open(store.backend()).await.unwrap();
-        drop(projected);
         store.close().await.unwrap();
-        let mut checkpoint = open_sqlite_rw(&home.db_path()).await;
+        let mut connection = open_sqlite_rw(&home.db_path()).await;
+        let mut transaction = sqlx::Connection::begin(&mut connection).await.unwrap();
+        neha_record_sql::store::projection_metadata::rebuild_projections_in_tx(
+            &mut neha_record_sql::db::DbExec::Sqlite(&mut transaction),
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
         sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&mut checkpoint)
+            .execute(&mut connection)
             .await
             .unwrap();
-        checkpoint.close().await.unwrap();
+        connection.close().await.unwrap();
     }
 
     async fn assert_backfilled_memory_tombstone(
@@ -1778,6 +1787,7 @@ mod tests {
             .await
             .unwrap();
         store.close().await.unwrap();
+        materialize_sqlite_projections(&seed.root, seed.space).await;
         due
     }
 
@@ -1875,6 +1885,7 @@ mod tests {
             .await
             .unwrap();
         store.close().await.unwrap();
+        materialize_sqlite_projections(&seed.root, seed.space).await;
     }
 
     async fn seed_host_deployment(
@@ -3450,11 +3461,6 @@ mod tests {
             format!("UPDATE meta SET value = '{prev_version}' WHERE key = 'min_reader_version'"),
             "DROP INDEX IF EXISTS standing_firings_admitted".to_owned(),
             "DROP INDEX IF EXISTS messages_bot_chat".to_owned(),
-            "ALTER TABLE run_actions DROP COLUMN screenshot_generation".to_owned(),
-            "ALTER TABLE messages DROP COLUMN bot_id".to_owned(),
-            "DROP TABLE IF EXISTS page_public_links".to_owned(),
-            "ALTER TABLE messages DROP COLUMN files_json".to_owned(),
-            "ALTER TABLE computers DROP COLUMN update_policy".to_owned(),
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&mut source)
@@ -3514,10 +3520,13 @@ mod tests {
             .fetch_one(&target.admin)
             .await
             .unwrap();
-            assert!(count > 0, "migrated schema 52 source left {table} empty");
             assert!(
-                migrated.contains(&format!("{table}: 0 -> {count}")),
-                "a schema 52 source lacking v49/v52 columns must rebuild {table} on target: {migrated}"
+                count > 0,
+                "trusted source copy left projection table {table} empty"
+            );
+            assert!(
+                migrated.contains(&format!("{table}: {count} -> {count}")),
+                "a trusted source copies {table} directly to the target: {migrated}"
             );
         }
         for canonical in ["space_users", "space_settings"] {
@@ -3711,52 +3720,19 @@ mod tests {
         fresh.cleanup().await;
     }
 
-    async fn assert_untrusted_v38_source_rebuilds(case: &str, marker: Option<&str>) {
+    async fn assert_untrusted_source_refuses(case: &str, marker: Option<&str>) {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL untrusted v38 test: NEHA_TEST_DATABASE_URL is not set");
+            eprintln!(
+                "skipping PostgreSQL untrusted source test: NEHA_TEST_DATABASE_URL is not set"
+            );
             return;
         };
         let target = TestTarget::fresh(&url).await;
         let directory = tempfile::tempdir().unwrap();
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
-        let sentinel = Id::new();
-        let run = Id::new();
         {
             let mut source = open_sqlite_rw(&database).await;
-            sqlx::query(
-                "INSERT INTO run_reasoning \
-                 (run, step, text, preview, text_bytes, omitted_bytes, redacted) \
-                 VALUES (?, 1, 'Kept reasoning', 'Kept reasoning', 14, 0, 0)",
-            )
-            .bind(run.to_string())
-            .execute(&mut source)
-            .await
-            .unwrap();
-            sqlx::query(
-                "INSERT INTO run_metadata (run, model_name, thinking_level) \
-                 VALUES (?, 'kept-model', NULL)",
-            )
-            .bind(run.to_string())
-            .execute(&mut source)
-            .await
-            .unwrap();
-            sqlx::query(
-                "INSERT INTO space_users (user_id, display_name, role, authenticator, updated_seq) \
-                 VALUES (?, 'Untrusted', 'member', 0, 1)",
-            )
-            .bind(sentinel.to_string())
-            .execute(&mut source)
-            .await
-            .unwrap();
-            sqlx::query(
-                "INSERT INTO meta (key, value) VALUES \
-                 ('hot_state_manifest_version', '1'), ('max_authority_kind_version', '36') \
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            )
-            .execute(&mut source)
-            .await
-            .unwrap();
             if let Some(marker) = marker {
                 sqlx::query(
                     "INSERT INTO meta (key, value) VALUES ('projection_seq', ?) \
@@ -3775,81 +3751,36 @@ mod tests {
             source.close().await.unwrap();
         }
 
-        run_migration(&seed.root, &target, false, false)
+        let error = run_migration(&seed.root, &target, false, false)
             .await
-            .unwrap();
-        let sentinel_users: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_users WHERE space_id = $1 AND user_id = $2",
-        )
-        .bind(*seed.space.as_uuid())
-        .bind(sentinel.to_string())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(sentinel_users, 0, "{case} copied an untrusted user row");
-        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE space_id = $1")
-            .bind(*seed.space.as_uuid())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-        assert_eq!(users, 1, "{case} did not rebuild the authoritative user");
-        let settings: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM space_settings WHERE space_id = $1")
-                .bind(*seed.space.as_uuid())
-                .fetch_one(&target.admin)
-                .await
-                .unwrap();
-        assert_eq!(settings, 1, "{case} did not rebuild space_settings");
-        let reasoning: String = sqlx::query_scalar(
-            "SELECT text FROM run_reasoning WHERE space_id = $1 AND run = $2 AND step = 1",
-        )
-        .bind(*seed.space.as_uuid())
-        .bind(run.to_string())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(
-            reasoning, "Kept reasoning",
-            "{case} lost auxiliary reasoning"
+            .err()
+            .expect("an untrusted source must be refused before copying");
+        let message = error.to_string();
+        assert!(
+            message.contains("not trusted")
+                && message.contains("open it with this build before migrating"),
+            "{case}: unexpected refusal: {message}"
         );
-        let model: String = sqlx::query_scalar(
-            "SELECT model_name FROM run_metadata WHERE space_id = $1 AND run = $2",
-        )
-        .bind(*seed.space.as_uuid())
-        .bind(run.to_string())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(model, "kept-model", "{case} lost Run metadata");
-        let marker: String = sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-        )
-        .bind(*seed.space.as_uuid())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(marker, "1", "{case}");
+        assert!(
+            !target.is_initialized().await,
+            "{case}: a refused source initialized the target"
+        );
         target.cleanup().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn untrusted_v38_source_with_missing_marker_rebuilds_projections() {
-        assert_untrusted_v38_source_rebuilds("missing", None).await;
+    async fn untrusted_source_with_missing_cursor_is_refused() {
+        assert_untrusted_source_refuses("missing", None).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn untrusted_v38_source_with_stale_marker_rebuilds_projections() {
-        assert_untrusted_v38_source_rebuilds("stale", Some("0")).await;
+    async fn untrusted_source_with_stale_cursor_is_refused() {
+        assert_untrusted_source_refuses("stale", Some("0")).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn untrusted_v38_source_with_ahead_marker_rebuilds_projections() {
-        assert_untrusted_v38_source_rebuilds("ahead", Some("99")).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn untrusted_v38_source_with_bad_manifest_rebuilds_projections() {
-        assert_untrusted_v38_source_rebuilds("bad_manifest", Some("1")).await;
+    async fn untrusted_source_with_ahead_cursor_is_refused() {
+        assert_untrusted_source_refuses("ahead", Some("99")).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

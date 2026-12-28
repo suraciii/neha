@@ -51,7 +51,7 @@ use neha::seq::Seq;
 use crate::config::WorkspaceArchivePolicy;
 use crate::ownership::OwnershipGuard;
 use crate::projection::ProjectionMetadata;
-use crate::state::{State, cold_read};
+use crate::state::cold_read;
 use archive::WorkspaceArchiveRow;
 use background::{BackgroundProcessRow, BackgroundProcessSummary};
 use rows::{
@@ -732,21 +732,6 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     ) -> BoxFuture<'_, Result<PlannedAppend, StoreError>>;
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>>;
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>>;
-    /// Whether runtime open may rebuild projections from `seq0` when the
-    /// projection trust markers are untrusted.
-    ///
-    /// SQLite rebuilds its local cache on open; PostgreSQL treats canonical
-    /// tables as authoritative and fails closed instead. Offline `migrate-db`
-    /// rebuilds are separate from this runtime gate.
-    fn runtime_projection_rebuild_supported(&self) -> bool {
-        true
-    }
-    fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>>;
-    fn catch_up_projections(
-        &self,
-        state: State,
-        from_seq: Seq,
-    ) -> BoxFuture<'_, Result<(State, Seq), StoreError>>;
     /// Advances `meta.floor_seq` (when eligible) and prunes physical `events`
     /// rows `<= floor_seq` in bounded 5,000-row transactions.
     fn prune_events(
@@ -1012,7 +997,6 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn invalidate_restored_credentials(&self) -> BoxFuture<'_, Result<(), StoreError>>;
     fn refuse_next_append_before_commit_for_test(&self, _prefix: String) {}
     #[allow(dead_code)]
-    fn enforce_projection_marker_guard_for_test(&self) {}
     fn set_min_reader_version(&self, _version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async { Ok(()) })
     }

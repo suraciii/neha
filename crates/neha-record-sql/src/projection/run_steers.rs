@@ -93,7 +93,8 @@ pub async fn replay_run_steers(
         }
     }
 
-    if projection_marker(exec).await?.is_some() {
+    let last_seq = crate::store::auxiliary::read_last_seq(exec).await?.as_i64();
+    if last_seq > 0 {
         let run_ids: Vec<String> = rows
             .keys()
             .map(|(run_id, _)| run_id.clone())
@@ -111,18 +112,6 @@ pub async fn replay_run_steers(
             seq,
         })
         .collect())
-}
-
-async fn projection_marker(exec: &mut DbExec<'_>) -> Result<Option<i64>, SqlError> {
-    let mut meta_q = exec.sql();
-    meta_q
-        .push("SELECT value FROM meta WHERE ")
-        .where_space()
-        .push("key = 'projection_seq'");
-    Ok(match exec.fetch_optional(meta_q).await? {
-        Some(row) => row.get_str("value")?.parse::<i64>().ok(),
-        None => None,
-    })
 }
 
 async fn live_ids(

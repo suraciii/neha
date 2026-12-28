@@ -24,7 +24,7 @@ use super::{
 use crate::config::WorkspaceArchivePolicy;
 use crate::ownership::OwnershipGuard;
 use crate::projection::ProjectionMetadata;
-use crate::state::{State, cold_read};
+use crate::state::cold_read;
 
 impl ReadBackend for Arc<dyn RecordBackend> {
     fn events_from(
@@ -728,19 +728,6 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
         (**self).projection_metadata()
     }
-    fn runtime_projection_rebuild_supported(&self) -> bool {
-        (**self).runtime_projection_rebuild_supported()
-    }
-    fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
-        (**self).rebuild_projections()
-    }
-    fn catch_up_projections(
-        &self,
-        state: State,
-        from_seq: Seq,
-    ) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
-        (**self).catch_up_projections(state, from_seq)
-    }
     fn prune_events(
         &self,
         retention_days: u32,
@@ -1042,9 +1029,6 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     }
     fn refuse_next_append_before_commit_for_test(&self, _prefix: String) {
         (**self).refuse_next_append_before_commit_for_test(_prefix)
-    }
-    fn enforce_projection_marker_guard_for_test(&self) {
-        (**self).enforce_projection_marker_guard_for_test()
     }
     fn set_min_reader_version(&self, _version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
         (**self).set_min_reader_version(_version)

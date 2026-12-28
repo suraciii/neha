@@ -272,6 +272,7 @@ async fn a_historical_shared_primary_bot_replays_and_can_be_reclaimed() {
     let home = running.test_fields().home.clone();
     owner.close(None).await.unwrap();
     running.shutdown().await;
+    rebuild_projections_offline(&home).await;
     let restarted = crate::start(home, 0)
         .await
         .expect("the historical shared Primary Bot replays");
@@ -338,6 +339,7 @@ async fn a_historical_welcome_bot_off_does_not_suppress_a_joining_members_primar
     let home = running.test_fields().home.clone();
     owner.close(None).await.unwrap();
     running.shutdown().await;
+    rebuild_projections_offline(&home).await;
     let restarted = crate::start(home, 0)
         .await
         .expect("the historical SpaceUpdated replays");
@@ -387,6 +389,7 @@ async fn a_legacy_zero_bot_member_restores_neha_once() {
     let home = running.test_fields().home.clone();
     owner.close(None).await.unwrap();
     running.shutdown().await;
+    rebuild_projections_offline(&home).await;
     let restarted = crate::start(home, 0)
         .await
         .expect("the historical 0-Bot record replays");
@@ -537,6 +540,7 @@ async fn a_stale_pointer_replays_without_a_primary_when_no_bot_is_owned() {
     let home = running.test_fields().home.clone();
     owner.close(None).await.unwrap();
     running.shutdown().await;
+    rebuild_projections_offline(&home).await;
     let restarted = crate::start(home, 0).await.expect("the record replays");
     {
         let state = restarted.test_fields().state.read().unwrap();
