@@ -121,7 +121,7 @@ may answer routine cards. A tainted Run never writes silently; Ask wins.
 
 A deletion, changing existing Bot instructions, a Group/Board Grant change,
 creating a multi-person/public Group or Board, or adding/removing a person
-always asks once and never lasts as a rule. So do
+always asks once and never becomes a lasting rule. So do
 `space_create_invitation` (Never Ask, Allow rules, and Auto review cannot skip
 it) and `space_install_mcp_url` (one card, no lasting rule or Auto review; only
 a remote pure-HTTP MCP URL, never an arbitrary third-party repository or code
