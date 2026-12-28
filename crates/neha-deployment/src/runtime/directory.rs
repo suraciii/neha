@@ -14,7 +14,7 @@ use neha_space::server::{
 };
 use neha_space::space_backend::DepartureImpact;
 
-use super::{HostAccount, HostSpace, HostSpaceInvitation, Hosting, HostingError};
+use super::{HostAccount, HostSpace, HostSpaceInvitation, Hosting, HostingError, SpaceStatus};
 
 /// Owns the Hosting handle behind a Space's scoped directory seam.
 pub(super) struct HostingDirectory(Arc<Hosting>);
@@ -43,11 +43,11 @@ impl Hosting {
         let space_id = parse_space(space_id)?;
         let space = self
             .cp
-            .store
+            .store()
             .space(space_id)
             .await
             .map_err(directory_error)?
-            .filter(|space| space.status == "active" && space.deleted_at.is_none())
+            .filter(|space| space.status == SpaceStatus::Active && space.deleted_at.is_none())
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Space"))?;
         // Cached roles are only an index. Reconcile before authorizing any
         // Settings action so a demotion whose first sync failed cannot leave an
@@ -66,31 +66,31 @@ impl Hosting {
         })?;
         let space = if synced {
             self.cp
-                .store
+                .store()
                 .space(space_id)
                 .await
                 .map_err(directory_error)?
-                .filter(|space| space.status == "active" && space.deleted_at.is_none())
+                .filter(|space| space.status == SpaceStatus::Active && space.deleted_at.is_none())
                 .ok_or_else(|| SpaceDirectoryError::not_found("no such Space"))?
         } else {
             space
         };
         let account_id = self
             .cp
-            .store
+            .store()
             .host_session_account(space_id, caller_session)
             .await
             .map_err(directory_error)?
             .or(self
                 .cp
-                .store
+                .store()
                 .space_session_account(space_id, caller_session)
                 .await
                 .map_err(directory_error)?)
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
         let account = self
             .cp
-            .store
+            .store()
             .account(account_id)
             .await
             .map_err(directory_error)?
@@ -98,7 +98,7 @@ impl Hosting {
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
         if self
             .cp
-            .store
+            .store()
             .space_membership(space_id, account.id)
             .await
             .map_err(directory_error)?
@@ -119,11 +119,11 @@ impl Hosting {
         let space_id = parse_space(space_id)?;
         let space = self
             .cp
-            .store
+            .store()
             .space(space_id)
             .await
             .map_err(directory_error)?
-            .filter(|space| space.status == "active" && space.deleted_at.is_none())
+            .filter(|space| space.status == SpaceStatus::Active && space.deleted_at.is_none())
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Space"))?;
         let synced = self.sync_space_checked(&space).await.map_err(|error| {
             tracing::warn!(
@@ -139,11 +139,11 @@ impl Hosting {
         })?;
         let space = if synced {
             self.cp
-                .store
+                .store()
                 .space(space_id)
                 .await
                 .map_err(directory_error)?
-                .filter(|space| space.status == "active" && space.deleted_at.is_none())
+                .filter(|space| space.status == SpaceStatus::Active && space.deleted_at.is_none())
                 .ok_or_else(|| SpaceDirectoryError::not_found("no such Space"))?
         } else {
             space
@@ -156,7 +156,7 @@ impl Hosting {
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
         let account = self
             .cp
-            .store
+            .store()
             .account(account_id)
             .await
             .map_err(directory_error)?
@@ -164,7 +164,7 @@ impl Hosting {
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
         if self
             .cp
-            .store
+            .store()
             .space_membership(space.id, account.id)
             .await
             .map_err(directory_error)?
@@ -251,7 +251,7 @@ impl Hosting {
     ) -> Result<String, SpaceDirectoryError> {
         let invitation = self
             .cp
-            .store
+            .store()
             .space_invitation_by_id(invitation_id)
             .await
             .map_err(directory_error)?
@@ -259,7 +259,7 @@ impl Hosting {
             .ok_or_else(|| SpaceDirectoryError::not_found("no such invitation"))?;
         let role = self
             .cp
-            .store
+            .store()
             .space_role(space.id, caller.id)
             .await
             .map_err(directory_error)?;
@@ -288,7 +288,7 @@ impl Hosting {
         }
         let Some(stored_hash) = self
             .cp
-            .store
+            .store()
             .space_invitation_token_hash(invitation.id)
             .await
             .map_err(directory_error)?
@@ -299,8 +299,11 @@ impl Hosting {
                 "the invitation has no shareable link",
             ));
         };
-        let derived =
-            store::space_invitation_token(&self.cp.key, invitation.id).map_err(directory_error)?;
+        let derived = self
+            .cp
+            .sealer()
+            .space_invitation_token(invitation.id)
+            .map_err(directory_error)?;
         if store::hash_token(&derived) != stored_hash {
             return Err(SpaceDirectoryError::new(
                 axum::http::StatusCode::CONFLICT,
@@ -337,7 +340,7 @@ impl Hosting {
     ) -> Result<Vec<(super::HostSpaceMember, Id, String)>, SpaceDirectoryError> {
         let members = self
             .cp
-            .store
+            .store()
             .space_members(space_id)
             .await
             .map_err(directory_error)?;
@@ -449,7 +452,7 @@ impl Hosting {
         // notice, so the Space Owner authors it on their behalf.
         let local = match self.directory_local_account(space_id, caller).await {
             Ok(Some(local)) => Some(local),
-            _ => match self.cp.store.space(space_id).await {
+            _ => match self.cp.store().space(space_id).await {
                 Ok(Some(space)) => self
                     .directory_local_account(space_id, space.owner_account_id)
                     .await
@@ -708,7 +711,7 @@ impl SpaceDirectory for HostingDirectory {
             let (space, caller) = self.directory_caller(space_id, caller_session).await?;
             let invitation = self
                 .cp
-                .store
+                .store()
                 .space_invitation_by_id(invitation_id)
                 .await
                 .map_err(directory_error)?
@@ -716,7 +719,7 @@ impl SpaceDirectory for HostingDirectory {
                 .ok_or_else(|| SpaceDirectoryError::not_found("no such invitation"))?;
             let role = self
                 .cp
-                .store
+                .store()
                 .space_role(space.id, caller.id)
                 .await
                 .map_err(directory_error)?;
@@ -816,7 +819,7 @@ impl SpaceDirectory for HostingDirectory {
                 Err(HostingError::Host(super::HostError::InvitationNotPending)) => {
                     let revoked = self
                         .cp
-                        .store
+                        .store()
                         .list_space_invitations(space.id)
                         .await
                         .map_err(directory_error)?
@@ -879,7 +882,7 @@ impl SpaceDirectory for HostingDirectory {
             let serial = self.transfer_lock(space_id).await.lock_owned().await;
             let lock = self
                 .cp
-                .store
+                .store()
                 .lock_space_transfer(space_id)
                 .await
                 .map_err(directory_error)?;
@@ -958,7 +961,7 @@ impl SpaceDirectory for HostingDirectory {
             let space_id = parse_space(space_id)?;
             let account_id = match self
                 .cp
-                .store
+                .store()
                 .host_session_account(space_id, caller_session)
                 .await
                 .map_err(directory_error)?
@@ -966,7 +969,7 @@ impl SpaceDirectory for HostingDirectory {
                 Some(id) => id,
                 None => match self
                     .cp
-                    .store
+                    .store()
                     .space_session_account(space_id, caller_session)
                     .await
                     .map_err(directory_error)?
@@ -977,7 +980,7 @@ impl SpaceDirectory for HostingDirectory {
             };
             let Some(account) = self
                 .cp
-                .store
+                .store()
                 .account(account_id)
                 .await
                 .map_err(directory_error)?

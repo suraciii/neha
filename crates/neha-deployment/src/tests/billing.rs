@@ -1372,7 +1372,7 @@ async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
         );
         let rows = hosting
             .cp
-            .store
+            .store()
             .list_host_compute_usage(None, Some(space_id))
             .await
             .expect("the Control Plane compute ledger");
@@ -1495,7 +1495,7 @@ async fn billing_policy_pause_and_space_suspend_wake_open_space_workers() {
         .expect("a Space key");
     let owner_account_id = hosting
         .cp
-        .store
+        .store()
         .space(space_id)
         .await
         .expect("read space")
@@ -1945,7 +1945,7 @@ async fn account_level_reservations_block_concurrent_overdraft_across_spaces() {
     let hosting = Arc::clone(&fixture._running.hosting);
     let _ = hosting
         .cp
-        .store
+        .store()
         .grant_account_credit(owner.id, 1_000_000, Some("seed"), owner.id)
         .await
         .expect("grant $1.00");

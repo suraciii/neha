@@ -10,6 +10,7 @@
 
 use std::collections::HashSet;
 
+use super::key::KeySealer;
 use super::store::{HostMcpOAuthClientRecord, HostPluginIndex, HostPluginSettings};
 use super::{ControlPlane, HostAccount, HostError, HostingError};
 use neha::config::{
@@ -114,11 +115,11 @@ fn oauth_client_secret_aad(id: Id) -> Vec<u8> {
 ///
 /// Returns a non-leaking message when the ciphertext cannot be produced.
 pub(crate) fn seal_host_oauth_client_secret(
-    key: &[u8; 32],
+    key: &KeySealer,
     id: Id,
     secret: &str,
 ) -> Result<Vec<u8>, String> {
-    neha_crypto::crypto::seal(key, secret.as_bytes(), &oauth_client_secret_aad(id))
+    key.seal(&oauth_client_secret_aad(id), secret.as_bytes())
         .map_err(|_| "cannot seal the Deployment OAuth client secret".to_owned())
 }
 
@@ -129,11 +130,12 @@ pub(crate) fn seal_host_oauth_client_secret(
 /// Returns a non-leaking message when the ciphertext is corrupt, bound to
 /// another client, or not UTF-8.
 pub(crate) fn open_host_oauth_client_secret(
-    key: &[u8; 32],
+    key: &KeySealer,
     id: Id,
     sealed: &[u8],
 ) -> Result<String, String> {
-    let bytes = neha_crypto::crypto::open(key, sealed, &oauth_client_secret_aad(id))
+    let bytes = key
+        .open(&oauth_client_secret_aad(id), sealed)
         .map_err(|_| "cannot open the Deployment OAuth client secret".to_owned())?;
     String::from_utf8(bytes)
         .map_err(|_| "the Deployment OAuth client secret is not UTF-8".to_owned())

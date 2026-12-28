@@ -174,10 +174,10 @@ async fn a_local_view_folds_the_retired_paused_policy() {
     let links = ComputerLinks::new();
     let view = viewed_computer(
         &local,
-        context.runtime,
+        context.runtime(),
         &links,
-        context.ssh,
-        context.worker,
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     );
     let serialized = serde_json::to_value(&view).unwrap();
@@ -690,9 +690,11 @@ async fn a_cancelled_size_change_closes_its_link_without_recording() {
         neha_computer::channel::CHANNEL_VERSION,
         None,
     );
-    let mut context = space.context();
-    context.links = &links;
-    context.hosted = crate::computer::HostedBackend::Worker;
+    let context = space
+        .context_builder()
+        .links(&links)
+        .hosted(crate::computer::HostedBackend::Worker)
+        .build();
     let arguments = neha::surface::ComputerUpdate {
         computer,
         sharing: Some(ComputerSharing::Exclusive),
@@ -1161,9 +1163,11 @@ fn hosted_update_context<'a>(
         is_admin: true,
         role: neha::role::Role::Owner,
     };
-    let mut context = space.context();
-    context.links = links;
-    context.hosted = crate::computer::HostedBackend::Worker;
+    let context = space
+        .context_builder()
+        .links(links)
+        .hosted(crate::computer::HostedBackend::Worker)
+        .build();
     (context, account)
 }
 

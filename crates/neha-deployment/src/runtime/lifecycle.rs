@@ -346,7 +346,7 @@ impl DeploymentRuntime {
     /// Invalidates the old owner before any lifecycle Supervisor request.
     pub(crate) async fn fence_space(&self, id: Id) -> Result<u64, HostingError> {
         #[cfg(feature = "postgres")]
-        if let Some(control_pool) = self.cp.store.control_pool() {
+        if let Some(control_pool) = self.cp.store().control_pool() {
             return neha_record_sql::postgres::cluster::bump_fencing_token(&control_pool, id)
                 .await
                 .map_err(|error| {
@@ -365,7 +365,7 @@ impl DeploymentRuntime {
         keep_data: bool,
     ) -> Result<u64, HostingError> {
         #[cfg(feature = "postgres")]
-        if let Some(control_pool) = self.cp.store.control_pool() {
+        if let Some(control_pool) = self.cp.store().control_pool() {
             return neha_record_sql::postgres::cluster::bump_fencing_token_with_worker_cleanup(
                 &control_pool,
                 id,
@@ -390,7 +390,7 @@ impl DeploymentRuntime {
         return Ok(());
         #[cfg(feature = "postgres")]
         {
-            let Some(pool) = self.cp.store.control_pool() else {
+            let Some(pool) = self.cp.store().control_pool() else {
                 return Ok(());
             };
             let rows = tokio::time::timeout(
@@ -460,8 +460,8 @@ impl DeploymentRuntime {
             }
             // N-1 databases without the additive scan function keep the
             // per-Space lookup in this pool.
-            let mut spaces = self.cp.store.all_spaces().await?;
-            spaces.extend(self.cp.store.deleted_spaces().await?);
+            let mut spaces = self.cp.store().all_spaces().await?;
+            spaces.extend(self.cp.store().deleted_spaces().await?);
             // A pod only retries Worker cleanup for Spaces in its own compute
             // pool: another pool's Supervisor is not reachable from here.
             spaces.retain(|space| space.compute_pool == self.compute_pool);
@@ -493,7 +493,7 @@ impl DeploymentRuntime {
         #[cfg(not(feature = "postgres"))]
         let _ = (id, epoch);
         #[cfg(feature = "postgres")]
-        if let Some(pool) = self.cp.store.control_pool() {
+        if let Some(pool) = self.cp.store().control_pool() {
             neha_record_sql::postgres::cluster::clear_worker_cleanup(&pool, id, epoch)
                 .await
                 .map_err(|error| error.to_string())?;
@@ -822,7 +822,7 @@ impl DeploymentRuntime {
             self.channel_config.apply_to_space(&server.channels);
             let owner = self
                 .cp
-                .store
+                .store()
                 .account(space.owner_account_id)
                 .await?
                 .ok_or_else(|| HostingError::Message("the Space Owner is gone".to_owned()))?;
@@ -996,7 +996,11 @@ impl DeploymentRuntime {
     ) -> Result<Arc<SpaceRuntime>, StatusCode> {
         let runtime = self.open_runtime_for(space).await?;
         if self.member_cleanup_check_due(space.id)
-            && let Ok(pending) = self.cp.store.pending_space_member_cleanups(space.id).await
+            && let Ok(pending) = self
+                .cp
+                .store()
+                .pending_space_member_cleanups(space.id)
+                .await
             && !pending.is_empty()
         {
             self.start_pending_member_cleanup(space.id, Arc::clone(&runtime))
@@ -1018,7 +1022,7 @@ impl DeploymentRuntime {
         }
         tokio::time::timeout(
             BACKGROUND_STEP_TIMEOUT,
-            self.cp.store.space_by_address(address),
+            self.cp.store().space_by_address(address),
         )
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
@@ -1040,7 +1044,7 @@ impl DeploymentRuntime {
         }
         tokio::time::timeout(
             BACKGROUND_STEP_TIMEOUT,
-            self.cp.store.space_by_custom_host(host),
+            self.cp.store().space_by_custom_host(host),
         )
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
@@ -1195,7 +1199,7 @@ impl DeploymentRuntime {
     /// Re-reads one Space host row under the background step budget without
     /// holding the serving-map lock.
     async fn current_open_space_row(&self, space_id: Id) -> Result<Option<HostSpace>, ()> {
-        tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.store.space(space_id))
+        tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.store().space(space_id))
             .await
             .map_err(|_| ())?
             .map_err(|_| ())
@@ -1233,7 +1237,7 @@ impl DeploymentRuntime {
         if space.compute_pool != self.compute_pool {
             return Err(StatusCode::MISDIRECTED_REQUEST);
         }
-        if space.deleted_at.is_some() || space.status != "active" {
+        if space.deleted_at.is_some() || space.status != SpaceStatus::Active {
             return Err(StatusCode::NOT_FOUND);
         }
         // A Space this Pod already serves keeps serving while the Pod drains:
@@ -1324,7 +1328,7 @@ impl DeploymentRuntime {
                     pause_open(space_for_open.id).await;
                     let current = match tokio::time::timeout(
                         BACKGROUND_STEP_TIMEOUT,
-                        hosting_for_open.cp.store.space(space_for_open.id),
+                        hosting_for_open.cp.store().space(space_for_open.id),
                     )
                     .await
                     {
@@ -1334,7 +1338,7 @@ impl DeploymentRuntime {
                     if current.is_none_or(|current| {
                         current.compute_pool != hosting_for_open.compute_pool
                             || current.deleted_at.is_some()
-                            || current.status != "active"
+                            || current.status != SpaceStatus::Active
                     }) {
                         return Err("the Space was deleted".to_owned());
                     }
@@ -1482,7 +1486,7 @@ impl DeploymentRuntime {
             row.as_ref().is_some_and(|current| {
                 current.compute_pool == self.compute_pool
                     && current.deleted_at.is_none()
-                    && current.status == "active"
+                    && current.status == SpaceStatus::Active
             })
         };
         if !active(&current) {
@@ -2097,7 +2101,7 @@ impl DeploymentRuntime {
         if !self.placement.is_cluster() || self.pod_is_draining() {
             return Ok(());
         }
-        let Some(pool) = self.cp.store.control_pool() else {
+        let Some(pool) = self.cp.store().control_pool() else {
             return Ok(());
         };
         // Probe once per compute pool before opening the scanner transaction:
@@ -2107,14 +2111,14 @@ impl DeploymentRuntime {
         let candidates = if fast_path {
             Vec::new()
         } else {
-            tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.store.all_spaces())
+            tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.store().all_spaces())
                 .await
                 .map_err(|_| HostingError::Message("the Space scan timed out".to_owned()))??
                 .into_iter()
                 .filter(|space| {
                     space.compute_pool == self.compute_pool
                         && space.deleted_at.is_none()
-                        && space.status == "active"
+                        && space.status == SpaceStatus::Active
                 })
                 .map(|space| space.id)
                 .collect::<Vec<_>>()
@@ -2271,7 +2275,7 @@ impl DeploymentRuntime {
         if !self.cluster_fenced_or_draining() && self.cluster_drift_reconcile_due() {
             match tokio::time::timeout(
                 BACKGROUND_STEP_TIMEOUT,
-                self.cp.store.try_maintenance_lock(),
+                self.cp.store().try_maintenance_lock(),
             )
             .await
             {
@@ -2358,13 +2362,13 @@ impl DeploymentRuntime {
 
     /// Opens one active Space in this process without routing through the Gateway.
     pub(crate) async fn wake_space_local(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
-        let Some(space) = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.store.space(id))
+        let Some(space) = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.store().space(id))
             .await
             .map_err(|_| HostingError::Message("the Space wake lookup timed out".to_owned()))??
         else {
             return Ok(());
         };
-        if space.deleted_at.is_some() || space.status != "active" {
+        if space.deleted_at.is_some() || space.status != SpaceStatus::Active {
             return Ok(());
         }
         if space.compute_pool != self.compute_pool {
@@ -2390,10 +2394,10 @@ impl DeploymentRuntime {
         }
         let space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
-            .filter(|space| space.deleted_at.is_none() && space.status == "active")
+            .filter(|space| space.deleted_at.is_none() && space.status == SpaceStatus::Active)
             .ok_or(HostingError::NotFound("no such Space"))?;
         if space.compute_pool != self.compute_pool {
             return Err(HostingError::OwnerMoved);
@@ -2412,8 +2416,8 @@ impl DeploymentRuntime {
         pause_unfreeze_cleanup(id).await;
         if let Err(error) = self.cleanup_pending_members(id, &runtime).await {
             self.stop_space_runtime(id).await;
-            if let Some(current) = self.cp.store.space(id).await?
-                && (current.status != "active" || current.deleted_at.is_some())
+            if let Some(current) = self.cp.store().space(id).await?
+                && (current.status != SpaceStatus::Active || current.deleted_at.is_some())
             {
                 return Err(HostingError::Unavailable(
                     "the Space was disabled while unfreezing".to_owned(),
@@ -2421,8 +2425,8 @@ impl DeploymentRuntime {
             }
             return Err(error);
         }
-        if let Some(current) = self.cp.store.space(id).await?
-            && (current.status != "active" || current.deleted_at.is_some())
+        if let Some(current) = self.cp.store().space(id).await?
+            && (current.status != SpaceStatus::Active || current.deleted_at.is_some())
         {
             self.stop_space_runtime(id).await;
             return Err(HostingError::Unavailable(

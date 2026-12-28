@@ -15,13 +15,13 @@ pub(crate) async fn computer_add(
     grant_primary: bool,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     // Take the attempt's place before any lookup: two connections cannot both
     // read a count below the limit and then both proceed.
-    if !context.pairings.lock().await.reserve(account.id) {
+    if !context.pairings().lock().await.reserve(account.id) {
         return Err(rate_limited(
             "too many pairing attempts; wait a minute and try again",
         ));
@@ -31,12 +31,12 @@ pub(crate) async fn computer_add(
     // place at once.
     let (machine, workspace, computer) = match approve_pairing(context, account, &code).await {
         Ok(approved) => {
-            context.pairings.lock().await.settle(account.id, false);
+            context.pairings().lock().await.settle(account.id, false);
             approved
         }
         Err(error) => {
             let failed = error.code() == ErrorCode::InvalidArgument;
-            context.pairings.lock().await.settle(account.id, failed);
+            context.pairings().lock().await.settle(account.id, failed);
             return Err(error);
         }
     };
@@ -47,7 +47,7 @@ pub(crate) async fn computer_add(
     // machine can authenticate with. A failure here leaves no record and the
     // claim is given back.
     match context
-        .identity
+        .identity()
         .finalize_pairing(account.id, computer)
         .await
     {
@@ -60,7 +60,10 @@ pub(crate) async fn computer_add(
                 reason = "claim_vanished",
                 "a pairing claim vanished before it was finished"
             );
-            let _ = context.identity.release_pairing(account.id, computer).await;
+            let _ = context
+                .identity()
+                .release_pairing(account.id, computer)
+                .await;
             return Err(ApiError::internal(
                 "the pairing claim could not be finished",
             ));
@@ -74,7 +77,10 @@ pub(crate) async fn computer_add(
                 error_message = scrub_error(&error.to_string()).as_str(),
                 "cannot finish a pairing claim"
             );
-            let _ = context.identity.release_pairing(account.id, computer).await;
+            let _ = context
+                .identity()
+                .release_pairing(account.id, computer)
+                .await;
             return Err(identity_error(error));
         }
     }
@@ -87,13 +93,13 @@ pub(crate) async fn computer_add(
     // the grant at a Bot that no longer qualifies, nor fail the pairing after
     // the claim was finalized.
     let decisions = if grant_primary {
-        Some(context.locks.approvals().await)
+        Some(context.locks().approvals().await)
     } else {
         None
     };
     let primary = if grant_primary {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.primary_bot(account.id).filter(|bot| {
@@ -185,14 +191,14 @@ pub(crate) async fn computer_add(
     };
     let result = json!(viewed_computer(
         &added,
-        context.runtime,
-        context.links,
-        context.ssh,
-        context.worker,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     ));
     let appended = match append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint.clone(),
         drafts,
@@ -208,7 +214,11 @@ pub(crate) async fn computer_add(
             // enter the code again. A release that also fails is healed by the
             // next start's reconciliation, which rolls back claims with no
             // record.
-            if let Err(release) = context.identity.release_pairing(account.id, computer).await {
+            if let Err(release) = context
+                .identity()
+                .release_pairing(account.id, computer)
+                .await
+            {
                 tracing::error!(
                     target: "neha::computer",
                     event = "computer.pairing.release.failed",
@@ -224,8 +234,11 @@ pub(crate) async fn computer_add(
     if appended.existing {
         // A replayed command already recorded its Computer; this claim cannot
         // be the one the record names, so give it back.
-        let _ = context.identity.release_pairing(account.id, computer).await;
-        return replay_owned_computer(context.store, command_id, &fingerprint, account)
+        let _ = context
+            .identity()
+            .release_pairing(account.id, computer)
+            .await;
+        return replay_owned_computer(context.store(), command_id, &fingerprint, account)
             .await?
             .ok_or_else(|| ApiError::internal("the recorded Computer add vanished"));
     }
@@ -271,7 +284,7 @@ async fn approve_pairing(
     let Some(PairingRequest {
         machine, workspace, ..
     }) = context
-        .identity
+        .identity()
         .pairing_request(code)
         .await
         .map_err(identity_error)?
@@ -284,7 +297,7 @@ async fn approve_pairing(
     let workspace = normalize_pairing_workspace(&workspace)?;
     let computer = Id::new();
     if !context
-        .identity
+        .identity()
         .reserve_pairing(code, account.id, computer)
         .await
         .map_err(identity_error)?
@@ -324,7 +337,7 @@ pub(crate) async fn list_computers(
 ) -> Result<Outcome, ApiError> {
     let mut computers: Vec<ComputerView> = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -335,10 +348,10 @@ pub(crate) async fn list_computers(
             .map(|computer| {
                 let mut view = viewed_computer(
                     computer,
-                    context.runtime,
-                    context.links,
-                    context.ssh,
-                    context.worker,
+                    context.runtime(),
+                    context.links(),
+                    context.ssh(),
+                    context.worker(),
                     context.compute_meter(),
                 );
                 // A client cannot derive the consent its owner's past answer
@@ -352,7 +365,7 @@ pub(crate) async fn list_computers(
             })
             .collect()
     };
-    fill_paired_computers(context.identity, &mut computers).await?;
+    fill_paired_computers(context.identity(), &mut computers).await?;
     Ok(Outcome {
         committed: None,
         result: serde_json::to_value(computers).map_err(json_error)?,

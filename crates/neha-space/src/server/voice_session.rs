@@ -34,9 +34,9 @@ use neha::surface::{CommandCall, MessageSend, MessageSendResult};
 use neha::usage::Usage;
 use neha_model_client::speech::default_cosyvoice_voice;
 use neha_model_client::{
-    CosyVoiceRequest, ModelError, RealtimeSttRequest, RealtimeSttSession, SpeechAudioFormat,
-    SttDialect, SttEagerness, SttEvent, SttTurnDetection, SynthesizeRequest, TranscribeReply,
-    TranscribeRequest, TtsEvent,
+    CosyVoiceRequest, CosyVoiceSession, ModelError, RealtimeSttRequest, RealtimeSttSession,
+    SpeechAudioFormat, SttDialect, SttEagerness, SttEvent, SttTurnDetection, SynthesizeRequest,
+    TranscribeReply, TranscribeRequest, TtsEvent,
 };
 use neha_record::billing::RunUsageMeter;
 use neha_space_api::voice::{VoiceClientFrame, VoiceServerFrame};
@@ -62,6 +62,7 @@ mod spoken_filter;
 mod state;
 mod stt;
 mod tts;
+mod tts_turn;
 
 // The parts the submodules share with each other.
 use self::conversation::Conversation;
@@ -74,6 +75,7 @@ use self::state::{
 };
 use self::stt::SttPlan;
 use self::tts::{Synthesis, TtsFailure, TtsPlan, TtsWire, retire_synthesis, spawn_synthesis};
+use self::tts_turn::{TtsTurn, TtsTurnConfig, spawn_tts_turn};
 use crate::commands::Outcome;
 use crate::commands::plane::{VoiceRegistration, VoiceSink};
 use crate::identity::{Account, Session as Credential};
@@ -599,6 +601,10 @@ async fn serve(setup: SessionSetup) {
         synthesizing: 0,
         tts_tasks: HashMap::new(),
         aborted_tts: BTreeSet::new(),
+        tts_turn: None,
+        tts_turn_seqs: BTreeSet::new(),
+        tts_pause_pending: false,
+        tts_end_pending: false,
         stt_fallback: false,
         stt_continuous: false,
         stt_prebuffer: Vec::new(),

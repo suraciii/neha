@@ -71,7 +71,7 @@ async fn admin_endpoints_are_operator_only_and_list_accounts_and_spaces() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .create_account(
             "other-operator@example.com",
             "Other Operator",

@@ -171,7 +171,7 @@ async fn a_replayed_result_folds_the_removed_paused_policy() {
             "execution_policy": "disabled",
         })),
     };
-    let outcome = crate::commands::existing_outcome(context.store, Id::new(), record)
+    let outcome = crate::commands::existing_outcome(context.store(), Id::new(), record)
         .await
         .expect("a recorded command result replays");
     assert_eq!(

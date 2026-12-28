@@ -54,20 +54,20 @@ pub(super) async fn admit(
         | CommandCall::VaultSubmit { .. }
         | CommandCall::VaultSubmitScoped(_)
         | CommandCall::VaultReplace { .. } => {
-            bound_fingerprint(context.secrets, "vault", command_id, account.id, command)?
+            bound_fingerprint(context.secrets(), "vault", command_id, account.id, command)?
         }
         // An SSH create or update carries a key or password the Record never
         // keeps. Its fingerprint is keyed for the same reason a Vault value's
         // is: the command table must not confirm a guessed secret offline.
         CommandCall::ComputerSshCreate(_) | CommandCall::ComputerSshUpdate(_) => {
-            bound_fingerprint(context.secrets, "ssh", command_id, account.id, command)?
+            bound_fingerprint(context.secrets(), "ssh", command_id, account.id, command)?
         }
         _ => fingerprint(command)?,
     };
     // The record decides a role; the account row is what authenticates the
     // call. A change that reached the record but not the row must not make a
     // demoted Admin keep acting or refuse the new Owner.
-    let account = account_with_recorded_role(context.state, account)?;
+    let account = account_with_recorded_role(context.state(), account)?;
 
     Ok((account, fingerprint))
 }

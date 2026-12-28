@@ -88,31 +88,31 @@ pub(crate) async fn attention_list_command(
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     let pending_approvals = context
-        .store
+        .store()
         .reader()
         .pending_approvals(None, false)
         .await
         .map_err(store_error)?;
     let pending_requests = context
-        .store
+        .store()
         .reader()
         .pending_vault_requests(Some(account.id), None, false)
         .await
         .map_err(store_error)?;
     let watermark = context
-        .store
+        .store()
         .reader()
         .digest_watermark(account.id)
         .await
         .map_err(store_error)?;
     let floor = context
-        .presence
+        .presence()
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
     let outcomes = enrich_outcomes(context, account.id, candidates, OutcomeDetail::Full).await;
     let result = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let items = waiting_items(&state, account.id, &pending_approvals, &pending_requests);
@@ -217,7 +217,7 @@ pub(crate) async fn outcome_candidates(
     // Boards cannot make every attention read scan their whole Task table.
     let readable = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut readable = Vec::new();
@@ -242,7 +242,7 @@ pub(crate) async fn outcome_candidates(
     let mut after: Option<(Seq, Id)> = None;
     loop {
         let tasks = context
-            .store
+            .store()
             .reader()
             .terminal_tasks_page(readable.clone(), floor, after, OUTCOME_TASK_BATCH_ROWS)
             .await
@@ -253,7 +253,7 @@ pub(crate) async fn outcome_candidates(
         }
         {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             for task in &tasks {
@@ -335,7 +335,7 @@ async fn enrich_outcomes(
         return Vec::new();
     }
     let full = detail == OutcomeDetail::Full;
-    let reader = context.store.reader();
+    let reader = context.store().reader();
     let mut page_titles: HashMap<Id, Option<String>> = HashMap::new();
     let mut outcomes = Vec::with_capacity(candidates.len());
     for candidate in candidates {
@@ -468,7 +468,7 @@ async fn readable_page(
     }
     let view = reader.page_by_id(page).await.ok().flatten()?;
     let readable = context
-        .state
+        .state()
         .read()
         .is_ok_and(|state| state.can_read_page(&view.access, view.owner, view.chat, account));
     if !readable {
@@ -617,30 +617,30 @@ pub(crate) async fn digest_snapshot(
 ) -> Result<Outcome, ApiError> {
     let locale = Locale::parse(locale);
     let pending_approvals = context
-        .store
+        .store()
         .reader()
         .pending_approvals(None, false)
         .await
         .map_err(store_error)?;
     let pending_requests = context
-        .store
+        .store()
         .reader()
         .pending_vault_requests(Some(account.id), None, false)
         .await
         .map_err(store_error)?;
     let watermark = context
-        .store
+        .store()
         .reader()
         .digest_watermark(account.id)
         .await
         .map_err(store_error)?;
     let floor = context
-        .presence
+        .presence()
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
     let (items, computer_updates) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -674,19 +674,15 @@ pub(crate) async fn digest_snapshot(
                 digest_fallback_summary(locale, waiting, &outcomes),
                 DigestSummarySource::Fallback,
             )
-        } else if let Some(summary) = context.plane.digests.get(account.id, fingerprint) {
+        } else if let Some(summary) = context.digests().get(account.id, fingerprint) {
             (summary, DigestSummarySource::Model)
         } else {
             let prompt = AssistPrompt::new(AssistKind::Digest, digest_assist_system(locale), input);
-            let output = context
-                .plane
-                .assist_complete_uncached(account.id, prompt)
-                .await;
+            let output = context.assist_complete_uncached(account.id, prompt).await;
             match output.as_deref().and_then(valid_digest_summary) {
                 Some(summary) => {
                     context
-                        .plane
-                        .digests
+                        .digests()
                         .insert(account.id, fingerprint, summary.clone());
                     (summary, DigestSummarySource::Model)
                 }
@@ -728,14 +724,14 @@ pub(crate) async fn digest_ack(
     up_to_seq: Option<Seq>,
 ) -> Result<Outcome, ApiError> {
     let last_seq = context
-        .store
+        .store()
         .record()
         .last_seq()
         .await
         .map_err(store_error)?;
     let seq = up_to_seq.map_or(last_seq, |up_to| up_to.min(last_seq));
     let watermark = context
-        .store
+        .store()
         .set_digest_watermark(account.id, seq, Timestamp::now())
         .await
         .map_err(store_error)?;
@@ -911,30 +907,30 @@ pub(crate) async fn attention_summary(
     account: &Account,
 ) -> Result<serde_json::Value, ApiError> {
     let pending_approvals = context
-        .store
+        .store()
         .reader()
         .pending_approvals(None, false)
         .await
         .map_err(store_error)?;
     let pending_requests = context
-        .store
+        .store()
         .reader()
         .pending_vault_requests(Some(account.id), None, false)
         .await
         .map_err(store_error)?;
     let watermark = context
-        .store
+        .store()
         .reader()
         .digest_watermark(account.id)
         .await
         .map_err(store_error)?;
     let floor = context
-        .presence
+        .presence()
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
     let (items, computer_updates) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (

@@ -508,9 +508,9 @@ async fn create_task(
         }
     }
     if title.is_some() || initial_state == Some(TaskState::Draft) {
-        require_unified_group_task_writable(context.store).await?;
+        require_unified_group_task_writable(context.store()).await?;
     }
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let mut containers = vec![group];
@@ -520,12 +520,12 @@ async fn create_task(
     if let Some(chat) = source_chat {
         containers.push(chat);
     }
-    let _group_lock = context.locks.groups().lock_many(&containers).await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _group_lock = context.locks().groups().lock_many(&containers).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let need_views = context
-        .store
+        .store()
         .reader()
         .tasks_by_ids(&needs)
         .await
@@ -534,7 +534,7 @@ async fn create_task(
         Vec::new()
     } else {
         let fetched = context
-            .store
+            .store()
             .reader()
             .files_by_ids(&deduped_file_ids, None)
             .await
@@ -558,7 +558,7 @@ async fn create_task(
     };
     let (message, task, state) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if let Some((source, _)) = source {
@@ -631,7 +631,7 @@ async fn create_task(
         }) {
             pending.file
         } else if let Some(existing) = context
-            .store
+            .store()
             .reader()
             .file_by_sha256(
                 group,
@@ -644,7 +644,7 @@ async fn create_task(
         {
             existing.id
         } else {
-            crate::commands::file_quota::check_file_reader(context.store, file.size).await?;
+            crate::commands::file_quota::check_file_reader(context.store(), file.size).await?;
             let new_file_id = Id::new();
             cloned_file_events.push(neha::record::FileAdded {
                 file: new_file_id,
@@ -718,7 +718,7 @@ async fn create_task(
         match origin.origin_message {
             Some(id) => {
                 let message = context
-                    .store
+                    .store()
                     .reader()
                     .message_by_id(id)
                     .await
@@ -731,7 +731,7 @@ async fn create_task(
         }
     } else if let Some((source_group, source_message)) = source {
         let message = context
-            .store
+            .store()
             .reader()
             .message_by_id(source_message)
             .await
@@ -813,7 +813,7 @@ async fn create_task(
         drafts.push(card_draft);
     }
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -822,7 +822,7 @@ async fn create_task(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     drop(_group_lock);
     let mut outcome = Outcome {
@@ -835,9 +835,9 @@ async fn create_task(
         if start_run
             && let Some(bot) = assignee
             && let Some(queued_bot) = queue_draft_alignment_run(
-                context.store,
-                context.state,
-                context.runs,
+                context.store(),
+                context.state(),
+                context.runs(),
                 group,
                 message,
                 bot,
@@ -874,13 +874,13 @@ pub(in crate::commands) async fn task_promote(
     let title = normalize_optional_title(title)?;
     let initial_state = check_backlog_state(initial_state)?;
     if title.is_some() || initial_state == Some(TaskState::Draft) {
-        require_unified_group_task_writable(context.store).await?;
+        require_unified_group_task_writable(context.store()).await?;
     }
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let projected_message = context
-        .store
+        .store()
         .reader()
         .message_by_id(message)
         .await
@@ -891,7 +891,7 @@ pub(in crate::commands) async fn task_promote(
     // Thread root or reply.
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if state.reads_group(group, account.id).is_none() {
@@ -938,25 +938,25 @@ pub(in crate::commands) async fn task_promote(
     }
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.groups.contains_key(&group) {
             return Err(ApiError::invalid_argument("a Task belongs to a Group"));
         }
     }
-    let _group_lock = context.locks.groups().lock_many(&[group]).await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _group_lock = context.locks().groups().lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let projected_tasks = context
-        .store
+        .store()
         .reader()
         .tasks_for_groups(&[group], false)
         .await
         .map_err(store_error)?;
     let thread_exists = context
-        .store
+        .store()
         .reader()
         .thread(Some(group), message)
         .await
@@ -964,7 +964,7 @@ pub(in crate::commands) async fn task_promote(
         .is_some();
     let (task_id, state, data) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         group_post(&state, group, account.id)?;
@@ -1056,7 +1056,7 @@ pub(in crate::commands) async fn task_promote(
         ));
     }
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -1065,7 +1065,7 @@ pub(in crate::commands) async fn task_promote(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     let mut outcome = Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1075,11 +1075,11 @@ pub(in crate::commands) async fn task_promote(
     };
     if state != TaskState::Draft {
         outcome.queued = schedule_container_locked(
-            context.store,
-            context.state,
-            context.runs,
+            context.store(),
+            context.state(),
+            context.runs(),
             group,
-            context.config.limits.max_concurrent_runs_per_bot,
+            context.config().limits.max_concurrent_runs_per_bot,
         )
         .await?;
     }
@@ -1111,9 +1111,9 @@ pub(in crate::commands) async fn task_update(
     }
     let title = normalize_optional_title(title)?;
     if title.is_some() || clear_title {
-        require_unified_group_task_writable(context.store).await?;
+        require_unified_group_task_writable(context.store()).await?;
     }
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     if clear_assignee && assignee.is_some() {
@@ -1121,11 +1121,12 @@ pub(in crate::commands) async fn task_update(
             "a Task can name or clear its assignee, not both",
         ));
     }
-    let initial_view = load_managed_task(context.store, context.state, task_id, account).await?;
+    let initial_view =
+        load_managed_task(context.store(), context.state(), task_id, account).await?;
     let (group, root_message) = (initial_view.group, initial_view.root_message);
     if clear_assignee || assignee.is_some() {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_task_assignee(
@@ -1144,7 +1145,7 @@ pub(in crate::commands) async fn task_update(
             }
         }
         let group_tasks: std::collections::HashMap<Id, TaskView> = context
-            .store
+            .store()
             .reader()
             .tasks_for_groups(&[group], false)
             .await
@@ -1164,14 +1165,14 @@ pub(in crate::commands) async fn task_update(
             ));
         }
     }
-    let _group_lock = context.locks.groups().lock_many(&[group]).await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _group_lock = context.locks().groups().lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let view = load_managed_task(context.store, context.state, task_id, account).await?;
+    let view = load_managed_task(context.store(), context.state(), task_id, account).await?;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.is_threaded_container(view.group) {
@@ -1190,7 +1191,7 @@ pub(in crate::commands) async fn task_update(
     }
     let group_tasks: Option<std::collections::HashMap<Id, TaskView>> = if let Some(needs) = &needs {
         let tasks: std::collections::HashMap<Id, TaskView> = context
-            .store
+            .store()
             .reader()
             .tasks_for_groups(&[view.group], false)
             .await
@@ -1220,7 +1221,7 @@ pub(in crate::commands) async fn task_update(
         let need_views = match group_tasks {
             Some(tasks) => tasks,
             None => context
-                .store
+                .store()
                 .reader()
                 .tasks_by_ids(effective_needs)
                 .await
@@ -1285,7 +1286,7 @@ pub(in crate::commands) async fn task_update(
         ));
     }
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -1294,7 +1295,7 @@ pub(in crate::commands) async fn task_update(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     drop(_group_lock);
     let mut outcome = Outcome {
@@ -1323,7 +1324,7 @@ pub(in crate::commands) async fn task_list(
         .min(neha::surface::MAX_TASK_LIST_LIMIT);
     let scoped: Result<(Vec<Id>, Option<neha_record::state::BoardView>), ApiError> = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if let Some(group) = group {
@@ -1368,8 +1369,8 @@ pub(in crate::commands) async fn task_list(
         _ => Some(effective_limit),
     };
     let mut tasks = tasks_for_groups_page(
-        context.store,
-        context.state,
+        context.store(),
+        context.state(),
         groups,
         account.id,
         after_task,
@@ -1377,7 +1378,7 @@ pub(in crate::commands) async fn task_list(
     )
     .await?;
     if let Some(board) = board {
-        read(context.state, |state| {
+        read(context.state(), |state| {
             let board = state
                 .boards
                 .get(&board.board)
@@ -1396,7 +1397,7 @@ pub(in crate::commands) async fn task_list(
             Ok(json!(tasks))
         })
     } else {
-        read(context.state, |_| Ok(json!(tasks)))
+        read(context.state(), |_| Ok(json!(tasks)))
     }
 }
 
@@ -1406,13 +1407,13 @@ pub(in crate::commands) async fn task_show(
     task_id: Id,
 ) -> Result<Outcome, ApiError> {
     let view = context
-        .store
+        .store()
         .reader()
         .task_by_id(task_id)
         .await
         .map_err(store_error)?
         .ok_or_else(|| ApiError::not_found("no such Task"))?;
-    read(context.state, |state| {
+    read(context.state(), |state| {
         group_read(state, view.group, account.id)?;
         Ok(task_result(&view))
     })
@@ -1426,11 +1427,11 @@ async fn task_state(
     task_id: Id,
     state: TaskState,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let (group, thread) = {
-        let view = load_managed_task(context.store, context.state, task_id, account).await?;
+        let view = load_managed_task(context.store(), context.state(), task_id, account).await?;
         if state == TaskState::Canceled
             && matches!(view.state, TaskState::Completed | TaskState::Canceled)
         {
@@ -1445,7 +1446,7 @@ async fn task_state(
                 ));
             }
             let state_guard = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             validate_task_ready_claimable(
@@ -1461,7 +1462,7 @@ async fn task_state(
     };
     let result = json!({"task": task_id, "state": state});
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -1482,10 +1483,10 @@ async fn task_state(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     if matches!(state, TaskState::Canceled | TaskState::Completed)
-        && let Some(worker) = context.worker
+        && let Some(worker) = context.worker()
     {
         worker.clear_deferred_wakes_for_thread(group, thread);
     }
@@ -1504,21 +1505,21 @@ pub(in crate::commands) async fn task_cancel(
     fingerprint: String,
     task_id: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let group = load_managed_task(context.store, context.state, task_id, account)
+    let group = load_managed_task(context.store(), context.state(), task_id, account)
         .await?
         .group;
-    let _group_lock = context.locks.groups().lock_many(&[group]).await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _group_lock = context.locks().groups().lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     loop {
-        let view = load_managed_task(context.store, context.state, task_id, account).await?;
+        let view = load_managed_task(context.store(), context.state(), task_id, account).await?;
         let (run_id, bot) = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             // The Bot comes from the Task's own claim: the bound Run may have
@@ -1541,15 +1542,15 @@ pub(in crate::commands) async fn task_cancel(
             )
             .await;
         };
-        let _gate = context.runs.gate(bot).await;
+        let _gate = context.runs().gate(bot).await;
         // The Run writer holds the same gate, so this second read is the one
         // the append settles. A completion that won the race leaves nothing
         // to cancel and must not leave a canceled Task with a live Run.
         let binding_task =
-            load_managed_task(context.store, context.state, task_id, account).await?;
+            load_managed_task(context.store(), context.state(), task_id, account).await?;
         let (owner, still_bound, active) = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             // A bound Run that already ended writes nothing more; its Task is
@@ -1571,7 +1572,7 @@ pub(in crate::commands) async fn task_cancel(
         // Cancel ends the whole claim, so it needs the whole claim: the
         // record must name every participant and the Run that opened it
         // before anything is written.
-        let chain = resolve_claim(context.store, context.state, &binding_task).await?;
+        let chain = resolve_claim(context.store(), context.state(), &binding_task).await?;
         let result = json!({"task": task_id, "state": TaskState::Canceled});
         let mut drafts = if let Some(run) = &active {
             crate::commands::runs::stop_end_events(context, run).await?
@@ -1589,7 +1590,7 @@ pub(in crate::commands) async fn task_cancel(
             .collect::<std::collections::HashSet<_>>();
         let cascade_ids: Vec<Id> = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             chain
@@ -1599,15 +1600,15 @@ pub(in crate::commands) async fn task_cancel(
                 .collect()
         };
         let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
-            &context.store.reader(),
-            context.state,
+            &context.store().reader(),
+            context.state(),
             &cascade_ids,
         )
         .await
         .map_err(store_error)?;
         {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             drafts.extend(claim_cascade_drafts_except(
@@ -1634,7 +1635,7 @@ pub(in crate::commands) async fn task_cancel(
             ),
         );
         let appended = append(
-            context.store,
+            context.store(),
             command_id,
             fingerprint,
             drafts,
@@ -1643,10 +1644,10 @@ pub(in crate::commands) async fn task_cancel(
         )
         .await?;
         if appended.existing {
-            return recorded_outcome(context.store, command_id).await;
+            return recorded_outcome(context.store(), command_id).await;
         }
         crate::commands::runs::release_ended_executions(context, &appended.events);
-        if let Some(worker) = context.worker {
+        if let Some(worker) = context.worker() {
             worker.clear_deferred_wakes_for_thread(binding_task.group, binding_task.thread);
         }
         return Ok(Outcome {
@@ -1666,19 +1667,19 @@ pub(in crate::commands) async fn task_reopen(
     task_id: Id,
 ) -> Result<Outcome, ApiError> {
     if let Some(mut outcome) =
-        replay_owned(context.store, command_id, &fingerprint, account).await?
+        replay_owned(context.store(), command_id, &fingerprint, account).await?
     {
-        if let Ok(view) = load_task(context.store, task_id).await {
+        if let Ok(view) = load_task(context.store(), task_id).await {
             outcome.queued = schedule_ready(context, view.group).await?;
         }
         return Ok(outcome);
     }
-    let view = load_task(context.store, task_id).await?;
+    let view = load_task(context.store(), task_id).await?;
     if view.owner != account.id {
         return Err(ApiError::forbidden("only the Task owner reopens it"));
     }
     let group = view.group;
-    let _group_lock = context.locks.groups().lock_many(&[group]).await;
+    let _group_lock = context.locks().groups().lock_many(&[group]).await;
     let mut outcome = task_state(
         context,
         account,
@@ -1710,24 +1711,24 @@ pub(in crate::commands) async fn task_set_state(
     check_backlog_state(Some(target))?;
     let title = normalize_optional_title(title)?;
     if target == TaskState::Draft || title.is_some() {
-        require_unified_group_task_writable(context.store).await?;
+        require_unified_group_task_writable(context.store()).await?;
     }
     if let Some(mut outcome) =
-        replay_owned(context.store, command_id, &fingerprint, account).await?
+        replay_owned(context.store(), command_id, &fingerprint, account).await?
     {
         if target == TaskState::Ready
-            && let Ok(view) = load_task(context.store, task_id).await
+            && let Ok(view) = load_task(context.store(), task_id).await
         {
             outcome.queued = schedule_ready(context, view.group).await?;
         }
         return Ok(outcome);
     }
-    let group = load_managed_task(context.store, context.state, task_id, account)
+    let group = load_managed_task(context.store(), context.state(), task_id, account)
         .await?
         .group;
-    let _group_lock = context.locks.groups().lock_many(&[group]).await;
+    let _group_lock = context.locks().groups().lock_many(&[group]).await;
     if let Some(mut outcome) =
-        replay_owned(context.store, command_id, &fingerprint, account).await?
+        replay_owned(context.store(), command_id, &fingerprint, account).await?
     {
         drop(_group_lock);
         if target == TaskState::Ready {
@@ -1736,7 +1737,7 @@ pub(in crate::commands) async fn task_set_state(
         return Ok(outcome);
     }
     loop {
-        let view = load_managed_task(context.store, context.state, task_id, account).await?;
+        let view = load_managed_task(context.store(), context.state(), task_id, account).await?;
         if target == TaskState::Ready {
             if matches!(
                 view.state,
@@ -1748,7 +1749,7 @@ pub(in crate::commands) async fn task_set_state(
             }
             {
                 let state = context
-                    .state
+                    .state()
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 validate_task_ready_claimable(
@@ -1761,7 +1762,7 @@ pub(in crate::commands) async fn task_set_state(
                 .map_err(ApiError::invalid_argument)?;
             }
             let need_views = context
-                .store
+                .store()
                 .reader()
                 .tasks_by_ids(&view.needs)
                 .await
@@ -1805,7 +1806,7 @@ pub(in crate::commands) async fn task_set_state(
                 },
             )?);
             let appended = append(
-                context.store,
+                context.store(),
                 command_id,
                 fingerprint,
                 drafts,
@@ -1815,7 +1816,7 @@ pub(in crate::commands) async fn task_set_state(
             .await?;
             if appended.existing {
                 drop(_group_lock);
-                let mut outcome = recorded_outcome(context.store, command_id).await?;
+                let mut outcome = recorded_outcome(context.store(), command_id).await?;
                 outcome.queued = schedule_ready(context, group).await?;
                 return Ok(outcome);
             }
@@ -1837,7 +1838,7 @@ pub(in crate::commands) async fn task_set_state(
         }
         let (run_id, bot) = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let bot = view.claimed_by.or_else(|| {
@@ -1877,7 +1878,7 @@ pub(in crate::commands) async fn task_set_state(
                 },
             )?);
             let appended = append(
-                context.store,
+                context.store(),
                 command_id,
                 fingerprint,
                 drafts,
@@ -1886,7 +1887,7 @@ pub(in crate::commands) async fn task_set_state(
             )
             .await?;
             if appended.existing {
-                return recorded_outcome(context.store, command_id).await;
+                return recorded_outcome(context.store(), command_id).await;
             }
             return Ok(Outcome {
                 committed: appended.events.last().map(|event| event.seq),
@@ -1896,12 +1897,12 @@ pub(in crate::commands) async fn task_set_state(
             });
         };
 
-        let _gate = context.runs.gate(bot).await;
+        let _gate = context.runs().gate(bot).await;
         let binding_task =
-            load_managed_task(context.store, context.state, task_id, account).await?;
+            load_managed_task(context.store(), context.state(), task_id, account).await?;
         let (still_bound, active) = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let active = state
@@ -1914,7 +1915,7 @@ pub(in crate::commands) async fn task_set_state(
         if !still_bound {
             continue;
         }
-        let chain = resolve_claim(context.store, context.state, &binding_task).await?;
+        let chain = resolve_claim(context.store(), context.state(), &binding_task).await?;
         let result = json!({"task": task_id, "state": TaskState::Draft});
         let mut drafts = if let Some(run) = &active {
             crate::commands::runs::stop_end_events(context, run).await?
@@ -1927,7 +1928,7 @@ pub(in crate::commands) async fn task_set_state(
             .collect::<std::collections::HashSet<_>>();
         let cascade_ids: Vec<Id> = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             chain
@@ -1937,15 +1938,15 @@ pub(in crate::commands) async fn task_set_state(
                 .collect()
         };
         let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
-            &context.store.reader(),
-            context.state,
+            &context.store().reader(),
+            context.state(),
             &cascade_ids,
         )
         .await
         .map_err(store_error)?;
         {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             drafts.extend(claim_cascade_drafts_except(
@@ -1985,7 +1986,7 @@ pub(in crate::commands) async fn task_set_state(
         )?);
         prefix.extend(drafts);
         let appended = append(
-            context.store,
+            context.store(),
             command_id,
             fingerprint,
             prefix,
@@ -1994,10 +1995,10 @@ pub(in crate::commands) async fn task_set_state(
         )
         .await?;
         if appended.existing {
-            return recorded_outcome(context.store, command_id).await;
+            return recorded_outcome(context.store(), command_id).await;
         }
         crate::commands::runs::release_ended_executions(context, &appended.events);
-        if let Some(worker) = context.worker {
+        if let Some(worker) = context.worker() {
             worker.clear_deferred_wakes_for_thread(binding_task.group, binding_task.thread);
         }
         return Ok(Outcome {

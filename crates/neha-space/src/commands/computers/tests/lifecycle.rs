@@ -481,8 +481,10 @@ async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
         ))
         .await
         .unwrap();
-    let mut context = space.context_with_worker(&worker);
-    context.blobs = &blobs;
+    let context = space
+        .context_with_worker_builder(&worker)
+        .blobs(&blobs)
+        .build();
 
     // An archived reset clears the residual Supervisor volume, then the
     // ledger, then the object; no PVC is created and no restore/start runs.
@@ -592,8 +594,10 @@ async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
         std::time::Duration::from_secs(3600),
     ))
     .unwrap();
-    let mut delete_context = space.context_with_worker(&unreachable);
-    delete_context.blobs = &blobs;
+    let delete_context = space
+        .context_with_worker_builder(&unreachable)
+        .blobs(&blobs)
+        .build();
     computer_delete(
         &delete_context,
         &account,
@@ -683,8 +687,10 @@ async fn an_archived_reset_fails_closed_on_residual_pvc_cleanup_failure_and_retr
         ))
         .await
         .unwrap();
-    let mut context = space.context_with_worker(&worker);
-    context.blobs = &blobs;
+    let context = space
+        .context_with_worker_builder(&worker)
+        .blobs(&blobs)
+        .build();
     let command = Id::new();
     let error = match computer_reset(
         &context,
@@ -807,8 +813,10 @@ async fn an_archived_reset_removes_the_ledger_before_s3_and_succeeds_when_s3_del
         ))
         .await
         .unwrap();
-    let mut context = space.context_with_worker(&worker);
-    context.blobs = &blobs;
+    let context = space
+        .context_with_worker_builder(&worker)
+        .blobs(&blobs)
+        .build();
     let outcome = computer_reset(
         &context,
         &account,
@@ -887,8 +895,10 @@ async fn an_archived_reset_settles_the_ledger_and_command_atomically_and_retries
         ))
         .await
         .unwrap();
-    let mut context = space.context_with_worker(&worker);
-    context.blobs = &blobs;
+    let context = space
+        .context_with_worker_builder(&worker)
+        .blobs(&blobs)
+        .build();
     let command = Id::new();
     fail_archived_reset_settle_for_test(computer);
     let error = match computer_reset(

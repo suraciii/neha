@@ -121,14 +121,15 @@ async fn serve(
     if is_capability_bot_call(&call) {
         return serve_bot_capabilities(plane, log, action, call).await;
     }
-    let _management = plane.locks.management().await;
+    let management = plane.locks.management().await;
     check_authority(log)?;
     let command = Id::from_deterministic(0, &[b"space-tool", action.as_uuid().as_bytes()]);
     let fingerprint = tool_fingerprint(&call);
     let account = plane.acting_account(log.acting)?;
     let mut context = plane.context(action);
-    // The handler is called under the lock this tool already holds.
-    context.management_held = true;
+    // The handler is called under the lock this tool already holds, so the
+    // hold moves into the context instead of a flag claiming it.
+    context.hold_management(management);
     let call_for_steps = call.clone();
     let (result, queued) = match call {
         SpaceManagementCall::CreateBot(arguments) => {
@@ -199,7 +200,7 @@ async fn serve(
             if let (Ok(value), SpaceManagementCall::RouteToBoard(route)) =
                 (&mut result, &call_for_steps)
                 && let Some(task_args) = &route.task
-                && context.state.read().is_ok_and(|state| {
+                && context.state().read().is_ok_and(|state| {
                     state.container_kind(log.chat) == Some(neha_record::state::ContainerKind::Chat)
                 })
                 && let Some(task_id) = value
@@ -418,9 +419,9 @@ async fn serve(
             .await?;
             // The update is on its way; following it holds no lock a Bot or
             // another management write needs.
-            drop(_management);
+            context.release_management();
             let followed =
-                crate::commands::computers::watch_update(context.links, arguments.computer).await;
+                crate::commands::computers::watch_update(context.links(), arguments.computer).await;
             let view = outcome.result;
             let name = view["name"].as_str().unwrap_or("the Computer").to_owned();
             let detail = |detail: Option<String>| {
@@ -866,7 +867,7 @@ fn precheck_composed(
         }
         SpaceManagementCall::RouteToBoard(arguments) => {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             match state.container_kind(arguments.board) {
@@ -887,7 +888,7 @@ fn precheck_composed(
         }
         SpaceManagementCall::UpdateBoard(arguments) => {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let view = state
@@ -1456,12 +1457,14 @@ async fn serve_bot_capabilities(
         prepared.mcp_url = Some(Box::new(url));
     }
     let _roles = plane.locks.roles().await;
-    let _management = plane.locks.management().await;
+    let management = plane.locks.management().await;
     check_authority(log)?;
-    let _library = plane.locks.library().await;
+    let library = plane.locks.library().await;
     let mut context = plane.context(action);
-    context.management_held = true;
-    context.library_held = true;
+    // The handlers are called under the locks this tool already holds, so the
+    // holds move into the context instead of flags claiming them.
+    context.hold_library(library);
+    context.hold_management(management);
     let (result, queued) = match call {
         SpaceManagementCall::InstallMcpUrl(args) => {
             let bot = args.bot.unwrap_or(log.bot);
@@ -1656,10 +1659,12 @@ async fn serve_add_ssh_computer(
 
     // The remotes are done. From here to the append only local checks and the
     // atomic Record transaction run under the locks.
-    let _management = plane.locks.management().await;
+    let management = plane.locks.management().await;
     check_authority(log)?;
     let mut context = plane.context(action);
-    context.management_held = true;
+    // The handler is called under the lock this tool already holds, so the
+    // hold moves into the context instead of a flag claiming it.
+    context.hold_management(management);
     let _approvals = plane.locks.approvals().await;
 
     let (pin_now, digest_now) = ssh_approval_pin(plane, log.run, action).await?;
@@ -1751,7 +1756,7 @@ async fn route_canvas(
     for attempt in 0..3 {
         let (content, revision, is_group) = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let (current, is_group) = match state.container_kind(board) {
@@ -2501,7 +2506,7 @@ async fn validate_action_target(
     }
     match target {
         ActionTarget::PluginAddUrl { add_url, name } => {
-            conversation::policy(plane, add_url).await?;
+            conversation::policy(&plane.context(Id::new()), add_url).await?;
             let tainted = neha_record::state::taint::run_external_tainted_reader(
                 &log.store().reader(),
                 log.state(),
@@ -3627,7 +3632,7 @@ async fn render_capabilities(
     for plugin in snapshot.installed {
         let description = match plugin.description {
             Some(description) => description,
-            None => super::plugins::read_installed_archive(context.blobs, &plugin.digest)
+            None => super::plugins::read_installed_archive(context.blobs(), &plugin.digest)
                 .await
                 .ok()
                 .and_then(|files| crate::plugins::validate(&files).ok())

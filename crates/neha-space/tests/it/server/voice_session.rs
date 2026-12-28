@@ -9,6 +9,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use axum::Router;
 use axum::body::Body;
@@ -119,6 +120,15 @@ struct CosyScript {
     /// the speech endpoint for the same sentence.
     fail: bool,
     tasks: Arc<AtomicUsize>,
+    connections: Arc<AtomicUsize>,
+    run_tasks: Arc<AtomicUsize>,
+    continue_tasks: Arc<AtomicUsize>,
+    finish_tasks: Arc<AtomicUsize>,
+    closed_connections: Arc<AtomicUsize>,
+    /// Delay before answering `run-task` with `task-started`, in ms.
+    task_started_delay_ms: Arc<AtomicUsize>,
+    /// Refuse this many handshakes before accepting the socket.
+    refuse_connections: Arc<AtomicUsize>,
 }
 
 /// Everything the fake upstream remembers and may hold.
@@ -149,6 +159,10 @@ struct Upstream {
     /// The `transcription_session.update` frames realtime sessions received.
     realtime_updates: Arc<Mutex<Vec<Value>>>,
     cosyvoice: Arc<Mutex<CosyScript>>,
+    /// Wakes when a CosyVoice `task-started` is sent.
+    cosyvoice_started: Arc<Notify>,
+    /// Wakes when a CosyVoice session socket closes.
+    cosyvoice_closed: Arc<Notify>,
     /// The CosyVoice `run-task` frames the synthesis endpoint received.
     cosyvoice_requests: Arc<Mutex<Vec<Value>>>,
 }
@@ -273,6 +287,24 @@ impl FakeUpstream {
         self.state.cosyvoice.lock().unwrap().fail = true;
     }
 
+    fn delay_cosyvoice_task_started(&self, milliseconds: usize) {
+        self.state
+            .cosyvoice
+            .lock()
+            .unwrap()
+            .task_started_delay_ms
+            .store(milliseconds, Ordering::SeqCst);
+    }
+
+    fn refuse_cosyvoice_connections(&self, count: usize) {
+        self.state
+            .cosyvoice
+            .lock()
+            .unwrap()
+            .refuse_connections
+            .store(count, Ordering::SeqCst);
+    }
+
     fn refuse_realtime(&self) {
         self.state.realtime.lock().unwrap().refuse = true;
     }
@@ -373,6 +405,51 @@ impl FakeUpstream {
             .lock()
             .unwrap()
             .tasks
+            .load(Ordering::SeqCst)
+    }
+
+    fn cosyvoice_connections(&self) -> usize {
+        self.state
+            .cosyvoice
+            .lock()
+            .unwrap()
+            .connections
+            .load(Ordering::SeqCst)
+    }
+
+    fn cosyvoice_run_tasks(&self) -> usize {
+        self.state
+            .cosyvoice
+            .lock()
+            .unwrap()
+            .run_tasks
+            .load(Ordering::SeqCst)
+    }
+
+    fn cosyvoice_continue_tasks(&self) -> usize {
+        self.state
+            .cosyvoice
+            .lock()
+            .unwrap()
+            .continue_tasks
+            .load(Ordering::SeqCst)
+    }
+
+    fn cosyvoice_finish_tasks(&self) -> usize {
+        self.state
+            .cosyvoice
+            .lock()
+            .unwrap()
+            .finish_tasks
+            .load(Ordering::SeqCst)
+    }
+
+    fn cosyvoice_closed_connections(&self) -> usize {
+        self.state
+            .cosyvoice
+            .lock()
+            .unwrap()
+            .closed_connections
             .load(Ordering::SeqCst)
     }
 }
@@ -633,11 +710,33 @@ async fn cosyvoice_handler(
     AxumState(state): AxumState<Arc<Upstream>>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    let refuse = {
+        let script = state.cosyvoice.lock().unwrap();
+        let remaining = script.refuse_connections.load(Ordering::SeqCst);
+        if remaining > 0 {
+            script.refuse_connections.fetch_sub(1, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    };
+    if refuse {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     ws.on_upgrade(move |socket| cosyvoice_session(socket, state))
 }
 
-/// One CosyVoice task: it takes the text, then either fails or speaks.
+/// One CosyVoice session: it runs one task at a time on a persistent socket.
 async fn cosyvoice_session(mut socket: WebSocket, state: Arc<Upstream>) {
+    state
+        .cosyvoice
+        .lock()
+        .unwrap()
+        .connections
+        .fetch_add(1, Ordering::SeqCst);
+    let mut active: Option<String> = None;
+    let mut sentence_index = 0usize;
+    let mut characters = 0_u64;
     while let Some(Ok(WsMessage::Text(text))) = socket.recv().await {
         let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
             continue;
@@ -646,13 +745,6 @@ async fn cosyvoice_session(mut socket: WebSocket, state: Arc<Upstream>) {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        let reply = |event: &str| {
-            WsMessage::Text(
-                json!({ "header": { "event": event, "task_id": task_id } })
-                    .to_string()
-                    .into(),
-            )
-        };
         match frame["header"]["action"].as_str().unwrap_or_default() {
             "run-task" => {
                 assert_eq!(frame["payload"]["parameters"]["format"], json!("pcm"));
@@ -674,16 +766,56 @@ async fn cosyvoice_session(mut socket: WebSocket, state: Arc<Upstream>) {
                     .unwrap()
                     .tasks
                     .fetch_add(1, Ordering::SeqCst);
-                let _ = socket.send(reply("task-started")).await;
+                state
+                    .cosyvoice
+                    .lock()
+                    .unwrap()
+                    .run_tasks
+                    .fetch_add(1, Ordering::SeqCst);
+                let delay = state
+                    .cosyvoice
+                    .lock()
+                    .unwrap()
+                    .task_started_delay_ms
+                    .load(Ordering::SeqCst);
+                if delay > 0 {
+                    tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+                }
+                let _ = socket
+                    .send(WsMessage::Text(
+                        json!({
+                            "header": { "event": "task-started", "task_id": task_id }
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await;
+                state.cosyvoice_started.notify_one();
+                active = Some(task_id);
+                sentence_index = 0;
+                characters = 0;
             }
             "continue-task" => {
+                state
+                    .cosyvoice
+                    .lock()
+                    .unwrap()
+                    .continue_tasks
+                    .fetch_add(1, Ordering::SeqCst);
+                let Some(active_task) = active.clone() else {
+                    continue;
+                };
+                let input = frame["payload"]["input"]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
                 if state.cosyvoice.lock().unwrap().fail {
                     let _ = socket
                         .send(WsMessage::Text(
                             json!({
                                 "header": {
                                     "event": "task-failed",
-                                    "task_id": task_id,
+                                    "task_id": active_task,
                                     "error_message": "scripted failure",
                                 }
                             })
@@ -693,17 +825,77 @@ async fn cosyvoice_session(mut socket: WebSocket, state: Arc<Upstream>) {
                         .await;
                     break;
                 }
+                let index = sentence_index;
+                sentence_index += 1;
+                characters += u64::try_from(input.chars().count()).unwrap_or(0);
+                let generated = |kind: &str, usage: Option<u64>| {
+                    let mut payload = json!({
+                        "output": {
+                            "type": kind,
+                            "sentence": {
+                                "index": index,
+                                "original_text": input,
+                            },
+                            "original_text": input,
+                        },
+                    });
+                    if let Some(usage) = usage {
+                        payload["usage"] = json!({ "characters": usage });
+                    }
+                    WsMessage::Text(
+                        json!({
+                            "header": {
+                                "event": "result-generated",
+                                "task_id": active_task,
+                            },
+                            "payload": payload,
+                        })
+                        .to_string()
+                        .into(),
+                    )
+                };
+                let _ = socket.send(generated("sentence-begin", None)).await;
+                let _ = socket.send(generated("sentence-synthesis", None)).await;
                 for chunk in SPEECH_CHUNKS {
                     let _ = socket.send(WsMessage::Binary(chunk.to_vec().into())).await;
                 }
+                let _ = socket
+                    .send(generated("sentence-end", Some(characters)))
+                    .await;
             }
             "finish-task" => {
-                let _ = socket.send(reply("task-finished")).await;
-                break;
+                state
+                    .cosyvoice
+                    .lock()
+                    .unwrap()
+                    .finish_tasks
+                    .fetch_add(1, Ordering::SeqCst);
+                if let Some(active_task) = active.take() {
+                    let _ = socket
+                        .send(WsMessage::Text(
+                            json!({
+                                "header": {
+                                    "event": "task-finished",
+                                    "task_id": active_task,
+                                },
+                                "payload": { "usage": { "characters": characters } },
+                            })
+                            .to_string()
+                            .into(),
+                        ))
+                        .await;
+                }
             }
             _ => {}
         }
     }
+    state
+        .cosyvoice
+        .lock()
+        .unwrap()
+        .closed_connections
+        .fetch_add(1, Ordering::SeqCst);
+    state.cosyvoice_closed.notify_one();
 }
 
 // ---------------------------------------------------------------------------
@@ -1082,6 +1274,19 @@ fn audio_log(frames: &[Frame]) -> Vec<(u32, usize)> {
         .collect()
 }
 
+/// The text of every spoken sentence frame, in order.
+fn spoken_texts(frames: &[Frame]) -> Vec<String> {
+    frames
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::Text(value) if value["type"] == "speaking" => {
+                value["text"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Whether the frames include a state frame of `state`.
 fn has_state(frames: &[Frame], state: &str) -> bool {
     frames
@@ -1207,6 +1412,15 @@ async fn local_fixture_wire(
     running: &Running,
     replies: Vec<neha_model_client::test_support::ScriptedReply>,
 ) -> (LocalBot, FakeUpstream) {
+    local_fixture_wire_tts(running, replies, &["tts-1"]).await
+}
+
+/// One local Bot with scripted chat replies and the named synthesis Models.
+async fn local_fixture_wire_tts(
+    running: &Running,
+    replies: Vec<neha_model_client::test_support::ScriptedReply>,
+    tts_models: &[&str],
+) -> (LocalBot, FakeUpstream) {
     use neha_model_client::test_support::ScriptedModelServer;
 
     let server = ScriptedModelServer::builder()
@@ -1229,7 +1443,7 @@ async fn local_fixture_wire(
     let upstream = FakeUpstream::start().await;
     upstream.set_transcript("hello from the recording");
     add_speech_models(&mut socket, &upstream.base_url, &["whisper-1"]).await;
-    add_speech_models(&mut socket, &upstream.base_url, &["tts-1"]).await;
+    add_speech_models(&mut socket, &upstream.base_url, tts_models).await;
     (
         LocalBot {
             socket,
@@ -1355,9 +1569,8 @@ async fn a_turn_without_a_streaming_model_transcribes_the_recording_and_speaks_t
         "the utterance opens in the listening state: {seen:?}"
     );
 
-    // Three sentences from one reply: each is announced, then its audio,
-    // then its end; the turn ends with `done` and the state returns to
-    // listening.
+    // Two sentences from one reply: the first comma is the aggressive first
+    // sentence; the later short sentence end waits for its longer tail.
     let (first, _) = voice.until("speaking").await;
     assert_eq!(first["seq"], json!(1));
     assert_eq!(first["text"], json!("This is the first sentence,"));
@@ -1366,16 +1579,12 @@ async fn a_turn_without_a_streaming_model_transcribes_the_recording_and_speaks_t
     assert_eq!(audio_log(&audio), vec![(1, 2), (1, 2)]);
     let (second, _) = voice.until("speaking").await;
     assert_eq!(second["seq"], json!(2));
-    assert_eq!(second["text"], json!("and it is long enough."));
-    voice.until("audio_end").await;
-    let (third, _) = voice.until("speaking").await;
-    assert_eq!(third["seq"], json!(3));
     assert_eq!(
-        third["text"],
-        json!("Here comes the second sentence and it is long enough!")
+        second["text"],
+        json!("and it is long enough. Here comes the second sentence and it is long enough!")
     );
     let (_, audio) = voice.until("audio_end").await;
-    assert_eq!(audio_log(&audio), vec![(3, 2), (3, 2)]);
+    assert_eq!(audio_log(&audio), vec![(2, 2), (2, 2)]);
     let (done, _) = voice.until("done").await;
     assert_eq!(done["type"], json!("done"));
     let (state, _) = voice.until("state").await;
@@ -1409,9 +1618,8 @@ async fn a_turn_without_a_streaming_model_transcribes_the_recording_and_speaks_t
     assert_eq!(
         spoken,
         vec![
-            "Here comes the second sentence and it is long enough!",
             "This is the first sentence,",
-            "and it is long enough.",
+            "and it is long enough. Here comes the second sentence and it is long enough!",
         ]
     );
     assert_eq!(fixture.upstream.realtime_commits(), 0);
@@ -1446,7 +1654,7 @@ async fn a_turn_without_a_streaming_model_transcribes_the_recording_and_speaks_t
         .iter()
         .filter(|row| row.call_kind == UsageCallKind::Speech)
         .collect();
-    assert_eq!(speech.len(), 3, "{rows:?}");
+    assert_eq!(speech.len(), 2, "{rows:?}");
     assert!(
         speech
             .iter()
@@ -3569,7 +3777,7 @@ async fn credential_and_control_waits_speak_their_summary() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_cosyvoice_session_falls_back_to_the_speech_endpoint_once_per_sentence() {
+async fn a_failed_cosyvoice_session_falls_back_to_the_speech_endpoint_once_per_turn() {
     let fixture = fixture(&["whisper-1"], &["cosyvoice-v2"]).await;
     fixture
         .upstream
@@ -3587,9 +3795,12 @@ async fn a_failed_cosyvoice_session_falls_back_to_the_speech_endpoint_once_per_s
         vec![(1, 2), (1, 2), (2, 2), (2, 2)],
         "{seen:?}"
     );
-    // Both sentences tried the realtime session, then the speech endpoint,
-    // and only the endpoint's audio was billed.
-    assert_eq!(fixture.upstream.cosyvoice_tasks(), 2);
+    // One connection/task failed, then the same turn's remaining sentences
+    // used the speech endpoint; only the endpoint's audio was billed.
+    assert_eq!(fixture.upstream.cosyvoice_connections(), 1);
+    assert_eq!(fixture.upstream.cosyvoice_run_tasks(), 1);
+    assert_eq!(fixture.upstream.cosyvoice_tasks(), 1);
+    assert!(fixture.upstream.cosyvoice_continue_tasks() >= 1);
     assert_eq!(fixture.upstream.speech_inputs().len(), 2);
     let rows = ledger_rows(&fixture.running, fixture.owner).await;
     let speech: Vec<_> = rows
@@ -3600,6 +3811,252 @@ async fn a_failed_cosyvoice_session_falls_back_to_the_speech_endpoint_once_per_s
 
     voice.close().await;
     shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cosyvoice_turn_uses_one_connection_and_task_for_a_multi_sentence_reply() {
+    let fixture = fixture(&["whisper-1"], &["cosyvoice-v2"]).await;
+    let first = "The first sentence is long enough to be spoken first.";
+    let second = "The second sentence is long enough to be spoken second.";
+    let third = "The third sentence is long enough to be spoken third.";
+    let reply = format!("{first} {second} {third}");
+    fixture.upstream.set_reply(&[reply.as_str()]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["tts_wire"], json!("cosyvoice"));
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (_, seen) = voice.until("done").await;
+    assert_eq!(
+        spoken_texts(&seen),
+        vec![first.to_owned(), second.to_owned(), third.to_owned()]
+    );
+    assert_eq!(
+        audio_log(&seen),
+        vec![(1, 2), (1, 2), (2, 2), (2, 2), (3, 2), (3, 2)],
+        "the provider audio reaches the listener in sentence order"
+    );
+
+    assert_eq!(fixture.upstream.cosyvoice_connections(), 1);
+    assert_eq!(fixture.upstream.cosyvoice_run_tasks(), 1);
+    assert_eq!(fixture.upstream.cosyvoice_continue_tasks(), 3);
+    assert!(fixture.upstream.speech_inputs().is_empty());
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(speech.len(), 3, "{rows:?}");
+    assert!(speech.iter().all(|row| row.model_name == "cosyvoice-v2"));
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prewarmed_cosyvoice_task_hides_the_start_latency_from_the_first_sentence() {
+    let fixture = fixture(&["whisper-1"], &["cosyvoice-v2"]).await;
+    let chunks = ["The first part", " of the sentence is spoken here."];
+    fixture.upstream.set_reply(&chunks);
+    let (reply_held, release_reply) = fixture.upstream.hold_reply_after(1);
+    fixture.upstream.delay_cosyvoice_task_started(200);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["tts_wire"], json!("cosyvoice"));
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    tokio::time::timeout_at(wait_deadline(), reply_held.notified())
+        .await
+        .expect("the reply holds before its second chunk");
+    tokio::time::timeout_at(
+        wait_deadline(),
+        fixture.upstream.state.cosyvoice_started.notified(),
+    )
+    .await
+    .expect("the prewarm connection starts its task while the reply is held");
+    assert_eq!(fixture.upstream.cosyvoice_connections(), 1);
+    assert_eq!(fixture.upstream.cosyvoice_run_tasks(), 1);
+    assert_eq!(
+        fixture.upstream.cosyvoice_continue_tasks(),
+        0,
+        "no sentence text reaches the provider before the reply completes"
+    );
+
+    let released_at = Instant::now();
+    release_reply.notify_one();
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(
+        speaking["text"],
+        json!("The first part of the sentence is spoken here.")
+    );
+    let ttfa = released_at.elapsed();
+    assert!(
+        ttfa < Duration::from_millis(150),
+        "prewarm hides the 200ms task-started delay; first audio took {ttfa:?}"
+    );
+    voice.until("done").await;
+    assert_eq!(fixture.upstream.cosyvoice_run_tasks(), 1);
+    assert_eq!(fixture.upstream.cosyvoice_continue_tasks(), 1);
+    assert!(fixture.upstream.speech_inputs().is_empty());
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_prewarm_retries_at_the_first_sentence_without_sticky_fallback() {
+    let fixture = fixture(&["whisper-1"], &["cosyvoice-v2"]).await;
+    fixture
+        .upstream
+        .set_reply(&["A first sentence long enough to speak. A second sentence long enough too."]);
+    fixture.upstream.refuse_cosyvoice_connections(1);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["tts_wire"], json!("cosyvoice"));
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (_, seen) = voice.until("done").await;
+    assert_eq!(
+        spoken_texts(&seen),
+        vec![
+            "A first sentence long enough to speak.".to_owned(),
+            "A second sentence long enough too.".to_owned(),
+        ]
+    );
+    assert_eq!(
+        fixture.upstream.cosyvoice_connections(),
+        1,
+        "the first sentence retried the refused prewarm connection"
+    );
+    assert_eq!(fixture.upstream.cosyvoice_run_tasks(), 1);
+    assert_eq!(fixture.upstream.cosyvoice_continue_tasks(), 2);
+    assert!(
+        fixture.upstream.speech_inputs().is_empty(),
+        "a prewarm failure does not stick the turn to HTTP"
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_barge_in_closes_the_cosyvoice_socket_without_late_audio() {
+    let fixture = fixture(&["whisper-1"], &["cosyvoice-v2"]).await;
+    fixture
+        .upstream
+        .set_reply(&["This first sentence is long enough to be spoken. ", " "]);
+    let (_held, release_reply) = fixture.upstream.hold_reply_after(1);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["tts_wire"], json!("cosyvoice"));
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(
+        speaking["text"],
+        json!("This first sentence is long enough to be spoken.")
+    );
+    let frame = voice.next().await;
+    assert!(matches!(frame, Frame::Audio(1, _)), "{frame:?}");
+
+    voice.send(json!({"type": "barge_in"})).await;
+    // Frames already sent before the barge-in was processed may still
+    // arrive; wait for the listening state that answers the barge-in.
+    loop {
+        let frame = voice.next().await;
+        if matches!(&frame, Frame::Text(value) if value["type"] == "state" && value["state"] == "listening")
+        {
+            break;
+        }
+    }
+    tokio::time::timeout_at(
+        wait_deadline(),
+        fixture.upstream.state.cosyvoice_closed.notified(),
+    )
+    .await
+    .expect("a barge-in closes the CosyVoice socket");
+    assert!(fixture.upstream.cosyvoice_closed_connections() >= 1);
+    release_reply.notify_one();
+    voice.send(json!({"type": "ping"})).await;
+    let (_, after) = voice.until("pong").await;
+    assert!(
+        after
+            .iter()
+            .all(|frame| !matches!(frame, Frame::Audio(_, _))),
+        "no audio follows a barge-in: {after:?}"
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cosyvoice_turn_pauses_and_reuses_its_connection_across_a_tool_step() {
+    use neha_model_client::test_support::ScriptedReply as WireReply;
+
+    let (directory, running, _invite) = running().await;
+    let (mut local, upstream) = local_fixture_wire_tts(
+        &running,
+        vec![
+            WireReply::tool("read_file", json!({"path": "warmup.txt"})),
+            WireReply::text("Warmup done."),
+            WireReply::text_and_tool(
+                "read_file",
+                json!({"path": "notes.txt"}),
+                "Let me read that file for you. ",
+            ),
+            WireReply::text("The file says hello."),
+        ],
+        &["cosyvoice-v2"],
+    )
+    .await;
+    let owner = neha_space::test_support::server::authenticated(&running, &local.token)
+        .await
+        .account
+        .id;
+    let warm = run_of(&submit(&mut local.socket, local.chat, "warm up", None).await);
+    allow_first_use(&mut local.socket, local.chat).await;
+    let warm_action = answer_next_action(&mut local.device, "warmup").await;
+    assert!(
+        matches!(warm_action, WireAction::ReadFile { .. }),
+        "{warm_action:?}"
+    );
+    assert_eq!(
+        wait_run(&mut local.socket, warm).await["status"],
+        json!("succeeded")
+    );
+
+    let (mut voice, ready) = open_voice(&running, &local.token, local.chat).await;
+    assert_eq!(ready["tts_wire"], json!("cosyvoice"));
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let action = answer_next_action(&mut local.device, "hello from the file").await;
+    assert!(matches!(action, WireAction::ReadFile { .. }), "{action:?}");
+    let (_, seen) = voice.until("done").await;
+    assert_eq!(
+        spoken_texts(&seen),
+        vec![
+            "Let me read that file for you.".to_owned(),
+            "The file says hello.".to_owned(),
+        ]
+    );
+    assert_eq!(audio_log(&seen), vec![(1, 2), (1, 2), (2, 2), (2, 2)]);
+
+    assert_eq!(upstream.cosyvoice_connections(), 1);
+    assert_eq!(upstream.cosyvoice_run_tasks(), 2);
+    assert_eq!(upstream.cosyvoice_continue_tasks(), 2);
+    assert!(upstream.cosyvoice_finish_tasks() >= 1);
+    assert!(upstream.speech_inputs().is_empty());
+    let rows = ledger_rows(&running, owner).await;
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(speech.len(), 2, "{rows:?}");
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
 }
 
 #[tokio::test(flavor = "multi_thread")]

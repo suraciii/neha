@@ -110,7 +110,7 @@ async fn settings_view(
 ) -> Result<WebSearchSettingsView, ApiError> {
     let (space_config, personal_config, allow_personal) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -124,7 +124,7 @@ async fn settings_view(
         None => (
             space_config,
             context
-                .secrets
+                .secrets()
                 .has_web_search_key(None)
                 .await
                 .map_err(|_| ApiError::internal("cannot read the web search key"))?,
@@ -136,7 +136,7 @@ async fn settings_view(
         None if personal_visible => (
             personal_config,
             context
-                .secrets
+                .secrets()
                 .has_web_search_key(Some(account.id))
                 .await
                 .map_err(|_| ApiError::internal("cannot read the personal web search key"))?,
@@ -144,7 +144,7 @@ async fn settings_view(
         None => (None, false),
     };
     let deployment = match context.delegated_models() {
-        Some((space_id, models)) => match context.identity.delegated_subject(account.id).await {
+        Some((space_id, models)) => match context.identity().delegated_subject(account.id).await {
             Ok(subject) => models
                 .catalog(space_id, subject)
                 .await
@@ -232,7 +232,7 @@ fn key_write(
                 Ok((
                     Some(
                         context
-                            .secrets
+                            .secrets()
                             .delete_web_search_key_write(user)
                             .map_err(|_| ApiError::internal("cannot remove the web search key"))?,
                     ),
@@ -242,7 +242,7 @@ fn key_write(
                 Ok((
                     Some(
                         context
-                            .secrets
+                            .secrets()
                             .seal_web_search_key_write(user, trimmed)
                             .map_err(|_| ApiError::internal("cannot seal the web search key"))?,
                     ),
@@ -253,7 +253,7 @@ fn key_write(
         None if clear_api_key => Ok((
             Some(
                 context
-                    .secrets
+                    .secrets()
                     .delete_web_search_key_write(user)
                     .map_err(|_| ApiError::internal("cannot remove the web search key"))?,
             ),
@@ -262,7 +262,7 @@ fn key_write(
         None if slot_changed && has_stored_key => Ok((
             Some(
                 context
-                    .secrets
+                    .secrets()
                     .delete_web_search_key_write(user)
                     .map_err(|_| ApiError::internal("cannot remove the web search key"))?,
             ),
@@ -285,11 +285,11 @@ pub(super) async fn space_web_search_set(
     api_key: Option<VaultSecret>,
     clear_api_key: bool,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _roles = context.locks.roles().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _roles = context.locks().roles().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     require_still_administers(
@@ -302,13 +302,13 @@ pub(super) async fn space_web_search_set(
     reject_searxng_key(&config, api_key.as_ref())?;
     let (automations_paused, previous) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (state.automations_paused, state.space_web_search())
     };
     let has_stored_key = context
-        .secrets
+        .secrets()
         .has_web_search_key(None)
         .await
         .map_err(|_| ApiError::internal("cannot read the web search key"))?;
@@ -334,7 +334,7 @@ pub(super) async fn space_web_search_set(
         }),
     );
     let appended = append_with_secrets(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -343,7 +343,7 @@ pub(super) async fn space_web_search_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -364,15 +364,15 @@ pub(super) async fn personal_web_search_set(
     api_key: Option<VaultSecret>,
     clear_api_key: bool,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        return existing_outcome(context.store, command_id, record).await;
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
+        return existing_outcome(context.store(), command_id, record).await;
     }
     let (allow_personal, previous) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -386,7 +386,7 @@ pub(super) async fn personal_web_search_set(
         ));
     }
     let has_stored_key = context
-        .secrets
+        .secrets()
         .has_web_search_key(Some(account.id))
         .await
         .map_err(|_| ApiError::internal("cannot read the personal web search key"))?;
@@ -414,7 +414,7 @@ pub(super) async fn personal_web_search_set(
         }),
     );
     let appended = append_with_secrets(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -423,7 +423,7 @@ pub(super) async fn personal_web_search_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -450,7 +450,7 @@ pub(super) async fn web_search_test(
     if personal {
         let allow_personal = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state.allow_personal_providers()
@@ -471,7 +471,7 @@ pub(super) async fn web_search_test(
     // the state lock before any secret read or network call.
     let (config, effective_scope, search_scope) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let stored = if personal {
@@ -498,7 +498,7 @@ pub(super) async fn web_search_test(
     };
     let subject = if let Some((space_id, _)) = context.delegated_models() {
         context
-            .identity
+            .identity()
             .delegated_subject(account.id)
             .await
             .map_err(|error| {
@@ -519,7 +519,7 @@ pub(super) async fn web_search_test(
     };
     let resolved = resolve_client_search_for_test(
         &search_scope,
-        context.secrets,
+        context.secrets(),
         context.delegated_models(),
         subject.clone(),
         account.id,
@@ -552,7 +552,7 @@ pub(super) async fn web_search_test(
         });
     };
     let result = match neha_model_client::web::search(
-        &context.plane.model,
+        context.model(),
         search_backend(resolved.provider),
         &resolved.base_url,
         &resolved.api_key,

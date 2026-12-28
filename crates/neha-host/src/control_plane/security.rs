@@ -1142,7 +1142,7 @@ impl ControlPlane {
     /// Seals an Authenticator seed with the Control Plane key and Account AAD.
     fn seal_authenticator(&self, account: Id, seed: &[u8]) -> Result<Vec<u8>, HostingError> {
         let aad = authenticator_aad(account);
-        neha_crypto::crypto::seal(&self.key, seed, &aad).map_err(|_| {
+        self.key.seal(&aad, seed).map_err(|_| {
             HostingError::Message("the Authenticator seed cannot be sealed".to_owned())
         })
     }
@@ -1150,7 +1150,8 @@ impl ControlPlane {
     /// Opens an Authenticator seed only under its Account's associated data.
     fn open_authenticator(&self, account: Id, sealed: &[u8]) -> Result<Vec<u8>, HostingError> {
         let aad = authenticator_aad(account);
-        neha_crypto::crypto::open(&self.key, sealed, &aad)
+        self.key
+            .open(&aad, sealed)
             .map_err(|_| HostingError::Message("the Authenticator seed cannot be read".to_owned()))
     }
 }

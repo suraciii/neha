@@ -387,7 +387,7 @@ pub struct AdminSpaceView {
     pub url: Option<String>,
     pub name: String,
     pub owner_email: String,
-    pub status: String,
+    pub status: crate::store::SpaceStatus,
     pub created_at: i64,
     pub deleted_at: Option<i64>,
 }

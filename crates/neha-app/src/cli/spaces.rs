@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::CommandCall;
-use neha_host::SpaceView;
+use neha_host::{SpaceStatus, SpaceView};
 use neha_space::commands::responses::{
     ComputerCapability, PreferenceListResult, SpaceInfoResult, SpaceQuotasUpdateResult,
     SpaceReviewModelSetResult, SpaceSettings, SpaceUpdateResult,
@@ -799,7 +799,7 @@ async fn open(target: &str) -> Result<()> {
     }
     let spaces = refresh_spaces(&mut credential).await?;
     let space = pick_from(&spaces, target)?;
-    if space.space.status != "active" {
+    if space.space.status != SpaceStatus::Active {
         bail!(
             "{} is not active yet; try again in a moment",
             space.space.address

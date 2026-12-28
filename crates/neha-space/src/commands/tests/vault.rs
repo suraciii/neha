@@ -7816,11 +7816,11 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
         let context = space.context();
         let ssh = neha_ssh::SshPool::new(
             space.plane.secrets.clone(),
-            neha_ssh::SshEgress::of(&context.config.policy.security),
+            neha_ssh::SshEgress::of(&context.config().policy.security),
         );
         crate::commands::bot_ports::preflight_ssh_create(
             &ssh,
-            &context.config.policy.security,
+            &context.config().policy.security,
             &target,
         )
         .await
@@ -7839,7 +7839,7 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
         );
         crate::commands::bot_ports::preflight_ssh_create(
             &ssh,
-            &context.config.policy.security,
+            &context.config().policy.security,
             &target,
         )
         .await

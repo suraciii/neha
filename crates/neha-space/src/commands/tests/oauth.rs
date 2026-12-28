@@ -291,13 +291,13 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         plan: sign_in_plan(),
     };
     let writes = super::super::SignInWrites {
-        store: context.store,
-        state: context.state,
-        secrets: context.secrets,
-        locks: context.locks,
-        mcp_tools: context.mcp_tools,
-        config: context.config,
-        deployment_plugins: context.deployment_plugins,
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
     };
     let (finished, events) =
         super::super::complete_sign_in(writes, &pending, &token_response("user-token"))
@@ -347,13 +347,13 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         plan: sign_in_plan(),
     };
     let writes = super::super::SignInWrites {
-        store: context.store,
-        state: context.state,
-        secrets: context.secrets,
-        locks: context.locks,
-        mcp_tools: context.mcp_tools,
-        config: context.config,
-        deployment_plugins: context.deployment_plugins,
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
     };
     let (finished, events) =
         super::super::complete_sign_in(writes, &pending, &token_response("space-token"))
@@ -531,13 +531,13 @@ async fn a_failed_connect_keeps_the_working_credential() {
         plan: sign_in_plan(),
     };
     let writes = super::super::SignInWrites {
-        store: context.store,
-        state: context.state,
-        secrets: context.secrets,
-        locks: context.locks,
-        mcp_tools: context.mcp_tools,
-        config: context.config,
-        deployment_plugins: context.deployment_plugins,
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
     };
     assert!(
         super::super::complete_sign_in(writes, &pending, &token_response("sign-in-rollback"))
@@ -1536,13 +1536,13 @@ async fn a_new_server_sign_in_rechecks_custom_mcp_urls_at_completion() {
         allowed_mcp_domains: Vec::new(),
     });
     let writes = super::super::SignInWrites {
-        store: context.store,
-        state: context.state,
-        secrets: context.secrets,
-        locks: context.locks,
-        mcp_tools: context.mcp_tools,
-        config: context.config,
-        deployment_plugins: context.deployment_plugins,
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
     };
     let error = super::super::complete_sign_in(writes, &pending, &token_response("new-token"))
         .await
@@ -1565,13 +1565,13 @@ async fn a_new_server_sign_in_rechecks_custom_mcp_urls_at_completion() {
         allowed_mcp_domains: Vec::new(),
     });
     let writes = super::super::SignInWrites {
-        store: context.store,
-        state: context.state,
-        secrets: context.secrets,
-        locks: context.locks,
-        mcp_tools: context.mcp_tools,
-        config: context.config,
-        deployment_plugins: context.deployment_plugins,
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
     };
     let (server, _events) =
         super::super::complete_sign_in(writes, &pending, &token_response("new-token"))
@@ -1595,13 +1595,13 @@ async fn a_new_server_sign_in_rechecks_custom_mcp_urls_at_completion() {
         ..pending
     };
     let writes = super::super::SignInWrites {
-        store: context.store,
-        state: context.state,
-        secrets: context.secrets,
-        locks: context.locks,
-        mcp_tools: context.mcp_tools,
-        config: context.config,
-        deployment_plugins: context.deployment_plugins,
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
     };
     let (finished, _events) = super::super::complete_sign_in(
         writes,
@@ -1788,13 +1788,13 @@ async fn a_client_change_refuses_a_pending_sign_in() {
     };
     let context = space.context();
     let writes = super::super::SignInWrites {
-        store: context.store,
-        state: context.state,
-        secrets: context.secrets,
-        locks: context.locks,
-        mcp_tools: context.mcp_tools,
-        config: context.config,
-        deployment_plugins: context.deployment_plugins,
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
     };
     let error = super::super::complete_sign_in(writes, &pending, &token_response("old-client"))
         .await
@@ -1885,13 +1885,13 @@ async fn a_cleared_and_rebuilt_client_refuses_the_old_callback() {
     };
     let context = space.context();
     let writes = super::super::SignInWrites {
-        store: context.store,
-        state: context.state,
-        secrets: context.secrets,
-        locks: context.locks,
-        mcp_tools: context.mcp_tools,
-        config: context.config,
-        deployment_plugins: context.deployment_plugins,
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
     };
     let error = super::super::complete_sign_in(writes, &pending, &token_response("old-callback"))
         .await
@@ -1929,13 +1929,13 @@ async fn a_finished_sign_in_records_the_planned_client_source() {
     };
     let context = space.context();
     let writes = super::super::SignInWrites {
-        store: context.store,
-        state: context.state,
-        secrets: context.secrets,
-        locks: context.locks,
-        mcp_tools: context.mcp_tools,
-        config: context.config,
-        deployment_plugins: context.deployment_plugins,
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
     };
     super::super::complete_sign_in(writes, &pending, &token_response("space-token"))
         .await
@@ -2031,13 +2031,13 @@ async fn a_signed_in_confidential_client_refreshes_with_its_own_secret() {
     };
     let context = space.context();
     let writes = super::super::SignInWrites {
-        store: context.store,
-        state: context.state,
-        secrets: context.secrets,
-        locks: context.locks,
-        mcp_tools: context.mcp_tools,
-        config: context.config,
-        deployment_plugins: context.deployment_plugins,
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
     };
     super::super::complete_sign_in(
         writes,

@@ -244,8 +244,8 @@ pub(crate) async fn consume_temp_chat_message(
 
 /// Whether this Space can generate and serve public temporary chat links now.
 fn links_available(context: &CommandContext<'_>) -> bool {
-    context.config.public_pages_enabled(context.deployment)
-        && context.config.public_pages.origin.is_some()
+    context.config().public_pages_enabled(context.deployment())
+        && context.config().public_pages.origin.is_some()
 }
 
 /// Reads and parses the sealed temporary chat link for `bot`, if any.
@@ -370,7 +370,7 @@ fn check_owned_bot(
     bot: Id,
 ) -> Result<(), ApiError> {
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     if state.owned_bot(bot, account.id).is_none() {
@@ -387,7 +387,7 @@ fn check_shareable_bot(
     bot: Id,
 ) -> Result<(String, String, String), ApiError> {
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let Some(view) = state.owned_bot(bot, account.id) else {
@@ -441,7 +441,7 @@ pub(super) async fn bot_temp_chat_create(
     arguments: BotTempChatCreate,
 ) -> Result<Outcome, ApiError> {
     require_flag(context, FeatureFlag::BotTempChatLink, account)?;
-    let _library = context.locks.library().await;
+    let _library = context.locks().library().await;
     let bot = arguments.bot;
     let (name, description, instructions) = check_shareable_bot(context, account, bot)?;
     if !links_available(context) {
@@ -450,20 +450,20 @@ pub(super) async fn bot_temp_chat_create(
         ));
     }
 
-    let now = context.expiry.clock().now();
+    let now = context.expiry().clock().now();
     // Enforce at most one active temporary link per Bot without silently
     // extending its 24-hour TTL.
-    if let Some(existing) = read_sealed_link(context.secrets, bot).await? {
+    if let Some(existing) = read_sealed_link(context.secrets(), bot).await? {
         if now < existing.expires_at
             && context
-                .blobs
+                .blobs()
                 .get_public_temp_chat(&existing.token_hash)
                 .await?
                 .is_some()
         {
-            let url = context.config.public_temp_chat_link(
-                context.deployment,
-                context.space_id,
+            let url = context.config().public_temp_chat_link(
+                context.deployment(),
+                context.space_id(),
                 &existing.token,
             );
             return status_outcome(BotTempChatStatusResult {
@@ -478,17 +478,17 @@ pub(super) async fn bot_temp_chat_create(
         }
         // Clean up expired or orphaned link assets before minting a new link.
         let _ = context
-            .blobs
+            .blobs()
             .delete_public_temp_chat(&existing.token_hash)
             .await;
-        context.plane.temp_chat.clear(&existing.token_hash);
+        context.temp_chat().clear(&existing.token_hash);
     }
 
     // Scan the Bot's exposed prompt surface (name, description, instructions,
     // and owner-scope Rule Guidelines) for hard-blocked credentials before
     // minting a public link.
     let guidelines = context
-        .store
+        .store()
         .reader()
         .bot_memories_where(bot, true, Some(MemoryKind::Rule), Some(MemoryScope::Owner))
         .await
@@ -540,15 +540,15 @@ pub(super) async fn bot_temp_chat_create(
     let secret_name = temp_chat_link_secret_name(bot);
 
     context
-        .blobs
+        .blobs()
         .put_public_temp_chat(&token_hash, &pointer_bytes)
         .await?;
     if let Err(error) = context
-        .secrets
+        .secrets()
         .put_named_secret(&secret_name, &sealed_bytes)
         .await
     {
-        let _ = context.blobs.delete_public_temp_chat(&token_hash).await;
+        let _ = context.blobs().delete_public_temp_chat(&token_hash).await;
         tracing::warn!(
             target: "neha::space",
             event = "temp_chat.secret_write_failed",
@@ -561,9 +561,10 @@ pub(super) async fn bot_temp_chat_create(
         ));
     }
 
-    let url = context
-        .config
-        .public_temp_chat_link(context.deployment, context.space_id, &token);
+    let url =
+        context
+            .config()
+            .public_temp_chat_link(context.deployment(), context.space_id(), &token);
     status_outcome(BotTempChatStatusResult {
         bot,
         active: true,
@@ -586,7 +587,7 @@ pub(super) async fn bot_temp_chat_status(
     let bot = arguments.bot;
     let uses_personal = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let Some(view) = state.owned_bot(bot, account.id) else {
@@ -597,25 +598,26 @@ pub(super) async fn bot_temp_chat_status(
     if uses_personal || !evaluate_flag(context, FeatureFlag::BotTempChatLink, account).enabled {
         return status_outcome(inactive_status(bot));
     }
-    let Some(existing) = read_sealed_link(context.secrets, bot).await? else {
+    let Some(existing) = read_sealed_link(context.secrets(), bot).await? else {
         return status_outcome(inactive_status(bot));
     };
-    let now = context.expiry.clock().now();
+    let now = context.expiry().clock().now();
     if now >= existing.expires_at {
         return status_outcome(inactive_status(bot));
     }
     let has_blob = context
-        .blobs
+        .blobs()
         .get_public_temp_chat(&existing.token_hash)
         .await?
         .is_some();
     if !has_blob {
         return status_outcome(inactive_status(bot));
     }
-    let url =
-        context
-            .config
-            .public_temp_chat_link(context.deployment, context.space_id, &existing.token);
+    let url = context.config().public_temp_chat_link(
+        context.deployment(),
+        context.space_id(),
+        &existing.token,
+    );
     status_outcome(BotTempChatStatusResult {
         bot,
         active: true,
@@ -635,14 +637,14 @@ pub(super) async fn bot_temp_chat_revoke(
     _fingerprint: String,
     arguments: BotTempChatRevoke,
 ) -> Result<Outcome, ApiError> {
-    let _library = context.locks.library().await;
+    let _library = context.locks().library().await;
     let bot = arguments.bot;
     check_owned_bot(context, account, bot)?;
-    let now = context.expiry.clock().now();
+    let now = context.expiry().clock().now();
     let revoked = delete_temp_chat_link_assets(
-        context.blobs,
-        context.secrets,
-        &context.plane.temp_chat,
+        context.blobs(),
+        context.secrets(),
+        context.temp_chat(),
         bot,
         now,
     )

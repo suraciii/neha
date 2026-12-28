@@ -25,7 +25,7 @@ use super::{CommandContext, Outcome, existing, existing_outcome, json_error, sto
 /// A lowered cap, or a new override, can stop a running Computer at once; the
 /// Worker manager re-checks admission instead of waiting for its next slice.
 fn notify_member_limit_changed(context: &CommandContext<'_>) {
-    if let Some(worker) = context.worker {
+    if let Some(worker) = context.worker() {
         worker.notify_billing_change();
     }
 }
@@ -35,7 +35,7 @@ async fn load_account_credit(
     user_id: Id,
 ) -> Option<neha::surface::AccountCreditSummary> {
     let (space_id, delegated) = context.delegated_models()?;
-    let subject = match context.identity.delegated_subject(user_id).await {
+    let subject = match context.identity().delegated_subject(user_id).await {
         Ok(subject) => subject,
         Err(error) => {
             tracing::warn!(
@@ -81,7 +81,7 @@ pub(super) async fn usage_summary(
     {
         let visible = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state
@@ -93,7 +93,7 @@ pub(super) async fn usage_summary(
             return Err(ApiError::not_found("no such Bot"));
         }
     }
-    let now = context.expiry.clock().now();
+    let now = context.expiry().clock().now();
     let since = period_start_micros(arguments.period, now);
     let multi_space = context.delegated_models().is_some();
     let include_space_compute = !multi_space;
@@ -113,7 +113,7 @@ pub(super) async fn usage_summary(
         ),
     };
     let aggregates = context
-        .store
+        .store()
         .usage_summary_aggregates(UsageSummaryQuery {
             acting_user: user_filter,
             since_micros: since,
@@ -130,18 +130,18 @@ pub(super) async fn usage_summary(
         Some(meter) => meter.policy().await,
         None => neha::usage::ComputePolicy::free(),
     };
-    let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let member_overrides = context.store.member_quotas().await.map_err(store_error)?;
+    let policy = context.store().quota_policy().await.map_err(store_error)?;
+    let member_overrides = context.store().member_quotas().await.map_err(store_error)?;
     let month_key = now.utc_month_key();
     let month_spend_by_member = if arguments.scope == UsageQueryScope::Space {
         context
-            .store
+            .store()
             .all_members_month_space_spend(&month_key, include_space_compute)
             .await
             .map_err(store_error)?
     } else {
         let spent = context
-            .store
+            .store()
             .member_month_space_spend(account.id, &month_key, include_space_compute)
             .await
             .map_err(store_error)?;
@@ -172,7 +172,7 @@ pub(super) async fn usage_summary(
     {
         super::providers::load_deployment_catalog(
             context.delegated_models(),
-            Some((context.identity, account.id)),
+            Some((context.identity(), account.id)),
         )
         .await
     } else {
@@ -180,7 +180,7 @@ pub(super) async fn usage_summary(
     };
     let mut result = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         aggregate_usage_summary_from_sql(
@@ -216,13 +216,13 @@ pub(super) async fn quota_status(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    let now = context.expiry.clock().now();
+    let now = context.expiry().clock().now();
     let month_key = now.utc_month_key();
-    let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let overrides = context.store.member_quotas().await.map_err(store_error)?;
+    let policy = context.store().quota_policy().await.map_err(store_error)?;
+    let overrides = context.store().member_quotas().await.map_err(store_error)?;
     let include_compute = context.delegated_models().is_none();
     let spent = context
-        .store
+        .store()
         .member_month_space_spend(account.id, &month_key, include_compute)
         .await
         .map_err(store_error)?;
@@ -234,7 +234,7 @@ pub(super) async fn quota_status(
     );
     let deployment_credit = load_account_credit(context, account.id).await;
     let allow_personal_providers = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .allow_personal_providers();
@@ -261,17 +261,17 @@ async fn build_space_quota_result(
     policy: &StoredQuotaPolicy,
     overrides: &[StoredMemberQuota],
 ) -> Result<SpaceQuotaGetResult, ApiError> {
-    let now = context.expiry.clock().now();
+    let now = context.expiry().clock().now();
     let month_key = now.utc_month_key();
     let include_compute = context.delegated_models().is_none();
     let month_spend = context
-        .store
+        .store()
         .all_members_month_space_spend(&month_key, include_compute)
         .await
         .map_err(store_error)?;
     let compute_by_member = if include_compute {
         context
-            .store
+            .store()
             .compute_totals_by_member(Some(now.utc_month_start().as_microseconds()))
             .await
             .map_err(store_error)?
@@ -282,7 +282,7 @@ async fn build_space_quota_result(
     let deployment_credit = None;
     let (mut members, unpriced) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -321,8 +321,8 @@ pub(super) async fn space_quota_get(
             "only the Space Owner or an Admin views Space quota settings",
         ));
     }
-    let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let overrides = context.store.member_quotas().await.map_err(store_error)?;
+    let policy = context.store().quota_policy().await.map_err(store_error)?;
+    let overrides = context.store().member_quotas().await.map_err(store_error)?;
     let result = build_space_quota_result(context, &policy, &overrides).await?;
     Ok(Outcome {
         committed: None,
@@ -340,12 +340,12 @@ pub(super) async fn space_quota_default_set(
     fingerprint: String,
     arguments: SpaceQuotaDefaultSet,
 ) -> Result<Outcome, ApiError> {
-    let _roles = context.locks.roles().await;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        return existing_outcome(context.store, command_id, record).await;
+    let _roles = context.locks().roles().await;
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
+        return existing_outcome(context.store(), command_id, record).await;
     }
     let owns = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .users
@@ -356,16 +356,16 @@ pub(super) async fn space_quota_default_set(
             "only the Space Owner sets the default monthly Member limit",
         ));
     }
-    let updated_at = context.expiry.clock().now().as_microseconds();
-    let mut policy = context.store.quota_policy().await.map_err(store_error)?;
+    let updated_at = context.expiry().clock().now().as_microseconds();
+    let mut policy = context.store().quota_policy().await.map_err(store_error)?;
     policy.default_monthly_limit_micro_usd = arguments.monthly_limit_micro_usd;
     policy.updated_at = updated_at;
     policy.updated_by = Some(account.id);
-    let overrides = context.store.member_quotas().await.map_err(store_error)?;
+    let overrides = context.store().member_quotas().await.map_err(store_error)?;
     let quota_result = build_space_quota_result(context, &policy, &overrides).await?;
     let result = serde_json::to_value(quota_result).map_err(json_error)?;
     if let Some(record) = context
-        .store
+        .store()
         .set_quota_policy_with_command(
             QuotaPolicyWrite::SetDefaultMonthlyLimit {
                 monthly_limit_micro_usd: arguments.monthly_limit_micro_usd,
@@ -379,7 +379,7 @@ pub(super) async fn space_quota_default_set(
         .await
         .map_err(store_error)?
     {
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
     notify_member_limit_changed(context);
     Ok(Outcome {
@@ -399,9 +399,9 @@ pub(super) async fn space_quota_member_set(
     fingerprint: String,
     arguments: SpaceQuotaMemberSet,
 ) -> Result<Outcome, ApiError> {
-    let _roles = context.locks.roles().await;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        return existing_outcome(context.store, command_id, record).await;
+    let _roles = context.locks().roles().await;
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
+        return existing_outcome(context.store(), command_id, record).await;
     }
     require_still_administers(
         context,
@@ -410,7 +410,7 @@ pub(super) async fn space_quota_member_set(
     )?;
     let (caller_owns, target_administers) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let caller_owns = state
@@ -428,7 +428,7 @@ pub(super) async fn space_quota_member_set(
             "only the Space Owner changes an Owner's or Admin's monthly limit",
         ));
     }
-    let now = context.expiry.clock().now().as_microseconds();
+    let now = context.expiry().clock().now().as_microseconds();
     let write = match arguments.mode {
         MemberQuotaMode::Default => MemberQuotaWrite::Delete {
             user: arguments.user,
@@ -455,8 +455,8 @@ pub(super) async fn space_quota_member_set(
             })
         }
     };
-    let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let mut overrides = context.store.member_quotas().await.map_err(store_error)?;
+    let policy = context.store().quota_policy().await.map_err(store_error)?;
+    let mut overrides = context.store().member_quotas().await.map_err(store_error)?;
     overrides.retain(|row| row.user_id != arguments.user);
     if let MemberQuotaWrite::Upsert(ref quota) = write {
         overrides.push(quota.clone());
@@ -464,12 +464,12 @@ pub(super) async fn space_quota_member_set(
     let quota_result = build_space_quota_result(context, &policy, &overrides).await?;
     let result = serde_json::to_value(quota_result).map_err(json_error)?;
     if let Some(record) = context
-        .store
+        .store()
         .set_member_quota_with_command(write, command_id, fingerprint, result.clone())
         .await
         .map_err(store_error)?
     {
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
     notify_member_limit_changed(context);
     Ok(Outcome {

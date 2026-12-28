@@ -147,12 +147,15 @@ async fn delivery_command(
     let authenticated =
         neha_space::test_support::server::authenticated(&fixture.running, token).await;
     let id = Id::new();
-    let mut context = fixture.running.command_context();
-    context.connection = if token == fixture.owner_token {
+    let connection = if token == fixture.owner_token {
         fixture.owner_id
     } else {
         fixture.member_id
     };
+    let context = fixture
+        .running
+        .command_context()
+        .with_connection(connection);
     let outcome = neha_space::commands::execute(
         &context,
         &authenticated.account,

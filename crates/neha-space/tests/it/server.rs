@@ -1973,7 +1973,7 @@ async fn a_local_greeting_keeps_its_managed_office_python_until_disconnected_or_
     wait_online(&mut socket, computer).await;
     assert_eq!(
         command_context(&running)
-            .links
+            .links()
             .local_office_python(computer),
         Some(office_python.to_owned()),
         "a Local Computer greeting publishes its verified managed Python"
@@ -1982,7 +1982,7 @@ async fn a_local_greeting_keeps_its_managed_office_python_until_disconnected_or_
     wait_offline(&mut socket, computer).await;
     assert_eq!(
         command_context(&running)
-            .links
+            .links()
             .local_office_python(computer),
         None,
         "disconnecting clears the managed Python"
@@ -2004,7 +2004,7 @@ async fn a_local_greeting_keeps_its_managed_office_python_until_disconnected_or_
     wait_online(&mut socket, computer).await;
     assert_eq!(
         command_context(&running)
-            .links
+            .links()
             .local_office_python(computer),
         None,
         "a greeting path with a control character is refused"
@@ -2028,7 +2028,7 @@ async fn a_local_greeting_keeps_its_managed_office_python_until_disconnected_or_
     wait_online(&mut socket, computer).await;
     assert_eq!(
         command_context(&running)
-            .links
+            .links()
             .local_office_python(computer),
         None,
         "an older greeting without office_python reports none"

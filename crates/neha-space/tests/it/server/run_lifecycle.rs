@@ -22,7 +22,7 @@ async fn a_fatal_post_commit_append_stops_the_runtime_before_the_next_action() {
     neha_space::test_support::server::fail_next_append_after_apply_for_test(&running);
     let failure = running
         .command_context()
-        .store
+        .store()
         .append(AppendRequest::new(
             Id::new(),
             "fatal:append".to_owned(),
@@ -52,7 +52,7 @@ async fn a_fatal_post_commit_append_stops_the_runtime_before_the_next_action() {
     gates[0].open();
     let rejected = running
         .command_context()
-        .store
+        .store()
         .append(AppendRequest::new(
             Id::new(),
             "after-fatal".to_owned(),

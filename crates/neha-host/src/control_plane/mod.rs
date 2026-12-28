@@ -38,13 +38,18 @@ pub mod recovery;
 pub mod routes;
 pub mod seam;
 pub mod security;
+mod space_registry;
+#[cfg(test)]
+pub(crate) mod test_support;
+
+pub use space_registry::SpaceRegistry;
 
 pub use crate::auth::state::{self as auth_state, AuthStateBackend};
 pub use crate::store::{
     self, DeviceApproval, DeviceLoginPreview, DeviceLoginStart, DeviceLoginState,
     DevicePreviewSpace, HostAccount, HostError, HostInvitation, HostSession, HostSpace,
     HostSpaceInvitation, HostSpaceInvitationSummary, HostStore,
-    SCHEMA_VERSION as HOST_SCHEMA_VERSION,
+    SCHEMA_VERSION as HOST_SCHEMA_VERSION, SpaceStatus,
 };
 pub use crate::types::*;
 #[allow(unused_imports)]
@@ -66,6 +71,7 @@ use seam::SpaceControl;
 pub use security::HostLogin;
 
 pub use external::{ExternalCallback, ExternalStart, ExternalStep};
+use key::KeySealer;
 
 /// Which deployment origin a Control Plane request addressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,8 +95,13 @@ pub struct HostOrigin {
     pub cookie_name: String,
 }
 
-/// The deployment-wide data and identity state one Control Plane owns.
-pub struct ControlPlane {
+/// The host state a Deployment resolves before it hands authority to a
+/// [`ControlPlane`].
+///
+/// Construction goes through this value so the Deployment key is sealed into
+/// a [`KeySealer`] and the raw store is not exposed from the assembled
+/// Control Plane.
+pub struct ControlPlaneInit {
     /// The deployment root, origin, domain, mailer, and UI location.
     pub config: Config,
     /// The resolved deployment policy.
@@ -105,6 +116,90 @@ pub struct ControlPlane {
     pub space_backend: Arc<dyn SpaceBackend>,
     /// The Deployment key that seals collection tokens and member subjects.
     pub key: [u8; 32],
+    /// The Deployment plugin settings and OAuth clients this process started
+    /// with, used whenever the Console has not overridden them.
+    pub plugin_seed: neha::config::DeploymentPluginSeed,
+    /// Sign-in budget, email-code, and WebAuthn state.
+    pub auth_state: Arc<dyn AuthStateBackend>,
+    /// Whether this process reads the direct-invitation capability a Host Pod
+    /// publishes to shared auth state.
+    pub reads_shared_direct_invitations: bool,
+    /// The sign-in methods this deployment offers, from `[auth]`.
+    pub auth: AuthConfig,
+    /// The transport external sign-in uses, present only when `auth` names a
+    /// provider.
+    pub external: Option<crate::oauth::ExternalSignIn>,
+    /// The deployment's Passkey configuration for its canonical origin.
+    pub passkeys: Option<crate::auth::passkey::Passkeys>,
+    /// The Passkey configuration for the external HTTPS origin a Local Space
+    /// also serves.
+    pub external_passkeys: Option<crate::auth::passkey::Passkeys>,
+    /// Authenticator enrollment challenges.
+    pub authenticators: crate::auth::authenticator::Challenges,
+    /// The proxy policy every Space inherits.
+    pub proxy: ProxyConfig,
+    /// The bounded password-hashing pool.
+    pub password_work: Arc<tokio::sync::Semaphore>,
+    /// Argon2id cost parameters for password hashing.
+    pub password_hash_params: crate::auth::password::PasswordHashParams,
+    /// Per-instance dummy password hash used when an unknown account signs in.
+    pub dummy_password_hash: Arc<std::sync::OnceLock<String>>,
+    /// Serializes Account freeze and resume decisions.
+    pub account_changes: tokio::sync::Mutex<()>,
+    /// The HTTP client that delivers email.
+    pub mail_http: reqwest::Client,
+    /// Deployment Model catalog metadata.
+    pub catalog: neha_model_client::CatalogStore,
+    /// How open registration is gated.
+    pub env_registration_mode: crate::RegistrationMode,
+    /// The default Space quota per Account.
+    pub env_default_space_quota: u32,
+    /// The optional Operator contact link for asking for more Deployment
+    /// credit.
+    pub billing_support_url: Option<String>,
+    /// In-process Account-level in-flight Deployment credit reservations shared
+    /// across Spaces hosted by this process.
+    pub account_reservations: Arc<neha::billing::QuotaReservations>,
+    /// The client-installer distribution this Deployment offers.
+    pub client_downloads: crate::client_downloads::ClientDownloads,
+    /// The built-in Push Relay state.
+    pub push_relay: std::sync::Arc<push_relay::PushRelay>,
+    #[cfg(feature = "postgres")]
+    /// The Cluster business database pool for owner lookups and control queries.
+    pub cluster_pool: Option<sqlx::PgPool>,
+    /// The deployment runtime installed behind the seam, once it exists.
+    pub space_control: std::sync::Mutex<Option<Arc<dyn SpaceControl>>>,
+    /// The running direct-access runtime, once `--direct` brought its P2P
+    /// endpoint online.
+    pub direct_access: std::sync::RwLock<Option<Arc<dyn direct::DirectAccess>>>,
+    /// Where the deployment runtime wrote the current Desktop session ticket.
+    pub desktop_ticket_path: std::sync::Mutex<Option<std::path::PathBuf>>,
+    /// Whether this deployment started shutting down its listener and Spaces.
+    pub draining: std::sync::atomic::AtomicBool,
+}
+
+impl From<ControlPlaneInit> for ControlPlane {
+    fn from(init: ControlPlaneInit) -> Self {
+        Self::new(init)
+    }
+}
+
+/// The deployment-wide data and identity state one Control Plane owns.
+pub struct ControlPlane {
+    /// The deployment root, origin, domain, mailer, and UI location.
+    pub config: Config,
+    /// The resolved deployment policy.
+    pub policy: DeploymentPolicy,
+    /// Where Space File bytes live.
+    pub storage: Storage,
+    /// The deployment database.
+    store: HostStore,
+    /// The schema version this build expects.
+    pub host_schema_version: i64,
+    /// Offline Space reads for the directory and lifecycle decisions.
+    pub space_backend: Arc<dyn SpaceBackend>,
+    /// The Deployment key that seals collection tokens and member subjects.
+    key: KeySealer,
     /// The Deployment plugin settings and OAuth clients this process started
     /// with, used whenever the Console has not overridden them.
     pub plugin_seed: neha::config::DeploymentPluginSeed,
@@ -182,36 +277,60 @@ pub struct ControlPlane {
     /// Readiness answers `503` from the first stop request on, so a Service
     /// removes this Pod before its Spaces release their leases.
     pub draining: std::sync::atomic::AtomicBool,
-    /// The listener's graceful-shutdown signal, installed once it starts.
-    pub shutdown: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>,
 }
 
 impl ControlPlane {
-    /// Installs the listener's graceful-shutdown receiver.
-    ///
-    /// The start path calls this once before the listener accepts requests, so
-    /// the stop can end it without dropping in-flight HTTP connections.
-    pub fn install_shutdown_signal(&self) -> tokio::sync::watch::Receiver<bool> {
-        let (sender, receiver) = tokio::sync::watch::channel(false);
-        *self
-            .shutdown
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sender);
-        receiver
+    /// Assembles a Control Plane from the host state its deployment resolved.
+    #[must_use]
+    pub fn new(init: ControlPlaneInit) -> Self {
+        Self {
+            config: init.config,
+            policy: init.policy,
+            storage: init.storage,
+            store: init.store,
+            host_schema_version: init.host_schema_version,
+            space_backend: init.space_backend,
+            key: KeySealer::new(init.key),
+            plugin_seed: init.plugin_seed,
+            auth_state: init.auth_state,
+            reads_shared_direct_invitations: init.reads_shared_direct_invitations,
+            auth: init.auth,
+            external: init.external,
+            passkeys: init.passkeys,
+            external_passkeys: init.external_passkeys,
+            authenticators: init.authenticators,
+            proxy: init.proxy,
+            password_work: init.password_work,
+            password_hash_params: init.password_hash_params,
+            dummy_password_hash: init.dummy_password_hash,
+            account_changes: init.account_changes,
+            mail_http: init.mail_http,
+            catalog: init.catalog,
+            env_registration_mode: init.env_registration_mode,
+            env_default_space_quota: init.env_default_space_quota,
+            billing_support_url: init.billing_support_url,
+            account_reservations: init.account_reservations,
+            client_downloads: init.client_downloads,
+            push_relay: init.push_relay,
+            #[cfg(feature = "postgres")]
+            cluster_pool: init.cluster_pool,
+            space_control: init.space_control,
+            direct_access: init.direct_access,
+            desktop_ticket_path: init.desktop_ticket_path,
+            draining: init.draining,
+        }
     }
 
-    /// Subscribes to this deployment's shutdown signal.
-    ///
-    /// Before the listener installs its signal, the receiver starts in the
-    /// current state and never fires; the caller still checks the plan on each
-    /// tick.
-    pub fn shutdown_receiver(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.shutdown
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .map(tokio::sync::watch::Sender::subscribe)
-            .unwrap_or_else(|| tokio::sync::watch::channel(self.is_shutting_down()).1)
+    /// Returns the sealer that performs this deployment's keyed operations.
+    #[must_use]
+    pub fn sealer(&self) -> KeySealer {
+        self.key.clone()
+    }
+
+    /// Replaces the Deployment key in a test fixture.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn replace_key_for_test(&mut self, key: [u8; 32]) {
+        self.key = KeySealer::new(key);
     }
 
     /// Marks this deployment as shutting down.
@@ -224,27 +343,17 @@ impl ControlPlane {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         // Open Push Relay streams watch shutdown directly, so the listener's
         // graceful stop does not wait for a keep-alive tick.
+        self.notify_push_relay_shutdown();
+    }
+
+    /// Wakes every Push Relay stream and stops its maintenance loop.
+    pub fn notify_push_relay_shutdown(&self) {
         self.push_relay.notify_shutdown();
     }
 
     /// Returns whether this deployment stopped taking new work.
     pub fn is_shutting_down(&self) -> bool {
         self.draining.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// Ends the listener's graceful accept loop.
-    ///
-    /// Called once every Space is released, so the last in-flight HTTP request
-    /// finishes instead of being reset by an abort.
-    pub fn stop_listener(&self) {
-        self.push_relay.notify_shutdown();
-        let sender = self
-            .shutdown
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(sender) = sender.as_ref() {
-            let _ = sender.send(true);
-        }
     }
 
     /// Installs the running Deployment behind the Control Plane seam.
@@ -289,10 +398,21 @@ impl ControlPlane {
         &self.config.root
     }
 
-    /// Returns the deployment database.
+    /// Returns the deployment database for read-only directory and runtime
+    /// queries.
+    ///
+    /// Space directory, Membership, and status writes go through
+    /// [`Self::spaces`].
     #[must_use]
     pub fn store(&self) -> &HostStore {
         &self.store
+    }
+
+    /// Returns the registry that owns Space directory, Membership, and status
+    /// writes.
+    #[must_use]
+    pub fn spaces(&self) -> SpaceRegistry<'_> {
+        SpaceRegistry::new(self)
     }
 
     /// Returns the base domain.
@@ -625,7 +745,7 @@ impl ControlPlane {
 
     /// Returns the pairwise subject one Account has in one Space.
     pub fn subject(&self, space: Id, account: Id) -> String {
-        store::pairwise_subject(&self.key, space, account)
+        self.key.pairwise_subject(space, account)
     }
 
     /// The client-installer distribution this Deployment offers.
@@ -710,7 +830,7 @@ impl ControlPlane {
             .await
             .map_err(|error| HostingError::AccountDirectoryUnavailable(error.to_string()))?
             .into_iter()
-            .filter(|space| space.status == "active" && space.deleted_at.is_none())
+            .filter(|space| space.status == SpaceStatus::Active && space.deleted_at.is_none())
             .map(|space| space.id)
             .collect())
     }

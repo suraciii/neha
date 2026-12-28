@@ -118,11 +118,11 @@ async fn catalog_for(
     provider: &ProviderView,
 ) -> Result<Option<std::sync::Arc<Catalog>>, ApiError> {
     if provider.vendor.is_none() && provider.metadata_vendor.is_none() {
-        return Ok(context.catalog.catalog().await.ok());
+        return Ok(context.catalog().catalog().await.ok());
     }
-    Ok(Some(context.catalog.catalog().await.map_err(|error| {
-        ApiError::invalid_argument(error.to_string())
-    })?))
+    Ok(Some(context.catalog().catalog().await.map_err(
+        |error| ApiError::invalid_argument(error.to_string()),
+    )?))
 }
 
 async fn append_models_updated(
@@ -159,9 +159,9 @@ async fn append_models_updated(
     if let Some(refreshed_from) = refreshed_from {
         result["refreshed_from"] = json!(refreshed_from);
     }
-    let _commit = context.locks.provider_commit().await;
+    let _commit = context.locks().provider_commit().await;
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -174,7 +174,7 @@ async fn append_models_updated(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

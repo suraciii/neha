@@ -63,7 +63,7 @@ pub use store::{
     HostAccountCreditRecord, HostDeploymentConfig, HostError, HostInvitation, HostModelRecord,
     HostProviderRecord, HostSession, HostSpace, HostSpaceInvitation, HostSpaceInvitationSummary,
     HostSpaceMember, HostStore, MAX_SPACE_INVITATION_MAX_USES, SessionRevocation,
-    SpaceInvitationStatus, SpaceLeave, invalidate_restored_host_credentials,
+    SpaceInvitationStatus, SpaceLeave, SpaceStatus, invalidate_restored_host_credentials,
 };
 pub use types::{
     AdmissionSettings, ComputePoolConfig, Config, EmailOtpOutcome, HostingError, MailTransport,

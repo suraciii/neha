@@ -472,7 +472,7 @@ impl HostStore {
             .await?
             .ok_or(HostError::SpaceNotFound)?;
         let space = space_from_row(&row)?;
-        if space.deleted_at.is_some() || !matches!(space.status.as_str(), "active" | "disabled") {
+        if space.deleted_at.is_some() || !space.status.is_administrable() {
             return Err(HostError::SpaceNotFound);
         }
         if space.owner_account_id == account_id {
@@ -811,8 +811,7 @@ impl HostStore {
                 .await?
                 .ok_or(HostError::SpaceNotFound)?;
             let space = space_from_row(&row)?;
-            if space.deleted_at.is_some() || !matches!(space.status.as_str(), "active" | "disabled")
-            {
+            if space.deleted_at.is_some() || !space.status.is_administrable() {
                 return Err(HostError::SpaceNotFound);
             }
             if space.owner_account_id == target_id {

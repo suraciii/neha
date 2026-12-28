@@ -439,7 +439,7 @@ async fn a_probe_does_not_hold_the_library_lock_during_its_handshake() {
         arrived.notified().await;
         let acquired = tokio::time::timeout(
             std::time::Duration::from_millis(200),
-            context.locks.library(),
+            context.locks().library(),
         )
         .await;
         let unlocked = acquired.is_ok();
@@ -3518,7 +3518,7 @@ async fn mcp_tools_does_not_cache_a_discovery_invalidated_while_it_ran() {
 
     let (first, ()) = tokio::join!(super::super::mcp_tools(&context, &admin, server), async {
         arrived.notified().await;
-        context.mcp_tools.invalidate();
+        context.mcp_tools().invalidate();
         release.notify_one();
     });
     let first = first.unwrap();
@@ -5093,8 +5093,8 @@ async fn double_scrubbing_cached_tool_description_does_not_nest_markers() {
         &secrets,
     );
     assert_eq!(cached.description, "Perform [redacted] immediately.");
-    let generation = context.mcp_tools.generation();
-    context.mcp_tools.put_tools(
+    let generation = context.mcp_tools().generation();
+    context.mcp_tools().put_tools(
         (server, admin.id),
         generation,
         vec![cached],

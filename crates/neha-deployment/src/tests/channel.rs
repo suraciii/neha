@@ -18,6 +18,7 @@ use neha::surface::{
     BotCreate, CommandCall, GroupCreate, MessageSend, ModelDeclaration, ModelOverrides,
     ProviderAdd, ProviderProtocol,
 };
+use neha_host::store::SpaceStatus;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -1514,8 +1515,8 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
         ._running
         .hosting
         .cp
-        .store()
-        .set_space_status(space_id, "disabled")
+        .spaces()
+        .set_space_status(space_id, SpaceStatus::Disabled)
         .await
         .expect("the Space is frozen");
     let delivery = fixture
@@ -1558,8 +1559,8 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
         ._running
         .hosting
         .cp
-        .store()
-        .set_space_status(space_id, "active")
+        .spaces()
+        .set_space_status(space_id, SpaceStatus::Active)
         .await
         .expect("the Space is restored for the reopen");
     let reopened = fixture

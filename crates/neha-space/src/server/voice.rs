@@ -1710,7 +1710,7 @@ async fn summarize_for_speech(server: &SpaceServer, account: Id, text: &str) -> 
     let output = server
         .plane
         .assist
-        .complete_uncached(server.plane.as_ref(), account, prompt)
+        .complete_uncached(&server.plane.assist_deps(), account, prompt)
         .await?;
     // The script is spoken as-is, so it gets the same Markdown stripping as
     // a fallback and must stay a rewrite of the reply rather than grow.
@@ -2117,7 +2117,7 @@ async fn polish_transcript(
     let Some(output) = server
         .plane
         .assist
-        .complete_uncached(server.plane.as_ref(), account, prompt)
+        .complete_uncached(&server.plane.assist_deps(), account, prompt)
         .await
     else {
         return raw_text.to_owned();

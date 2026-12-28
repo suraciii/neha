@@ -9,16 +9,16 @@ pub(super) async fn bot_usage_for_caller(
     acting_user: Id,
     bot: Id,
 ) -> Result<BotUsage, ApiError> {
-    let now = context.expiry.clock().now();
+    let now = context.expiry().clock().now();
     let usage = context
-        .store
+        .store()
         .reader()
         .bot_usage(bot, now)
         .await
         .map_err(store_error)?;
     let mut map = std::collections::HashMap::from([(bot, usage)]);
     neha_record::billing::fill_bot_usage_costs(
-        context.store,
+        context.store(),
         acting_user,
         Some(bot),
         now,
@@ -103,7 +103,7 @@ pub(super) async fn bot_workspace_existing_dirs(
     folders: Vec<String>,
 ) -> Result<Vec<String>, ApiError> {
     let reservations = context
-        .store
+        .store()
         .reader()
         .bot_workspace_dir_reservations(computer, folders)
         .await
@@ -145,22 +145,22 @@ pub(crate) async fn bot_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    let now = context.expiry.clock().now();
+    let now = context.expiry().clock().now();
     let mut usages = context
-        .store
+        .store()
         .reader()
         .bot_usages(now)
         .await
         .map_err(store_error)?;
-    neha_record::billing::fill_bot_usage_costs(context.store, account.id, None, now, &mut usages)
+    neha_record::billing::fill_bot_usage_costs(context.store(), account.id, None, now, &mut usages)
         .await;
     let owner_memory_counts = context
-        .store
+        .store()
         .reader()
         .owner_memory_counts(account.id)
         .await
         .map_err(store_error)?;
-    read(context.state, |state| {
+    read(context.state(), |state| {
         let primary = state.primary_bot(account.id);
         let bots: Vec<Value> = state
             .bots
@@ -189,12 +189,12 @@ pub(crate) async fn bot_show(
 ) -> Result<Outcome, ApiError> {
     let usage = bot_usage_for_caller(context, account.id, bot).await?;
     let owner_memory_counts = context
-        .store
+        .store()
         .reader()
         .owner_memory_counts(account.id)
         .await
         .map_err(store_error)?;
-    read(context.state, |state| {
+    read(context.state(), |state| {
         let bot = state
             .can_use_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
@@ -215,10 +215,10 @@ pub(crate) async fn bot_show(
         let primary = state.primary_bot(account.id);
         let mut computer = viewed_computer_for(
             computer,
-            context.runtime,
-            context.links,
-            context.ssh,
-            context.worker,
+            context.runtime(),
+            context.links(),
+            context.ssh(),
+            context.worker(),
             context.compute_meter(),
             bot.owner,
             account.id,

@@ -925,8 +925,10 @@ async fn run_serial_command(
             return TaskExit::Close;
         }
     }
-    let mut context = server.command_context_for_connection(connection_id);
-    context.browser_origin = browser_origin.to_owned();
+    let context = server
+        .command_context_builder_for_connection(connection_id)
+        .browser_origin(browser_origin.to_owned())
+        .build();
     let outcome = Box::pin(commands::execute(&context, account, session, id, command))
         .instrument(command_span.clone())
         .await;
@@ -1041,8 +1043,10 @@ async fn run_read_command(
             return ReadTaskOutcome::WriteFailed;
         }
     }
-    let mut context = server.command_context_for_connection(connection_id);
-    context.browser_origin = browser_origin;
+    let context = server
+        .command_context_builder_for_connection(connection_id)
+        .browser_origin(browser_origin)
+        .build();
     let outcome = commands::execute(&context, &account, &session, id, command)
         .instrument(command_span.clone())
         .await;

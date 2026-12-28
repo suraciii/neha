@@ -566,7 +566,7 @@ export type AdminSpaceUsageRow = { space_id: string, space_name: string, space_a
 /**
  * One Space row in the Operator's Space list.
  */
-export type AdminSpaceView = { id: string, address: string, custom_host?: string, url?: string, name: string, owner_email: string, status: string, created_at: number, deleted_at: number | null, };
+export type AdminSpaceView = { id: string, address: string, custom_host?: string, url?: string, name: string, owner_email: string, status: SpaceStatus, created_at: number, deleted_at: number | null, };
 
 /**
  * The Operator's Space listing.
@@ -1500,9 +1500,9 @@ name: string,
  */
 owner_account_id: string,
 /**
- * `creating`, `active`, `disabled`, or `deleted`.
+ * The Space's lifecycle state.
  */
-status: string,
+status: SpaceStatus,
 /**
  * When it was made.
  */
@@ -1858,6 +1858,11 @@ landing_title?: string, };
 export type SpaceInvitationKind = "link" | "direct";
 
 /**
+ * The lifecycle state of one Space in the deployment directory.
+ */
+export type SpaceStatus = "creating" | "active" | "disabled" | "deleted";
+
+/**
  * One Space in the signed-in Account's Space list.
  */
 export type SpaceView = { role: string | null, url: string,
@@ -1883,9 +1888,9 @@ name: string,
  */
 owner_account_id: string,
 /**
- * `creating`, `active`, `disabled`, or `deleted`.
+ * The Space's lifecycle state.
  */
-status: string,
+status: SpaceStatus,
 /**
  * When it was made.
  */

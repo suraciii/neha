@@ -35,15 +35,15 @@ pub(in crate::commands) async fn model_set_enabled(
     if set.models.is_empty() {
         return Err(ApiError::invalid_argument("no Models were named"));
     }
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
-    let _provider_write = context.locks.provider_writes().await;
-    let _decisions = context.locks.approvals().await;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    let _provider_write = context.locks().provider_writes().await;
+    let _decisions = context.locks().approvals().await;
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
     // The Model a Space must keep enabled is the effective default: a
     // Deployment default wins over the local one, so the local Model that
@@ -52,14 +52,14 @@ pub(in crate::commands) async fn model_set_enabled(
     let effective_default = if set.enabled {
         None
     } else {
-        let policy = context.store.quota_policy().await.map_err(store_error)?;
+        let policy = context.store().quota_policy().await.map_err(store_error)?;
         let deployment = try_load_deployment_catalog(
             context.delegated_models(),
-            Some((context.identity, account.id)),
+            Some((context.identity(), account.id)),
         )
         .await?;
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         effective_space_default_model_id(&state, &policy, deployment.as_ref())
@@ -67,7 +67,7 @@ pub(in crate::commands) async fn model_set_enabled(
     let requested: HashSet<Id> = set.models.iter().copied().collect();
     let (provider_view, provider_models, default_name) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let provider_view = state
@@ -143,9 +143,9 @@ pub(in crate::commands) async fn model_set_enabled(
     result["enabled"] = json!(set.enabled);
     result["updated"] = json!(updated);
     result["skipped_default"] = json!(skipped_default);
-    let _commit = context.locks.provider_commit().await;
+    let _commit = context.locks().provider_commit().await;
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -158,7 +158,7 @@ pub(in crate::commands) async fn model_set_enabled(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -189,7 +189,7 @@ pub(in crate::commands) async fn edit_provider_models(
 ) -> Result<ProviderModelsChange, ApiError> {
     let mut kept: Vec<ModelView> = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut models: Vec<ModelView> = state
@@ -264,12 +264,12 @@ pub(in crate::commands) async fn edit_provider_models(
         })
         .unwrap_or(ProviderDiscoveryMode::Discover);
     let discovered = if named == ProviderDiscoveryMode::Discover {
-        match context.secrets.provider_key(provider.id).await {
+        match context.secrets().provider_key(provider.id).await {
             Ok(key) => discover_models(
                 &provider.base_url,
                 &key,
                 protocol,
-                context.config.policy.security.clone(),
+                context.config().policy.security.clone(),
             )
             .await
             .ok(),
@@ -365,24 +365,24 @@ async fn edit_model(
     model: Id,
     edit: Edit,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
-    let _provider_write = context.locks.provider_writes().await;
-    let _decisions = context.locks.approvals().await;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    let _provider_write = context.locks().provider_writes().await;
+    let _decisions = context.locks().approvals().await;
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
-    let policy = context.store.quota_policy().await.map_err(store_error)?;
+    let policy = context.store().quota_policy().await.map_err(store_error)?;
     // Only pausing a Space Model can move the effective default. A Personal
     // Model or any other edit must not depend on the hosting directory.
     let pausing = matches!(&edit, Edit::Set(patch) if patch.enabled == Some(false));
     let deployment = if pausing {
         let personal = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state
@@ -396,7 +396,7 @@ async fn edit_model(
         } else {
             try_load_deployment_catalog(
                 context.delegated_models(),
-                Some((context.identity, account.id)),
+                Some((context.identity(), account.id)),
             )
             .await?
         }
@@ -405,7 +405,7 @@ async fn edit_model(
     };
     let (selected, provider_view, effective_default) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let selected = state
@@ -449,7 +449,7 @@ async fn edit_model(
         };
         let (models, default_model) = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let base = selected.overrides.clone().unwrap_or_default();
@@ -574,7 +574,7 @@ async fn edit_model(
     };
     let (provider, models, default_model) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let base = selected.overrides.clone().unwrap_or_default();
@@ -754,12 +754,12 @@ async fn discovered_base(
     name: &str,
     protocol: ProviderProtocol,
 ) -> Option<DiscoveredModel> {
-    let api_key = context.secrets.provider_key(provider.id).await.ok()?;
+    let api_key = context.secrets().provider_key(provider.id).await.ok()?;
     discover_models(
         &provider.base_url,
         &api_key,
         protocol,
-        context.config.policy.security.clone(),
+        context.config().policy.security.clone(),
     )
     .await
     .ok()?
@@ -788,7 +788,7 @@ pub(in crate::commands) async fn adapt_provider_models_for_protocol(
     }
     let mut existing_models: Vec<ModelView> = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state

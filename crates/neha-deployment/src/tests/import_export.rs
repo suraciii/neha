@@ -1,5 +1,7 @@
 //! Portable Space import through the Operator's HTTP surface.
 
+use neha_host::store::SpaceStatus;
+
 use super::*;
 
 async fn local_multi_fixture() -> Fixture {
@@ -318,16 +320,16 @@ async fn sqlite_local_import_activates_and_opens_a_fresh_space() {
     let hosting = &target._running.hosting;
     let row = hosting
         .cp
-        .store
+        .store()
         .space(new_id)
         .await
         .unwrap()
         .expect("the imported Space row");
-    assert_eq!(row.status, "active");
+    assert_eq!(row.status, SpaceStatus::Active);
     assert_eq!(row.owner_account_id, operator.id);
     assert_eq!(row.address, "imported");
     assert_eq!(row.name, "Imported");
-    let members = hosting.cp.store.space_members(new_id).await.unwrap();
+    let members = hosting.cp.store().space_members(new_id).await.unwrap();
     assert_eq!(members.len(), 1);
     assert_eq!(members[0].account_id, operator.id);
     assert_eq!(members[0].role, "owner");
@@ -338,8 +340,8 @@ async fn sqlite_local_import_activates_and_opens_a_fresh_space() {
     assert!(
         hosting
             .cp
-            .store
-            .spaces_by_status("creating")
+            .store()
+            .spaces_by_status(SpaceStatus::Creating)
             .await
             .unwrap()
             .is_empty()
@@ -408,7 +410,7 @@ async fn import_refuses_invalid_requests_and_leaves_no_residue() {
     let original = fixture.create_space(&root, "Original").await;
     let original_id: Id = serde_json::from_value(original["id"].clone()).unwrap();
     let original_address = original["address"].as_str().unwrap().to_owned();
-    let count_before = hosting.cp.store.all_space_rows().await.unwrap().len();
+    let count_before = hosting.cp.store().all_space_rows().await.unwrap().len();
     let members_before = sqlite_host_member_count(fixture._directory.path()).await;
     let dirs_before = listed_space_dirs(fixture._directory.path());
 
@@ -443,7 +445,7 @@ async fn import_refuses_invalid_requests_and_leaves_no_residue() {
     assert_eq!(unknown_owner.status(), StatusCode::NOT_FOUND);
     let disabled = hosting
         .cp
-        .store
+        .store()
         .create_account(
             "disabled@example.com",
             "Disabled",
@@ -455,7 +457,7 @@ async fn import_refuses_invalid_requests_and_leaves_no_residue() {
         .unwrap();
     hosting
         .cp
-        .store
+        .store()
         .set_account_status(disabled.id, "disabled")
         .await
         .unwrap();
@@ -504,14 +506,14 @@ async fn import_refuses_invalid_requests_and_leaves_no_residue() {
     assert!(
         hosting
             .cp
-            .store
+            .store()
             .space_by_address("broken")
             .await
             .unwrap()
             .is_none()
     );
     assert_eq!(
-        hosting.cp.store.all_space_rows().await.unwrap().len(),
+        hosting.cp.store().all_space_rows().await.unwrap().len(),
         count_before
     );
     assert_eq!(
@@ -521,8 +523,8 @@ async fn import_refuses_invalid_requests_and_leaves_no_residue() {
     assert!(
         hosting
             .cp
-            .store
-            .spaces_by_status("creating")
+            .store()
+            .spaces_by_status(SpaceStatus::Creating)
             .await
             .unwrap()
             .is_empty()
@@ -536,7 +538,7 @@ async fn import_refuses_invalid_requests_and_leaves_no_residue() {
     let taken = taken.json::<Value>().await.unwrap();
     let taken_id: Id = serde_json::from_value(taken["space"]["id"].clone()).unwrap();
     let archive = export_space_archive(&fixture, original_id, "Original", &original_address).await;
-    let count_with_taken = hosting.cp.store.all_space_rows().await.unwrap().len();
+    let count_with_taken = hosting.cp.store().all_space_rows().await.unwrap().len();
     let members_with_taken = sqlite_host_member_count(fixture._directory.path()).await;
     let dirs_with_taken = listed_space_dirs(fixture._directory.path());
     let conflict = post_import(
@@ -550,7 +552,7 @@ async fn import_refuses_invalid_requests_and_leaves_no_residue() {
     let body: Value = conflict.json().await.unwrap();
     assert_eq!(body["code"], "address_taken");
     assert_eq!(
-        hosting.cp.store.all_space_rows().await.unwrap().len(),
+        hosting.cp.store().all_space_rows().await.unwrap().len(),
         count_with_taken
     );
     assert_eq!(
@@ -560,7 +562,7 @@ async fn import_refuses_invalid_requests_and_leaves_no_residue() {
     assert_eq!(
         hosting
             .cp
-            .store
+            .store()
             .space_by_address("taken")
             .await
             .unwrap()
@@ -593,7 +595,7 @@ async fn single_origin_local_refuses_space_import() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .create_account(
             "operator@example.com",
             "Operator",
@@ -638,7 +640,7 @@ async fn single_origin_local_refuses_space_import() {
             ._running
             .hosting
             .cp
-            .store
+            .store()
             .all_space_rows()
             .await
             .unwrap()
@@ -735,14 +737,14 @@ async fn postgres_import_activates_an_imported_space_and_cleans_failed_imports()
     let hosting = &running.hosting;
     let row = hosting
         .cp
-        .store
+        .store()
         .space(new_id)
         .await
         .unwrap()
         .expect("the imported Space row");
-    assert_eq!(row.status, "active");
+    assert_eq!(row.status, SpaceStatus::Active);
     assert_eq!(row.owner_account_id, operator.id);
-    let members = hosting.cp.store.space_members(new_id).await.unwrap();
+    let members = hosting.cp.store().space_members(new_id).await.unwrap();
     assert_eq!(members.len(), 1);
     assert_eq!(members[0].account_id, operator.id);
     assert_eq!(members[0].role, "owner");
@@ -753,8 +755,8 @@ async fn postgres_import_activates_an_imported_space_and_cleans_failed_imports()
     assert!(
         hosting
             .cp
-            .store
-            .spaces_by_status("creating")
+            .store()
+            .spaces_by_status(SpaceStatus::Creating)
             .await
             .unwrap()
             .is_empty()
@@ -809,7 +811,7 @@ async fn postgres_import_activates_an_imported_space_and_cleans_failed_imports()
     let archive = exported.bytes().await.unwrap();
     assert!(archive.starts_with(&[0x1f, 0x8b]), "gzip magic");
 
-    let count_before = hosting.cp.store.all_space_rows().await.unwrap().len();
+    let count_before = hosting.cp.store().all_space_rows().await.unwrap().len();
     let members_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_members")
         .fetch_one(&*pool)
         .await
@@ -833,7 +835,7 @@ async fn postgres_import_activates_an_imported_space_and_cleans_failed_imports()
         .expect("a malformed import response");
     assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        hosting.cp.store.all_space_rows().await.unwrap().len(),
+        hosting.cp.store().all_space_rows().await.unwrap().len(),
         count_before
     );
     let members_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_members")
@@ -844,7 +846,7 @@ async fn postgres_import_activates_an_imported_space_and_cleans_failed_imports()
     assert!(
         hosting
             .cp
-            .store
+            .store()
             .space_by_address("broken")
             .await
             .unwrap()
@@ -961,14 +963,14 @@ async fn postgres_cluster_stateless_host_import_activates_for_a_space_pod() {
     let row = host
         .hosting
         .cp
-        .store
+        .store()
         .space(new_id)
         .await
         .unwrap()
         .expect("the imported Space row");
-    assert_eq!(row.status, "active");
+    assert_eq!(row.status, SpaceStatus::Active);
     assert_eq!(row.owner_account_id, operator.id);
-    let members = host.hosting.cp.store.space_members(new_id).await.unwrap();
+    let members = host.hosting.cp.store().space_members(new_id).await.unwrap();
     assert_eq!(members.len(), 1);
     assert_eq!(members[0].account_id, operator.id);
     assert_eq!(members[0].role, "owner");
@@ -979,7 +981,7 @@ async fn postgres_cluster_stateless_host_import_activates_for_a_space_pod() {
     assert!(
         host.hosting
             .cp
-            .store
+            .store()
             .space_membership_exists(new_id, operator.id)
             .await
             .unwrap()
@@ -1081,7 +1083,14 @@ async fn postgres_cluster_stateless_host_import_activates_for_a_space_pod() {
         "{history}"
     );
 
-    let rows_before = host.hosting.cp.store.all_space_rows().await.unwrap().len();
+    let rows_before = host
+        .hosting
+        .cp
+        .store()
+        .all_space_rows()
+        .await
+        .unwrap()
+        .len();
     let members_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_members")
         .fetch_one(&*pool)
         .await
@@ -1105,13 +1114,19 @@ async fn postgres_cluster_stateless_host_import_activates_for_a_space_pod() {
         .expect("a malformed import response");
     assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        host.hosting.cp.store.all_space_rows().await.unwrap().len(),
+        host.hosting
+            .cp
+            .store()
+            .all_space_rows()
+            .await
+            .unwrap()
+            .len(),
         rows_before
     );
     assert!(
         host.hosting
             .cp
-            .store
+            .store()
             .space_by_address("broken")
             .await
             .unwrap()
@@ -1248,17 +1263,17 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
     let hosting = &running.hosting;
     let row = hosting
         .cp
-        .store
+        .store()
         .space(new_id)
         .await
         .unwrap()
         .expect("the imported Space row");
-    assert_eq!(row.status, "active");
+    assert_eq!(row.status, SpaceStatus::Active);
     assert_eq!(row.owner_account_id, operator.id);
     assert!(
         hosting
             .cp
-            .store
+            .store()
             .space_membership_exists(new_id, operator.id)
             .await
             .unwrap()
@@ -1391,7 +1406,7 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
     assert!(
         hosting
             .cp
-            .store
+            .store()
             .space_membership_exists(second_id, operator.id)
             .await
             .unwrap()
@@ -1415,7 +1430,7 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
     );
 
     let objects_before = neha_blob::blobs::test_s3::objects(&s3).await;
-    let rows_before = hosting.cp.store.all_space_rows().await.unwrap().len();
+    let rows_before = hosting.cp.store().all_space_rows().await.unwrap().len();
     let members_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_members")
         .fetch_one(&*pool)
         .await
@@ -1444,13 +1459,13 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
         failed.status()
     );
     assert_eq!(
-        hosting.cp.store.all_space_rows().await.unwrap().len(),
+        hosting.cp.store().all_space_rows().await.unwrap().len(),
         rows_before
     );
     assert!(
         hosting
             .cp
-            .store
+            .store()
             .space_by_address("broken-s3")
             .await
             .unwrap()
@@ -1459,8 +1474,8 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
     assert!(
         hosting
             .cp
-            .store
-            .spaces_by_status("creating")
+            .store()
+            .spaces_by_status(SpaceStatus::Creating)
             .await
             .unwrap()
             .is_empty()
@@ -1529,7 +1544,12 @@ async fn import_cancellation_cleans_up_reserved_space_and_directory() {
     // itself in `in_flight_imports`.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let reserved_id = loop {
-        let creating = hosting.cp.store.spaces_by_status("creating").await.unwrap();
+        let creating = hosting
+            .cp
+            .store()
+            .spaces_by_status(SpaceStatus::Creating)
+            .await
+            .unwrap();
         if let Some(space) = creating.iter().find(|s| s.address == "cancelled-import")
             && hosting
                 .in_flight_imports
@@ -1556,8 +1576,8 @@ async fn import_cancellation_cleans_up_reserved_space_and_directory() {
     loop {
         let creating_empty = hosting
             .cp
-            .store
-            .spaces_by_status("creating")
+            .store()
+            .spaces_by_status(SpaceStatus::Creating)
             .await
             .unwrap()
             .is_empty();
@@ -1568,7 +1588,7 @@ async fn import_cancellation_cleans_up_reserved_space_and_directory() {
             .contains(&reserved_id);
         let address_free = hosting
             .cp
-            .store
+            .store()
             .space_by_address("cancelled-import")
             .await
             .unwrap()
@@ -1595,14 +1615,14 @@ async fn orphan_creating_sweep_purges_artifacts_and_skips_in_flight_imports() {
     let orphan_id = Id::new();
     hosting
         .cp
-        .store
+        .store()
         .reserve_space(orphan_id, "orphan-sweep", "Orphan", operator.id, 10, None)
         .await
         .unwrap();
     let in_flight_id = Id::new();
     hosting
         .cp
-        .store
+        .store()
         .reserve_space(
             in_flight_id,
             "inflight-sweep",
@@ -1632,13 +1652,13 @@ async fn orphan_creating_sweep_purges_artifacts_and_skips_in_flight_imports() {
     let stale_ts = neha::time::Timestamp::now().as_microseconds() - 15 * 60 * 1_000_000;
     hosting
         .cp
-        .store
+        .spaces()
         .touch_creating_space(orphan_id, stale_ts)
         .await
         .unwrap();
     hosting
         .cp
-        .store
+        .spaces()
         .touch_creating_space(in_flight_id, stale_ts)
         .await
         .unwrap();
@@ -1652,7 +1672,7 @@ async fn orphan_creating_sweep_purges_artifacts_and_skips_in_flight_imports() {
     hosting.forget_orphaned_creating_spaces().await.unwrap();
 
     // The orphan row and all of its local/staging directories must be purged.
-    assert!(hosting.cp.store.space(orphan_id).await.unwrap().is_none());
+    assert!(hosting.cp.store().space(orphan_id).await.unwrap().is_none());
     assert!(!orphan_dir.exists(), "orphan Space dir must be removed");
     assert!(
         !orphan_staging.exists(),
@@ -1663,7 +1683,7 @@ async fn orphan_creating_sweep_purges_artifacts_and_skips_in_flight_imports() {
     assert!(
         hosting
             .cp
-            .store
+            .store()
             .space(in_flight_id)
             .await
             .unwrap()
@@ -1680,7 +1700,7 @@ async fn orphan_creating_sweep_purges_artifacts_and_skips_in_flight_imports() {
         .remove(&in_flight_id);
     hosting
         .cp
-        .store
+        .spaces()
         .touch_creating_space(in_flight_id, neha::time::Timestamp::now().as_microseconds())
         .await
         .unwrap();
@@ -1688,7 +1708,7 @@ async fn orphan_creating_sweep_purges_artifacts_and_skips_in_flight_imports() {
     assert!(
         hosting
             .cp
-            .store
+            .store()
             .space(in_flight_id)
             .await
             .unwrap()
@@ -1699,7 +1719,7 @@ async fn orphan_creating_sweep_purges_artifacts_and_skips_in_flight_imports() {
     // Once stale again and no longer in-flight, the sweep cleans it up completely.
     hosting
         .cp
-        .store
+        .spaces()
         .touch_creating_space(in_flight_id, stale_ts)
         .await
         .unwrap();
@@ -1707,7 +1727,7 @@ async fn orphan_creating_sweep_purges_artifacts_and_skips_in_flight_imports() {
     assert!(
         hosting
             .cp
-            .store
+            .store()
             .space(in_flight_id)
             .await
             .unwrap()
