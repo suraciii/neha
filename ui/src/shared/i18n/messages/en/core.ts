@@ -1278,7 +1278,6 @@ const core = {
     "Click a block · Scroll to resize · Drag to crop · Hold Shift to pick more · Esc to exit",
   "companion.picker.protected": "Protected input",
   "chat.screenContext.count": "{count} screen contexts",
-  "chat.screenContext.toggle": "Toggle screen context details",
   "task.needs": "Needs",
   "task.fromAttachment": "Follow up on attachment",
   "task.noNeeds": "No needs",

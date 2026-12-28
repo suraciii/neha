@@ -397,4 +397,156 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       dispose();
     }
   });
+
+  it("normalizes CRLF and blank lines inside textPreview for clean prompt framing", () => {
+    const formatted = formatCompanionContextsPrompt("Grade this", [
+      {
+        id: "ctx-crlf",
+        appName: "Preview",
+        windowTitle: "Exam.pdf",
+        role: "paragraph",
+        label: "Q15",
+        url: null,
+        textPreview: "Line 1\r\n\r\nLine 2\r\rLine 3",
+        bounds: { x: 0, y: 0, width: 100, height: 100 },
+        image: null,
+      },
+    ]);
+    expect(formatted).toBe(
+      [
+        "[Screen context: Preview — Exam.pdf — Q15]",
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "",
+        "Grade this",
+      ].join("\n"),
+    );
+  });
+
+  it("caps per-Bot history at 3 turns, resets on Bot switch and sign-out, and never resurrects dismissed replies after clearHistory", async () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+
+    let runSeq = 0;
+    const commands = {
+      supportsVoiceInput: () => false,
+      supportsVoiceSession: () => false,
+      command: vi.fn(async (name: string) => {
+        if (name === "message_send") {
+          runSeq += 1;
+          return { message: `m-${runSeq}`, targets: [{ run: `run-${runSeq}` }] };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+        { id: "b2", name: "Planner", primary: false, chat: "c2" },
+      ] as unknown as ChatState["bots"],
+      chats: [
+        { id: "c1", bot: "b1" },
+        { id: "c2", bot: "b2" },
+      ] as unknown as ChatState["chats"],
+    });
+    const [shellState, setShellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    let controller!: ReturnType<typeof installDesktopCompanion>;
+    const dispose = createRoot((disposeRoot) => {
+      controller = installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+
+    async function completeTurn(
+      botId: string,
+      requestId: string,
+      prompt: string,
+      replyText: string,
+    ) {
+      const chatId = botId === "b1" ? "c1" : "c2";
+      const expectedRun = `run-${runSeq + 1}`;
+      relay.send?.({ type: "send", botId, text: prompt, requestId });
+      await Promise.resolve();
+      await Promise.resolve();
+      controller.onRecordEvent({
+        seq: runSeq,
+        kind: "neha.message.added",
+        at: runSeq,
+        data: { chat: chatId, run: expectedRun, message: `msg-${requestId}`, text: replyText },
+      } as never);
+      flush();
+    }
+
+    try {
+      flush();
+      await completeTurn("b1", "r-1", "Paper 1", "Score 1");
+      await completeTurn("b1", "r-2", "Paper 2", "Score 2");
+      await completeTurn("b1", "r-3", "Paper 3", "Score 3");
+      await completeTurn("b1", "r-4", "Paper 4", "Score 4");
+      await completeTurn("b1", "r-5", "Paper 5", "Score 5");
+      expect(received.at(-1)?.history?.map((h) => h.requestId)).toEqual(["r-2", "r-3", "r-4"]);
+
+      // clearHistory clears both history and terminal reply so r-5 never resurrects on the next send.
+      relay.send?.({ type: "clearHistory" });
+      flush();
+      expect(received.at(-1)?.history).toEqual([]);
+      expect(received.at(-1)?.reply).toBeNull();
+
+      await completeTurn("b1", "r-6", "Paper 6", "Score 6");
+      expect(received.at(-1)?.history).toEqual([]);
+
+      // Switching Bot clears prior Bot's history.
+      await completeTurn("b1", "r-7", "Paper 7", "Score 7");
+      expect(received.at(-1)?.history?.map((h) => h.requestId)).toEqual(["r-6"]);
+      await completeTurn("b2", "r-8", "Plan week", "Done");
+      expect(received.at(-1)?.history).toEqual([]);
+
+      // Sign-out clears reply and history immediately.
+      await completeTurn("b2", "r-9", "Plan next", "Done 2");
+      expect(received.at(-1)?.history?.map((h) => h.requestId)).toEqual(["r-8"]);
+      setShellState((draft) => {
+        draft.account = null;
+      });
+      flush();
+      expect(received.at(-1)?.history).toEqual([]);
+      expect(received.at(-1)?.reply).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
 });

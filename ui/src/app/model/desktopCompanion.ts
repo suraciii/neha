@@ -79,7 +79,10 @@ export function formatCompanionContextsPrompt(
     const header = headerParts.length > 0 ? headerParts.join(" — ") : "Screen selection";
     const lines = [`[Screen context: ${header}]`];
     if (chip.url) lines.push(`URL: ${chip.url}`);
-    const normalizedText = chip.textPreview.trim().replace(/\n{2,}/g, "\n");
+    const normalizedText = chip.textPreview
+      .trim()
+      .replace(/\r\n?/g, "\n")
+      .replace(/\n{2,}/g, "\n");
     if (normalizedText !== "") {
       lines.push(normalizedText);
     }
@@ -439,6 +442,11 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     }
     if (command.type === "clearHistory") {
       setHistory([]);
+      const current = reply();
+      if (!current || current.status === "done" || current.status === "error") {
+        lastPromptSummary = "";
+        if (current) setReply(null);
+      }
       return;
     }
     if (command.type === "openSettings") {

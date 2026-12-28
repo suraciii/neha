@@ -1195,7 +1195,6 @@ const core: Record<CoreKey, string> = {
     "点击选中区域 · 滚动调整范围 · 拖动选择区域 · 按住 Shift 连选 · Esc 退出",
   "companion.picker.protected": "安全输入框",
   "chat.screenContext.count": "{count} 处屏幕上下文",
-  "chat.screenContext.toggle": "展开或收起屏幕上下文",
   "task.promote.empty": "还没有你可以发布的活动看板。",
   "task.promote.emptyHint": "先创建一个看板，再将这条消息提升到看板。",
   "task.reopen": "重新打开任务",

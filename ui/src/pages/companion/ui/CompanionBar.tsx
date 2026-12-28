@@ -157,6 +157,8 @@ export default function CompanionBar() {
         setState(next);
         if (prev?.activeSpaceKey !== next.activeSpaceKey || !next.signedIn) {
           setPendingAutoSubmitIds(null);
+          setPreviewChipId(null);
+          setHistoryOpen(false);
         }
         if (
           !next.reply ||
@@ -193,6 +195,10 @@ export default function CompanionBar() {
       }
       if (spaceMenuOpen()) {
         setSpaceMenuOpen(false);
+        return;
+      }
+      if (previewChip()) {
+        setPreviewChipId(null);
         return;
       }
       if (pickerState()?.active) {
@@ -341,6 +347,18 @@ export default function CompanionBar() {
   );
 
   createEffect(
+    () => ({
+      id: previewChipId(),
+      chips: contexts(),
+    }),
+    ({ id, chips }) => {
+      if (id !== null && !chips.some((chip) => chip.id === id)) {
+        setPreviewChipId(null);
+      }
+    },
+  );
+
+  createEffect(
     () =>
       [
         attachment(),
@@ -391,6 +409,7 @@ export default function CompanionBar() {
     const requestId = `cmp-${Date.now()}`;
     setSending(true);
     setPendingAutoSubmitIds(null);
+    setPreviewChipId(null);
     // Dispatch `sendMessage` before clearing the local draft so the desktop
     // shell atomically transitions `barDrafting` -> `barSubmitting` without
     // broadcasting an empty gap frame to the companion orb.
@@ -593,9 +612,11 @@ export default function CompanionBar() {
                           class="companion-bar__chip-preview-btn"
                           aria-label={t("companion.bar.contextPreview", { label: chipLabel() })}
                           aria-expanded={previewChipId() === chip.id ? "true" : "false"}
-                          onClick={() =>
-                            setPreviewChipId((current) => (current === chip.id ? null : chip.id))
-                          }
+                          onClick={() => {
+                            const nextId = previewChipId() === chip.id ? null : chip.id;
+                            setPreviewChipId(nextId);
+                            if (nextId !== null) setHistoryOpen(false);
+                          }}
                         >
                           <img
                             class="companion-bar__thumb"
@@ -863,7 +884,11 @@ export default function CompanionBar() {
               type="button"
               class="companion-bar__history-toggle"
               aria-expanded={historyOpen() ? "true" : "false"}
-              onClick={() => setHistoryOpen((open) => !open)}
+              onClick={() => {
+                const nextOpen = !historyOpen();
+                setHistoryOpen(nextOpen);
+                if (nextOpen) setPreviewChipId(null);
+              }}
             >
               <Icon name={historyOpen() ? "chevron-down" : "chevron-right"} size="sm" />
               <span>{t("companion.bar.previousReplies", { count: history().length })}</span>

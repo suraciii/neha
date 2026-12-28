@@ -1557,4 +1557,64 @@ describe("phone Group thread rows", () => {
       ),
     ).toBeNull();
   });
+
+  it("folds Point-and-Chat screen context in user bubbles, copies clean user text, and guards bubble menus", async () => {
+    const clipboard = stubClipboard();
+    const withBody = userMessage(
+      "m-ctx-body",
+      [
+        "[Screen context: Chrome — Grading — Q15]",
+        "URL: https://grading.test/q15",
+        "Student wrote F = ma",
+        "",
+        "Check steps 2 and 3",
+      ].join("\n"),
+    );
+    const contextOnly = userMessage(
+      "m-ctx-only",
+      ["[Screen context: Preview — Exam #12]", "Formula snippet"].join("\n"),
+    );
+
+    const view = renderTimeline({
+      messages: [withBody, contextOnly],
+    });
+
+    // Folded by default: accessible toggle name is the visible summary label, details are hidden.
+    const toggle = await view.findByRole("button", { name: "Chrome — Grading — Q15" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(view.queryByText("https://grading.test/q15")).toBeNull();
+    expect(view.getByText("Check steps 2 and 3")).toBeTruthy();
+
+    // Expanding reveals URL and text preview.
+    flush(() => fireEvent.click(toggle));
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(await view.findByText("https://grading.test/q15")).toBeTruthy();
+    expect(view.getByText("Student wrote F = ma")).toBeTruthy();
+
+    // Context-only message renders its toggle without an empty body paragraph.
+    const onlyToggle = view.getByRole("button", { name: "Preview — Exam #12" });
+    expect(onlyToggle.closest("article")?.querySelector("p")).toBeNull();
+
+    // Copy action copies only the clean user question when a body is present.
+    const firstArticle = toggle.closest("article") as HTMLElement;
+    const copyBtn = within(firstArticle).getByRole("button", { name: "Copy message" });
+    flush(() => fireEvent.click(copyBtn));
+    await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith("Check steps 2 and 3"));
+
+    // Right-clicking the screen-context toggle in a Group stream must not open the bubble menu.
+    cleanup();
+    const groupView = renderTimeline({
+      group,
+      messages: [
+        userMessage(
+          "m-group-ctx",
+          ["[Screen context: Chrome — Exam #14]", "", "Check this step"].join("\n"),
+          { chat: "g1", seq: "m-group-ctx" },
+        ),
+      ],
+    });
+    const groupToggle = await groupView.findByRole("button", { name: "Chrome — Exam #14" });
+    fireEvent.contextMenu(groupToggle);
+    expect(groupView.queryByRole("menu")).toBeNull();
+  });
 });

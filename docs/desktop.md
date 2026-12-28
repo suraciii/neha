@@ -53,9 +53,9 @@ By default, closing the Neha window hides it to the macOS Dock/menu bar or the W
 - Choose **Quit Neha** from the menu or tray icon to stop your Local Space and take your Local Computer offline.
 - Enable **Neha → Quit when window closes** if you prefer closing the window to quit the app immediately.
 
-## Desktop companion and Point and Chat (Labs)
+## Desktop companion and Point and Chat (experimental)
 
-Neha Desktop includes an optional floating Bot, a global **Quick Ask** bar, and **Point and Chat** screen selection on macOS and Windows. Enable **Desktop companion & Point and Chat** under **Settings → Preferences → Experimental features** on the device you want to use it on.
+Neha Desktop includes an optional floating Bot, a global **Quick Ask** bar, and **Point and Chat** screen selection on macOS and Windows. Enable **Desktop companion & Point and Chat** under **Settings → Preferences → Experimental features** on the computer you want to use it on.
 
 - **Quick Ask**: Click the floating Bot or press the global shortcut (`Option+Space` on macOS, `Ctrl+Alt+Q` on Windows) to ask any Bot from another app without switching windows. Every message and reply lives in that Bot's real Chat.
 - **Point and Chat**: Click the pointer button in Quick Ask, or choose **Point and Chat…** from the floating Bot, menu bar, or tray menu. Hover to snap a page or app block (scroll to widen or narrow the block), drag to crop any region, or hold `Shift` while clicking or dragging to attach up to four regions at once. Password inputs are skipped automatically.

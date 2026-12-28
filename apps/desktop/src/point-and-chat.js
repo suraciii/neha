@@ -495,6 +495,8 @@ function createPointAndChatController({
 }) {
   const { app, BrowserWindow, screen, shell } = electron;
   const { path, process, spawn, cliInvocation } = lib;
+  const scheduleTimeout = lib.setTimeout ?? globalThis.setTimeout;
+  const cancelTimeout = lib.clearTimeout ?? globalThis.clearTimeout;
 
   const client =
     injectedClient ??
@@ -974,7 +976,7 @@ function createPointAndChatController({
     let timer = null;
     try {
       const timeout = new Promise((resolve) => {
-        timer = setTimeout(() => resolve(null), PROBE_TIMEOUT_MS);
+        timer = scheduleTimeout(() => resolve(null), PROBE_TIMEOUT_MS);
         timer?.unref?.();
       });
       const raw = await Promise.race([
@@ -991,7 +993,7 @@ function createPointAndChatController({
     } catch {
       return null;
     } finally {
-      if (timer !== null) clearTimeout(timer);
+      if (timer !== null) cancelTimeout(timer);
     }
   }
 

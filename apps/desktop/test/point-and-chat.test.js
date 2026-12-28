@@ -357,6 +357,18 @@ test("selectRect performs quiet 5-point password probing and attaches text only 
     ),
     true,
   );
+  assert.equal(
+    shouldAttachDragText(
+      {
+        isPassword: false,
+        role: "paragraph",
+        textPreview: "much larger block than crop",
+        bounds: { width: 400, height: 120 },
+      },
+      { width: 200, height: 120 },
+    ),
+    false,
+  );
 
   let stateChanges = 0;
   let probeScenario = "corner-password";
@@ -492,5 +504,121 @@ test("selectRect performs quiet 5-point password probing and attaches text only 
   const tightCrop = await controller.selectRect({ x: 120, y: 120, width: 180, height: 100 });
   assert.equal(tightCrop.ok, true);
   assert.equal(tightCrop.chip?.textPreview, "Kinetic energy theorem +2 points");
+  controller.destroy();
+});
+
+test("selectRect respects injected probePoint timeout and aborts cleanly on stale sessionGen", async () => {
+  let scheduledTimers = 0;
+  let clearedTimers = 0;
+  let hitMode = "hang";
+  let captureCalls = 0;
+  /** @type {Array<() => void>} */
+  const pendingTimers = [];
+  /** @type {(() => void) | null} */
+  let resolveStaleHit = null;
+
+  class FakeOverlayWindow {
+    constructor() {
+      this.webContents = { isDestroyed: () => false };
+    }
+    isDestroyed() {
+      return false;
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setContentProtection() {}
+    showInactive() {}
+    hide() {}
+    destroy() {}
+    loadURL() {
+      return Promise.resolve();
+    }
+    on() {}
+  }
+
+  const fakeClient = {
+    pid: () => 4321,
+    permissions: async () => ({ supported: true, accessibility: true, screen_recording: true }),
+    hitTest: () => {
+      if (hitMode === "hang") {
+        return new Promise(() => {});
+      }
+      return new Promise((resolve) => {
+        resolveStaleHit = () =>
+          resolve({
+            pid: 777,
+            app_name: "Chrome",
+            window_title: "Exam",
+            role: "paragraph",
+            label: "Q15",
+            url: null,
+            text_preview: "stale",
+            bounds: { x: 10, y: 10, width: 20, height: 20 },
+            is_password: false,
+            level: 0,
+            max_level: 0,
+          });
+      });
+    },
+    captureRegion: async () => {
+      captureCalls += 1;
+      return { media_type: "image/png", width: 20, height: 20, base64: "iVBORw0KGgo=" };
+    },
+    stop: () => {},
+  };
+
+  const controller = createPointAndChatController({
+    ctx: /** @type {any} */ ({ quitting: false, log: () => {} }),
+    electron: /** @type {any} */ ({
+      app: { getAppMetrics: () => [] },
+      BrowserWindow: FakeOverlayWindow,
+      screen: {
+        getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }],
+      },
+    }),
+    lib: /** @type {any} */ ({
+      path: require("node:path"),
+      process: { platform: "darwin", pid: 1000, env: {} },
+      spawn: () => {
+        throw new Error("should use injected client");
+      },
+      cliInvocation: (b, a) => ({ command: b, args: a, env: {} }),
+      setTimeout: (fn) => {
+        scheduledTimers += 1;
+        pendingTimers.push(fn);
+        return scheduledTimers;
+      },
+      clearTimeout: () => {
+        clearedTimers += 1;
+      },
+    }),
+    isSupported: () => true,
+    companionPageUrl: (file) => `neha://ui/${file}`,
+    lockCompanionNavigation: () => {},
+    onStateChange: () => {},
+    onBeforeBarTop: () => {},
+    pickerClient: fakeClient,
+  });
+
+  controller.start();
+  // Small rect (<= 32px) probes 1 point; trigger the injected timeout to prove it resolves cleanly.
+  const timedOutPromise = controller.selectRect({ x: 10, y: 10, width: 20, height: 20 });
+  await Promise.resolve();
+  assert.equal(scheduledTimers, 1);
+  pendingTimers.shift()?.();
+  const timedOut = await timedOutPromise;
+  assert.equal(timedOut.ok, true);
+  assert.equal(captureCalls, 1);
+  assert.equal(clearedTimers, 1);
+
+  // Stop the session mid-probe; resolving the stale hitTest must abort without capturing.
+  hitMode = "stale";
+  const abortedPromise = controller.selectRect({ x: 10, y: 10, width: 20, height: 20 });
+  await Promise.resolve();
+  controller.stop({ keepContexts: false });
+  resolveStaleHit?.();
+  const aborted = await abortedPromise;
+  assert.equal(aborted.ok, false);
+  assert.equal(captureCalls, 1);
   controller.destroy();
 });

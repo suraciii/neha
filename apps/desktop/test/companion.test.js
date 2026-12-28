@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
+const { CHANNELS } = require("../src/ipc-channels");
 const selection = require("../src/selection");
 const {
   ORB_WINDOW_SIZE,
@@ -813,6 +814,169 @@ test("companion Pin state machine, blur auto-dismiss recovery, orb toggle, bar d
       onPointAndChat: () => {},
     });
     assert.equal(menu[1]?.label, "Point and Chat…");
+  } finally {
+    shell.destroyCompanion();
+  }
+});
+
+test("companion history sanitizes, filters by active Bot, and clears synchronously on close and Space switch", () => {
+  const sanitized = sanitizeCompanionSnapshot({
+    signedIn: true,
+    bots: [{ id: "b1", name: "Grader", primary: true }],
+    history: [
+      { requestId: "r-1", botId: "b1", prompt: "  Q1  ", replyText: "A1" },
+      { requestId: "", botId: "b1", prompt: "bad", replyText: "drop" },
+      { requestId: "r-2", botId: "b1", prompt: "Q2", replyText: "A2" },
+      { requestId: "r-3", botId: "b2", prompt: "Q3", replyText: "A3" },
+      { requestId: "r-4", botId: "b1", prompt: "Q4", replyText: "A4" },
+    ],
+  });
+  assert.deepEqual(
+    sanitized.history.map((h) => h.requestId),
+    ["r-2", "r-3", "r-4"],
+  );
+  assert.equal(
+    sanitizeCompanionSnapshot({
+      signedIn: false,
+      bots: [],
+      history: [{ requestId: "r-1", botId: "b1", prompt: "Q1", replyText: "A1" }],
+    }).history.length,
+    0,
+  );
+
+  const dispatched = [];
+  const workArea = { x: 0, y: 0, width: 1440, height: 900 };
+  class FakeWin {
+    constructor(opts) {
+      this.bounds = { x: 0, y: 0, width: opts.width, height: opts.height };
+      this.visible = false;
+      this.webContents = {
+        isDestroyed: () => false,
+        setWindowOpenHandler() {},
+        on() {},
+        send() {},
+      };
+    }
+    isDestroyed() {
+      return false;
+    }
+    isVisible() {
+      return this.visible;
+    }
+    show() {
+      this.visible = true;
+    }
+    showInactive() {
+      this.visible = true;
+    }
+    hide() {
+      this.visible = false;
+    }
+    focus() {}
+    moveTop() {}
+    destroy() {}
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setContentProtection() {}
+    setOpacity() {}
+    setIgnoreMouseEvents() {}
+    getBounds() {
+      return { ...this.bounds };
+    }
+    setBounds(next) {
+      this.bounds = { ...next };
+    }
+    loadURL() {
+      return Promise.resolve();
+    }
+    on() {}
+  }
+
+  const hostedKey = "https://space.example.com";
+  let model = selection.withLocal(selection.emptyModel(), { localComputer: true });
+  model = selection.withRemote(model, hostedKey, "School");
+  model = selection.setCompanion(model, { enabled: true });
+
+  const makeView = (spaceKey) => ({
+    webContents: {
+      isDestroyed: () => false,
+      send(channel, payload) {
+        if (channel === CHANNELS.companionCommand) dispatched.push({ spaceKey, payload });
+      },
+    },
+  });
+
+  const ctx = {
+    UI_SCHEME: "neha",
+    LAUNCHER_KEY: "__launcher__",
+    activeKey: selection.LOCAL_KEY,
+    model,
+    spaces: new Map([
+      [selection.LOCAL_KEY, { view: makeView(selection.LOCAL_KEY) }],
+      [hostedKey, { view: makeView(hostedKey) }],
+    ]),
+    quitting: false,
+    effectiveLocale: () => "en-US",
+    labelFor: (k) => (k === selection.LOCAL_KEY ? "This computer" : "School"),
+    writeModel(next) {
+      this.model = next;
+    },
+    showSpace: async (key) => {
+      ctx.activeKey = key;
+    },
+    installMenu() {},
+    showMainWindow() {},
+    log() {},
+  };
+
+  const shell = createCompanionShell({
+    ctx,
+    electron: {
+      BrowserWindow: FakeWin,
+      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      globalShortcut: { register: () => true, unregister: () => {} },
+      screen: {
+        getPrimaryDisplay: () => ({ id: 1, bounds: workArea, workArea }),
+        getAllDisplays: () => [{ id: 1, bounds: workArea, workArea }],
+        getCursorScreenPoint: () => ({ x: 200, y: 200 }),
+        getDisplayNearestPoint: () => ({ id: 1, bounds: workArea, workArea }),
+      },
+      shell: { openExternal: async () => {} },
+    },
+    lib: { path: require("node:path"), process: { platform: "darwin", env: {} }, selection, URL },
+  });
+
+  try {
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [
+        { id: "b1", name: "Grader", primary: true },
+        { id: "b2", name: "Planner", primary: false },
+      ],
+      history: [
+        { requestId: "r-1", botId: "b1", prompt: "Q1", replyText: "A1" },
+        { requestId: "r-2", botId: "b2", prompt: "Q2", replyText: "A2" },
+      ],
+    });
+    assert.deepEqual(
+      shell.companionStateView().history.map((h) => h.requestId),
+      ["r-1"],
+    );
+
+    shell.openCompanionBar();
+    shell.closeCompanionBar();
+    assert.deepEqual(shell.companionStateView().history, []);
+    assert.equal(dispatched.at(-1)?.payload?.type, "clearHistory");
+
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Grader", primary: true }],
+      history: [{ requestId: "r-3", botId: "b1", prompt: "Q3", replyText: "A3" }],
+    });
+    shell.handleCompanionAction({ type: "switchSpace", key: hostedKey });
+    assert.deepEqual(shell.companionStateView().history, []);
+    assert.equal(dispatched.at(-1)?.spaceKey, selection.LOCAL_KEY);
+    assert.equal(dispatched.at(-1)?.payload?.type, "clearHistory");
   } finally {
     shell.destroyCompanion();
   }

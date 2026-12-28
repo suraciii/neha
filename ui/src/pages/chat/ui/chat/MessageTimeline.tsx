@@ -2541,7 +2541,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                       <button
                                         type="button"
                                         class="chat__screen-context-toggle"
-                                        aria-label={t("chat.screenContext.toggle")}
                                         aria-expanded={screenContextOpen() ? "true" : "false"}
                                         onClick={() => setScreenContextOpen((open) => !open)}
                                       >

@@ -2057,7 +2057,7 @@
     border: 0;
     border-radius: var(--r-sm);
     background: transparent;
-    color: color-mix(in srgb, var(--bg) 82%, var(--ink));
+    color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.4;
     text-align: start;
@@ -2076,7 +2076,7 @@
   }
 
   .chat__screen-context-toggle:hover {
-    color: var(--bg);
+    color: var(--ink);
   }
 
   @media (forced-colors: none) {
@@ -2092,7 +2092,7 @@
     padding-top: var(--sp-1);
     font-size: var(--text-sm);
     line-height: 1.45;
-    color: color-mix(in srgb, var(--bg) 86%, var(--ink));
+    color: var(--ink-3);
   }
 
   .chat__screen-context-item {
@@ -2119,13 +2119,16 @@
     overflow-wrap: anywhere;
   }
 
-  .chat__bubble--bot .chat__screen-context-toggle,
-  .chat__bubble--bot .chat__screen-context-list {
-    color: var(--ink-3);
+  .chat__bubble--user .chat__screen-context-toggle {
+    color: color-mix(in srgb, var(--bg) 82%, var(--ink));
   }
 
-  .chat__bubble--bot .chat__screen-context-toggle:hover {
-    color: var(--ink);
+  .chat__bubble--user .chat__screen-context-toggle:hover {
+    color: var(--bg);
+  }
+
+  .chat__bubble--user .chat__screen-context-list {
+    color: color-mix(in srgb, var(--bg) 86%, var(--ink));
   }
 
   .chat__text {
@@ -2322,6 +2325,15 @@
 
   .chat__stream--group .chat__bubble--user {
     background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .chat__stream--group .chat__bubble--user .chat__screen-context-toggle,
+  .chat__stream--group .chat__bubble--user .chat__screen-context-list {
+    color: var(--ink-3);
+  }
+
+  .chat__stream--group .chat__bubble--user .chat__screen-context-toggle:hover {
     color: var(--ink);
   }
 
@@ -6021,6 +6033,15 @@
       color: var(--ink);
       font-size: var(--text-lg);
       line-height: 1.55;
+    }
+
+    .thread-view .chat__bubble .chat__screen-context-toggle,
+    .thread-view .chat__bubble .chat__screen-context-list {
+      color: var(--ink-3);
+    }
+
+    .thread-view .chat__bubble .chat__screen-context-toggle:hover {
+      color: var(--ink);
     }
 
     .thread-view .chat__bubble .chat__text,

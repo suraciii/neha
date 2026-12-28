@@ -237,7 +237,7 @@ function sanitizeCompanionSnapshot(raw) {
 
   /** @type {Array<{ requestId: string, botId: string, prompt: string, replyText: string }>} */
   const history = [];
-  if (Array.isArray(src.history)) {
+  if (signedIn && Array.isArray(src.history)) {
     for (const item of src.history.slice(-MAX_HISTORY_TURNS)) {
       if (!item || typeof item !== "object") continue;
       const h = /** @type {Record<string, unknown>} */ (item);
@@ -1002,6 +1002,17 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (typeof win.focus === "function") win.focus();
   }
 
+  function clearActiveSnapshotHistory() {
+    const key = activeSpaceKey();
+    if (!key) return false;
+    const existing = snapshots.get(key);
+    if (existing && Array.isArray(existing.history) && existing.history.length > 0) {
+      snapshots.set(key, { ...existing, history: [] });
+      return true;
+    }
+    return false;
+  }
+
   /** @param {{ fromBlur?: boolean }} [options] */
   function closeCompanionBar(options = {}) {
     setBarDodging(false);
@@ -1015,7 +1026,9 @@ function createCompanionShell({ ctx, electron, lib }) {
     const wasPinned = barPinned;
     barDrafting = false;
     barPinned = false;
+    let clearedHistory = false;
     if (!wasPinned || options?.fromBlur !== true) {
+      clearedHistory = clearActiveSnapshotHistory();
       dispatchToActiveSpace({ type: "clearHistory" });
     }
     if (options?.fromBlur === true) {
@@ -1024,7 +1037,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (barWindow && !barWindow.isDestroyed()) {
       barWindow.hide();
     }
-    if (changed || reply !== null) {
+    if (changed || reply !== null || clearedHistory) {
       broadcastCompanionState();
     }
   }
@@ -1552,6 +1565,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       setBarDodging(false);
       clearBarSubmitting();
       dismissedReplyRequestId = null;
+      clearActiveSnapshotHistory();
       dispatchToActiveSpace({ type: "clearHistory" });
       picker.clearContexts();
       void ctx

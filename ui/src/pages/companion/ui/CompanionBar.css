@@ -163,10 +163,14 @@
   .companion-bar__preview-img {
     display: block;
     width: 100%;
-    max-height: 200px;
+    max-height: 160px;
     border-radius: var(--r-md);
     background: var(--card-surface-subtle);
     object-fit: contain;
+  }
+
+  .companion-bar__shell:has(.companion-bar__reply) .companion-bar__preview-img {
+    max-height: 120px;
   }
 
   .companion-bar__history {
@@ -212,7 +216,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--gap-cluster);
-    max-height: 180px;
+    max-height: 140px;
     overflow-y: auto;
     padding-top: var(--sp-1);
     border-top: 1px solid var(--line-soft);
@@ -385,10 +389,18 @@
   .companion-bar__reply-body {
     flex: 1 1 auto;
     min-height: 0;
-    max-height: 280px;
+    max-height: 260px;
     overflow-y: auto;
     min-width: 0;
     user-select: text;
+  }
+
+  .companion-bar__shell:has(.companion-bar__preview) .companion-bar__reply-body {
+    max-height: 120px;
+  }
+
+  .companion-bar__shell:has(.companion-bar__history-list) .companion-bar__reply-body {
+    max-height: 132px;
   }
 
   .companion-bar__reply-body .chat__text {
