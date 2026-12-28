@@ -206,8 +206,22 @@ impl RedactingRuntime<'_> {
             Ok(target) => target,
             Err(error) => return ActionResult::failed(error),
         };
-        let deployment = match plane.delegated_models() {
-            Some((space_id, delegated)) => {
+        // A local mode decides page reading on its own, just as it does when
+        // offering the tool. Only an inherited mode needs the Account catalog.
+        let settings = |deployment| {
+            let state = self.state.read().map_err(|_| "the Space state is locked")?;
+            let run = state.runs.get(&self.run).ok_or("the run is gone")?;
+            let solo = state.is_solo_owner_container(run.chat, self.acting);
+            Ok::<_, &'static str>(effective_web_search(&state, self.acting, solo, deployment))
+        };
+        let (local, scope) = match settings(None) {
+            Ok(pair) => pair,
+            Err(error) => return ActionResult::failed(error.to_owned()),
+        };
+        let mode = match plane.delegated_models() {
+            Some((space_id, delegated))
+                if scope == crate::model::web_search::WebSearchScope::Default =>
+            {
                 let subject = match plane.identity.delegated_subject(self.acting).await {
                     Ok(subject) => subject,
                     Err(error) => {
@@ -225,28 +239,19 @@ impl RedactingRuntime<'_> {
                         );
                     }
                 };
-                delegated
+                let deployment = delegated
                     .catalog(space_id, subject)
                     .await
                     .ok()
-                    .map(|catalog| catalog.web_search)
+                    .map(|catalog| catalog.web_search);
+                match settings(deployment.as_ref()) {
+                    Ok((config, _)) => config.mode,
+                    Err(error) => return ActionResult::failed(error.to_owned()),
+                }
             }
-            None => None,
+            _ => local.mode,
         };
-        let offline = {
-            let Ok(state) = self.state.read() else {
-                return ActionResult::failed("the Space state is locked".to_owned());
-            };
-            let Some(run) = state.runs.get(&self.run) else {
-                return ActionResult::failed("the run is gone".to_owned());
-            };
-            let solo = state.is_solo_owner_container(run.chat, self.acting);
-            effective_web_search(&state, self.acting, solo, deployment.as_ref())
-                .0
-                .mode
-                == WebSearchMode::Off
-        };
-        if offline {
+        if mode == WebSearchMode::Off {
             return ActionResult::failed("web fetch is turned off for this Space".to_owned());
         }
         // A URL that carries a secret from the Run's Vault must never leave the

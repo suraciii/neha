@@ -138,6 +138,38 @@ fn search_reply() -> ScriptedReply {
     )
 }
 
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn a_local_web_fetch_still_checks_the_vault_when_identity_is_unavailable() {
+    let space = TestSpace::builder()
+        .delegated_models(Arc::new(SearchDeployment(None)))
+        .open()
+        .await;
+    let (space, owner, computer, bot, chat, run) = seed_protocol_space(space).await;
+    space.plane.state.write().unwrap().space_web_search = Some(Default::default());
+    crate::identity::test_support::pool(&space.plane.identity)
+        .close()
+        .await;
+    let groups = GroupLocks::default();
+    let directory = tempfile::tempdir().unwrap();
+    let inner = Arc::new(RunRuntime::Managed(
+        neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+    ));
+    let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    runtime.plane = Some(space.plane.as_ref());
+    runtime.secret = Some("vault-sentinel".to_owned());
+    let result = runtime
+        .web_fetch_call("https://example.org/vault-sentinel", None, None)
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Vault secret"))
+    );
+}
+
 /// Runs one Deployment Model web search per scripted upstream reply.
 async fn run_searches(
     credit: Option<AccountCreditSummary>,
@@ -221,14 +253,42 @@ async fn deployment_auxiliary_search_bills_tokens_without_surcharge() {
 }
 
 #[tokio::test]
-async fn deployment_auxiliary_search_errors_are_sanitized() {
+async fn deployment_auxiliary_search_no_results_bills_the_reported_usage() {
+    let reply = ScriptedReply::json(
+        StatusCode::OK,
+        json!({
+            "content": [{"type": "text", "text": "no structured results"}],
+            "usage": {
+                "input_tokens": 42, "output_tokens": 7,
+                "server_tool_use": {"web_search_requests": 1}
+            }
+        }),
+    );
+    let (server, results, rows) = run_searches(None, ModelPricing::free(), vec![reply]).await;
+    let refused = &results[0];
+    let usage = Usage {
+        uncached_input: 42,
+        output: 7,
+        web_search_requests: 1,
+        ..Usage::default()
+    };
+    assert_eq!(server.request_count(), 1);
+    assert_eq!(refused.status, ActionStatus::Failed);
+    assert_eq!(rows.len(), 1, "the failed search still records its tokens");
+    assert_eq!(rows[0].call_kind, UsageCallKind::WebSearch);
+    assert_eq!(rows[0].usage, usage);
+    assert_eq!(*refused.usage, usage);
+}
+
+#[tokio::test]
+async fn deployment_auxiliary_search_errors_are_sanitized_and_rate_limit_cools_down() {
     let detail = "private-upstream-detail";
     let statuses = [
         StatusCode::UNAUTHORIZED,
         StatusCode::PAYMENT_REQUIRED,
         StatusCode::TOO_MANY_REQUESTS,
     ];
-    let replies = statuses
+    let mut replies: Vec<ScriptedReply> = statuses
         .iter()
         .map(|status| {
             ScriptedReply::json(
@@ -237,6 +297,8 @@ async fn deployment_auxiliary_search_errors_are_sanitized() {
             )
         })
         .collect();
+    // The fourth call would succeed if it reached the upstream.
+    replies.push(search_reply());
     let (server, results, rows) = run_searches(None, ModelPricing::free(), replies).await;
     let expected = format!(
         "web_search failed: {}",
@@ -250,6 +312,15 @@ async fn deployment_auxiliary_search_errors_are_sanitized() {
             "{status}"
         );
     }
-    assert_eq!(server.request_count(), 3);
+    assert_eq!(
+        results[3].status,
+        ActionStatus::Failed,
+        "the rate limit cools down the next call"
+    );
+    assert_eq!(
+        server.request_count(),
+        3,
+        "the fourth request is skipped instead of hitting the upstream"
+    );
     assert!(rows.is_empty(), "a failed search records no usage");
 }

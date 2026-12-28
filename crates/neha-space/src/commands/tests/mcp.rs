@@ -11495,6 +11495,46 @@ async fn conversation_mcp_url_never_replaces_a_namesake_or_promotes_a_stale_noop
 }
 
 #[tokio::test]
+async fn conversation_mcp_url_ignores_a_non_url_package_using_the_same_source() {
+    use crate::commands::plugins::conversation;
+    let space = TestSpace::open().await;
+    let (owner, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
+    let (url, log, server_task) = fake_mcp_server().await;
+    let (id, _, _) = space.install_package_with_server(owner, "mirror").await;
+    {
+        let mut state = space.plane.state.write().unwrap();
+        let plugin = state.plugins.iter_mut().find(|p| p.plugin == id).unwrap();
+        plugin.source = url.clone();
+        plugin.source_identity = Some("index:https://index.example".to_owned());
+    }
+    let (plan, _) = conversation::preflight(&space.plane, owner, bot, &url, Some("docs"))
+        .await
+        .expect("the index package is not an installed URL plugin")
+        .expect("a fresh URL install still asks for approval");
+    assert_eq!(plan.name, "docs");
+    assert!(plan.existing_plugin.is_none());
+    assert!(!log.lock().unwrap().is_empty());
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn conversation_mcp_url_refuses_a_member_install_before_probe() {
+    use crate::commands::plugins::conversation;
+    let space = TestSpace::open().await;
+    let (member, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Eve", false, &[]).await;
+    let (url, log, server_task) = fake_mcp_server().await;
+    let refused = conversation::preflight(&space.plane, member, bot, &url, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Forbidden);
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "the role check runs before any probe"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
 async fn conversation_mcp_urls_refuse_secrets_and_ungrounded_hosts_before_probe_or_card() {
     use neha_loop::Recorder as _;
     let space = TestSpace::open().await;

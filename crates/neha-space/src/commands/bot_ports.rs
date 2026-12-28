@@ -1687,6 +1687,27 @@ pub(super) struct RunWebTools {
 }
 
 impl CommandPlane {
+    async fn web_search_subject(
+        &self,
+        space_id: Id,
+        acting: Id,
+    ) -> Result<Option<String>, &'static str> {
+        self.identity
+            .delegated_subject(acting)
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.subject_lookup_failed",
+                    %space_id,
+                    user_id = %acting,
+                    error = %error,
+                    "cannot resolve delegated subject for web search"
+                );
+                "web_search failed: cannot verify Account identity right now; try again shortly"
+            })
+    }
+
     /// Both the per-step tool offer and execution recheck settings and cooldowns
     /// against the Model bound to this Run, not the Bot's current default.
     pub(super) async fn resolve_run_web_tools(
@@ -1706,29 +1727,23 @@ impl CommandPlane {
             native_search_is_blocked,
         };
 
-        // A local setting takes precedence over the Deployment. Keep the
-        // Control Plane catalog read out of that path and out of state locks.
-        let delegated_for_search = self.delegated_models();
-        let (subject, deployment) = match delegated_for_search {
+        // A local setting takes precedence. Never skip an inherited Off, but
+        // don't make a local search depend on the Account identity store.
+        let delegated = self.delegated_models();
+        let needs_catalog = if delegated.is_some() {
+            let guard = state.read().map_err(|_| "the Space state is locked")?;
+            let solo = guard.is_solo_owner_container(chat, acting);
+            effective_web_search(&guard, acting, solo, None).1
+                == crate::model::web_search::WebSearchScope::Default
+        } else {
+            false
+        };
+        let needs_deployment = needs_catalog || provider.scope == ProviderScope::Deployment;
+        let upfront = delegated.filter(|_| needs_deployment);
+        let (subject, deployment) = match upfront {
             Some((space_id, delegated)) => {
-                let subject = self.identity.delegated_subject(acting).await.map_err(|error| {
-                    tracing::warn!(
-                        target: "neha::billing",
-                        event = "billing.subject_lookup_failed",
-                        %space_id,
-                        user_id = %acting,
-                        error = %error,
-                        "cannot resolve delegated subject for web search"
-                    );
-                    "web_search failed: cannot verify Account identity right now; try again shortly"
-                })?;
-                let needs_deployment = {
-                    let guard = state.read().map_err(|_| "the Space state is locked")?;
-                    let solo = guard.is_solo_owner_container(chat, acting);
-                    effective_web_search(&guard, acting, solo, None).1
-                        == crate::model::web_search::WebSearchScope::Default
-                };
-                let deployment = if needs_deployment {
+                let subject = self.web_search_subject(space_id, acting).await?;
+                let deployment = if needs_catalog {
                     delegated
                         .catalog(space_id, subject.clone())
                         .await
@@ -1786,17 +1801,27 @@ impl CommandPlane {
                 shared_audience: !solo,
             });
         }
-        let dedicated = resolve_client_search(
-            &search_scope,
-            &self.secrets,
-            delegated_for_search,
-            subject,
-            acting,
-            solo,
-            scope,
-            &effective,
-        )
-        .await;
+        let resolve = |host, subject| {
+            resolve_client_search(
+                &search_scope,
+                &self.secrets,
+                host,
+                subject,
+                acting,
+                solo,
+                scope,
+                &effective,
+            )
+        };
+        let mut dedicated = resolve(upfront, subject).await;
+        // A local setting with no usable key can still fall back to a matching
+        // hosted backend. Verify the subject before opening that path.
+        if dedicated.is_none()
+            && !needs_deployment
+            && let Some((space_id, _)) = delegated
+        {
+            dedicated = resolve(delegated, self.web_search_subject(space_id, acting).await?).await;
+        }
         let plan = decide(dedicated.as_ref().map(|search| search.source()));
         Ok(RunWebTools {
             plan,

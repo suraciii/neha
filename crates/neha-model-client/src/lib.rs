@@ -423,8 +423,9 @@ pub struct ModelClient {
     search: OnceLock<Result<Arc<reqwest::Client>, String>>,
     /// Auxiliary Model calls never follow redirects, even on trusted Providers.
     auxiliary: HttpPools,
-    /// Official search endpoints always use public DNS, even for Local Spaces.
-    public_search: OnceLock<Result<Arc<reqwest::Client>, String>>,
+    /// Official search endpoints use the deployment's web egress policy on the
+    /// auxiliary no-redirect, 40-second pool.
+    official_search: OnceLock<Result<Arc<reqwest::Client>, String>>,
 }
 
 /// One family of Provider HTTP pools.
@@ -574,7 +575,7 @@ impl ModelClient {
                 follow_redirects: false,
                 ..HttpPools::new(Some(AUX_SEARCH_TIMEOUT))
             },
-            public_search: OnceLock::new(),
+            official_search: OnceLock::new(),
         })
     }
 
@@ -597,7 +598,7 @@ impl ModelClient {
         })
     }
 
-    /// Returns a fresh resolver for per-redirect DNS preflight.
+    /// Returns a fresh Fetch-policy resolver for destination preflight.
     pub(crate) fn web_fetch_resolver(&self) -> neha_net::net::WebFetchResolver {
         neha_net::net::WebFetchResolver::new(self.security.clone())
     }
@@ -695,8 +696,10 @@ impl ModelClient {
         self.post_through(&self.unbounded, url, scope)
     }
 
-    /// A configured relay keeps the Provider's policy. The official API is
-    /// public-only at both preflight and connect time, including on Local.
+    /// A configured relay keeps the Provider's policy. The official API
+    /// follows the deployment's web egress policy, including Local Fake-IP
+    /// answers and the Hosted outbound allowlist, while still refusing
+    /// redirects under the auxiliary timeout.
     async fn post_aux_search(
         &self,
         url: &str,
@@ -706,17 +709,12 @@ impl ModelClient {
         let Some(host) = public_host else {
             return Ok(self.post_through(&self.auxiliary, url, scope)?);
         };
-        let security = neha_net::net::SecurityPolicy {
-            allow_private_endpoints: false,
-            outbound_proxy: self.security.outbound_proxy.clone(),
-            ..Default::default()
-        };
-        neha_net::net::WebFetchResolver::new(security.clone())
+        self.web_fetch_resolver()
             .resolve_allowed(host)
             .await
             .map_err(|_| web::WebError::Policy)?;
-        let pool = self.public_search.get_or_init(|| {
-            neha_net::net::apply_web_fetch_policy(self.auxiliary.builder(), &security)
+        let pool = self.official_search.get_or_init(|| {
+            neha_net::net::apply_web_fetch_policy(self.auxiliary.builder(), &self.security)
                 .map_err(|error| error.to_string())?
                 .build()
                 .map(Arc::new)
@@ -2630,6 +2628,78 @@ mod tests {
         assert_eq!(proxied_hits.load(Ordering::SeqCst), 1);
 
         direct_task.abort();
+        proxy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn official_aux_search_follows_the_deployment_egress_policy_without_redirects() {
+        let proxy_app =
+            Router::new().fallback(|| async { (StatusCode::FOUND, [("location", "/final")]) });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let proxy_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, proxy_app).await;
+        });
+
+        let hosted = ModelClient::new(neha_net::net::SecurityPolicy {
+            allow_private_endpoints: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let local = ModelClient::new(neha_net::net::SecurityPolicy {
+            allow_private_endpoints: true,
+            outbound_proxy: Some(Arc::from(format!("http://{proxy_addr}"))),
+            ..Default::default()
+        })
+        .unwrap();
+        let allowlisted = ModelClient::new(neha_net::net::SecurityPolicy {
+            allow_private_endpoints: false,
+            outbound_proxy: Some(Arc::from(format!("http://{proxy_addr}"))),
+            outbound_allowlist: Arc::from(vec![
+                neha_net::net::OutboundAllowEntry::parse("10.0.0.0/8").unwrap(),
+            ]),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let endpoint = "https://api.deepseek.com/chat/completions";
+        for (client, host) in [
+            (&hosted, "198.18.0.1"),
+            (&hosted, "127.0.0.1"),
+            (&hosted, "169.254.169.254"),
+            (&local, "127.0.0.1"),
+            (&local, "169.254.169.254"),
+        ] {
+            assert!(
+                matches!(
+                    client
+                        .post_aux_search(endpoint, ProviderScope::Space, Some(host))
+                        .await,
+                    Err(crate::web::WebError::Policy)
+                ),
+                "the deployment policy keeps refusing {host}"
+            );
+        }
+
+        for (client, host) in [(&local, "198.18.0.1"), (&allowlisted, "10.255.255.1")] {
+            let response = client
+                .post_aux_search(
+                    &format!("http://{host}/v1/chat/completions"),
+                    ProviderScope::Space,
+                    Some(host),
+                )
+                .await
+                .unwrap()
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::FOUND,
+                "{host} reaches the policy pool and stops at the redirect"
+            );
+        }
+
         proxy_task.abort();
     }
 

@@ -257,13 +257,14 @@ describe("action Card navigation", () => {
     );
   });
 
-  it("previews an Admin's add_url action without installing it", async () => {
+  it.each([
+    { name: "Alpha", slug: "alpha" },
+    { name: "My Team Server For AlphaPilot Production", slug: "my-team-server-for-alphapilo" },
+    { name: "量化交易", slug: undefined },
+  ])("previews an Admin's add_url for $name without installing it", async ({ name, slug }) => {
     const url = "https://mcp.example.com/@alpha/mcp";
-    space.urlPreviews[url] = urlPluginPreview({ plugin: { url, name: "alpha" } });
-    const view = await openActionInChat(
-      { kind: "plugins", add_url: url, name: "Alpha" },
-      "Connect Alpha",
-    );
+    space.urlPreviews[url] = urlPluginPreview({ plugin: { url, name: slug ?? "alpha" } });
+    const view = await openActionInChat({ kind: "plugins", add_url: url, name }, "Connect Alpha");
     expect(view.container.querySelector("[data-action-url]")?.textContent).toBe(url);
     clickAction(view);
 
@@ -271,9 +272,9 @@ describe("action Card navigation", () => {
       expect(view.baseElement.querySelector('[data-plugins-tab="discover"]')).toBeTruthy(),
     );
     await waitFor(() => expect(space.asked).toContain("plugin_preview_url"));
-    expect(space.frames.find((frame) => frame.name === "plugin_preview_url")?.args).toEqual({
+    expect(space.frames.find((frame) => frame.name === "plugin_preview_url")?.args).toStrictEqual({
       url,
-      name: "Alpha",
+      ...(slug === undefined ? {} : { name: slug }),
       from_public_directory: false,
     });
     await waitFor(() =>

@@ -52,7 +52,12 @@ pub async fn deepseek_aux_search(
     }) = &result
     {
         let lower = detail.to_ascii_lowercase();
-        if lower.contains("web_search") && contains_native_rejection_phrase(&lower) {
+        // Only Messages sends `thinking`. Remember an incompatible proxy rather
+        // than replaying the query or dropping the search tool on a retry.
+        let refused_field = lower.contains("web_search")
+            || (request.protocol == ProviderProtocol::AnthropicMessages
+                && lower.contains("thinking"));
+        if refused_field && contains_native_rejection_phrase(&lower) {
             block_native_search(
                 request.provider,
                 request.base_url,
@@ -97,7 +102,8 @@ async fn search(
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|s| s.starts_with("text/event-stream"));
+        .and_then(|s| s.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"));
     let bytes = successful_body(response, request.api_key).await?;
     let mut reply = SearchReply {
         secrets: neha::redact::SecretSet::single(request.api_key),
@@ -153,8 +159,10 @@ fn aux_body(request: &DeepSeekAuxRequest<'_>, query: &str) -> Value {
             "tools": [{"type":"web_search_20250305", "name":"web_search", "max_uses":3}],
             "thinking": {"type":"disabled"},
         }),
+        // Budget for reasoning as well as output. Not all Chat-compatible
+        // endpoints accept a vendor-specific switch to disable thinking.
         ProviderProtocol::ChatCompletions => json!({
-            "model": request.model, "max_tokens": 1024,
+            "model": request.model, "max_tokens": MAX_AUX_OUTPUT_TOKENS,
             "messages": [{"role":"user", "content":prompt}],
             "tools": [{"type":"deepseek_web_search"}],
             "stream": true, "stream_options": {"include_usage":true},
@@ -180,56 +188,85 @@ fn array(value: &Value) -> &[Value] {
 impl SearchReply {
     fn observe(&mut self, protocol: ProviderProtocol, bytes: &[u8]) -> Result<(), WebError> {
         let frame: Value = serde_json::from_slice(bytes).map_err(|_| WebError::Protocol)?;
+        // A failed terminal frame may be the only one reporting billable usage.
+        let usage = match protocol {
+            ProviderProtocol::AnthropicMessages => anthropic::reported_usage(&frame),
+            ProviderProtocol::ChatCompletions => openai_chat::reported_usage(&frame),
+            ProviderProtocol::OpenAiResponses => openai_responses::reported_usage(&frame),
+        };
+        if let Some(usage) = usage {
+            self.usage = usage;
+        }
         if !frame["error"].is_null() || frame["type"] == "response.failed" {
             return Err(WebError::NoSearchResults(self.usage));
         }
-        let usage = match protocol {
-            ProviderProtocol::AnthropicMessages => {
-                for block in array(&frame["content"]) {
-                    if block["type"] == "web_search_tool_result" && block["content"].is_array() {
-                        for item in array(&block["content"]) {
-                            if item["type"] == "web_search_result" {
-                                self.source(item);
-                            }
-                        }
-                    }
-                }
-                anthropic::reported_usage(&frame)
-            }
+        match protocol {
+            ProviderProtocol::AnthropicMessages => self.anthropic_results(array(&frame["content"])),
             ProviderProtocol::ChatCompletions => {
                 for choice in array(&frame["choices"]) {
                     for key in ["delta", "message"] {
                         self.server_calls(&choice[key]["server_tool_calls"]);
                     }
                 }
-                openai_chat::reported_usage(&frame)
             }
             ProviderProtocol::OpenAiResponses => {
                 for output in [&frame, &frame["response"], &frame["item"], &frame["delta"]] {
+                    self.server_call(output);
                     self.server_calls(&output["server_tool_calls"]);
+                    self.server_calls(&output["output"]);
                     for item in array(&output["output"]) {
                         self.server_calls(&item["server_tool_calls"]);
                     }
                 }
-                openai_responses::reported_usage(&frame)
             }
-        };
-        if let Some(usage) = usage {
-            self.usage = usage;
         }
         Ok(())
+    }
+
+    fn anthropic_results(&mut self, blocks: &[Value]) {
+        for block in blocks {
+            if block["type"] == "web_search_tool_result" {
+                for item in array(&block["content"]) {
+                    if item["type"] == "web_search_result" {
+                        self.source(item);
+                    }
+                }
+            }
+        }
+        // Citations may precede results. They can supply an excerpt, never a URL.
+        for block in blocks.iter().filter(|b| b["type"] == "text") {
+            for citation in array(&block["citations"]) {
+                if let Some(url) = citation["url"].as_str()
+                    && let Some(item) = self
+                        .items
+                        .iter_mut()
+                        .find(|item| item.snippet.is_none() && item.url == url)
+                    && !self.secrets.contains_in_json(citation)
+                    && let Some(cited) = dedicated_search_result_item(citation, "cited_text")
+                {
+                    item.snippet = cited.snippet;
+                }
+            }
+        }
     }
 
     fn server_calls(&mut self, groups: &Value) {
         for group in array(groups) {
             for call in array(&group["calls"]).iter().chain([group]) {
-                if call["type"] != "deepseek_web_search" || call["status"] == "failed" {
-                    continue;
-                }
-                for source in array(&call["sources"]) {
-                    self.source(source);
-                }
+                self.server_call(call);
             }
+        }
+    }
+
+    fn server_call(&mut self, call: &Value) {
+        if call["type"] != "deepseek_web_search" || call["status"] == "failed" {
+            return;
+        }
+        for source in array(&call["sources"])
+            .iter()
+            .chain(array(&call["action"]["sources"]))
+        {
+            self.source(source);
         }
     }
 
