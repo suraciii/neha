@@ -769,6 +769,9 @@ pub fn rank_candidates(
     let mut very_rare_entities = vec![false; terms.len()];
     let mut by_message: HashMap<Id, (MessageView, Vec<usize>)> = HashMap::new();
     for (index, (term, rows)) in terms.iter().zip(hits).enumerate() {
+        // Display-only card rows are never recalled and never make a term look
+        // common.
+        let rows: Vec<MessageView> = rows.into_iter().filter(speaks_to_the_model).collect();
         if rows.len() > RARE_MAX_HITS {
             continue;
         }
@@ -776,9 +779,6 @@ pub fn rank_candidates(
             very_rare_entities[index] = true;
         }
         for message in rows {
-            if !speaks_to_the_model(&message) {
-                continue;
-            }
             by_message
                 .entry(message.id)
                 .and_modify(|(_, matched)| matched.push(index))

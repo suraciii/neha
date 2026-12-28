@@ -56,6 +56,7 @@ pub use compaction::{
 pub use guards::{bound_ssh_decision_holds, draining_refusal, exceeded_budget};
 pub use handoff::{HANDOFF_NOTE, group_bot_members, resolve_handoff_target};
 pub use log::RunLog;
+pub(crate) use log::plan_flushed_note;
 pub use mcp::{
     COMPUTER_MCP_DISCOVERY_BUDGET, COMPUTER_MCP_STARTUP_BUDGET, ComputerMcpSource, ExposedMcpTool,
     LOAD_DEFINITIONS_MAX_BYTES, MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, McpCatalog,

@@ -200,8 +200,9 @@ async fn a_compacted_chat_recalls_the_original_words_with_the_history_tools() {
     let recall_run: Id =
         serde_json::from_value(third_result["run"].clone()).expect("the recall run is recorded");
 
-    // The third run compacted the Chat before it asked the Model: the request
-    // reads a summary instead of the span that held the detail.
+    // The background compaction committed before the third run asked the
+    // Model: the request reads a summary instead of the span that held the
+    // detail.
     let requests = recorded.lock().unwrap().clone();
     let main = &requests[request_before_first_history_answer(&requests)];
     let history: Vec<String> = main["messages"]

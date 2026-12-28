@@ -290,9 +290,10 @@ impl RunUsageMeter {
     /// of a budget stays available for the foreground conversation.
     #[must_use]
     pub fn for_background_compaction(&self) -> Arc<Self> {
-        let mut meter = self.for_model_call(UsageCallKind::Compaction);
-        meter.skip_when_low_budget = true;
-        Arc::new(meter)
+        Arc::new(
+            self.for_model_call(UsageCallKind::Compaction)
+                .skipping_when_low_budget(),
+        )
     }
 
     /// Auxiliary searches use this Run's Model tokens, not a per-search fee.

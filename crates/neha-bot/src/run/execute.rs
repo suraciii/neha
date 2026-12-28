@@ -45,7 +45,7 @@ use neha_record::store::{AppendRequest, ProjectedStore};
 use super::journal::{
     CallIndex, Compactor, InstructionState, McpCatalog, PreparedCompaction, PromptParts,
     ReasoningRedactor, RunLog, RunRecorder, ToolCatalog, TrustedMcp, append_compacted_references,
-    summary_message, summary_up_to_at,
+    plan_flushed_note, summary_message, summary_up_to_at,
 };
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
@@ -338,15 +338,16 @@ pub async fn compact_history(
         plan.thread,
         plan.up_to_seq,
     );
-    let before_span_tokens = neha_loop::estimate_tokens(&plan.span, &[]);
-    let after_summary_tokens =
-        neha_loop::estimate_tokens(&[summary_message(&summary, plan.up_to_seq, up_to_at)], &[]);
-    let before_total_tokens =
-        neha_loop::estimate_tokens_with_system(Some(&system), &history, &tools);
-    let after_total_tokens = before_total_tokens
-        .saturating_sub(before_span_tokens)
-        .saturating_add(after_summary_tokens);
-    if !compactor.admit_compaction(before_span_tokens, after_summary_tokens, after_total_tokens) {
+    if !summary_admits(
+        compactor,
+        &system,
+        &history,
+        &tools,
+        &plan.span,
+        &summary,
+        plan.up_to_seq,
+        up_to_at,
+    ) {
         return (history, history_cursors, initial_memory_window);
     }
     if let Err(error) = log
@@ -1667,6 +1668,34 @@ async fn attach_turn_pictures(
         .await;
 }
 
+/// Runs the Post-Admission gate over one summary candidate.
+///
+/// Both Pressure and Overflow refuse a summary that is not strictly smaller
+/// than the span it replaces. The total prompt estimate mirrors the trigger's
+/// measurement (system + history + tools), with the replaced span's tokens
+/// swapped for the summary's.
+#[allow(clippy::too_many_arguments)]
+fn summary_admits(
+    compactor: &Compactor<'_>,
+    system: &LoopMessage,
+    history: &[LoopMessage],
+    tools: &[neha_loop::ToolSpec],
+    span: &[LoopMessage],
+    summary: &str,
+    up_to_seq: neha::seq::Seq,
+    up_to_at: Option<neha::time::Timestamp>,
+) -> bool {
+    let before_span_tokens = estimate_tokens(span, &[]);
+    let after_summary_tokens =
+        estimate_tokens(&[summary_message(summary, up_to_seq, up_to_at)], &[]);
+    let before_total_tokens = estimate_tokens_with_system(Some(system), history, tools);
+    let after_total_tokens = before_total_tokens
+        .saturating_sub(before_span_tokens)
+        .saturating_add(after_summary_tokens);
+
+    compactor.admit_compaction(before_span_tokens, after_summary_tokens, after_total_tokens)
+}
+
 /// Everything one background pre-compaction needs after its Run returned.
 ///
 /// The spawned task owns all of this, so it never borrows the Run's recorder,
@@ -1828,7 +1857,17 @@ async fn run_background_compaction(
     match result {
         None | Some(BackgroundCompactionResult::Skipped) => guard.skip(),
         Some(BackgroundCompactionResult::Done) => guard.succeed(),
-        Some(BackgroundCompactionResult::Failed(up_to_seq)) => guard.fail(up_to_seq),
+        Some(BackgroundCompactionResult::Failed(up_to_seq)) => {
+            tracing::warn!(
+                target: "neha::compaction",
+                event = "compaction.background_failed",
+                bot = %job.bot,
+                chat = %job.chat,
+                up_to_seq = up_to_seq.map(|seq| seq.as_i64()),
+                "the background pre-compaction failed or was rejected"
+            );
+            guard.fail(up_to_seq);
+        }
     }
 }
 
@@ -1967,10 +2006,11 @@ async fn background_compaction_inner(
         cache_key: job.cache_key.clone(),
         overflow_attempted: false,
     };
-    // A scope-only Run log lets the silent note turn reuse the exact write
-    // path a foreground compaction uses (membership check, approvals lock,
-    // memory planning, and tombstone filtering); note writes do not require
-    // the Run to still be active.
+    // A scope-only Run log lets the silent note turn reuse the exact prompt,
+    // tombstone, and membership helpers a foreground compaction uses. The
+    // note events themselves go through `plan_flushed_note` and a direct
+    // append, because a completed Run is no longer active and `RunLog::append`
+    // would refuse them.
     let log = RunLog {
         plane: deps.plane.as_ref(),
         deps,
@@ -2005,11 +2045,72 @@ async fn background_compaction_inner(
         let notes = compactor
             .flush_with_tombstones(&conversation, &job.web_tools, &tombstones)
             .await;
-        if runs.draining() || deps.is_closed() {
-            return Skipped;
+        // An inactive member gets no silent notes; the compaction may still
+        // finish and summarize.
+        if deps.plane.host.admit_write(job.acting, true).await.is_ok() {
+            let blocked: std::collections::HashSet<String> = tombstones
+                .iter()
+                .map(|text| neha::memory::normalize_memory_match_key(text))
+                .filter(|text| !text.is_empty())
+                .collect();
+            for note in notes {
+                if !blocked.is_empty()
+                    && blocked.contains(&neha::memory::normalize_memory_match_key(&note.text))
+                {
+                    continue;
+                }
+                let planned = match plan_flushed_note(
+                    &deps.plane.locks,
+                    store,
+                    state,
+                    job.bot,
+                    job.acting,
+                    job.chat,
+                    job.run,
+                    &note,
+                )
+                .await
+                {
+                    Err(()) => break,
+                    Ok(None) => continue,
+                    Ok(Some(planned)) => planned,
+                };
+                let (_write, draft) = planned;
+                // The approvals lock is held across the Bot gate, the same
+                // order a foreground memory write takes. Unlike a live Run's
+                // append, this path checks draining and liveness instead of
+                // Run activity.
+                let _gate = runs.gate(job.bot).await;
+                if runs.draining() || deps.is_closed() {
+                    return Skipped;
+                }
+                let alive = state.read().is_ok_and(|state| {
+                    state.bots.contains_key(&job.bot)
+                        && StateAccess::container_kind(&*state, job.chat).is_some()
+                });
+                if !alive {
+                    return Skipped;
+                }
+                let command = Id::new();
+                if let Err(error) = store
+                    .append(AppendRequest::new(
+                        command,
+                        format!("run.record:{command}"),
+                        vec![draft],
+                    ))
+                    .await
+                {
+                    tracing::warn!(
+                        target: "neha::store",
+                        event = "store.fail",
+                        operation = "record_compaction_note",
+                        error_message = scrub_error(&error.to_string()).as_str(),
+                        "cannot record a compaction note"
+                    );
+                    break;
+                }
+            }
         }
-        log.write_flushed_notes_with_tombstones(notes, &tombstones)
-            .await;
     }
     let system_message = LoopMessage::system(system);
     let Some(summary) = compactor
@@ -2035,23 +2136,25 @@ async fn background_compaction_inner(
         plan.thread,
         plan.up_to_seq,
     );
-    let before_span_tokens = estimate_tokens(&plan.span, &[]);
-    let after_summary_tokens =
-        estimate_tokens(&[summary_message(&summary, plan.up_to_seq, up_to_at)], &[]);
-    let before_total_tokens =
-        estimate_tokens_with_system(Some(&system_message), &post_run_history, &job.web_tools);
-    let after_total_tokens = before_total_tokens
-        .saturating_sub(before_span_tokens)
-        .saturating_add(after_summary_tokens);
-    if !compactor.admit_compaction(before_span_tokens, after_summary_tokens, after_total_tokens) {
+    if !summary_admits(
+        &compactor,
+        &system_message,
+        &post_run_history,
+        &job.web_tools,
+        &plan.span,
+        &summary,
+        plan.up_to_seq,
+        up_to_at,
+    ) {
         return Failed(Some(plan.up_to_seq));
     }
+    let up_to_seq = plan.up_to_seq;
     let prepared = PreparedCompaction {
         chat: job.chat,
         thread: plan.thread,
         bot: job.bot,
         acting: job.acting,
-        up_to_seq: plan.up_to_seq,
+        up_to_seq,
         summary,
     };
     // The foreground lane may have received a new message while the summary
@@ -2072,7 +2175,12 @@ async fn background_compaction_inner(
     {
         Ok(Some(latest)) if latest.up_to_seq >= prepared.up_to_seq => return Done,
         Ok(_) => {}
-        Err(_) => return Skipped,
+        // A transient read failure must not throw away a summary the Model
+        // already produced: stage it for the next idle flush to check again.
+        Err(_) => {
+            runs.store_pending_background_compaction(job.bot, job.chat, job.thread, prepared);
+            return Done;
+        }
     }
     let Ok(data) = serde_json::to_value(Compacted {
         chat: prepared.chat,
@@ -2086,13 +2194,23 @@ async fn background_compaction_inner(
     let command = Id::new();
     let draft = EventDraft::new(EventKind::ChatCompacted, Author::Bot(prepared.bot), data)
         .acting(prepared.acting);
-    let _ = store
+    if let Err(error) = store
         .append(AppendRequest::new(
             command,
             format!("run.record:{command}"),
             vec![draft],
         ))
-        .await;
+        .await
+    {
+        tracing::warn!(
+            target: "neha::store",
+            event = "store.fail",
+            operation = "record_background_compaction",
+            error_message = scrub_error(&error.to_string()).as_str(),
+            "cannot record a background compaction"
+        );
+        return Failed(Some(up_to_seq));
+    }
 
     Done
 }

@@ -161,11 +161,11 @@ impl HistoryRequest {
     ///
     /// The snapshot freezes at `completion_seq`, the last event the completed
     /// Run wrote, so it includes the Run's final reply and excludes every
-    /// Message written after it. The Run row is read from the store by
-    /// [`Self::run`] instead of the live hot state, so a background task can
-    /// load the snapshot after the Run left memory. No steers or deliveries
-    /// are named: the compaction reads the Chat history those Messages already
-    /// belong to.
+    /// Message written after it. The Run row is read from the store by the
+    /// request's `run` identifier instead of the live hot state, so a
+    /// background task can load the snapshot after the Run left memory. No
+    /// steers or deliveries are named: the compaction reads the Chat history
+    /// those Messages already belong to.
     #[must_use]
     pub fn for_post_run_compaction(
         run: Id,

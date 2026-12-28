@@ -49,6 +49,100 @@ async fn scripted_text_provider(
     (format!("http://{addr}/v1"), requests, task)
 }
 
+/// Starts one local Provider that answers a silent memory flush with a note,
+/// a compaction summary with a short sentence, and other Chat completions with
+/// `reply`.
+async fn note_flushing_provider(
+    reply: &'static str,
+) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+    use axum::routing::post;
+    use axum::{Json, Router};
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<serde_json::Value>| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                let last = body["messages"]
+                    .as_array()
+                    .and_then(|messages| messages.last())
+                    .and_then(|message| message["content"].as_str())
+                    .unwrap_or_default();
+                let answer = if last.starts_with("Write down the important facts") {
+                    "[{\"text\":\"The User keeps deploy notes in eng/deploy.md.\"}]"
+                } else if last.starts_with("You are performing a context checkpoint compaction") {
+                    "Earlier the owner asked to keep the deploy notes current."
+                } else {
+                    reply
+                };
+                let body = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices": [{"delta": {"content": answer}}]})
+                );
+                Response::builder()
+                    .header(CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(body))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}/v1"), requests, task)
+}
+
+/// Registers a commit observer that signals when a `ChatCompacted` commits.
+fn watch_for_chat_compaction(
+    store: &neha_record::store::ProjectedStore,
+) -> Arc<tokio::sync::Notify> {
+    let compacted = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&compacted);
+    store.add_commit_observer(Arc::new(move |events: &[neha::record::Event]| {
+        if events
+            .iter()
+            .any(|event| event.kind == EventKind::ChatCompacted)
+        {
+            signal.notify_one();
+        }
+    }));
+    compacted
+}
+
+/// Waits for the observed `ChatCompacted` commit to appear in the Chat's view.
+async fn wait_for_chat_compaction(
+    space: &TestSpace,
+    bot: Id,
+    chat: Id,
+    compacted: &tokio::sync::Notify,
+) -> neha_record::state::CompactionView {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(view) = space
+                .plane
+                .store
+                .reader()
+                .compaction(chat, None, bot)
+                .await
+                .unwrap()
+            {
+                return view;
+            }
+            compacted.notified().await;
+        }
+    })
+    .await
+    .expect("the background compaction commits a summary")
+}
+
 /// Starts one local Provider whose Chat completion is cut at the output limit
 /// after writing `text`.
 async fn truncated_text_provider(
@@ -115,6 +209,12 @@ impl RunSpace {
     async fn open() -> Self {
         let (base_url, provider_requests, provider_task) =
             scripted_text_provider("the answer").await;
+        Self::open_with_provider(base_url, provider_requests, provider_task).await
+    }
+
+    async fn open_with_note_flush() -> Self {
+        let (base_url, provider_requests, provider_task) =
+            note_flushing_provider("the answer").await;
         Self::open_with_provider(base_url, provider_requests, provider_task).await
     }
 
@@ -1388,26 +1488,11 @@ async fn a_successful_run_triggers_a_background_pre_compaction_that_commits_a_su
             .is_none(),
         "the first turn stays below the soft line"
     );
+    let compacted = watch_for_chat_compaction(&fixture.space.plane.store);
     let second = fixture.send(&format!("second turn {filler}")).await;
     wait_run_terminal(&fixture.space, second).await;
-    let compaction = tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            if let Some(view) = fixture
-                .space
-                .plane
-                .store
-                .reader()
-                .compaction(fixture.chat, None, fixture.bot)
-                .await
-                .unwrap()
-            {
-                return view;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the background compaction commits a summary");
+    let compaction =
+        wait_for_chat_compaction(&fixture.space, fixture.bot, fixture.chat, &compacted).await;
     let messages = fixture
         .space
         .plane
@@ -1428,6 +1513,42 @@ async fn a_successful_run_triggers_a_background_pre_compaction_that_commits_a_su
         compaction.summary.contains("the answer"),
         "the background summary is the Model's answer: {}",
         compaction.summary
+    );
+    fixture.shutdown().await;
+}
+
+/// The silent flush inside a background pre-compaction records the note it
+/// found even though the triggering Run has already finished.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_pre_compaction_records_the_notes_its_silent_flush_found() {
+    let fixture = RunSpace::open_with_note_flush().await;
+    let filler = "context ".repeat(20_000);
+    let first = fixture.send(&format!("first turn {filler}")).await;
+    wait_run_terminal(&fixture.space, first).await;
+    let compacted = watch_for_chat_compaction(&fixture.space.plane.store);
+    let second = fixture.send(&format!("second turn {filler}")).await;
+    wait_run_terminal(&fixture.space, second).await;
+    let compaction =
+        wait_for_chat_compaction(&fixture.space, fixture.bot, fixture.chat, &compacted).await;
+    assert!(
+        compaction.summary.contains("keep the deploy notes current"),
+        "the background summary is the Model's answer: {}",
+        compaction.summary
+    );
+    let memories = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .bot_memories(fixture.bot, true)
+        .await
+        .unwrap();
+    assert!(
+        memories.iter().any(|entry| {
+            entry.kind == neha::memory::MemoryKind::Note
+                && entry.text == "The User keeps deploy notes in eng/deploy.md."
+        }),
+        "the background silent flush records its note: {memories:?}"
     );
     fixture.shutdown().await;
 }

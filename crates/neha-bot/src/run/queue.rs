@@ -20,12 +20,13 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use neha::id::Id;
 use neha::record::{Author, Compacted, EventDraft, EventKind, RunOrigin, RunQueued};
 use neha::seq::Seq;
 use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
 
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
@@ -147,6 +148,10 @@ struct BackgroundLaneState {
     /// Whether a background task for this lane is running right now.
     in_flight: bool,
     /// Consecutive summary failures, indexing the backoff schedule.
+    ///
+    /// A skipped attempt (below the soft line, no cut, stop, or drain) neither
+    /// increments nor clears this: the lane has not succeeded since the last
+    /// failure, so the next real summary failure keeps escalating the backoff.
     consecutive_failures: u32,
     /// The last cut a background summary failed on.
     last_failed_up_to_seq: Option<Seq>,
@@ -964,6 +969,30 @@ impl RunQueue {
         state.pending_commit = Some(prepared);
     }
 
+    /// Puts a staged summary back after a transient read failure, unless a
+    /// newer cut was staged meanwhile.
+    fn restore_pending_background_compaction(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        prepared: PreparedCompaction,
+    ) {
+        let mut lanes = self
+            .bg_compactions
+            .lanes
+            .lock()
+            .expect("background compactions lock");
+        let state = lanes.entry((bot, chat, thread)).or_default();
+        if state
+            .pending_commit
+            .as_ref()
+            .is_none_or(|pending| pending.up_to_seq < prepared.up_to_seq)
+        {
+            state.pending_commit = Some(prepared);
+        }
+    }
+
     /// Test seam: stages one summary the way a finished background task would.
     #[cfg(any(test, feature = "test-support"))]
     pub fn stage_background_compaction_for_test(
@@ -1013,7 +1042,16 @@ impl RunQueue {
         {
             Ok(Some(latest)) if latest.up_to_seq >= prepared.up_to_seq => return,
             Ok(_) => {}
-            Err(_) => return,
+            Err(_) => {
+                // Keep the staged summary for the next idle check.
+                self.restore_pending_background_compaction(
+                    prepared.bot,
+                    prepared.chat,
+                    prepared.thread,
+                    prepared,
+                );
+                return;
+            }
         }
         let Ok(data) = serde_json::to_value(Compacted {
             chat: prepared.chat,
@@ -1027,13 +1065,22 @@ impl RunQueue {
         let command = Id::new();
         let draft = EventDraft::new(EventKind::ChatCompacted, Author::Bot(prepared.bot), data)
             .acting(prepared.acting);
-        let _ = store
+        if let Err(error) = store
             .append(AppendRequest::new(
                 command,
                 format!("run.record:{command}"),
                 vec![draft],
             ))
-            .await;
+            .await
+        {
+            tracing::warn!(
+                target: "neha::store",
+                event = "store.fail",
+                operation = "record_background_compaction",
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "cannot record a staged background compaction"
+            );
+        }
     }
 
     /// Test seam: commits a staged background summary now that the lane is
@@ -7368,7 +7415,7 @@ mod background_compaction_tests {
         queue.shutdown().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn background_compaction_failure_backs_off_only_its_own_lane() {
         let queue = Arc::new(RunQueue::new());
         let (bot, chat) = (Id::new(), Id::new());
@@ -7390,6 +7437,16 @@ mod background_compaction_tests {
                 .begin_background_compaction(bot, Id::new(), None)
                 .is_some(),
             "another lane stays eligible"
+        );
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(
+            queue.begin_background_compaction(bot, chat, None).is_none(),
+            "the first backoff is 60 seconds"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(
+            queue.begin_background_compaction(bot, chat, None).is_some(),
+            "the lane is eligible again once its backoff expires"
         );
         queue.shutdown().await;
     }

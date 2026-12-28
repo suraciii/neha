@@ -274,6 +274,68 @@ mod tests {
         assert!(hidden.contains("limit was reached"), "{hidden}");
     }
 
+    #[tokio::test]
+    async fn a_background_compaction_meter_skips_below_a_fifth_of_the_member_budget() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            neha_record_sql::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let user_id = Id::new();
+        let now = Timestamp::now();
+        store
+            .set_quota_policy(&StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(10_000),
+                ..StoredQuotaPolicy::default()
+            })
+            .await
+            .expect("the quota policy");
+        store
+            .record_usage(&summary_model_row(user_id, &now.date(), 8_001))
+            .await
+            .expect("less than a fifth of the month remains");
+        let pricing = ModelPricing {
+            input: 1_000_000,
+            output: 1_000_000,
+            ..ModelPricing::free()
+        };
+        let meter = RunUsageMeter::new(
+            store.clone(),
+            Arc::clone(&clock),
+            None,
+            None,
+            user_id,
+            Id::new(),
+            "Bot".to_owned(),
+            Id::new(),
+            UsageCallKind::Compaction,
+            ProviderScope::Space,
+            Id::new(),
+            "Space Provider".to_owned(),
+            Id::new(),
+            "priced-model".to_owned(),
+            Some(pricing),
+        );
+
+        let skipped = meter
+            .for_background_compaction()
+            .begin_attempt(CallEstimate::default())
+            .await
+            .expect_err("a background compaction yields quietly below a fifth");
+        assert_eq!(skipped, QuotaRefusal::LowBudgetSkipped.message());
+        assert!(
+            meter
+                .for_compaction()
+                .begin_attempt(CallEstimate::default())
+                .await
+                .is_ok(),
+            "a foreground compaction is still admitted below a fifth"
+        );
+    }
+
     #[test]
     fn unsynced_deployment_tracking_is_scoped_per_space() {
         let space_a = Id::new();
