@@ -1046,7 +1046,7 @@ pub(crate) async fn set_state_from_bot(
     .await?;
     if !appended.existing && owns_claim && effective == TaskState::Draft {
         crate::commands::runs::release_ended_executions(&context, &appended.events);
-        if let Some(worker) = context.worker {
+        if let Some(worker) = context.worker() {
             worker.clear_deferred_wakes_for_thread(view.group, view.thread);
         }
     }

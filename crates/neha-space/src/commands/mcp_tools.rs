@@ -413,10 +413,10 @@ pub(super) async fn mcp_tools(
 ) -> Result<Outcome, ApiError> {
     // Capture first: a change after this point either appears in the view read
     // below or invalidates the generation before the result can be cached.
-    let generation = context.mcp_tools.generation();
+    let generation = context.mcp_tools().generation();
     let view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -433,19 +433,19 @@ pub(super) async fn mcp_tools(
         view
     };
     let key = (server, account.id);
-    if let Some(result) = context.mcp_tools.get(key) {
+    if let Some(result) = context.mcp_tools().get(key) {
         return Ok(read_outcome(result));
     }
     let deployment = context.deployment_plugins().await?;
     let discovered = discover_server_tools(
-        context.secrets,
+        context.secrets(),
         account.id,
         &view,
         &CommandMcp {
-            security: context.config.policy.security.clone(),
-            oauth: context.oauth,
+            security: context.config().policy.security.clone(),
+            oauth: context.oauth(),
             deployment: &deployment.oauth_clients,
-            mcp_tools: Some(context.mcp_tools),
+            mcp_tools: Some(context.mcp_tools()),
         },
     )
     .await;
@@ -518,7 +518,7 @@ pub(super) async fn mcp_tools(
         &result,
         "the MCP tool list is too large to show in one response",
     )?;
-    context.mcp_tools.put(
+    context.mcp_tools().put(
         key,
         generation,
         result.clone(),

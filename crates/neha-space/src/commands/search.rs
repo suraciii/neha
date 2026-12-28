@@ -75,7 +75,7 @@ pub(super) async fn search(
     };
     let (readable_chats, initial_scoped_bot) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut chats = state
@@ -105,7 +105,7 @@ pub(super) async fn search(
         .map(|position| (position.at, position.id));
     let candidate_limit = limit + 1;
     let raw_messages = context
-        .store
+        .store()
         .reader()
         .search_messages_before(
             &needle,
@@ -119,7 +119,7 @@ pub(super) async fn search(
         .await
         .map_err(store_error)?;
     let raw_files = context
-        .store
+        .store()
         .reader()
         .search_files_before(
             &needle,
@@ -147,7 +147,7 @@ pub(super) async fn search(
         let mut after = page_after;
         loop {
             let batch = context
-                .store
+                .store()
                 .reader()
                 .search_pages_after(
                     &needle,
@@ -170,7 +170,7 @@ pub(super) async fn search(
                 .expect("a non-empty Page batch has a last row");
             let complete = {
                 let state = context
-                    .state
+                    .state()
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 let scoped_bot = arguments
@@ -217,7 +217,7 @@ pub(super) async fn search(
         });
     }
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     // Bot results keep the current usable-Bot scope. Chat content uses the

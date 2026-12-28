@@ -284,10 +284,10 @@ pub(crate) fn computer_update_notices(
         .filter_map(|computer| {
             let view = viewed_computer(
                 computer,
-                context.runtime,
-                context.links,
-                context.ssh,
-                context.worker,
+                context.runtime(),
+                context.links(),
+                context.ssh(),
+                context.worker(),
                 context.compute_meter(),
             );
             let status = view.update_status?;

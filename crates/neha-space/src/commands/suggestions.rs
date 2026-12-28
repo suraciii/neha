@@ -759,14 +759,14 @@ pub(crate) async fn chat_suggestions(
     let locale = Locale::parse(locale);
     let (bot_view, solo_local) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot_view = state
             .can_use_bot(bot, account.id)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-        let solo_local = super::space_info::is_solo_local(context.deployment, &state);
+        let solo_local = super::space_info::is_solo_local(context.deployment(), &state);
         (bot_view, solo_local)
     };
     // A Bot imported from a template answers with its own starter prompts
@@ -783,7 +783,7 @@ pub(crate) async fn chat_suggestions(
     let input = serialize_within_budget(&mut suggestion_context)?;
     let rules = suggestion_context.rules();
     let fingerprint = fingerprint(AssistKind::ChatSuggestions, SUGGESTION_SYSTEM, &input);
-    if let Some(suggestions) = context.plane.suggestions.get(account.id, fingerprint) {
+    if let Some(suggestions) = context.suggestions().get(account.id, fingerprint) {
         return answer(ChatSuggestionsResult {
             suggestions,
             from_model: true,
@@ -793,7 +793,7 @@ pub(crate) async fn chat_suggestions(
     // Concurrent opens of the same empty Chat share one Model call and its
     // outcome. The leader starts the call; waiters join this flight and read
     // its suggestions or fallback instead of paying for another upstream call.
-    let cache = &context.plane.suggestions;
+    let cache = context.suggestions();
     let (flight, leader) = cache.join_flight(account.id, fingerprint);
     if !leader {
         return answer(match flight.wait().await {
@@ -833,10 +833,7 @@ pub(crate) async fn chat_suggestions(
     // The raw reply is validated below, so it must not enter the shared assist
     // cache: an invalid or off-spec answer has to be retried on the next open.
     // Only a reply that passes every rule enters the command cache above.
-    let reply = context
-        .plane
-        .assist_complete_uncached(account.id, prompt)
-        .await;
+    let reply = context.assist_complete_uncached(account.id, prompt).await;
     let validated = reply
         .as_deref()
         .and_then(|output| validate_suggestions(output, &rules));
@@ -901,11 +898,11 @@ async fn build_context(
         groups,
     ) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let computer = state.computers.get(&bot.computer);
-        let has_screen = computer.is_some_and(|view| context.links.screen(view.id, &view.kind).0);
+        let has_screen = computer.is_some_and(|view| context.links().screen(view.id, &view.kind).0);
         let enabled_skills = state
             .skills_of(bot.id)
             .into_iter()
@@ -959,7 +956,7 @@ async fn build_context(
     let reads_images = {
         let from_state = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             bot_model
@@ -972,7 +969,7 @@ async fn build_context(
                 let deployment =
                     super::load_deployment_catalog(context.delegated_models(), None).await;
                 let state = context
-                    .state
+                    .state()
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 bot_model
@@ -1040,14 +1037,14 @@ async fn recent_boards(
         Vec::new()
     } else {
         context
-            .store
+            .store()
             .reader()
             .tasks_for_groups(groups, false)
             .await
             .map_err(crate::commands::store_error)?
     };
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let mut ranked: Vec<(Seq, Timestamp, Id, &BoardView)> = boards
@@ -1103,13 +1100,13 @@ async fn owner_guidelines(
     bot: Id,
 ) -> Result<String, ApiError> {
     let memories = context
-        .store
+        .store()
         .reader()
         .bot_memories(bot, true)
         .await
         .map_err(crate::commands::store_error)?;
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let text = memories

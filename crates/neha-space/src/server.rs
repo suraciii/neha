@@ -204,6 +204,7 @@ pub struct SpaceServer {
     pub(crate) model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
     /// closes instead of acting on a dead session.
+    revocations: broadcast::Sender<Id>,
     /// Tells every accepted socket that the Space is stopping, so its handler
     /// ends and the last handle to the server can drop.
     stopping: broadcast::Sender<()>,
@@ -511,10 +512,20 @@ impl SpaceServer {
         &self,
         connection: Id,
     ) -> crate::commands::CommandContext<'_> {
-        let mut context = self.plane.context(connection);
-        context.run_wake = Some(self.shared_run_deps());
-        context.channels = Some(&self.channels);
-        context
+        self.command_context_builder_for_connection(connection)
+            .build()
+    }
+
+    /// Starts the authority one command reads and writes through for one
+    /// connection, with this server's Run handles and live channels.
+    fn command_context_builder_for_connection(
+        &self,
+        connection: Id,
+    ) -> crate::commands::CommandContextBuilder<'_> {
+        self.plane
+            .context_builder(connection)
+            .run_wake(Some(self.shared_run_deps()))
+            .channels(Some(&self.channels))
     }
 
     /// Stops Runs for one delegated Account after the deployment froze it.

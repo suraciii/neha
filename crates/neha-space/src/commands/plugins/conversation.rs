@@ -6,6 +6,7 @@ use neha_loop::tools::InstallMcpUrlArgs;
 use neha_record::state::McpServerView;
 
 use super::*;
+use crate::commands::CommandContext;
 use crate::commands::bot_capabilities::{AppliedCapabilities, mcp_connected};
 use crate::commands::plane::CommandPlane;
 use crate::seam::DeploymentPluginSnapshot;
@@ -16,7 +17,7 @@ fn is_local_name(host: &str) -> bool {
 }
 
 pub(in crate::commands) async fn policy(
-    plane: &CommandPlane,
+    context: &CommandContext<'_>,
     url: &str,
 ) -> Result<DeploymentPluginSnapshot, ApiError> {
     if !McpServerAdded::valid_conversation_url(url) {
@@ -25,7 +26,7 @@ pub(in crate::commands) async fn policy(
     let parsed = reqwest::Url::parse(url)
         .map_err(|_| ApiError::invalid_argument("invalid remote MCP URL"))?;
     let host = parsed.host_str().unwrap_or_default();
-    let security = &plane.config.policy.security;
+    let security = &context.config().policy.security;
     if !neha_net::net::endpoint_is_allowed(security, host, false)
         || (is_local_name(host)
             && !security.allow_private_endpoints
@@ -39,7 +40,7 @@ pub(in crate::commands) async fn policy(
             crate::discovery::DiscoveryError::PolicyRefused.to_string(),
         ));
     }
-    let deployment = plane.deployment_plugins().await?;
+    let deployment = context.deployment_plugins().await?;
     check_url_policy(&deployment.plugins, false)?;
     crate::commands::mcp::check_mcp_allowed_domain(&deployment.allowed_mcp_domains, url)?;
     Ok(deployment)
@@ -60,15 +61,15 @@ fn changed() -> ApiError {
 /// both its source and its recorded identity are that URL; a repository or
 /// index package whose source happens to be a URL is not one.
 fn lookup(
-    plane: &CommandPlane,
+    context: &CommandContext<'_>,
     acting: Id,
     bot: Id,
     url: &str,
     name: Option<&str>,
 ) -> Result<(String, Option<Existing>), ApiError> {
     let identity = url_source_identity(url).ok_or_else(changed)?;
-    let state = plane
-        .state
+    let state = context
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     if !state
@@ -150,12 +151,15 @@ pub(in crate::commands) async fn preflight(
     url: &str,
     name: Option<&str>,
 ) -> Result<Option<(PinnedMcpUrlApproval, String)>, ApiError> {
-    let deployment = policy(plane, url).await?;
+    // The probe reads the Space as a command does: through a context built
+    // from the plane, never the plane itself.
+    let context = plane.context(Id::new());
+    let deployment = policy(&context, url).await?;
     let name = name
         .map(normalize_plugin_name)
         .transpose()
         .map_err(ApiError::invalid_argument)?;
-    let (target, existing) = lookup(plane, acting, bot, url, name.as_deref())?;
+    let (target, existing) = lookup(&context, acting, bot, url, name.as_deref())?;
     let (pin, action, tools) = if let Some(found) = existing {
         if found.bound {
             return Ok(None);
@@ -168,7 +172,7 @@ pub(in crate::commands) async fn preflight(
     } else {
         let details = crate::discovery::read_remote_mcp_details(
             url,
-            &plane.config.policy.security,
+            &context.config().policy.security,
             crate::discovery::DiscoveryOptions {
                 allowed_domains: &deployment.allowed_mcp_domains,
                 fetch_icon: false,
@@ -189,7 +193,7 @@ pub(in crate::commands) async fn preflight(
         };
         let input = resolve_url_plugin(&request, &details)?;
         let read = read_url_plugin(&input)?;
-        if lookup(plane, acting, bot, url, Some(&input.name))?
+        if lookup(&context, acting, bot, url, Some(&input.name))?
             .1
             .is_some()
         {
@@ -272,8 +276,8 @@ pub(in crate::commands) async fn already_bound(
     bot: Id,
     url: &str,
 ) -> Result<Value, ApiError> {
-    let deployment = policy(context.plane, url).await?;
-    let (_, existing) = lookup(context.plane, account.id, bot, url, None)?;
+    let deployment = policy(context, url).await?;
+    let (_, existing) = lookup(context, account.id, bot, url, None)?;
     existing
         .filter(|p| p.bound)
         .ok_or_else(changed)?
@@ -337,8 +341,8 @@ impl PreparedUrlPlugin {
         if bot != pin.bot_id {
             return Err(changed());
         }
-        let deployment = policy(context.plane, &pin.url).await?;
-        let (_, existing) = lookup(context.plane, account.id, bot, &pin.url, Some(&pin.name))?;
+        let deployment = policy(context, &pin.url).await?;
+        let (_, existing) = lookup(context, account.id, bot, &pin.url, Some(&pin.name))?;
         let (result, server, install_drafts) = match (&self.install, existing) {
             (None, Some(found)) if &found.pin == pin && !found.bound => (
                 found.result(context, account.id, &deployment).await?,
@@ -368,7 +372,7 @@ impl PreparedUrlPlugin {
             _ => return Err(changed()),
         };
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let target = state.owned_bot(bot, account.id).ok_or_else(changed)?;

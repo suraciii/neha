@@ -75,7 +75,7 @@ async fn a_default_local_computer_reports_unpaired_until_a_credential_lands() {
 
     // The local ticket pairs this same record by replacing its credential.
     context
-        .identity
+        .identity()
         .replace_computer_token(computer, "local-ticket-credential")
         .await
         .unwrap();
@@ -122,7 +122,7 @@ async fn a_legacy_computer_add_grants_an_existing_primary_bot_and_revokes_cleanl
     let home_computer: Id = serde_json::from_value(home.result["computer"]["id"].clone()).unwrap();
 
     let pairing = context
-        .identity
+        .identity()
         .begin_pairing("Laptop", "/tmp/laptop", "laptop-token", "laptop-poll")
         .await
         .unwrap();
@@ -177,7 +177,7 @@ async fn a_legacy_computer_add_grants_an_existing_primary_bot_and_revokes_cleanl
     .unwrap();
     assert_eq!(revoked.result["bot"], json!(primary));
     {
-        let state = context.state.read().unwrap();
+        let state = context.state().read().unwrap();
         assert!(!state.has_computer_grant(computer, primary));
         assert!(!state.granted_computers(primary).contains(&computer));
     }
@@ -207,7 +207,7 @@ async fn assert_initial_pairing(grant_primary: Option<bool>) {
     let (space, owner) = joined_space().await;
     let context = space.context_without_hosted_backend();
     let pairing = context
-        .identity
+        .identity()
         .begin_pairing(
             "Laptop",
             "/tmp/laptop",
@@ -246,7 +246,7 @@ async fn assert_initial_pairing(grant_primary: Option<bool>) {
     // The initial offer runs in the same command and places Neha on the only
     // Local Computer, so the Bot needs no grant to use it.
     let primary = {
-        let state = context.state.read().unwrap();
+        let state = context.state().read().unwrap();
         let primary = state.primary_bot(owner.id).expect("the offer creates Neha");
         assert_eq!(state.bots.get(&primary).unwrap().computer, computer);
         primary
@@ -296,7 +296,7 @@ async fn a_paired_computer_can_skip_the_primary_bot_grant() {
     let primary: Id = serde_json::from_value(home.result["primary_bot"].clone()).unwrap();
 
     let pairing = context
-        .identity
+        .identity()
         .begin_pairing(
             "Laptop",
             "/tmp/laptop",
@@ -329,7 +329,7 @@ async fn a_paired_computer_can_skip_the_primary_bot_grant() {
         "the Computer is recorded without a Grant"
     );
     {
-        let state = context.state.read().unwrap();
+        let state = context.state().read().unwrap();
         assert!(!state.has_computer_grant(computer, primary));
         assert!(!state.granted_computers(primary).contains(&computer));
     }

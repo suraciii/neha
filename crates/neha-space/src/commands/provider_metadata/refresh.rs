@@ -11,18 +11,18 @@ pub(in crate::commands) async fn provider_refresh(
     fingerprint: String,
     provider: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
-    let _provider_write = context.locks.provider_writes().await;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    let _provider_write = context.locks().provider_writes().await;
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
     let (view, old_models) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -40,7 +40,7 @@ pub(in crate::commands) async fn provider_refresh(
         (view, old)
     };
     let api_key = context
-        .secrets
+        .secrets()
         .provider_key(provider)
         .await
         .map_err(|_| ApiError::internal("the Provider key is missing"))?;
@@ -97,7 +97,7 @@ pub(in crate::commands) async fn provider_refresh(
                 &view.base_url,
                 &api_key,
                 protocol,
-                context.config.policy.security.clone(),
+                context.config().policy.security.clone(),
             )
             .await
             .map_err(discovery_error)?;
@@ -210,7 +210,7 @@ pub(in crate::commands) async fn provider_refresh(
             .find(|(view, _)| view.name == name)
             .map(|(view, _)| view)
     });
-    let _decisions = context.locks.approvals().await;
+    let _decisions = context.locks().approvals().await;
     if let Some(view) = default_view
         && !view.tools
     {

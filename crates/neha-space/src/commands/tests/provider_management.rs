@@ -13,8 +13,8 @@ use neha::surface::{
 
 use super::super::providers::try_load_deployment_catalog;
 use super::super::{
-    CommandContext, effective_space_default_model_id, model_default, model_list, model_set,
-    model_set_enabled, provider_add, provider_edit, provider_list, provider_refresh,
+    effective_space_default_model_id, model_default, model_list, model_set, model_set_enabled,
+    provider_add, provider_edit, provider_list, provider_refresh,
 };
 use super::test_support::*;
 use crate::commands::responses::ProviderRefreshResult;
@@ -829,10 +829,7 @@ async fn a_personal_provider_edit_needs_no_deployment_catalog() {
     let (personal, _models) = add_personal_provider(&space, &admin).await;
     let deployment: std::sync::Arc<dyn crate::server::DelegatedModels> =
         std::sync::Arc::new(UnreadableCatalog);
-    let context = CommandContext {
-        models: Some(&deployment),
-        ..space.context()
-    };
+    let context = space.context_builder().models(Some(&deployment)).build();
     let edit = |provider: Id, name: Option<String>, enabled: Option<bool>| ProviderEdit {
         api_key: None,
         add_models: Vec::new(),
@@ -2591,10 +2588,7 @@ async fn a_bulk_pause_may_pause_a_local_default_the_deployment_default_overrides
         .unwrap();
     let delegated: std::sync::Arc<dyn crate::server::DelegatedModels> =
         std::sync::Arc::new(FixedDeploymentCatalog(catalog));
-    let context = CommandContext {
-        models: Some(&delegated),
-        ..space.context()
-    };
+    let context = space.context_builder().models(Some(&delegated)).build();
 
     let outcome = model_set_enabled(
         &context,

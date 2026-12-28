@@ -71,13 +71,13 @@ pub(crate) async fn memory_save(
         return Err(ApiError::invalid_argument("memory text is empty"));
     }
     let replaces: Vec<Id> = replaces.into_iter().collect();
-    let _decisions = context.locks.approvals().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _decisions = context.locks().approvals().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let (bot_view, scope, scope_id) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot_view = state
@@ -147,13 +147,13 @@ pub(crate) async fn memory_save(
             }
         }
     };
-    let reader = context.store.reader();
+    let reader = context.store().reader();
     let entries = memory_entries_for_call(&reader, bot, &replaces)
         .await
         .map_err(store_error)?;
     let write = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         plan_memory_save_with_entries(
@@ -177,7 +177,7 @@ pub(crate) async fn memory_save(
                 .map_err(|_| ApiError::internal("a memory result is not JSON"))?;
             result["user"] = json!(account.id);
             context
-                .store
+                .store()
                 .record_command_result(command_id, fingerprint.clone(), result.clone())
                 .await
                 .map_err(store_error)?;
@@ -203,7 +203,7 @@ pub(crate) async fn memory_save(
         .map_err(|_| ApiError::internal("a memory entry is not JSON"))?;
     let draft = EventDraft::new(EventKind::MemoryAdded, Author::Bot(bot), data).acting(account.id);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -212,7 +212,7 @@ pub(crate) async fn memory_save(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -232,12 +232,12 @@ pub(crate) async fn memory_remove(
     bot: Id,
     memory: Id,
 ) -> Result<Outcome, ApiError> {
-    let _decisions = context.locks.approvals().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _decisions = context.locks().approvals().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let loaded = context
-        .store
+        .store()
         .reader()
         .memory(memory)
         .await
@@ -245,7 +245,7 @@ pub(crate) async fn memory_remove(
         .ok_or_else(|| ApiError::not_found("no such memory entry"))?;
     let entry = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if loaded.superseded || state.memory_orphaned(&loaded) {
@@ -283,7 +283,7 @@ pub(crate) async fn memory_remove(
     .acting(account.id);
     let result = json!({"memory": entry.memory, "user": account.id});
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -292,7 +292,7 @@ pub(crate) async fn memory_remove(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {

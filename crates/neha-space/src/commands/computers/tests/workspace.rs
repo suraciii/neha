@@ -159,8 +159,7 @@ async fn a_local_workspace_change_is_recorded_only_after_the_daemon_acknowledges
     // A connected daemon reports the directory it served before the
     // change; the command's own answer must still name the new one.
     link.set_reported_workspace(Some("/home/ada/Neha".to_owned()));
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let mut update = Box::pin(computer_update(
         &context,
         &account,
@@ -227,8 +226,7 @@ async fn a_windows_workspace_acknowledgement_is_normalized_before_it_is_recorded
         neha_computer::channel::CHANNEL_VERSION,
         None,
     );
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let mut update = Box::pin(computer_update(
         &context,
         &account,
@@ -283,8 +281,7 @@ async fn an_unusable_workspace_acknowledgement_is_refused_and_rolled_back() {
     let (link, mut outgoing) =
         connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
     link.set_reported_workspace(Some("/home/ada/Neha".to_owned()));
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let mut update = Box::pin(computer_update(
         &context,
         &account,
@@ -380,8 +377,7 @@ async fn a_workspace_change_gate_is_per_computer() {
     let links = crate::computer_link::ComputerLinks::new();
     let (link, mut outgoing) =
         connect_test_link(&links, second, neha_computer::channel::CHANNEL_VERSION);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     // Hold one Computer's workspace gate: another Computer's change must
     // not wait on it, nor on the global assignment lock during its RPC.
     let held = space.plane.locks.workspace_change(first).await;
@@ -433,8 +429,7 @@ async fn a_failed_workspace_record_rolls_the_daemon_back() {
     let links = crate::computer_link::ComputerLinks::new();
     let (link, mut outgoing) =
         connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     space
         .plane
         .store
@@ -512,8 +507,7 @@ async fn a_refused_workspace_rollback_disconnects_the_channel() {
     let links = crate::computer_link::ComputerLinks::new();
     let (link, mut outgoing) =
         connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     space
         .plane
         .store
@@ -579,8 +573,7 @@ async fn a_refused_workspace_rollback_disconnects_the_channel() {
 async fn a_local_workspace_change_refuses_bad_paths_and_offline_daemons() {
     let (space, account, computer) = local_computer_space("/home/ada/Neha").await;
     let links = crate::computer_link::ComputerLinks::new();
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
 
     // Static path checks run before any daemon request, even while offline.
     for (path, message) in [
@@ -698,8 +691,7 @@ async fn a_daemons_workspace_refusal_is_passed_through_without_recording() {
     let links = crate::computer_link::ComputerLinks::new();
     let (link, mut outgoing) =
         connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let mut update = Box::pin(computer_update(
         &context,
         &account,
@@ -749,8 +741,7 @@ async fn a_local_workspace_change_refuses_a_daemon_below_the_workspace_version()
         computer,
         neha::computer::WORKSPACE_MANAGEMENT_CHANNEL_VERSION - 1,
     );
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let error = computer_update(
         &context,
         &account,
@@ -822,8 +813,7 @@ async fn only_the_owner_changes_a_workspace_and_only_for_local_or_ssh_computers(
         )
         .await;
     let links = crate::computer_link::ComputerLinks::new();
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
 
     // Another User cannot learn or change the owner's Computer.
     let other = Account {
@@ -920,10 +910,10 @@ async fn a_connected_local_computer_shows_the_workspace_its_daemon_reports() {
     let view = space.plane.state.read().unwrap().computers[&computer].clone();
     let seen = viewed_computer(
         &view,
-        context.runtime,
+        context.runtime(),
         &links,
-        context.ssh,
-        context.worker,
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     );
     assert_eq!(
@@ -934,10 +924,10 @@ async fn a_connected_local_computer_shows_the_workspace_its_daemon_reports() {
     link.set_reported_workspace(Some("/home/ada/Live".to_owned()));
     let seen = viewed_computer(
         &view,
-        context.runtime,
+        context.runtime(),
         &links,
-        context.ssh,
-        context.worker,
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     );
     assert_eq!(
@@ -946,10 +936,10 @@ async fn a_connected_local_computer_shows_the_workspace_its_daemon_reports() {
     );
     let other = viewed_computer_for(
         &view,
-        context.runtime,
+        context.runtime(),
         &links,
-        context.ssh,
-        context.worker,
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
         account.id,
         Id::new(),
@@ -962,10 +952,10 @@ async fn a_connected_local_computer_shows_the_workspace_its_daemon_reports() {
     link.set_reported_workspace(Some(String::new()));
     let seen = viewed_computer(
         &view,
-        context.runtime,
+        context.runtime(),
         &links,
-        context.ssh,
-        context.worker,
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     );
     assert_eq!(

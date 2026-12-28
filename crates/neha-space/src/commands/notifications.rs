@@ -15,7 +15,7 @@ pub(super) fn notification_list(
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let mut mutes = state
@@ -46,19 +46,19 @@ pub(super) async fn notification_mute(
     scope: NotificationScope,
     muted: bool,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_scope(&state, account.id, scope)?;
     }
     let result = json!({"scope": scope, "muted": muted});
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -71,7 +71,7 @@ pub(super) async fn notification_mute(
     )
     .await?;
     if appended.existing {
-        return super::recorded_outcome(context.store, command_id).await;
+        return super::recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -113,7 +113,7 @@ pub(super) fn presence_report(
     if active
         && conversation.is_some_and(|conversation| {
             !context
-                .state
+                .state()
                 .read()
                 .map(|state| state.reads_conversation(conversation, account.id))
                 .unwrap_or(false)
@@ -121,9 +121,13 @@ pub(super) fn presence_report(
     {
         return Err(ApiError::not_found("no such Conversation"));
     }
-    context
-        .presence
-        .report_thread(account.id, context.connection, active, conversation, thread);
+    context.presence().report_thread(
+        account.id,
+        context.connection(),
+        active,
+        conversation,
+        thread,
+    );
     Ok(Outcome {
         committed: None,
         result: Value::Object(serde_json::Map::new()),

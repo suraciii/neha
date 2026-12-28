@@ -155,19 +155,19 @@ pub(super) async fn mcp_oauth_client_set(
         command_id,
         fingerprint,
     } = envelope;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     // The configuration belongs to the same registry a library change does:
     // its checks and its append are one decision, and a retry that finished
     // while this one waited is answered under the lock.
-    let _library = context.locks.library().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _library = context.locks().library().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp(server).cloned()
@@ -194,7 +194,7 @@ pub(super) async fn mcp_oauth_client_set(
     let mut secret_writes = match &client_secret {
         Some(secret) => vec![
             context
-                .secrets
+                .secrets()
                 .seal_mcp_oauth_client_write(server, &client_id, auth_method, secret)
                 .map_err(|_| ApiError::internal("cannot seal the OAuth client secret"))?,
         ],
@@ -202,7 +202,7 @@ pub(super) async fn mcp_oauth_client_set(
         // that says so, or an older secret would outlive its configuration.
         None => vec![
             context
-                .secrets
+                .secrets()
                 .delete_mcp_oauth_client_write(server)
                 .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?,
         ],
@@ -214,7 +214,7 @@ pub(super) async fn mcp_oauth_client_set(
     if view.oauth_client.is_some() {
         secret_writes.push(
             context
-                .secrets
+                .secrets()
                 .delete_mcp_oauth_credentials_write(server)
                 .map_err(|_| ApiError::internal("cannot drop the previous OAuth credentials"))?,
         );
@@ -249,7 +249,7 @@ pub(super) async fn mcp_oauth_client_set(
     })
     .map_err(|_| ApiError::internal("cannot build the OAuth client answer"))?;
     let appended = append_with_secrets(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -258,9 +258,9 @@ pub(super) async fn mcp_oauth_client_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
-    context.mcp_tools.invalidate();
+    context.mcp_tools().invalidate();
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -281,16 +281,16 @@ pub(super) async fn mcp_oauth_client_clear(
         command_id,
         fingerprint,
     } = envelope;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _library = context.locks.library().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _library = context.locks().library().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp(server).cloned()
@@ -305,7 +305,7 @@ pub(super) async fn mcp_oauth_client_clear(
     }
     let mut secret_writes = vec![
         context
-            .secrets
+            .secrets()
             .delete_mcp_oauth_client_write(server)
             .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?,
     ];
@@ -315,7 +315,7 @@ pub(super) async fn mcp_oauth_client_clear(
     if view.oauth_client.is_some() {
         secret_writes.push(
             context
-                .secrets
+                .secrets()
                 .delete_mcp_oauth_credentials_write(server)
                 .map_err(|_| ApiError::internal("cannot drop the stored OAuth credentials"))?,
         );
@@ -344,7 +344,7 @@ pub(super) async fn mcp_oauth_client_clear(
     })
     .map_err(|_| ApiError::internal("cannot build the OAuth client answer"))?;
     let appended = append_with_secrets(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -353,9 +353,9 @@ pub(super) async fn mcp_oauth_client_clear(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
-    context.mcp_tools.invalidate();
+    context.mcp_tools().invalidate();
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -378,7 +378,7 @@ pub(super) async fn mcp_oauth_info(
 ) -> Result<Outcome, ApiError> {
     let view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp(server).cloned()
@@ -397,11 +397,11 @@ pub(super) async fn mcp_oauth_info(
     };
     let redirect_base = format!(
         "{}{}",
-        context.browser_origin.trim_end_matches('/'),
+        context.browser_origin().trim_end_matches('/'),
         super::oauth_sign_in::SIGN_IN_CALLBACK_PATH
     );
     let info = context
-        .oauth
+        .oauth()
         .authorization_info(&url, &redirect_base, &view.headers)
         .await
         .map_err(|_| ApiError::unavailable(AUTH_METADATA_UNAVAILABLE))?;

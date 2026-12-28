@@ -42,7 +42,7 @@ pub(crate) async fn computer_set_update_policy(
     policy: ComputerUpdatePolicy,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
@@ -51,10 +51,10 @@ pub(crate) async fn computer_set_update_policy(
     updated.update_policy = Some(policy);
     let result = json!(viewed_computer(
         &updated,
-        context.runtime,
-        context.links,
-        context.ssh,
-        context.worker,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     ));
     // The payload carries the policy alone, so the event takes version 3: a
@@ -71,7 +71,7 @@ pub(crate) async fn computer_set_update_policy(
     )
     .at_version(3);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -80,7 +80,7 @@ pub(crate) async fn computer_set_update_policy(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -120,7 +120,7 @@ fn owned_local_computer(
     computer: Id,
 ) -> Result<ComputerView, ApiError> {
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let view = state
@@ -165,7 +165,7 @@ pub(super) async fn apply_update(
 ) -> Result<ComputerView, ApiError> {
     let recorded = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -180,7 +180,7 @@ pub(super) async fn apply_update(
         ));
     }
     if context
-        .links
+        .links()
         .tracked_update(computer)
         .is_some_and(|tracked| !tracked.is_settled())
     {
@@ -188,10 +188,10 @@ pub(super) async fn apply_update(
     }
     let live = viewed_computer(
         &recorded,
-        context.runtime,
-        context.links,
-        context.ssh,
-        context.worker,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     );
     let status = live.update_status.ok_or_else(|| {
@@ -214,12 +214,12 @@ pub(super) async fn apply_update(
         ComputerUpdateStatus::UpdateAvailable | ComputerUpdateStatus::UpdateRequired => {}
     }
     let target_triple = context
-        .links
+        .links()
         .link(computer)
         .and_then(|channel| channel.target_triple().map(str::to_owned))
         .or_else(|| {
             context
-                .links
+                .links()
                 .maintenance_link(computer)
                 .and_then(|channel| channel.target_triple().map(str::to_owned))
         })
@@ -229,7 +229,7 @@ pub(super) async fn apply_update(
     let request_id = format!("{:032x}", rand::random::<u128>());
     let resolved = match live.update_capability.clone() {
         Some(ComputerUpdateCapability::OneClick) => {
-            let distributor = context.plane.computer_updates.as_ref().ok_or_else(|| {
+            let distributor = context.computer_updates().ok_or_else(|| {
                 ApiError::invalid_argument("this Space has no update distribution source")
             })?;
             let triple = target_triple.ok_or_else(|| {
@@ -249,7 +249,7 @@ pub(super) async fn apply_update(
             }
         }
         Some(ComputerUpdateCapability::DesktopApp) => {
-            let distributor = context.plane.computer_updates.as_ref().ok_or_else(|| {
+            let distributor = context.computer_updates().ok_or_else(|| {
                 ApiError::invalid_argument("this Space has no update distribution source")
             })?;
             let release = distributor
@@ -283,7 +283,7 @@ pub(super) async fn apply_update(
         desktop_feed_ticket: resolved.desktop_feed_ticket,
     };
     context
-        .links
+        .links()
         .dispatch_update(computer, frame)
         .map_err(|refusal| match refusal {
             crate::computer_link::UpdateDispatchRefusal::Offline => ApiError::unavailable(
@@ -299,10 +299,10 @@ pub(super) async fn apply_update(
         })?;
     Ok(viewed_computer(
         &recorded,
-        context.runtime,
-        context.links,
-        context.ssh,
-        context.worker,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     ))
 }

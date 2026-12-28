@@ -101,11 +101,11 @@ pub(crate) async fn computer_ssh_probe(
         // status.
         let use_stored = provided.is_none();
         let ((recorded, stored), generation) = context
-            .ssh
+            .ssh()
             .consistent(computer, || async {
                 let recorded = {
                     let state = context
-                        .state
+                        .state()
                         .read()
                         .map_err(|_| "the Space state is locked".to_owned())?;
                     let view = state.computers.get(&computer).ok_or_else(|| {
@@ -125,7 +125,7 @@ pub(crate) async fn computer_ssh_probe(
                 let stored = if use_stored {
                     Some(
                         context
-                            .secrets
+                            .secrets()
                             .ssh_credential(computer)
                             .await
                             .map_err(|_| "cannot read the SSH credential".to_owned())?
@@ -169,7 +169,7 @@ pub(crate) async fn computer_ssh_probe(
             .map_err(ApiError::invalid_argument)?;
     }
     let result = context
-        .ssh
+        .ssh()
         .probe(
             computer,
             expected_generation,
@@ -186,7 +186,7 @@ pub(crate) async fn computer_ssh_probe(
     // The answer carries what this process last observed of the Computer, so
     // an open view refreshes now instead of at its next poll.
     if let Some(computer) = computer {
-        context.links.notify_change(computer);
+        context.links().notify_change(computer);
     }
 
     Ok(Outcome {
@@ -221,7 +221,7 @@ async fn confirm_host_key(
     host_key_fingerprint: &str,
 ) -> Result<(), ApiError> {
     let result = context
-        .ssh
+        .ssh()
         .probe(
             None,
             None,
@@ -323,15 +323,15 @@ async fn computer_ssh_create_inner(
     verify_network: bool,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     // Serialize with Bot creation and moves, so the quota count and the new
     // Computer cannot race another one.
-    let _assignment = context.locks.computer_assignments().await;
+    let _assignment = context.locks().computer_assignments().await;
     if let Some(outcome) =
-        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
@@ -362,7 +362,7 @@ async fn computer_ssh_create_inner(
         .map_err(ApiError::invalid_argument)?;
     let owned = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -380,11 +380,11 @@ async fn computer_ssh_create_inner(
     // SSH host, and one whose policy names no reachable address for it would
     // record a Computer every action refuses. Both are answered before the
     // record names one.
-    if let Some(refusal) = context.ssh.dial_refusal() {
+    if let Some(refusal) = context.ssh().dial_refusal() {
         return Err(ApiError::invalid_argument(refusal));
     }
     if verify_network {
-        let security = &context.config.policy.security;
+        let security = &context.config().policy.security;
         crate::net::resolve_outbound_tcp(
             &host,
             port,
@@ -424,10 +424,10 @@ async fn computer_ssh_create_inner(
     .map_err(ApiError::invalid_argument)?;
     let result = json!(viewed_computer(
         &view,
-        context.runtime,
-        context.links,
-        context.ssh,
-        context.worker,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     ));
     let draft = EventDraft::new(
@@ -447,7 +447,7 @@ async fn computer_ssh_create_inner(
     // The credential is sealed into the same transaction as the event: a
     // failed append leaves neither behind.
     let secret_write = context
-        .secrets
+        .secrets()
         .seal_ssh_credential_write(computer, &secret)
         .map_err(|_| ApiError::internal("cannot seal the SSH credential"))?;
     let mut drafts = vec![draft];
@@ -468,9 +468,9 @@ async fn computer_ssh_create_inner(
             .with_result(result.clone())
             .with_secret_writes(vec![secret_write])
             .with_vault_writes(vault_writes);
-    let appended = crate::commands::append_request(context.store, request).await?;
+    let appended = crate::commands::append_request(context.store(), request).await?;
     if appended.existing {
-        return replay_owned_computer(context.store, command_id, &fingerprint, account)
+        return replay_owned_computer(context.store(), command_id, &fingerprint, account)
             .await?
             .ok_or_else(|| ApiError::not_found("no such Computer"));
     }
@@ -492,19 +492,19 @@ pub(crate) async fn computer_ssh_update(
     arguments: ComputerSshUpdate,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
-    let _assignment = context.locks.computer_assignments().await;
+    let _assignment = context.locks().computer_assignments().await;
     if let Some(outcome) =
-        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     let (current, current_policy) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -569,10 +569,10 @@ pub(crate) async fn computer_ssh_update(
     neha_ssh::validate_settings(&host, port, &username, &host_key_fingerprint)
         .map_err(ApiError::invalid_argument)?;
     if host != recorded.host {
-        if let Some(refusal) = context.ssh.dial_refusal() {
+        if let Some(refusal) = context.ssh().dial_refusal() {
             return Err(ApiError::invalid_argument(refusal));
         }
-        let security = &context.config.policy.security;
+        let security = &context.config().policy.security;
         crate::net::resolve_outbound_tcp(
             &host,
             port,
@@ -623,7 +623,7 @@ pub(crate) async fn computer_ssh_update(
     if sharing_changed && sharing == ComputerSharing::Exclusive {
         let users = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             computer_users(&state, current.id).len()
@@ -667,12 +667,12 @@ pub(crate) async fn computer_ssh_update(
     // landed (successfully or not): a probe or runtime snapshot taken meanwhile
     // waits, so it never pairs the evicted settings with the next generation,
     // nor the old settings with the credential this command is about to store.
-    let _changing = context.ssh.changing(current.id).await;
+    let _changing = context.ssh().changing(current.id).await;
     // Forget the cached connection before the update is appended, so the pool
     // never hands an action a connection made with the settings this command
     // is about to replace; a failed append costs only a redial. The recorded
     // answer then reports the state the next action will find.
-    context.ssh.evict(current.id);
+    context.ssh().evict(current.id);
     let mut answered = current.clone();
     answered.name = name;
     answered.sharing = sharing;
@@ -683,17 +683,17 @@ pub(crate) async fn computer_ssh_update(
     }
     let result = json!(viewed_computer(
         &answered,
-        context.runtime,
-        context.links,
-        context.ssh,
-        context.worker,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     ));
     let mut secret_writes = Vec::new();
     if let Some(secret) = &secret {
         secret_writes.push(
             context
-                .secrets
+                .secrets()
                 .seal_ssh_credential_write(current.id, secret)
                 .map_err(|_| ApiError::internal("cannot seal the SSH credential"))?,
         );
@@ -703,7 +703,7 @@ pub(crate) async fn computer_ssh_update(
     #[cfg(test)]
     pause_ssh_update_before_append(command_id).await;
     let appended = append_with_secrets(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -712,9 +712,9 @@ pub(crate) async fn computer_ssh_update(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
-    context.links.notify_change(current.id);
+    context.links().notify_change(current.id);
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

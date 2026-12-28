@@ -9,7 +9,7 @@ pub(in crate::commands) async fn catalog_show(
     vendor: String,
     protocol: Option<ProviderProtocol>,
 ) -> Result<Outcome, ApiError> {
-    let catalog = context.catalog.catalog().await.map_err(catalog_error)?;
+    let catalog = context.catalog().catalog().await.map_err(catalog_error)?;
     let provider = catalog.provider(&vendor).ok_or_else(|| {
         ApiError::invalid_argument(format!("the catalog has no vendor {vendor:?}"))
     })?;
@@ -64,7 +64,7 @@ pub(in crate::commands) async fn catalog_search(
         .map(|value| usize::try_from(value).unwrap_or(MAX_LIMIT))
         .unwrap_or(DEFAULT_LIMIT)
         .clamp(1, MAX_LIMIT);
-    let catalog = context.catalog.catalog().await.map_err(catalog_error)?;
+    let catalog = context.catalog().catalog().await.map_err(catalog_error)?;
     let hits: Vec<neha_space_api::responses::CatalogModelMatch> = catalog
         .search_models(&query, protocol, limit)
         .into_iter()
@@ -181,7 +181,7 @@ pub(in crate::commands) async fn provider_test(
     let (base_url, protocol, api_key, model) = if let Some(provider) = arguments.provider {
         let (saved_base_url, saved_protocol) = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let view = state
@@ -199,7 +199,7 @@ pub(in crate::commands) async fn provider_test(
             (view.base_url, protocol)
         };
         let sealed_key = context
-            .secrets
+            .secrets()
             .provider_key(provider)
             .await
             .map_err(|_| ApiError::internal("the Provider key is missing"))?;
@@ -220,7 +220,7 @@ pub(in crate::commands) async fn provider_test(
         (base_url, protocol, api_key, arguments.model)
     } else {
         let allow_personal = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .allow_personal_providers();
@@ -228,7 +228,7 @@ pub(in crate::commands) async fn provider_test(
             return Err(ApiError::forbidden("only the Admin tests a Provider draft"));
         }
         let (vendor_base, vendor_protocol) = if let Some(vendor) = &arguments.vendor {
-            let catalog = context.catalog.catalog().await.map_err(catalog_error)?;
+            let catalog = context.catalog().catalog().await.map_err(catalog_error)?;
             let entry = catalog.provider(vendor).ok_or_else(|| {
                 ApiError::invalid_argument(format!("the catalog has no vendor {vendor:?}"))
             })?;
@@ -255,7 +255,7 @@ pub(in crate::commands) async fn provider_test(
         &base_url,
         &api_key,
         protocol,
-        context.config.policy.security.clone(),
+        context.config().policy.security.clone(),
         std::time::Duration::from_secs(10),
     )
     .await;
@@ -279,7 +279,7 @@ pub(in crate::commands) async fn provider_test(
                     &suggested,
                     &api_key,
                     protocol,
-                    context.config.policy.security.clone(),
+                    context.config().policy.security.clone(),
                     std::time::Duration::from_secs(10),
                 )
                 .await;

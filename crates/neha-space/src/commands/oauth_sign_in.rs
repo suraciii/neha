@@ -611,8 +611,8 @@ pub(super) async fn mcp_sign_in_start(
     // start's own lock, not the library's: it is held across discovery, but a
     // sign-in that finishes later takes the library lock only after the
     // network step.
-    let _start = context.locks.signin_start().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _start = context.locks().signin_start().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return sign_in_start_replay(context, account, command_id, outcome).await;
     }
     // One Deployment snapshot decides the custom-URL policy and the OAuth
@@ -638,7 +638,7 @@ pub(super) async fn mcp_sign_in_start(
             }
             let existing = {
                 let state = context
-                    .state
+                    .state()
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 state.mcp(server).cloned()
@@ -732,7 +732,7 @@ pub(super) async fn mcp_sign_in_start(
             };
             {
                 let state = context
-                    .state
+                    .state()
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 if state.mcp_named(&name).is_some() {
@@ -776,7 +776,7 @@ pub(super) async fn mcp_sign_in_start(
         None => (
             format!(
                 "{}{SIGN_IN_CALLBACK_PATH}",
-                context.browser_origin.trim_end_matches('/')
+                context.browser_origin().trim_end_matches('/')
             ),
             false,
         ),
@@ -791,7 +791,7 @@ pub(super) async fn mcp_sign_in_start(
     )
     .await?;
     let plan = context
-        .oauth
+        .oauth()
         .begin(&url, &redirect_base, &headers, &choice)
         .await
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
@@ -803,12 +803,12 @@ pub(super) async fn mcp_sign_in_start(
     let sign_in = Id::new();
     let bind_url = format!(
         "{}/api/mcp/signin/bind?sign_in={sign_in}",
-        context.browser_origin.trim_end_matches('/')
+        context.browser_origin().trim_end_matches('/')
     );
     let nonce = random_nonce();
     if let Err(error) = context
-        .oauth
-        .remember_nonce(&context.browser_origin, sign_in, &nonce, SIGN_IN_TTL)
+        .oauth()
+        .remember_nonce(context.browser_origin(), sign_in, &nonce, SIGN_IN_TTL)
         .await
     {
         return Err(ApiError::internal(format!(
@@ -816,7 +816,7 @@ pub(super) async fn mcp_sign_in_start(
         )));
     }
     {
-        let mut signins = context.signins.lock().await;
+        let mut signins = context.signins().lock().await;
         sweep_sign_ins(&mut signins);
         // One account has one active browser sign-in at a time: a second
         // browser flow would otherwise leave the user unsure which consent
@@ -869,7 +869,7 @@ pub(super) async fn mcp_sign_in_start(
                 name,
                 url,
                 bind_url: bind_url.clone(),
-                origin: context.browser_origin.clone(),
+                origin: context.browser_origin().to_owned(),
                 scope,
                 plan,
                 cli,
@@ -887,15 +887,15 @@ pub(super) async fn mcp_sign_in_start(
     let answer = sign_in_start_answer(sign_in, &bind_url);
     let stored = sign_in_start_marker(account.id);
     if let Err(error) = context
-        .store
+        .store()
         .record_command_result(command_id, &fingerprint, stored)
         .await
     {
         context
-            .oauth
-            .forget_nonce(&context.browser_origin, sign_in)
+            .oauth()
+            .forget_nonce(context.browser_origin(), sign_in)
             .await;
-        context.signins.lock().await.remove(&sign_in);
+        context.signins().lock().await.remove(&sign_in);
         return Err(store_error(error));
     }
     Ok(Outcome {
@@ -937,7 +937,7 @@ async fn sign_in_start_replay(
     outcome: Outcome,
 ) -> Result<Outcome, ApiError> {
     let answer = {
-        let mut signins = context.signins.lock().await;
+        let mut signins = context.signins().lock().await;
         sweep_sign_ins(&mut signins);
         signins
             .iter()
@@ -1030,7 +1030,7 @@ async fn sign_in_client_with(
                 ));
             };
             let stored = context
-                .secrets
+                .secrets()
                 .mcp_oauth_client_secret(server)
                 .await
                 .map_err(|_| {
@@ -1098,7 +1098,7 @@ async fn sign_in_client_with(
 /// metadata document names that redirect URI and the callback must arrive on
 /// the origin that started the flow.
 pub(crate) fn client_metadata_origin(context: &CommandContext<'_>) -> Option<String> {
-    crate::oauth::public_https_origin(&context.browser_origin)
+    crate::oauth::public_https_origin(context.browser_origin())
 }
 
 /// A fresh nonce for one browser flow: 32 random bytes, base64url without
@@ -1137,7 +1137,7 @@ async fn sign_in_status_result(
     sign_in: Id,
 ) -> Result<Value, ApiError> {
     let (state, server, reason, finished) = {
-        let mut signins = context.signins.lock().await;
+        let mut signins = context.signins().lock().await;
         sweep_sign_ins(&mut signins);
         let Some(pending) = signins.get(&sign_in) else {
             return Err(ApiError::not_found("no such MCP sign-in"));
@@ -1249,7 +1249,7 @@ pub(super) async fn mcp_sign_in_finish(
     // Consume the flow's state under the lock: the checks and the single use
     // are one decision. The token exchange itself must not hold the sign-ins.
     let decision = {
-        let mut signins = context.signins.lock().await;
+        let mut signins = context.signins().lock().await;
         sweep_sign_ins(&mut signins);
         let Some(pending) = signins.get_mut(&sign_in) else {
             return Err(ApiError::not_found("no such MCP sign-in"));
@@ -1340,15 +1340,15 @@ pub(super) async fn mcp_sign_in_finish(
         FinishStep::Proceed(pending) => *pending,
     };
     let writes = SignInWrites {
-        store: context.store,
-        state: context.state,
-        secrets: context.secrets,
-        locks: context.locks,
-        mcp_tools: context.mcp_tools,
-        config: context.config,
-        deployment_plugins: context.deployment_plugins,
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
     };
-    match exchange_and_commit(context.oauth, context.signins, &pending, &code, writes).await {
+    match exchange_and_commit(context.oauth(), context.signins(), &pending, &code, writes).await {
         Err(_) => {
             // The authority's own words stay out of every answer: a client
             // reads one fixed sentence whatever the token endpoint said. A

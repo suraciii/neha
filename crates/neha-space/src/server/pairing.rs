@@ -372,8 +372,8 @@ pub(super) async fn computer_pair(
     // adopts. The revocation lock is taken first so replacing an already
     // connected machine's credential closes its old channel under the same
     // gate a revoke uses.
-    let revoking = context.links.lock_revocations().await;
-    let assignment = context.locks.computer_assignments().await;
+    let revoking = context.links().lock_revocations().await;
+    let assignment = context.locks().computer_assignments().await;
     // A default Local Computer may already be recorded: a Local Space whose
     // Owner has no Hosted sandbox records this machine as their default so
     // Neha's Chat can start before any daemon pairs. The ticket attaches the
@@ -409,7 +409,7 @@ pub(super) async fn computer_pair(
             (
                 Id::new(),
                 !has_default
-                    && context.deployment == crate::config::DeploymentMode::Local
+                    && context.deployment() == crate::config::DeploymentMode::Local
                     && account.as_ref().is_some_and(|account| account.role.owns())
                     // A Hosted Computer is the default whenever this Space can
                     // make one; a local ticket only becomes the default when
@@ -514,7 +514,7 @@ pub(super) async fn computer_pair(
     drop(assignment);
     // A replaced credential must not leave the old daemon authorized: close
     // its channel while the revocation gate still orders a racing handshake.
-    if !context.links.forget(computer).await {
+    if !context.links().forget(computer).await {
         return Err(ApiError::internal(
             "the Computer's channel did not stop; try pairing again",
         ));

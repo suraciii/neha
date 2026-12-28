@@ -1943,6 +1943,7 @@ mod tests {
         .unwrap();
         let url = created.url.expect("created URL");
         let token = url.rsplit('/').next().unwrap().to_owned();
+        drop(ctx);
         (directory, opened, owner, bot_id, token)
     }
 

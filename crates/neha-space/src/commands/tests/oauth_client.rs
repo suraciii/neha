@@ -471,7 +471,7 @@ async fn a_post_client_that_skips_the_resource_indicator_carries_its_settings_in
     // The planned flow and the credential envelope keep both choices, so a
     // refresh repeats the exact exchange the sign-in used.
     let plan = context
-        .oauth
+        .oauth()
         .begin(
             &discovery.url,
             "http://neha-test.localhost:8080/api/mcp/signin",
@@ -495,13 +495,13 @@ async fn a_post_client_that_skips_the_resource_indicator_carries_its_settings_in
         plan,
     };
     let writes = super::super::SignInWrites {
-        store: context.store,
-        state: context.state,
-        secrets: context.secrets,
-        locks: context.locks,
-        mcp_tools: context.mcp_tools,
-        config: context.config,
-        deployment_plugins: context.deployment_plugins,
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
     };
     super::super::complete_sign_in(
         writes,
@@ -1301,11 +1301,11 @@ async fn cimd_discovery_server(registration: bool) -> CimdDiscovery {
 
 /// A command context whose Space serves a public HTTPS browser origin.
 fn public_https_context(space: &TestSpace) -> CommandContext<'_> {
-    CommandContext {
-        browser_origin: "https://space.example".to_owned(),
-        external_origin: None,
-        ..space.context()
-    }
+    space
+        .context_builder()
+        .browser_origin("https://space.example")
+        .external_origin(None)
+        .build()
 }
 
 /// Reads one server's OAuth info under one context.

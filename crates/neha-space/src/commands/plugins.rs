@@ -355,7 +355,7 @@ async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<Read
             // it is checked before anything is fetched: a refused source costs
             // no request.
             crate::plugins::authorize_source(&parsed, sources).map_err(plugin_error)?;
-            let bytes = fetch_archive(&parsed, sources, &context.config.policy.security)
+            let bytes = fetch_archive(&parsed, sources, &context.config().policy.security)
                 .await
                 .map_err(plugin_error)?;
             // A `#subdir` source selects the package under that directory of
@@ -486,8 +486,8 @@ pub(super) async fn read_index_package(
     // The same read a browse would show, from the cache when it is fresh: an
     // index that answered a moment ago is the index an install reads.
     let (document, _) = context
-        .plugin_indexes
-        .document(index, false, context.config.policy.security.clone())
+        .plugin_indexes()
+        .document(index, false, context.config().policy.security.clone())
         .await
         .map_err(ApiError::invalid_argument)?;
     let Some(entry) = document
@@ -522,7 +522,7 @@ pub(super) async fn read_index_package(
     let bytes = crate::package_index::fetch_index_archive(
         &archive,
         sha256,
-        context.config.policy.security.clone(),
+        context.config().policy.security.clone(),
     )
     .await
     .map_err(ApiError::invalid_argument)?;
@@ -906,7 +906,7 @@ pub(super) async fn plugin_detail(
 ) -> Result<Outcome, ApiError> {
     let (recorded, servers, skills) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let recorded = state
@@ -949,7 +949,7 @@ pub(super) async fn plugin_detail(
 
     // The page reads the stored archive and checks the Package digest before
     // it renders anything from the file map.
-    let files = read_installed_archive(context.blobs, &recorded.digest).await?;
+    let files = read_installed_archive(context.blobs(), &recorded.digest).await?;
     let digest = recorded.digest.clone();
     let package = validate(&files).map_err(plugin_error)?;
     if package.manifest.name != recorded.name {
@@ -1042,7 +1042,7 @@ async fn preview_read(
     let name = read.package.manifest.name.clone();
     let (plan, old_servers, align_components) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let replaced = state.plugins.iter().find(|view| view.name == name);
@@ -1086,7 +1086,7 @@ fn planned_view(context: &CommandContext<'_>, read: ReadPackage) -> Result<Plugi
     let name = read.package.manifest.name.clone();
     let plan = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let replaced = state.plugins.iter().find(|view| view.name == name);
@@ -1223,7 +1223,7 @@ pub(super) async fn verify_directory_provenance(
     let base = plugins.public_directory_url.as_deref().unwrap_or_default();
     for query in provenance_queries(hint, url, name) {
         let entries =
-            crate::public_directory::search(kind, base, &query, &context.config.policy.security)
+            crate::public_directory::search(kind, base, &query, &context.config().policy.security)
                 .await
                 .map_err(|error| ApiError::forbidden(error.to_string()))?;
         if crate::public_directory::offers(&entries, url, headers) {
@@ -1509,7 +1509,7 @@ pub(super) async fn plugin_preview_url(
     // identifier (for example `https://host/` vs `https://host`).
     let details = crate::discovery::read_remote_mcp_details(
         &url,
-        &context.config.policy.security,
+        &context.config().policy.security,
         crate::discovery::DiscoveryOptions {
             allowed_domains: &deployment.allowed_mcp_domains,
             fetch_icon: true,
@@ -1631,7 +1631,7 @@ pub(super) async fn public_directory_search(
         .as_deref()
         .unwrap_or_default();
     let entries =
-        crate::public_directory::search(kind, base, query, &context.config.policy.security)
+        crate::public_directory::search(kind, base, query, &context.config().policy.security)
             .await
             .map_err(directory_search_error)?;
     let mut view = DirectorySearchView {
@@ -1954,7 +1954,7 @@ async fn replay_install(
     command_id: Id,
     fingerprint: &str,
 ) -> Result<Option<Outcome>, ApiError> {
-    replay_owned(context.store, command_id, fingerprint, account).await
+    replay_owned(context.store(), command_id, fingerprint, account).await
 }
 
 /// Installs one package that was already read.
@@ -1992,21 +1992,21 @@ pub(super) async fn install_read(
     // disposal and Bot deletion; no holder of `approvals` takes the other two.
     // The plan, the File store writes, and the append below all run under
     // these three locks; none of them takes a lock of its own.
-    let _roles = context.locks.roles().await;
+    let _roles = context.locks().roles().await;
     require_still_administers(context, account, "only the Admin installs a package")?;
     // The install adds to the Space's library, so it takes the same lock a
     // skill add or remove takes: its checks and its append are one decision. A
     // retry of this same command may have finished while this one read, so ask
     // again under the lock.
-    let _library = context.locks.library().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _library = context.locks().library().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     // Rule additions, removals, and approval answers serialize on `approvals`.
     // Keep that lock through the rule snapshot and append so a package update
     // cannot delete a rule twice or miss one added while it was deciding.
     // `approvals` is innermost: its holders never acquire `library` or `roles`.
-    let _decisions = context.locks.approvals().await;
+    let _decisions = context.locks().approvals().await;
 
     let planned = plan_package_install(
         context,
@@ -2019,7 +2019,7 @@ pub(super) async fn install_read(
     rule_cleanup_pause::before_append(command_id).await;
 
     let appended = append_with_secrets(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         planned.drafts,
@@ -2028,9 +2028,9 @@ pub(super) async fn install_read(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
-    context.mcp_tools.invalidate();
+    context.mcp_tools().invalidate();
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -2101,7 +2101,7 @@ async fn plan_package_install(
     let deployment = context.deployment_plugins().await?;
     let plan = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         plan_install(&state, prepared, expected_installed_digest)?
@@ -2137,14 +2137,14 @@ async fn finish_package_install(
         .iter()
         .map(|server| {
             context
-                .secrets
+                .secrets()
                 .delete_mcp_server_write(*server)
                 .map_err(|_| ApiError::internal("cannot remove the MCP credential"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let rule_drafts = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         rule_removals(&state, &components, account.id)
@@ -2350,7 +2350,7 @@ fn warn_builtin_sync_failed(name: &str, error: impl std::fmt::Display) {
 /// logs a structured warning, so the Space still opens and an Admin can apply
 /// the update manually. With nothing stale the call does no I/O.
 pub(crate) async fn sync_builtin_plugins(context: &CommandContext<'_>) {
-    let candidates = match context.state.read() {
+    let candidates = match context.state().read() {
         Ok(state) => stale_builtin_packages(&state),
         Err(_) => {
             tracing::warn!(
@@ -2408,7 +2408,7 @@ async fn sync_builtin_plugin(
         }
     };
     let Some(account) = context
-        .state
+        .state()
         .read()
         .ok()
         .and_then(|state| space_admin(&state))
@@ -2419,12 +2419,12 @@ async fn sync_builtin_plugin(
     // The global order is `roles` -> `library` -> `approvals`, matching an
     // interactive install; the plan, the File store writes, and the append run
     // under all three so the sync sees one library state.
-    let _roles = context.locks.roles().await;
-    let _library = context.locks.library().await;
-    let _approvals = context.locks.approvals().await;
+    let _roles = context.locks().roles().await;
+    let _library = context.locks().library().await;
+    let _approvals = context.locks().approvals().await;
 
     let (plugin, installed_digest) = {
-        let Ok(state) = context.state.read() else {
+        let Ok(state) = context.state().read() else {
             warn_builtin_sync_failed(name, "state lock");
             return;
         };
@@ -2469,12 +2469,12 @@ async fn sync_builtin_plugin(
     // differs from the target; that answer is not this sync's result, so
     // record the new transition under a fresh id. The under-lock recheck
     // above already proved the installed content is not the target.
-    match replay_owned(context.store, command_id, &fingerprint, &account).await {
+    match replay_owned(context.store(), command_id, &fingerprint, &account).await {
         Ok(None) => {}
         Ok(Some(_)) | Err(_) => command_id = Id::new(),
     }
     let plan = {
-        let Ok(state) = context.state.read() else {
+        let Ok(state) = context.state().read() else {
             warn_builtin_sync_failed(name, "state lock");
             return;
         };
@@ -2512,7 +2512,7 @@ async fn sync_builtin_plugin(
         }
     };
     let appended = match append_with_secrets(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         planned.drafts,
@@ -2530,7 +2530,7 @@ async fn sync_builtin_plugin(
     if appended.existing {
         return;
     }
-    context.mcp_tools.invalidate();
+    context.mcp_tools().invalidate();
     tracing::info!(
         target: "neha::space",
         event = "plugins.builtin_sync.updated",
@@ -2779,14 +2779,14 @@ async fn publish_package(
     plan: &InstallPlan,
 ) -> Result<PublishedPackage, ApiError> {
     context
-        .blobs
+        .blobs()
         .put_plugin_archive(&prepared.digest, &prepared.archive)
         .await?;
     let mut stored: Vec<StoredSkillFiles> = Vec::with_capacity(plan.skills.len());
     for skill in &plan.skills {
         let mut scripts = Vec::with_capacity(skill.scripts.len());
         for script in &skill.scripts {
-            let sha256 = context.blobs.put_slice(script.content.as_bytes()).await?;
+            let sha256 = context.blobs().put_slice(script.content.as_bytes()).await?;
             scripts.push(SkillScript {
                 name: script.name.clone(),
                 sha256,
@@ -2800,14 +2800,14 @@ async fn publish_package(
         for reference in &skill.references {
             references.push(SkillFile {
                 name: reference.name.clone(),
-                sha256: context.blobs.put_slice(&reference.content).await?,
+                sha256: context.blobs().put_slice(&reference.content).await?,
             });
         }
         let mut assets = Vec::with_capacity(skill.assets.len());
         for asset in &skill.assets {
             assets.push(SkillFile {
                 name: asset.name.clone(),
-                sha256: context.blobs.put_slice(&asset.content).await?,
+                sha256: context.blobs().put_slice(&asset.content).await?,
             });
         }
         stored.push(StoredSkillFiles {
@@ -3165,7 +3165,7 @@ pub(super) async fn plugin_browse(
     let plugins = &deployment.plugins;
     let installed: Vec<InstalledPlugin> = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -3183,12 +3183,12 @@ pub(super) async fn plugin_browse(
     let mut view = crate::package_index::browse(
         &plugins.indexes,
         &plugins.trusted_indexes,
-        context.plugin_indexes,
+        context.plugin_indexes(),
         &installed,
         plugins.builtin_index,
         &plugins.hidden_builtins,
         refresh,
-        context.config.policy.security.clone(),
+        context.config().policy.security.clone(),
     )
     .await;
     // The page learns the Deployment's directory and custom-URL policy from the
@@ -3239,7 +3239,7 @@ pub(super) async fn plugin_list(
     // libraries.
     let mut rows: Vec<(String, Value)> = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut packages = Vec::with_capacity(state.plugins.len());
@@ -3298,7 +3298,7 @@ pub(super) async fn plugin_list(
         if icon_bytes >= MAX_LIST_ICON_BYTES {
             break;
         }
-        let Some((icon, bytes)) = installed_plugin_icon(context.blobs, digest).await else {
+        let Some((icon, bytes)) = installed_plugin_icon(context.blobs(), digest).await else {
             continue;
         };
         if icon_bytes.saturating_add(bytes) > MAX_LIST_ICON_BYTES {
@@ -3379,25 +3379,25 @@ pub(super) async fn plugin_remove(
     // append makes the role that admitted the command the role that writes it.
     // The global order is `roles` -> `library` -> `approvals`, matching member
     // disposal and Bot deletion; no holder of `approvals` takes the other two.
-    let _roles = context.locks.roles().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _roles = context.locks().roles().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         require_still_administers(context, account, "only the Admin removes a package")?;
         return Ok(outcome);
     }
     // A removal takes skills away, so it takes the same lock a skill change
     // takes: its read and its append are one decision.
-    let _library = context.locks.library().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _library = context.locks().library().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         require_still_administers(context, account, "only the Admin removes a package")?;
         return Ok(outcome);
     }
     require_still_administers(context, account, "only the Admin removes a package")?;
     // Package removal deletes rules in the same append. Serialize with rule
     // changes using the same `library` -> `approvals` order as Bot deletion.
-    let _decisions = context.locks.approvals().await;
+    let _decisions = context.locks().approvals().await;
     let view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -3414,7 +3414,7 @@ pub(super) async fn plugin_remove(
         .iter()
         .map(|server| {
             context
-                .secrets
+                .secrets()
                 .delete_mcp_server_write(*server)
                 .map_err(|_| ApiError::internal("cannot remove the MCP credential"))
         })
@@ -3426,7 +3426,7 @@ pub(super) async fn plugin_remove(
     });
     let rule_drafts = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -3457,7 +3457,7 @@ pub(super) async fn plugin_remove(
         json!({"plugin": plugin}),
     ));
     let appended = append_with_secrets(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -3466,9 +3466,9 @@ pub(super) async fn plugin_remove(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
-    context.mcp_tools.invalidate();
+    context.mcp_tools().invalidate();
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -3493,18 +3493,18 @@ pub(super) async fn plugin_set_enabled(
     if !account.is_admin {
         return Err(ApiError::forbidden("only the Admin offers a package"));
     }
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     // What a package offers changes with this switch, so its read and its
     // append are one decision under the same lock a library change takes.
-    let _library = context.locks.library().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _library = context.locks().library().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -3523,12 +3523,12 @@ pub(super) async fn plugin_set_enabled(
         // The package already stands as asked; the answer is recorded so a
         // retry cannot turn into a second change.
         context
-            .store
+            .store()
             .record_command_result(command_id, &fingerprint, result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
-            replay_owned(context.store, command_id, &fingerprint, account).await?
+            replay_owned(context.store(), command_id, &fingerprint, account).await?
         {
             return Ok(outcome);
         }
@@ -3546,7 +3546,7 @@ pub(super) async fn plugin_set_enabled(
     };
     let draft = EventDraft::new(kind, Author::User(account.id), json!({"plugin": plugin}));
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -3554,9 +3554,9 @@ pub(super) async fn plugin_set_enabled(
         None,
     )
     .await?;
-    context.mcp_tools.invalidate();
+    context.mcp_tools().invalidate();
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {

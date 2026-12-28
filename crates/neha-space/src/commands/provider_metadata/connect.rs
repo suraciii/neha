@@ -42,15 +42,15 @@ pub(in crate::commands) async fn provider_add(
         .filter(|name| !name.is_empty())
         .map(checked_provider_name)
         .transpose()?;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         check_provider_replay_owner(&record, account, owner)?;
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
     let outcome = {
-        let _provider_write = context.locks.provider_writes().await;
-        if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        let _provider_write = context.locks().provider_writes().await;
+        if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
             check_provider_replay_owner(&record, account, owner)?;
-            return existing_outcome(context.store, command_id, record).await;
+            return existing_outcome(context.store(), command_id, record).await;
         }
         let provider = Id::new();
         let plan = if let Some(vendor) = &arguments.vendor {
@@ -134,15 +134,15 @@ pub(in crate::commands) async fn provider_connect(
             "a Personal Provider cannot set the Space's default Model or thinking level",
         ));
     }
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         check_provider_replay_owner(&record, account, owner)?;
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
     let outcome = {
-        let _provider_write = context.locks.provider_writes().await;
-        if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        let _provider_write = context.locks().provider_writes().await;
+        if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
             check_provider_replay_owner(&record, account, owner)?;
-            return existing_outcome(context.store, command_id, record).await;
+            return existing_outcome(context.store(), command_id, record).await;
         }
         let provider = Id::new();
         let plan = vendor_plan(
@@ -193,7 +193,7 @@ fn check_connect_authority(
 ) -> Result<Option<Id>, ApiError> {
     if personal {
         let allowed = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .allow_personal_providers();
@@ -304,14 +304,14 @@ async fn record_provider(
     // Connecting a Provider never replaces a Space default that already
     // exists: the Admin chooses a new default from the Model list instead.
     // A Deployment default counts even before the first Space Provider.
-    let policy = context.store.quota_policy().await.map_err(store_error)?;
+    let policy = context.store().quota_policy().await.map_err(store_error)?;
     let deployment = try_load_deployment_catalog(
         context.delegated_models(),
-        Some((context.identity, account.id)),
+        Some((context.identity(), account.id)),
     )
     .await?;
     let has_default = context
-        .state
+        .state()
         .read()
         .map(|state| {
             effective_space_default_model_id(&state, &policy, deployment.as_ref()).is_some()
@@ -359,7 +359,7 @@ async fn record_provider(
         )
     };
     let models: Vec<Value> = entries.into_iter().map(|(_, data)| data).collect();
-    let _decisions = context.locks.approvals().await;
+    let _decisions = context.locks().approvals().await;
     let protocol = serde_json::to_value(plan.protocol).map_err(json_error)?;
     let mut data = json!({
         "provider": provider,
@@ -391,7 +391,7 @@ async fn record_provider(
         result["name"] = json!(name);
     }
     let secret_write = context
-        .secrets
+        .secrets()
         .seal_provider_key_write(provider, &api_key)
         .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
     // The connection's name is a Provider update beside the add, so the
@@ -421,14 +421,14 @@ async fn record_provider(
     // the new Space default wins atomically.
     if owner.is_none() && !default_model.is_null() {
         request = request.with_quota_policy_write(QuotaPolicyWrite::ClearDefaultDeploymentModel {
-            updated_at: context.expiry.clock().now().as_microseconds(),
+            updated_at: context.expiry().clock().now().as_microseconds(),
             updated_by: Some(account.id),
         });
     }
-    let _commit = context.locks.provider_commit().await;
-    let appended = append_request(context.store, request).await?;
+    let _commit = context.locks().provider_commit().await;
+    let appended = append_request(context.store(), request).await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {

@@ -24,7 +24,7 @@ pub(super) async fn preference_list(
 ) -> Result<Outcome, ApiError> {
     let (mode, approval_mode, approval_exceptions) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -34,11 +34,11 @@ pub(super) async fn preference_list(
         )
     };
     let resolution = crate::commands::bot_ports::ReviewSource {
-        state: context.state,
-        approvals: &context.config.approvals,
-        secrets: context.secrets,
-        store: context.store,
-        identity: context.identity,
+        state: context.state(),
+        approvals: &context.config().approvals,
+        secrets: context.secrets(),
+        store: context.store(),
+        identity: context.identity(),
         deployment: context.delegated_models(),
     }
     .resolve(account.id)
@@ -108,7 +108,7 @@ fn check_review_model(model: &ModelView, provider: &ProviderView) -> Result<(), 
 async fn validate_review_model(context: &CommandContext<'_>, model: Id) -> Result<(), ApiError> {
     let known = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if let Some(selected) = state.models.get(&model) {
@@ -151,15 +151,15 @@ pub(super) async fn space_review_model_set(
     fingerprint: String,
     model: Option<Id>,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        return existing_outcome(context.store, command_id, record).await;
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
+        return existing_outcome(context.store(), command_id, record).await;
     }
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append: the projection must accept what the
     // command writes.
-    let _roles = context.locks.roles().await;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        return existing_outcome(context.store, command_id, record).await;
+    let _roles = context.locks().roles().await;
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
+        return existing_outcome(context.store(), command_id, record).await;
     }
     require_still_administers(
         context,
@@ -171,7 +171,7 @@ pub(super) async fn space_review_model_set(
     }
     let result = json!({"model": model});
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -184,7 +184,7 @@ pub(super) async fn space_review_model_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -202,12 +202,12 @@ pub(super) async fn preference_set(
     fingerprint: String,
     in_flight_mode: InFlightMode,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let result = json!({"user": account.id, "in_flight_mode": in_flight_mode});
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -220,7 +220,7 @@ pub(super) async fn preference_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -238,12 +238,12 @@ pub(super) async fn preference_set_approval_mode(
     fingerprint: String,
     approval_mode: ApprovalMode,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let result = json!({"user": account.id, "approval_mode": approval_mode});
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -256,7 +256,7 @@ pub(super) async fn preference_set_approval_mode(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

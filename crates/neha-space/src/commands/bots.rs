@@ -83,8 +83,12 @@ async fn note_bot_assigned(
     non_default_hosted: bool,
 ) {
     let now = neha::time::Timestamp::now().as_microseconds();
-    if hosted && non_default_hosted && context.store.workspace_archive_policy().is_active() {
-        if let Err(error) = context.store.clear_computer_unassigned(computer, now).await {
+    if hosted && non_default_hosted && context.store().workspace_archive_policy().is_active() {
+        if let Err(error) = context
+            .store()
+            .clear_computer_unassigned(computer, now)
+            .await
+        {
             tracing::warn!(
                 target: "neha::worker",
                 event = "worker.archive.assigned_failed",
@@ -92,7 +96,7 @@ async fn note_bot_assigned(
                 error_message = neha::diagnostics::scrub_error(&error.to_string()).as_str(),
                 "a Bot assignment could not clear the Computer's unassigned time"
             );
-        } else if let Some(worker) = context.worker {
+        } else if let Some(worker) = context.worker() {
             let mut memory = worker.archive_memory();
             if let Some(row) = memory.rows.get_mut(&computer) {
                 row.unassigned_since = None;
@@ -101,25 +105,25 @@ async fn note_bot_assigned(
         }
     }
     if hosted
-        && let Some(worker) = context.worker
+        && let Some(worker) = context.worker()
         && worker.workspace_archive_state(computer)
             == neha_record_sql::store::archive::WorkspaceArchiveState::Archived
     {
         worker.clear_workspace_restore_backoff(computer);
         if worker.wake(computer).await.is_ok() {
-            context.links.notify_change(computer);
+            context.links().notify_change(computer);
         }
     }
 }
 
 /// Notes that the last Bot was removed from a non-default Hosted Computer.
 async fn note_bot_unassigned(context: &CommandContext<'_>, computer: Id) {
-    if !context.store.workspace_archive_policy().is_active() {
+    if !context.store().workspace_archive_policy().is_active() {
         return;
     }
     let now = neha::time::Timestamp::now().as_microseconds();
     if let Err(error) = context
-        .store
+        .store()
         .record_computer_unassigned(computer, now)
         .await
     {
@@ -132,7 +136,7 @@ async fn note_bot_unassigned(context: &CommandContext<'_>, computer: Id) {
         );
         return;
     }
-    if let Some(worker) = context.worker {
+    if let Some(worker) = context.worker() {
         let mut memory = worker.archive_memory();
         match memory.rows.get_mut(&computer) {
             Some(row) => {

@@ -674,10 +674,10 @@ impl crate::server::SessionAuthority for InactiveMemberAuthority {
 
 /// Returns a context whose authority refuses the acting Member.
 pub(super) fn inactive_member_context<'a>(space: &'a TestSpace) -> CommandContext<'a> {
-    CommandContext {
-        authority: &InactiveMemberAuthority,
-        ..space.context()
-    }
+    space
+        .context_builder()
+        .authority(&InactiveMemberAuthority)
+        .build()
 }
 
 /// Builds the Run log a management or presentation handler reads.

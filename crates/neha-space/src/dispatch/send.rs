@@ -77,7 +77,7 @@ pub(crate) async fn message_send(
             "the acting User is no longer a Member of this Space",
         ));
     }
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         return answered_send(context, command_id, account, arguments.chat, record).await;
     }
     if arguments.text.contains('\0') {
@@ -87,11 +87,11 @@ pub(crate) async fn message_send(
         return Err(ApiError::invalid_argument("a Message needs text or a File"));
     }
     let is_group = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .is_threaded_container(arguments.chat);
-    let lookups = load_send_lookups(context.store, &arguments, is_group).await?;
+    let lookups = load_send_lookups(context.store(), &arguments, is_group).await?;
     let intended_thread = if is_group {
         lookups
             .reply
@@ -114,7 +114,7 @@ pub(crate) async fn message_send(
     }
     let initial_bots = if is_group {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         resolve_group_route(
@@ -128,7 +128,7 @@ pub(crate) async fn message_send(
         .bots
     } else {
         let bot = message_bot(
-            context.state,
+            context.state(),
             arguments.chat,
             account.id,
             !arguments.files.is_empty(),
@@ -156,7 +156,7 @@ pub(crate) async fn message_send(
         intended_thread,
     )
     .await?;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         // Release before the answer: a recorded send whose Runs are still
         // queued waits for them, and they wait for these locks.
         plan.release();
@@ -167,7 +167,7 @@ pub(crate) async fn message_send(
     // The lock plan above holds the per-Bot admits and gates; assignments
     // follow in the order documented on `CommandContext::computer_assignments`.
     let _assignment = if !is_group && arguments.cwd.is_some() {
-        Some(context.locks.computer_assignments().await)
+        Some(context.locks().computer_assignments().await)
     } else {
         None
     };
@@ -177,7 +177,7 @@ pub(crate) async fn message_send(
 
     let route = if is_group {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         {
@@ -196,7 +196,7 @@ pub(crate) async fn message_send(
         }
     } else {
         message_bot(
-            context.state,
+            context.state(),
             arguments.chat,
             account.id,
             !arguments.files.is_empty(),
@@ -270,7 +270,7 @@ pub(crate) async fn message_send(
     // answered here; a lost candidate falls back to its Bot's normal route.
     let question_candidates = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         still_pending(&state, question_candidates)
@@ -306,7 +306,7 @@ pub(crate) async fn message_send(
     let mut receipts: Vec<HandOffReceipt<'_>> = Vec::new();
     let mut unclaimed_bots: HashSet<Id> = HashSet::new();
     if !planned_yields.is_empty()
-        && let Some(worker) = context.worker
+        && let Some(worker) = context.worker()
     {
         for wake in planned_yields {
             let Some(claim) = worker.try_claim_queued_bind(wake.yielded_run_id, wake.computer)
@@ -338,8 +338,8 @@ pub(crate) async fn message_send(
                 {
                     *position = position.saturating_add(1);
                     *busy_elsewhere = (*position == 1
-                        && context.runs.executing_main_count(*bot, Some(*run))
-                            >= context.config.limits.max_concurrent_runs_per_bot as usize)
+                        && context.runs().executing_main_count(*bot, Some(*run))
+                            >= context.config().limits.max_concurrent_runs_per_bot as usize)
                         .then_some(true);
                 }
             }
@@ -356,7 +356,7 @@ pub(crate) async fn message_send(
     })
     .map_err(json_error)?;
     let appended = append_confirming(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         recorded.drafts,
@@ -372,7 +372,7 @@ pub(crate) async fn message_send(
         drop(receipts);
         drop(claimed_binds);
         plan.release();
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     // The yielded Runs ended in this batch: commit the bind claims so a
     // connecting Worker can never hand out a live channel for them, promote
@@ -392,7 +392,7 @@ pub(crate) async fn message_send(
     // a Group or Board Message that names no Bot, and one whose Run is still
     // queued, lifts the budget for the next turn.
     neha_bot::process_events::clear_auto_wakes(
-        context.store,
+        context.store(),
         arguments.chat,
         intended_thread,
         account.id,
@@ -415,7 +415,7 @@ fn primary_bot_chat(
     chat: Id,
 ) -> Result<Option<Id>, ApiError> {
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let Some(primary_bot) = state.primary_bot(account) else {
@@ -494,7 +494,7 @@ async fn prepare_primary_template_import(
         return Ok(None);
     }
     let file = file.clone();
-    let Ok(bytes) = context.blobs.get(&file.sha256).await else {
+    let Ok(bytes) = context.blobs().get(&file.sha256).await else {
         return Ok(None);
     };
     let Ok(template) = neha::template::parse_bot_template(&bytes) else {
@@ -509,7 +509,7 @@ async fn prepare_primary_template_import(
     };
     let digest = neha::blob::digest(&canonical);
     context
-        .blobs
+        .blobs()
         .put_bot_template(&digest, &canonical)
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
@@ -557,7 +557,7 @@ async fn prepare_primary_template_url_import(
 ) -> Option<PreparedTemplateUrlImport> {
     let url = find_public_template_link(context, text)?;
     let primary_bot = primary_bot_chat(context, account, chat).ok().flatten()?;
-    let bytes = fetch_template_url(&context.config.policy.security, url.as_str())
+    let bytes = fetch_template_url(&context.config().policy.security, url.as_str())
         .await
         .ok()?;
     let template = neha::template::parse_bot_template(&bytes).ok()?;
@@ -617,7 +617,7 @@ async fn finalize_primary_template_url_import(
         .ok()
         .flatten()?;
     context
-        .blobs
+        .blobs()
         .put_bot_template(&digest, &canonical)
         .await
         .ok()?;
@@ -632,11 +632,11 @@ async fn finalize_primary_template_url_import(
 /// `/t/<token>` or `/t/<space_id>/<token>` template page (not a `/download`
 /// link), and a space-scoped link names this Space. Other URLs are ignored.
 fn find_public_template_link(context: &CommandContext<'_>, text: &str) -> Option<Url> {
-    if !context.config.public_pages_enabled(context.deployment) {
+    if !context.config().public_pages_enabled(context.deployment()) {
         return None;
     }
-    let origin = Url::parse(context.config.public_pages.origin.as_deref()?).ok()?;
-    let own_space = context.space_id.parse::<Id>().ok();
+    let origin = Url::parse(context.config().public_pages.origin.as_deref()?).ok()?;
+    let own_space = context.space_id().parse::<Id>().ok();
     for candidate in url_candidates(text) {
         let Ok(url) = Url::parse(candidate) else {
             continue;
@@ -778,7 +778,7 @@ async fn send_template_import(
     })
     .map_err(json_error)?;
     let appended = append_confirming(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![message_draft.into_draft(), card_draft],
@@ -788,11 +788,11 @@ async fn send_template_import(
     .await?;
     if appended.existing {
         plan.release();
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     // The User's Message still lifts a process wake budget even though it
     // starts no Run of its own.
-    neha_bot::process_events::clear_auto_wakes(context.store, arguments.chat, None, account.id)
+    neha_bot::process_events::clear_auto_wakes(context.store(), arguments.chat, None, account.id)
         .await;
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -827,15 +827,15 @@ async fn answered_send(
                 "the command belongs to another Account",
             ));
         }
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
     context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .reads_chat(chat, account.id)
         .ok_or_else(|| ApiError::not_found("no such Chat"))?;
-    existing_outcome(context.store, command_id, record).await
+    existing_outcome(context.store(), command_id, record).await
 }
 
 struct SendLookups {
@@ -924,7 +924,7 @@ fn check_send_rules(
     }
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !is_group
@@ -1071,7 +1071,7 @@ async fn scrub_app_context(
         }
     };
     let mut projected_entry_servers = Vec::with_capacity(entries.len());
-    let reader = context.store.reader();
+    let reader = context.store().reader();
     for entry in entries {
         let server = reader
             .message_by_id(entry.message)
@@ -1086,7 +1086,7 @@ async fn scrub_app_context(
 
     let (entry_servers, mcp_servers, secret_names, connection_values, vault_entries) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let entry_servers: Vec<Option<Id>> = projected_entry_servers;
@@ -1152,7 +1152,7 @@ async fn scrub_app_context(
         )
     };
 
-    let opened_secrets = match context.secrets.open_secrets_batch(&secret_names).await {
+    let opened_secrets = match context.secrets().open_secrets_batch(&secret_names).await {
         Ok(opened) => opened,
         Err(error) => {
             tracing::warn!(
@@ -1248,7 +1248,7 @@ async fn scrub_app_context(
 
     if !vault_entries.is_empty() {
         let ids: Vec<Id> = vault_entries.iter().map(|(id, ..)| *id).collect();
-        let rows = match context.store.record().vault_values_for(&ids).await {
+        let rows = match context.store().record().vault_values_for(&ids).await {
             Ok(rows) => rows,
             Err(error) => {
                 tracing::warn!(
@@ -1263,7 +1263,13 @@ async fn scrub_app_context(
         };
         for (entry, owner, sealed, schema) in vault_entries {
             let opened: Result<crate::vault::SecretString, crate::vault::VaultOpenError> =
-                crate::vault::open_stored_vault_value(context.secrets, entry, owner, sealed, &rows);
+                crate::vault::open_stored_vault_value(
+                    context.secrets(),
+                    entry,
+                    owner,
+                    sealed,
+                    &rows,
+                );
             let Ok(plaintext) = opened else {
                 continue;
             };
@@ -1351,8 +1357,8 @@ async fn stable_lock_plan(
     loop {
         question_candidates = {
             pending_question_candidates(
-                context.store,
-                context.state,
+                context.store(),
+                context.state(),
                 arguments.chat,
                 account,
                 intended_thread,
@@ -1373,18 +1379,18 @@ async fn stable_lock_plan(
         }
         plan = LockPlan::new();
         if is_group {
-            plan.lock_group(context.locks.groups(), arguments.chat)
+            plan.lock_group(context.locks().groups(), arguments.chat)
                 .await;
         }
         for bot in &lock_bots {
-            plan.admit(context.runs, *bot).await;
+            plan.admit(context.runs(), *bot).await;
         }
         for bot in &lock_bots {
-            plan.gate(context.runs, *bot).await;
+            plan.gate(context.runs(), *bot).await;
         }
         if is_group {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             if state.container_archived(arguments.chat) {
@@ -1403,8 +1409,8 @@ async fn stable_lock_plan(
         }
         let current = {
             pending_question_candidates(
-                context.store,
-                context.state,
+                context.store(),
+                context.state(),
                 arguments.chat,
                 account,
                 intended_thread,
@@ -1444,7 +1450,7 @@ fn resolve_cwd(
         return Ok(None);
     };
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let bot = state
@@ -1456,7 +1462,7 @@ fn resolve_cwd(
         .get(&bot.computer)
         .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
     let access = (computer.kind != "ssh")
-        .then(|| context.links.access_capabilities(computer.id))
+        .then(|| context.links().access_capabilities(computer.id))
         .flatten();
     resolve_cwd_for_computer(computer, access, Some(requested), arguments.cwd_writable)
 }
@@ -1597,13 +1603,13 @@ async fn plan_send(
     let mut question_answers = Vec::new();
     let mut queue_bots = Vec::new();
     let mut steered_runs: BTreeMap<Id, Id> = BTreeMap::new();
-    let session_time_zone = context.presence.time_zone(account, session);
+    let session_time_zone = context.presence().time_zone(account, session);
     // A User Message joins the Bot's one working Run when the User's mode is
     // steer and that Run is this Conversation's and this User's. A send that
     // names its own working directory starts its own Run: a steer cannot
     // change where an active Run works.
     let effective_mode = arguments.in_flight_mode.unwrap_or_else(|| {
-        context.state.read().map_or_else(
+        context.state().read().map_or_else(
             |_| InFlightMode::default(),
             |state| state.in_flight_mode(account),
         )
@@ -1627,9 +1633,9 @@ async fn plan_send(
             None
         };
         let steered = if yielded.is_none() && may_steer && !new_group_thread {
-            context.state.read().ok().and_then(|state| {
+            context.state().read().ok().and_then(|state| {
                 context
-                    .runs
+                    .runs()
                     .active_run_for_thread(&state, *bot, arguments.chat, intended_thread)
                     .filter(|run| {
                         state.runs.get(run).is_some_and(|run| {
@@ -1664,7 +1670,7 @@ async fn plan_send(
             0
         } else {
             context
-                .store
+                .store()
                 .reader()
                 .active_lane_run_count(*bot, arguments.chat, intended_thread)
                 .await
@@ -1688,12 +1694,12 @@ async fn plan_send(
     for (question, run) in question_candidates {
         let due = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             neha_bot::expiry::due_request_with(
                 &state,
-                &context.expiry,
+                context.expiry(),
                 neha_record::state::waits::ExpirableWait::Question(question.question),
                 None,
                 None,
@@ -1727,7 +1733,7 @@ async fn plan_send(
             && route.mentions.is_empty()
             && !route.all_bots
             && context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?
                 .bot_subscription(arguments.chat, *bot)
@@ -1813,10 +1819,10 @@ async fn plan_send(
             let yielded_for_bot = usize::from(yields.iter().any(|wake| wake.bot_id == *bot));
             let busy_elsewhere = (*position == 1
                 && context
-                    .runs
+                    .runs()
                     .executing_main_count(*bot, Some(*run))
                     .saturating_sub(yielded_for_bot)
-                    >= context.config.limits.max_concurrent_runs_per_bot as usize)
+                    >= context.config().limits.max_concurrent_runs_per_bot as usize)
                 .then_some(true);
             targets.push(DispatchTarget::Queued {
                 bot: *bot,
@@ -1899,8 +1905,8 @@ fn queued_computer_wait(
         account,
         ..
     } = *input;
-    let worker = context.worker?;
-    let state = context.state.read().ok()?;
+    let worker = context.worker()?;
+    let state = context.state().read().ok()?;
     // A Run that owns live Subagents must not end here: a User Stop ends its
     // descendants in the same batch, while this Message only ends the waiting
     // Run itself, so yielding one would take its children's answer away.
@@ -1976,7 +1982,7 @@ async fn yielded_end_drafts(
 ) -> Result<Vec<EventDraft>, ApiError> {
     let runs: Vec<RunView> = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         wakes
@@ -1995,14 +2001,14 @@ async fn yielded_end_drafts(
     }
     let ids: Vec<Id> = runs.iter().map(|run| run.id).collect();
     let pending = neha_bot::run::drafts::load_pending_approvals_for_runs(
-        &context.store.reader(),
-        context.state,
+        &context.store().reader(),
+        context.state(),
         &ids,
     )
     .await
     .map_err(store_error)?;
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let mut drafts = Vec::new();
@@ -3150,7 +3156,7 @@ mod tests {
         let (mut space, owner, bot, chat) = primary_fixture().await;
         let bytes = template_bytes(&["Prefer trains to flights."]);
         let server = FakePublicOrigin::serving(bytes).await;
-        let own_space = space.context().space_id.to_owned();
+        let own_space = space.context().space_id().to_owned();
         enable_public_template_origin(&mut space, &server.origin);
         let account = account(owner);
         let context = space.context_in_deployment(DeploymentMode::Standalone);

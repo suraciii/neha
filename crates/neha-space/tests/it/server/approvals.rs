@@ -892,6 +892,7 @@ async fn only_the_acting_user_answers_once() {
     )
     .await;
     let rule_id: Id = serde_json::from_value(rule["rule"].clone()).unwrap();
+    drop(context);
     let context = command_context(&running);
     let not_owner = neha_space::commands::execute(
         &context,
@@ -1003,6 +1004,8 @@ async fn only_the_acting_user_answers_once() {
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();
+    drop(context);
+    drop(unknown_rule);
     running.shutdown().await;
 }
 

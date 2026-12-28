@@ -19,7 +19,7 @@ pub(crate) fn still_administers(
     account: &Account,
 ) -> Result<bool, ApiError> {
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
 

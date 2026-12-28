@@ -307,10 +307,7 @@ async fn creating_an_ssh_computer_refuses_a_proxy_delegated_deployment() {
             proxy_delegated: true,
         },
     );
-    let context = crate::commands::CommandContext {
-        ssh: &pool,
-        ..fixture.space.context()
-    };
+    let context = fixture.space.context_builder().ssh(&pool).build();
 
     let error = refused(
         execute(
@@ -1637,10 +1634,7 @@ async fn a_confirmed_host_key_that_matches_keeps_the_original_reason() {
         Duration::from_secs(5),
         Duration::from_millis(300),
     );
-    let context = crate::commands::CommandContext {
-        ssh: &pool,
-        ..fixture.space.context()
-    };
+    let context = fixture.space.context_builder().ssh(&pool).build();
     let error = refused(
         execute(
             &context,
