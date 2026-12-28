@@ -136,7 +136,7 @@ identifiers that connect it to the record, and no content.
 | `ws.connect` | debug | `connection_id` | a client WebSocket connected |
 | `ws.disconnect` | debug | `connection_id` | a client WebSocket disconnected |
 | `command.start` | debug | `command_id` | one command started |
-| `command.fail` | warn | `command_id`, `code` | one command was refused |
+| `command.fail` | warn | `command_id`, `code`, and `cause` when a command returned an error | one command was refused |
 | `run.start` | info | `run_id`, `bot_id`, `chat_id`, `resumed` | a run starts |
 | `run.finish` | info | `run_id`, `bot_id`, `chat_id`, `outcome`, `duration_ms`, and the usage fields when reported | a run ends |
 | `model.call` | info or warn | `outcome`, `duration_ms`, `error_kind` on failure, and the token fields on success | one Model call ends |
@@ -162,7 +162,7 @@ identifiers that connect it to the record, and no content.
 | `security.login_failed` | warn | `ip` | a sign-in credential was wrong |
 | `metrics.disabled` | warn | `reason` | `NEHA_METRICS_TOKEN` is too short or has whitespace |
 | `store.fail` | error or warn | `operation`, `error_message`, and `run_id` when a run owns it | a record operation fails |
-| `blob.fail` | debug | `operation`, `error_kind` | a File store operation fails; the correlated `http.failed` carries the 5xx |
+| `blob.fail` | warn | `operation`, `error_kind`, `backend_kind` | a File store operation fails; the correlated `http.failed` carries any HTTP 5xx |
 | `catalog.refresh` | warn | `outcome`, `error_kind` | a background refresh fails |
 | `run.fail` | error | `run_id`, `error_kind`, `duration_ms`, and `resumed` on a resumed run | a run cannot finish |
 | `run.resume.failed` | warn | `run_id`, `error_message`, or `reason` when it is not resumable | a resume cannot be prepared |

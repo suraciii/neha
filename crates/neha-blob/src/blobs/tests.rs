@@ -2613,3 +2613,241 @@ fn store_keys(store: &crate::test_fake_s3::FakeStore) -> Vec<String> {
     keys.sort();
     keys
 }
+
+#[test]
+fn conditional_write_unsupported_matches_only_unsupported_and_permanent_not_implemented() {
+    use opendal::ErrorKind;
+
+    assert!(super::s3::is_conditional_write_unsupported(
+        &opendal::Error::new(ErrorKind::Unsupported, "unsupported")
+    ));
+    for message in [
+        "status: 400 Bad Request, body: <Code>NotImplemented</Code>",
+        "status: 501 Not Implemented",
+        "InvalidArgument: header If-None-Match is not allowed",
+    ] {
+        let error = opendal::Error::new(ErrorKind::Unexpected, message);
+        assert!(
+            super::s3::is_conditional_write_unsupported(&error),
+            "expected match for permanent Unexpected: {message}"
+        );
+    }
+
+    // Temporary 5xx, retry-exhausted Persistent failures, and non-unsupported
+    // error kinds must never trigger fallback.
+    let temporary =
+        opendal::Error::new(ErrorKind::Unexpected, "501 NotImplemented").set_temporary();
+    assert!(!super::s3::is_conditional_write_unsupported(&temporary));
+
+    let persistent =
+        opendal::Error::new(ErrorKind::Unexpected, "501 NotImplemented").set_persistent();
+    assert!(!super::s3::is_conditional_write_unsupported(&persistent));
+
+    for kind in [
+        ErrorKind::ConfigInvalid,
+        ErrorKind::PermissionDenied,
+        ErrorKind::NotFound,
+        ErrorKind::RateLimited,
+        ErrorKind::ConditionNotMatch,
+    ] {
+        let error = opendal::Error::new(kind, "NotImplemented If-None-Match");
+        assert!(
+            !super::s3::is_conditional_write_unsupported(&error),
+            "must never match {kind:?}"
+        );
+    }
+
+    // Keywords appearing only in URI/bucket/path context (not the error message)
+    // must never trigger fallback.
+    let context_only = opendal::Error::new(ErrorKind::Unexpected, "InvalidDigest")
+        .with_context("uri", "https://if-none-match.example/notimplemented/key");
+    assert!(!super::s3::is_conditional_write_unsupported(&context_only));
+
+    let unrelated = opendal::Error::new(ErrorKind::Unexpected, "malformed xml");
+    assert!(!super::s3::is_conditional_write_unsupported(&unrelated));
+
+    let backend_err =
+        BlobsError::Backend(opendal::Error::new(ErrorKind::PermissionDenied, "denied"));
+    assert_eq!(backend_err.backend_kind(), Some("PermissionDenied"));
+    let open_err = BlobsError::Open(opendal::Error::new(ErrorKind::ConfigInvalid, "bad"));
+    assert_eq!(open_err.backend_kind(), Some("ConfigInvalid"));
+    assert_eq!(BlobsError::ObjectConflict.backend_kind(), None);
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn s3_put_falls_back_when_conditional_write_is_not_implemented() {
+    use axum::http::StatusCode;
+
+    test_s3::block_on(async {
+        for status in [StatusCode::BAD_REQUEST, StatusCode::NOT_IMPLEMENTED] {
+            let prefix = format!("oss-put-{}", status.as_u16());
+            let (_dir, blobs, _s3, store) = fake_s3_blobs(&prefix).await;
+            store.set_reject_if_none_match(Some(status));
+
+            let first = blobs.put_slice(b"abc").await.unwrap();
+            assert_eq!(first, ABC);
+            assert_eq!(blobs.get(ABC).await.unwrap(), b"abc");
+            assert_eq!(store.unconditional_puts(), 1);
+
+            // Second write is idempotent and stops at stat without rewriting.
+            let second = blobs.put_slice(b"abc").await.unwrap();
+            assert_eq!(second, ABC);
+            assert_eq!(store.unconditional_puts(), 1);
+
+            // An existing object under a digest is preserved, not overwritten.
+            let payload = b"different content";
+            let digest = neha::blob::digest(payload);
+            let existing_key = format!("{prefix}/{}/{digest}", &digest[..2]);
+            store
+                .objects
+                .lock()
+                .unwrap()
+                .insert(existing_key, b"seeded".to_vec());
+            let stored = blobs.put_slice(payload).await.unwrap();
+            assert_eq!(stored, digest);
+            assert_eq!(blobs.get(&digest).await.unwrap(), b"seeded");
+            assert_eq!(store.unconditional_puts(), 1);
+        }
+    });
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn s3_plugin_archive_falls_back_and_preserves_conflict_detection() {
+    use axum::http::StatusCode;
+
+    test_s3::block_on(async {
+        for status in [StatusCode::BAD_REQUEST, StatusCode::NOT_IMPLEMENTED] {
+            let prefix = format!("oss-plugin-{}", status.as_u16());
+            let (_dir, blobs, _s3, store) = fake_s3_blobs(&prefix).await;
+            store.set_reject_if_none_match(Some(status));
+
+            blobs.put_plugin_archive(ABC, b"archive one").await.unwrap();
+            assert_eq!(blobs.get_plugin_archive(ABC).await.unwrap(), b"archive one");
+            assert_eq!(store.unconditional_puts(), 1);
+
+            // Reusing the identical archive succeeds without rewriting.
+            blobs.put_plugin_archive(ABC, b"archive one").await.unwrap();
+            assert_eq!(store.unconditional_puts(), 1);
+
+            // Mismatched bytes under the same package digest still fail with ObjectConflict.
+            assert!(matches!(
+                blobs.put_plugin_archive(ABC, b"archive two").await,
+                Err(BlobsError::ObjectConflict)
+            ));
+            assert_eq!(blobs.get_plugin_archive(ABC).await.unwrap(), b"archive one");
+            assert_eq!(store.unconditional_puts(), 1);
+        }
+    });
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn s3_put_falls_back_on_bare_501_without_xml_body() {
+    use axum::http::StatusCode;
+
+    test_s3::block_on(async {
+        let (_dir, blobs, _s3, store) = fake_s3_blobs("oss-bare-501").await;
+        store.set_reject_if_none_match(Some(StatusCode::NOT_IMPLEMENTED));
+        store.set_reject_if_none_match_empty_body(true);
+
+        let digest = blobs.put_slice(b"abc").await.unwrap();
+        assert_eq!(digest, ABC);
+        assert_eq!(blobs.get(ABC).await.unwrap(), b"abc");
+        assert_eq!(store.unconditional_puts(), 1);
+
+        blobs.put_plugin_archive(ABC, b"archive one").await.unwrap();
+        assert_eq!(blobs.get_plugin_archive(ABC).await.unwrap(), b"archive one");
+        assert!(matches!(
+            blobs.put_plugin_archive(ABC, b"archive two").await,
+            Err(BlobsError::ObjectConflict)
+        ));
+    });
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn s3_put_stream_falls_back_when_conditional_copy_and_put_are_not_implemented() {
+    use axum::http::StatusCode;
+
+    test_s3::block_on(async {
+        for status in [StatusCode::BAD_REQUEST, StatusCode::NOT_IMPLEMENTED] {
+            let prefix = format!("oss-stream-{}", status.as_u16());
+            let (_dir, blobs, _s3, store) = fake_s3_blobs(&prefix).await;
+            store.set_reject_if_none_match(Some(status));
+            let payload: Vec<u8> = (0..3000).map(|index| (index % 251) as u8).collect();
+
+            let stored = blobs
+                .put_stream(stream_of(ok_chunks(&payload, 128)), 64 * 1024 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(stored.sha256, neha::blob::digest(&payload));
+            assert_eq!(stored.size, payload.len() as u64);
+            assert_eq!(blobs.get(&stored.sha256).await.unwrap(), payload);
+            // Only staging used an unconditional PUT; promotion used
+            // unconditional server-side CopyObject instead of double-streaming.
+            assert_eq!(store.unconditional_puts(), 1);
+            assert_eq!(
+                store_keys(&store),
+                [format!(
+                    "{prefix}/{}/{}",
+                    &stored.sha256[..2],
+                    stored.sha256
+                )],
+                "only the content object remains after copy fallback"
+            );
+
+            // Duplicate stream succeeds idempotently and cleans up staging.
+            let puts_before = store.unconditional_puts();
+            let again = blobs
+                .put_stream(stream_of(ok_chunks(&payload, 512)), 64 * 1024 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(again, stored);
+            assert_eq!(store.unconditional_puts() - puts_before, 1);
+            assert_eq!(
+                store_keys(&store),
+                [format!(
+                    "{prefix}/{}/{}",
+                    &stored.sha256[..2],
+                    stored.sha256
+                )]
+            );
+
+            // When plain CopyObject is also unsupported, promotion falls back
+            // to an unconditional streamed write and still succeeds.
+            store.set_unsupported_copy(true);
+            let other_payload = b"streamed fallback when copy is wholly unsupported";
+            let puts_before = store.unconditional_puts();
+            let other = blobs
+                .put_stream(stream_of(ok_chunks(other_payload, 16)), 1024)
+                .await
+                .unwrap();
+            assert_eq!(other.sha256, neha::blob::digest(other_payload));
+            assert_eq!(blobs.get(&other.sha256).await.unwrap(), other_payload);
+            // Staging PUT + unconditional streamed promotion PUT = 2.
+            assert_eq!(store.unconditional_puts() - puts_before, 2);
+        }
+    });
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn s3_access_denied_does_not_fall_back_to_unconditional_write() {
+    test_s3::block_on(async {
+        let (_dir, blobs, _s3, store) = fake_s3_blobs("oss-deny").await;
+        store.set_deny_put(true);
+
+        let put_error = blobs.put_slice(b"abc").await.unwrap_err();
+        assert_eq!(put_error.backend_kind(), Some("PermissionDenied"));
+        assert!(!put_error.is_unavailable());
+        assert_eq!(store.head_attempts(), 0);
+        assert_eq!(store.unconditional_puts(), 0);
+
+        let plugin_error = blobs.put_plugin_archive(ABC, b"archive").await.unwrap_err();
+        assert_eq!(plugin_error.backend_kind(), Some("PermissionDenied"));
+        assert_eq!(store.head_attempts(), 0);
+        assert_eq!(store.unconditional_puts(), 0);
+    });
+}
