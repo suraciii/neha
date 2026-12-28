@@ -403,11 +403,16 @@ test("companion locks window navigation/popups and refuses switching to unsaved 
   orbWin.wcEvents.get("did-finish-load")?.();
   assert.equal(orbWin.visible, false);
 
-  // Once re-enabled, orb + Quick Ask bar + Point-and-Chat overlay are created and locked.
+  // Once re-enabled, orb + Quick Ask bar are created without forcing the picker
+  // overlay; starting Point and Chat creates and locks the 3rd overlay window.
   shell.setCompanionSettings({ enabled: true });
   shell.openCompanionBar();
-  assert.equal(createdWindows.length, 3);
+  assert.equal(createdWindows.length, 2);
   assert.equal(createdWindows[1].visible, true);
+  assert.equal(shell.companionStateView().picker.active, false);
+  assert.deepEqual(shell.handleCompanionAction({ type: "pickerStart" }), { ok: true });
+  assert.equal(createdWindows.length, 3);
+  assert.equal(shell.companionStateView().picker.active, true);
 
   // Quick Ask drafting state reaches the orb only while visible and clears automatically on close.
   assert.deepEqual(shell.handleCompanionAction({ type: "setBarDrafting", active: true }), {
@@ -585,5 +590,230 @@ test("barSubmitting clears on Space switch, view reload, sending/superseding rep
   } finally {
     shell.destroyCompanion();
     t.mock.timers.reset();
+  }
+});
+
+test("companion Pin state machine, blur auto-dismiss recovery, orb toggle, bar dodge, and openExternal whitelist", () => {
+  const createdWindows = [];
+  const openedExternal = [];
+  let cursor = { x: 500, y: 400 };
+  const workArea = { x: 0, y: 0, width: 1440, height: 900 };
+
+  class StateWindow {
+    constructor(opts) {
+      this.bounds = { x: opts.x ?? 0, y: opts.y ?? 0, width: opts.width, height: opts.height };
+      this.visible = false;
+      this.focused = false;
+      this.opacity = 1;
+      this.ignoreMouse = false;
+      this.events = new Map();
+      this.webContents = {
+        isDestroyed: () => false,
+        setWindowOpenHandler() {},
+        on() {},
+        send() {},
+      };
+      createdWindows.push(this);
+    }
+    isDestroyed() {
+      return false;
+    }
+    isVisible() {
+      return this.visible;
+    }
+    isFocused() {
+      return this.focused;
+    }
+    show() {
+      this.visible = true;
+    }
+    showInactive() {
+      this.visible = true;
+    }
+    hide() {
+      this.visible = false;
+      this.focused = false;
+    }
+    focus() {
+      this.focused = true;
+    }
+    moveTop() {}
+    destroy() {}
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setContentProtection() {}
+    setOpacity(value) {
+      this.opacity = value;
+    }
+    setIgnoreMouseEvents(ignore) {
+      this.ignoreMouse = ignore;
+    }
+    getBounds() {
+      return { ...this.bounds };
+    }
+    setBounds(next) {
+      this.bounds = { ...next };
+    }
+    loadURL() {
+      return Promise.resolve();
+    }
+    on(event, fn) {
+      this.events.set(event, fn);
+    }
+  }
+
+  const ctx = {
+    UI_SCHEME: "neha",
+    LAUNCHER_KEY: "__launcher__",
+    activeKey: selection.LOCAL_KEY,
+    model: selection.setCompanion(selection.withLocal(selection.emptyModel()), { enabled: true }),
+    spaces: new Map([
+      [selection.LOCAL_KEY, { view: { webContents: { isDestroyed: () => false, send() {} } } }],
+    ]),
+    quitting: false,
+    effectiveLocale: () => "en-US",
+    labelFor: () => "This computer",
+    writeModel(next) {
+      this.model = next;
+    },
+    showSpace: async () => {},
+    installMenu() {},
+    showMainWindow() {},
+    log() {},
+  };
+
+  const shell = createCompanionShell({
+    ctx,
+    electron: {
+      BrowserWindow: StateWindow,
+      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      globalShortcut: { register: () => true, unregister: () => {} },
+      screen: {
+        getPrimaryDisplay: () => ({ id: 1, bounds: workArea, workArea }),
+        getAllDisplays: () => [{ id: 1, bounds: workArea, workArea }],
+        getCursorScreenPoint: () => cursor,
+        getDisplayNearestPoint: () => ({ id: 1, bounds: workArea, workArea }),
+      },
+      shell: {
+        openExternal: async (url) => {
+          openedExternal.push(url);
+        },
+      },
+    },
+    lib: {
+      path: require("node:path"),
+      process: { platform: "darwin", env: {} },
+      selection,
+      URL,
+    },
+  });
+
+  try {
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Grader", primary: true }],
+    });
+
+    // 1. Default open does NOT start picker; blur dismisses when unpinned & idle.
+    shell.openCompanionBar();
+    const barWin = createdWindows[0];
+    assert.equal(barWin.visible, true);
+    assert.equal(shell.companionStateView().picker.active, false);
+    barWin.events.get("blur")();
+    assert.equal(barWin.visible, false);
+
+    // Orb click immediately after blur auto-dismiss does not bounce the bar back open.
+    shell.handleCompanionAction({ type: "toggleBarFromOrb" });
+    assert.equal(barWin.visible, false);
+
+    // 2. Visible reply keeps unpinned bar open on blur; closing marks terminal reply
+    // dismissed so reopening restores clean blur auto-dismiss.
+    shell.openCompanionBar();
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Grader", primary: true }],
+      reply: { requestId: "r-1", botId: "b1", status: "done", text: "**Score: 9/12**" },
+    });
+    assert.equal(shell.companionStateView().reply?.requestId, "r-1");
+    barWin.events.get("blur")();
+    assert.equal(barWin.visible, true);
+    shell.closeCompanionBar();
+    assert.equal(barWin.visible, false);
+    shell.openCompanionBar();
+    assert.equal(shell.companionStateView().reply, null);
+    barWin.events.get("blur")();
+    assert.equal(barWin.visible, false);
+
+    // 3. Pinned bar stays open on blur, global shortcut toggles picker instead of hiding,
+    // pickerCancel exits picker without closing pinned bar, and bar dodges during drag.
+    shell.openCompanionBar();
+    assert.deepEqual(shell.handleCompanionAction({ type: "setBarPinned", pinned: true }), {
+      ok: true,
+      pinned: true,
+    });
+    barWin.events.get("blur")();
+    assert.equal(barWin.visible, true);
+    shell.toggleCompanionBar();
+    assert.equal(shell.companionStateView().picker.active, true);
+    assert.equal(barWin.visible, true);
+
+    shell.handleCompanionAction({ type: "setPickerDragging", active: true });
+    assert.equal(barWin.opacity, 0.18);
+    assert.equal(barWin.ignoreMouse, true);
+    shell.handleCompanionAction({ type: "pickerCancel", closeIfEmpty: true });
+    assert.equal(shell.companionStateView().picker.active, false);
+    assert.equal(barWin.visible, true);
+    assert.equal(barWin.opacity, 1);
+    assert.equal(barWin.ignoreMouse, false);
+
+    // 4. Dragging stores preferredBarPosition; resizeBar expands upward and returns when shrinking.
+    cursor = { x: barWin.bounds.x + 20, y: barWin.bounds.y + 10 };
+    shell.handleCompanionAction({ type: "startBarDrag" });
+    cursor = { x: 840, y: 780 };
+    shell.handleCompanionAction({ type: "moveBar" });
+    shell.handleCompanionAction({ type: "endBarDrag" });
+    const anchorY = barWin.bounds.y;
+    shell.handleCompanionAction({ type: "resizeBar", height: 480 });
+    assert.ok(barWin.bounds.y < anchorY);
+    shell.handleCompanionAction({ type: "resizeBar", height: 100 });
+    assert.equal(barWin.bounds.y, anchorY);
+
+    // 5. openExternal only allows http/https and rejects dangerous schemes.
+    assert.deepEqual(
+      shell.handleCompanionAction({ type: "openExternal", url: "https://example.com/rubric" }),
+      { ok: true },
+    );
+    assert.deepEqual(
+      shell.handleCompanionAction({ type: "openExternal", url: "file:///etc/passwd" }),
+      { ok: false },
+    );
+    assert.deepEqual(
+      shell.handleCompanionAction({ type: "openExternal", url: "mailto:teacher@school.edu" }),
+      { ok: false },
+    );
+    assert.deepEqual(openedExternal, ["https://example.com/rubric"]);
+
+    // 6. Sign-out resets barPinned cleanly.
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, { signedIn: false, bots: [] });
+    assert.equal(shell.companionStateView().barPinned, false);
+
+    // 7. focusBarWindow never resurrects a hidden or disabled bar on pickerCancel.
+    shell.closeCompanionBar();
+    assert.equal(barWin.visible, false);
+    shell.handleCompanionAction({ type: "pickerCancel", closeIfEmpty: false });
+    assert.equal(barWin.visible, false);
+    shell.setCompanionSettings({ enabled: false });
+    shell.handleCompanionAction({ type: "pickerCancel", closeIfEmpty: false });
+    assert.equal(barWin.visible, false);
+
+    // 8. buildOrbContextMenuTemplate includes Point and Chat when provided.
+    const menu = buildOrbContextMenuTemplate({
+      locale: "en-US",
+      onQuickAsk: () => {},
+      onPointAndChat: () => {},
+    });
+    assert.equal(menu[1]?.label, "Point and Chat…");
+  } finally {
+    shell.destroyCompanion();
   }
 });

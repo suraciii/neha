@@ -18,6 +18,18 @@
     overflow: hidden;
   }
 
+  .companion-picker__scrim {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    pointer-events: none;
+  }
+
+  .companion-picker__scrim-path {
+    fill: var(--picker-scrim);
+  }
+
   .companion-picker__hint {
     --line: var(--card-line);
     --line-soft: var(--card-line);
@@ -30,6 +42,7 @@
     --accent-line: var(--card-line);
     --attention-line: var(--card-line);
     position: fixed;
+    z-index: var(--z-overlay);
     top: var(--sp-4);
     left: 50%;
     transform: translateX(-50%);
@@ -50,7 +63,7 @@
     position: fixed;
     border: 2px solid var(--focus);
     border-radius: var(--r-sm);
-    background: color-mix(in srgb, var(--focus) 12%, transparent);
+    background: transparent;
     pointer-events: none;
     transition:
       left var(--dur-fast) var(--ease-soft),
@@ -61,7 +74,7 @@
 
   .companion-picker__highlight.is-protected {
     border-color: var(--warning);
-    background: color-mix(in srgb, var(--warning) 10%, transparent);
+    background: transparent;
   }
 
   .companion-picker__pill {
@@ -120,7 +133,7 @@
     position: fixed;
     border: 2px dashed var(--focus);
     border-radius: var(--r-sm);
-    background: color-mix(in srgb, var(--focus) 14%, transparent);
+    background: transparent;
     pointer-events: none;
   }
 

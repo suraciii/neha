@@ -83,7 +83,7 @@ describe("CompanionOrb", () => {
     // Left click without drag opens Quick Ask bar.
     fireEvent.pointerDown(btn, { button: 0, screenX: 100, screenY: 100, pointerId: 1 });
     fireEvent.pointerUp(window, { screenX: 100, screenY: 100 });
-    expect(actions).toContainEqual({ type: "openBar" });
+    expect(actions).toContainEqual({ type: "toggleBarFromOrb" });
 
     // Right click asks the main process to show the native orb menu.
     fireEvent.contextMenu(btn);

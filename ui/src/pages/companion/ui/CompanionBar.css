@@ -18,10 +18,58 @@
   }
 
   .companion-bar__shell {
-    display: grid;
+    display: flex;
+    flex-direction: column;
     gap: var(--gap-cluster);
     width: 100%;
     max-width: 556px;
+  }
+
+  .companion-bar__head {
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: var(--gap-detail);
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--r-pill);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+    cursor: grab;
+    user-select: none;
+  }
+
+  .companion-bar__head:active {
+    cursor: grabbing;
+  }
+
+  .companion-bar__head-left {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+
+  .companion-bar__grip {
+    width: 32px;
+    height: 4px;
+    border-radius: var(--r-pill);
+    background: var(--line-strong);
+  }
+
+  .companion-bar__head-tools {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--gap-detail);
   }
 
   .companion-bar__chips {
@@ -138,23 +186,7 @@
     flex: none;
   }
 
-  .companion-bar__meta {
-    display: flex;
-    justify-content: flex-end;
-    padding-inline: var(--sp-3);
-  }
-
   .companion-bar__space-btn {
-    --line: var(--card-line);
-    --line-soft: var(--card-line);
-    --line-strong: var(--control-line);
-    --sunken: var(--card-surface-subtle);
-    --raised: var(--card-surface-subtle);
-    --accent-wash: var(--card-surface-subtle);
-    --accent-soft: var(--card-pill-active);
-    --attention-soft: var(--card-pill-active);
-    --accent-line: var(--card-line);
-    --attention-line: var(--card-line);
     display: inline-flex;
     align-items: center;
     gap: var(--gap-detail);
@@ -162,10 +194,9 @@
     padding: 0 var(--sp-2);
     border: 0;
     border-radius: var(--r-pill);
-    background: var(--card-surface);
+    background: transparent;
     color: var(--ink-3);
     font-size: var(--text-sm);
-    box-shadow: var(--elev-card);
     cursor: pointer;
   }
 
@@ -192,10 +223,11 @@
     --attention-soft: var(--card-pill-active);
     --accent-line: var(--card-line);
     --attention-line: var(--card-line);
-    display: grid;
+    display: flex;
+    flex-direction: column;
     gap: var(--gap-cluster);
-    max-height: 340px;
-    overflow-y: auto;
+    min-height: 0;
+    flex: 0 1 auto;
     padding: var(--sp-3) var(--sp-4);
     border-radius: var(--r-xl);
     background: var(--card-surface);
@@ -208,6 +240,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--gap-cluster);
+    flex: none;
   }
 
   .companion-bar__reply-status {
@@ -216,12 +249,42 @@
     gap: var(--gap-cluster);
     color: var(--ink-3);
     font-size: var(--text-sm);
+    min-width: 0;
   }
 
   .companion-bar__reply-tools {
     display: inline-flex;
     align-items: center;
     gap: var(--gap-detail);
+    flex: none;
+  }
+
+  .companion-bar__reply-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 280px;
+    overflow-y: auto;
+    min-width: 0;
+    user-select: text;
+  }
+
+  .companion-bar__reply-body .chat__text {
+    font-size: var(--text-md);
+    line-height: var(--lh-base);
+    word-break: break-word;
+  }
+
+  .companion-bar__reply-body .md-heading {
+    font-size: var(--text-md);
+    line-height: 1.4;
+  }
+
+  .companion-bar__reply-body .chat__text--markdown > :first-child {
+    margin-top: 0;
+  }
+
+  .companion-bar__reply-body .chat__text--markdown > :last-child {
+    margin-bottom: 0;
   }
 
   .companion-bar__reply-text {
@@ -238,9 +301,9 @@
   }
 
   @media (forced-colors: active) {
+    .companion-bar__head,
     .companion-bar__chip,
     .companion-bar__pill,
-    .companion-bar__space-btn,
     .companion-bar__reply {
       outline: 1px solid CanvasText;
     }

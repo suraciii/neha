@@ -16,8 +16,10 @@ const ORB_SNAP_THRESHOLD = 18;
 
 const BAR_WIDTH = 580;
 const BAR_MIN_HEIGHT = 84;
-const BAR_MAX_HEIGHT = 520;
+const BAR_MAX_HEIGHT = 640;
+const BAR_EDGE_MARGIN = 16;
 const BAR_SUBMITTING_TIMEOUT_MS = 10_000;
+const ORB_BLUR_GUARD_MS = 200;
 
 const MAX_SNAPSHOT_BOTS = 64;
 const MAX_MESSAGE_CHARS = 32_000;
@@ -101,22 +103,43 @@ function clampOrbPosition(position, workArea, options = {}) {
 }
 
 /**
- * Positions the Quick Ask bar calmly in the upper-middle band of the active
- * display, clamped so it never leaves the visible workArea.
+ * Clamps a Quick Ask bar rectangle to a display workArea while honoring an
+ * optional user-dragged preferred anchor so height growth expands upward from
+ * bottom-anchored positions and returns cleanly when shrinking.
  *
  * @param {{
  *   workArea: { x: number, y: number, width: number, height: number },
  *   barWidth?: number,
  *   barHeight?: number,
+ *   preferred?: { x: number, y: number } | null,
  * }} options
  */
-function computeBarBounds({ workArea, barWidth = BAR_WIDTH, barHeight = BAR_MIN_HEIGHT }) {
-  const width = Math.min(barWidth, Math.max(320, workArea.width - 32));
-  const height = Math.max(BAR_MIN_HEIGHT, Math.min(BAR_MAX_HEIGHT, Math.round(barHeight)));
-  const x = Math.round(workArea.x + (workArea.width - width) / 2);
-  const preferredY = Math.round(workArea.y + Math.min(220, workArea.height * 0.24));
-  const maxY = Math.max(workArea.y + 16, workArea.y + workArea.height - height - 16);
-  const y = Math.max(workArea.y + 16, Math.min(maxY, preferredY));
+function computeBarBounds({
+  workArea,
+  barWidth = BAR_WIDTH,
+  barHeight = BAR_MIN_HEIGHT,
+  preferred = null,
+}) {
+  const width = Math.min(barWidth, Math.max(320, workArea.width - BAR_EDGE_MARGIN * 2));
+  const maxHeight = Math.min(
+    BAR_MAX_HEIGHT,
+    Math.max(BAR_MIN_HEIGHT, workArea.height - BAR_EDGE_MARGIN * 2),
+  );
+  const height = Math.max(BAR_MIN_HEIGHT, Math.min(maxHeight, Math.round(barHeight)));
+  const minX = workArea.x + BAR_EDGE_MARGIN;
+  const maxX = Math.max(minX, workArea.x + workArea.width - width - BAR_EDGE_MARGIN);
+  const minY = workArea.y + BAR_EDGE_MARGIN;
+  const maxY = Math.max(minY, workArea.y + workArea.height - height - BAR_EDGE_MARGIN);
+  const rawX =
+    preferred && Number.isFinite(preferred.x)
+      ? Math.round(preferred.x)
+      : Math.round(workArea.x + (workArea.width - width) / 2);
+  const rawY =
+    preferred && Number.isFinite(preferred.y)
+      ? Math.round(preferred.y)
+      : Math.round(workArea.y + Math.min(220, workArea.height * 0.24));
+  const x = Math.max(minX, Math.min(maxX, rawX));
+  const y = Math.max(minY, Math.min(maxY, rawY));
   return { x, y, width, height };
 }
 
@@ -253,6 +276,7 @@ function resolveSelectedBotId(bots, savedBotId) {
  *   activeBotId?: string | null,
  *   canVoice?: boolean,
  *   onQuickAsk?: () => void,
+ *   onPointAndChat?: () => void,
  *   onStartVoice?: () => void,
  *   onSelectBot?: (botId: string) => void,
  *   onOpenSettings?: () => void,
@@ -269,6 +293,7 @@ function buildOrbContextMenuTemplate({
   activeBotId = null,
   canVoice = true,
   onQuickAsk,
+  onPointAndChat,
   onStartVoice,
   onSelectBot,
   onOpenSettings,
@@ -283,6 +308,9 @@ function buildOrbContextMenuTemplate({
       ...(shortcutLabel ? { accelerator: shortcutLabel } : {}),
       click: onQuickAsk,
     },
+    ...(typeof onPointAndChat === "function"
+      ? [{ label: copy.companionPointAndChat, click: onPointAndChat }]
+      : []),
     {
       label: copy.companionStartVoice,
       enabled: canVoice && bots.length > 0,
@@ -350,7 +378,7 @@ function sanitizeAttachment(raw) {
  * @param {import("./shell-context").ShellDeps} deps
  */
 function createCompanionShell({ ctx, electron, lib }) {
-  const { BrowserWindow, Menu, globalShortcut, screen } = electron;
+  const { BrowserWindow, Menu, globalShortcut, screen, shell } = electron;
   const { path, process, selection, URL } = lib;
 
   /** @type {import("electron").BrowserWindow | null} */
@@ -366,6 +394,15 @@ function createCompanionShell({ ctx, electron, lib }) {
   const snapshots = new Map();
   let barHeight = BAR_MIN_HEIGHT;
   let barDrafting = false;
+  let barPinned = false;
+  let barDodging = false;
+  /** @type {{ x: number, y: number } | null} */
+  let preferredBarPosition = null;
+  /** @type {{ offsetX: number, offsetY: number } | null} */
+  let barDragGrab = null;
+  /** @type {string | null} */
+  let dismissedReplyRequestId = null;
+  let lastBlurDismissAt = 0;
   /** @type {{ spaceKey: string, requestId: string, priorReplyRequestId: string | null, timer: ReturnType<typeof setTimeout> | null } | null} */
   let barSubmitting = null;
 
@@ -376,6 +413,57 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
     barSubmitting = null;
     return true;
+  }
+
+  /** @param {boolean} active */
+  function setBarDodging(active) {
+    const next = active === true;
+    if (barDodging === next) return;
+    barDodging = next;
+    if (barWindow && !barWindow.isDestroyed?.()) {
+      barWindow.setOpacity?.(next ? 0.18 : 1);
+      barWindow.setIgnoreMouseEvents?.(next);
+    }
+  }
+
+  /** @param {ReturnType<typeof sanitizeCompanionSnapshot>} snapshot */
+  function visibleReplyFor(snapshot) {
+    const reply = snapshot.reply;
+    if (!reply || reply.status === "idle") return null;
+    if (
+      dismissedReplyRequestId !== null &&
+      (reply.requestId ?? "__dismissed__") === dismissedReplyRequestId
+    ) {
+      return null;
+    }
+    return reply;
+  }
+
+  function activeSnapshot() {
+    const key = activeSpaceKey();
+    return (
+      (key ? snapshots.get(key) : null) ?? {
+        signedIn: false,
+        bots: [],
+        reply: null,
+        voice: null,
+      }
+    );
+  }
+
+  function hasActiveContextOrWork() {
+    const snapshot = activeSnapshot();
+    return (
+      barDrafting ||
+      barSubmitting !== null ||
+      picker.stateView().contexts.length > 0 ||
+      picker.isCapturing() ||
+      visibleReplyFor(snapshot) !== null
+    );
+  }
+
+  function shouldAutoDismissOnBlur() {
+    return !barPinned && !picker.isActive() && !hasActiveContextOrWork();
   }
 
   const picker = createPointAndChatController({
@@ -479,7 +567,8 @@ function createCompanionShell({ ctx, electron, lib }) {
       activeBotId,
       barDrafting,
       barSubmitting: barSubmitting !== null,
-      reply: snapshot.reply,
+      barPinned,
+      reply: visibleReplyFor(snapshot),
       voice: snapshot.voice,
       ...picker.stateView(),
       settings: companionSettingsView(),
@@ -737,17 +826,25 @@ function createCompanionShell({ ctx, electron, lib }) {
     lockCompanionNavigation(win, "companion-bar.html");
     if (typeof win.on === "function") {
       win.on("blur", () => {
-        // Dismiss calmly on click outside without interrupting any active Bot Run
-        // or an in-flight Point-and-Chat capture.
-        if (barWindow === win && !win.isDestroyed() && win.isVisible() && !picker.isCapturing()) {
-          closeCompanionBar();
+        // Dismiss calmly on click outside only when unpinned and idle so active
+        // replies, captured chips, or Pinned workflows never vanish mid-task.
+        if (
+          barWindow === win &&
+          !win.isDestroyed() &&
+          win.isVisible() &&
+          shouldAutoDismissOnBlur()
+        ) {
+          closeCompanionBar({ fromBlur: true });
         }
       });
       win.on("closed", () => {
         if (barWindow === win) {
           barWindow = null;
-          if (barDrafting) {
+          barDodging = false;
+          barDragGrab = null;
+          if (barDrafting || barPinned) {
             barDrafting = false;
+            barPinned = false;
             broadcastCompanionState();
           }
         }
@@ -842,15 +939,26 @@ function createCompanionShell({ ctx, electron, lib }) {
     broadcastCompanionState();
   }
 
-  function openCompanionBar() {
+  /** @param {{ startPicker?: boolean }} [options] */
+  function openCompanionBar(options = {}) {
     if (!isEnabled()) return;
     const win = ensureBarWindow();
     if (!win || win.isDestroyed()) return;
-    const bounds = computeBarBounds({ workArea: cursorWorkArea(), barHeight });
+    setBarDodging(false);
+    const workArea = preferredBarPosition
+      ? displayWorkAreaFor(preferredBarPosition)
+      : cursorWorkArea();
+    const bounds = computeBarBounds({
+      workArea,
+      barHeight,
+      preferred: preferredBarPosition,
+    });
     if (typeof win.setBounds === "function") {
       win.setBounds(bounds);
     }
-    picker.start();
+    if (options?.startPicker === true) {
+      picker.start();
+    }
     broadcastCompanionState();
     win.show();
     if (typeof win.setAlwaysOnTop === "function") {
@@ -860,24 +968,71 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (typeof win.focus === "function") win.focus();
   }
 
-  function closeCompanionBar() {
-    picker.stop();
-    const clearedDrafting = barDrafting;
+  /** @param {{ fromBlur?: boolean }} [options] */
+  function closeCompanionBar(options = {}) {
+    setBarDodging(false);
+    barDragGrab = null;
+    picker.stop({ keepContexts: false });
+    const reply = visibleReplyFor(activeSnapshot());
+    if (reply && (reply.status === "done" || reply.status === "error")) {
+      dismissedReplyRequestId = reply.requestId ?? "__dismissed__";
+    }
+    const changed = barDrafting || barPinned;
     barDrafting = false;
+    barPinned = false;
+    if (options?.fromBlur === true) {
+      lastBlurDismissAt = Date.now();
+    }
     if (barWindow && !barWindow.isDestroyed()) {
       barWindow.hide();
     }
-    if (clearedDrafting) {
+    if (changed || reply !== null) {
       broadcastCompanionState();
     }
   }
 
+  function focusBarWindow() {
+    if (!isEnabled() || !barWindow || barWindow.isDestroyed() || !barWindow.isVisible?.()) return;
+    setBarDodging(false);
+    if (typeof barWindow.setAlwaysOnTop === "function") {
+      barWindow.setAlwaysOnTop(true, "pop-up-menu");
+    }
+    barWindow.moveTop?.();
+    barWindow.focus?.();
+  }
+
   function toggleCompanionBar() {
     if (barWindow && !barWindow.isDestroyed() && barWindow.isVisible()) {
+      if (barPinned) {
+        if (picker.isActive()) {
+          setBarDodging(false);
+          picker.stop({ keepContexts: true });
+          focusBarWindow();
+        } else {
+          picker.start();
+          focusBarWindow();
+        }
+        return;
+      }
+      if (picker.isActive()) {
+        setBarDodging(false);
+        picker.stop({ keepContexts: true });
+        focusBarWindow();
+        return;
+      }
+      if (hasActiveContextOrWork()) {
+        const focused = typeof barWindow.isFocused === "function" ? barWindow.isFocused() : true;
+        const hasReply = visibleReplyFor(activeSnapshot()) !== null;
+        if (focused && !hasReply) {
+          picker.start();
+        }
+        focusBarWindow();
+        return;
+      }
       closeCompanionBar();
       return;
     }
-    openCompanionBar();
+    openCompanionBar({ startPicker: false });
   }
 
   /**
@@ -930,6 +1085,12 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (typeof spaceKey !== "string" || spaceKey === "") return;
     const clean = sanitizeCompanionSnapshot(rawSnapshot);
     snapshots.set(spaceKey, clean);
+    if (!clean.signedIn && spaceKey === activeSpaceKey()) {
+      barPinned = false;
+      dismissedReplyRequestId = null;
+      preferredBarPosition = null;
+      picker.clearContexts();
+    }
     if (barSubmitting !== null && barSubmitting.spaceKey === spaceKey) {
       const matchedRequest = clean.reply?.requestId === barSubmitting.requestId;
       const supersededByDifferentReply =
@@ -967,7 +1128,8 @@ function createCompanionShell({ ctx, electron, lib }) {
       bots: state.bots,
       activeBotId: state.activeBotId,
       canVoice: state.voice?.canVoice !== false,
-      onQuickAsk: () => openCompanionBar(),
+      onQuickAsk: () => openCompanionBar({ startPicker: false }),
+      onPointAndChat: () => openCompanionBar({ startPicker: true }),
       onStartVoice: () => {
         if (!state.activeBotId) return;
         dispatchToActiveSpace({ type: "startVoice", botId: state.activeBotId });
@@ -1009,7 +1171,22 @@ function createCompanionShell({ ctx, electron, lib }) {
       return { ok: true };
     }
     if (type === "pickerStop") {
+      setBarDodging(false);
       picker.stop({ keepContexts: action.keepContexts === true });
+      return { ok: true };
+    }
+    if (type === "pickerCancel") {
+      setBarDodging(false);
+      picker.stop({ keepContexts: true });
+      if (action.closeIfEmpty === true && !barPinned && !hasActiveContextOrWork()) {
+        closeCompanionBar();
+      } else {
+        focusBarWindow();
+      }
+      return { ok: true };
+    }
+    if (type === "setPickerDragging") {
+      setBarDodging(action.active === true && picker.isActive());
       return { ok: true };
     }
     if (!isEnabled()) {
@@ -1017,7 +1194,87 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
 
     if (type === "openBar") {
-      openCompanionBar();
+      openCompanionBar({ startPicker: action.startPicker === true });
+      return { ok: true };
+    }
+    if (type === "toggleBarFromOrb") {
+      if (barWindow && !barWindow.isDestroyed() && barWindow.isVisible()) {
+        if (!barPinned && !picker.isActive() && !hasActiveContextOrWork()) {
+          closeCompanionBar();
+        } else {
+          focusBarWindow();
+        }
+        return { ok: true };
+      }
+      if (Date.now() - lastBlurDismissAt < ORB_BLUR_GUARD_MS) {
+        return { ok: true };
+      }
+      openCompanionBar({ startPicker: false });
+      return { ok: true };
+    }
+    if (type === "setBarPinned") {
+      const next = action.pinned === true;
+      if (barPinned !== next) {
+        barPinned = next;
+        broadcastCompanionState();
+      }
+      return { ok: true, pinned: barPinned };
+    }
+    if (type === "startBarDrag") {
+      if (!barWindow || barWindow.isDestroyed()) return { ok: false };
+      const current = barWindow.getBounds();
+      if (screen && typeof screen.getCursorScreenPoint === "function") {
+        const cursor = screen.getCursorScreenPoint();
+        barDragGrab = { offsetX: cursor.x - current.x, offsetY: cursor.y - current.y };
+      } else {
+        barDragGrab = null;
+      }
+      return { ok: true };
+    }
+    if (type === "moveBar") {
+      if (!barWindow || barWindow.isDestroyed()) return { ok: false };
+      const current = barWindow.getBounds();
+      let candidate;
+      let displayAnchor;
+      if (barDragGrab && screen && typeof screen.getCursorScreenPoint === "function") {
+        const cursor = screen.getCursorScreenPoint();
+        displayAnchor = cursor;
+        candidate = {
+          x: cursor.x - barDragGrab.offsetX,
+          y: cursor.y - barDragGrab.offsetY,
+        };
+      } else {
+        const dx = typeof action.dx === "number" && Number.isFinite(action.dx) ? action.dx : 0;
+        const dy = typeof action.dy === "number" && Number.isFinite(action.dy) ? action.dy : 0;
+        candidate = { x: current.x + dx, y: current.y + dy };
+        displayAnchor = candidate;
+      }
+      const workArea = displayWorkAreaFor(displayAnchor);
+      const nextBounds = computeBarBounds({
+        workArea,
+        barWidth: current.width,
+        barHeight: current.height,
+        preferred: candidate,
+      });
+      preferredBarPosition = { x: nextBounds.x, y: nextBounds.y };
+      barWindow.setBounds(nextBounds);
+      return { ok: true, position: preferredBarPosition };
+    }
+    if (type === "endBarDrag") {
+      barDragGrab = null;
+      return { ok: true };
+    }
+    if (type === "openExternal") {
+      if (typeof action.url !== "string" || action.url.trim() === "") return { ok: false };
+      let parsed;
+      try {
+        parsed = new URL(action.url.trim());
+      } catch {
+        return { ok: false };
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return { ok: false };
+      if (typeof shell?.openExternal !== "function") return { ok: false };
+      void shell.openExternal(parsed.toString()).catch(() => {});
       return { ok: true };
     }
     if (type === "openOrbMenu") {
@@ -1088,7 +1345,9 @@ function createCompanionShell({ ctx, electron, lib }) {
         requestId,
       });
       if (ok) {
+        setBarDodging(false);
         barDrafting = false;
+        dismissedReplyRequestId = null;
         clearBarSubmitting();
         const submittingSpaceKey = state.activeSpaceKey;
         if (submittingSpaceKey) {
@@ -1117,6 +1376,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       return { ok: true };
     }
     if (type === "pickerToggle") {
+      setBarDodging(false);
       if (picker.isActive()) {
         picker.stop({ keepContexts: true });
       } else {
@@ -1141,22 +1401,28 @@ function createCompanionShell({ ctx, electron, lib }) {
       return picker.stepLevel(delta, point);
     }
     if (type === "pickerSelect") {
+      setBarDodging(false);
+      const keepOpen = action.keepOpen === true;
       const point =
         typeof action.x === "number" && typeof action.y === "number"
           ? { x: action.x, y: action.y }
           : null;
       return picker.selectAt(point ?? { x: NaN, y: NaN }).then((res) => {
-        if (barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.()) {
-          barWindow.focus?.();
+        if (res?.ok && !keepOpen) {
+          picker.stop({ keepContexts: true });
         }
+        focusBarWindow();
         return res;
       });
     }
     if (type === "pickerSelectRect") {
+      setBarDodging(false);
+      const keepOpen = action.keepOpen === true;
       return picker.selectRect(/** @type {any} */ (action.bounds)).then((res) => {
-        if (barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.()) {
-          barWindow.focus?.();
+        if (res?.ok && !keepOpen) {
+          picker.stop({ keepContexts: true });
         }
+        focusBarWindow();
         return res;
       });
     }
@@ -1224,14 +1490,14 @@ function createCompanionShell({ ctx, electron, lib }) {
       barHeight = nextHeight;
       if (barWindow && !barWindow.isDestroyed()) {
         const current = barWindow.getBounds();
-        const workArea = displayWorkAreaFor(current);
-        const maxY = Math.max(workArea.y + 16, workArea.y + workArea.height - barHeight - 16);
-        barWindow.setBounds({
-          x: current.x,
-          y: Math.min(current.y, maxY),
-          width: current.width,
-          height: barHeight,
+        const workArea = displayWorkAreaFor(preferredBarPosition ?? current);
+        const nextBounds = computeBarBounds({
+          workArea,
+          barWidth: current.width,
+          barHeight,
+          preferred: preferredBarPosition,
         });
+        barWindow.setBounds(nextBounds);
       }
       return { ok: true };
     }
@@ -1245,7 +1511,10 @@ function createCompanionShell({ ctx, electron, lib }) {
           ? ctx.model?.local != null
           : selection.addressOf(ctx.model, key) !== null;
       if (!saved) return { ok: false };
+      setBarDodging(false);
       clearBarSubmitting();
+      dismissedReplyRequestId = null;
+      picker.clearContexts();
       void ctx
         .showSpace(key)
         .then(() => broadcastCompanionState())
@@ -1257,6 +1526,9 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   function destroyCompanion() {
+    setBarDodging(false);
+    barDragGrab = null;
+    barPinned = false;
     clearBarSubmitting();
     picker.destroy();
     if (registeredShortcut && globalShortcut) {

@@ -1,6 +1,7 @@
 // The chat page's public API: what the shell and the other surfaces read.
 import { lazy } from "solid-js";
 
+export { liveActionSummary } from "./model/actionIntent";
 export { attentionId } from "./model/attention";
 export { canCreateBotWith, personalBotModel } from "./model/botActions";
 export {

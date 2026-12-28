@@ -4310,7 +4310,7 @@ const app: Record<AppKey, string> = {
   "settings.companion.title": "桌面入口",
   "settings.companion.note": "无需切换窗口，在任意界面随时向 Bot 提问或派活。",
   "settings.companion.orb": "在桌面显示 Bot 图标",
-  "settings.companion.orb.note": "左键点击随时唤起输入条，右键可切换 Bot 或收起。",
+  "settings.companion.orb.note": "左键点击随时唤起随手问，右键可点选屏幕、切换 Bot 或隐藏。",
   "settings.companion.shortcut": "随手问按键",
   "settings.companion.shortcut.note": "在任意应用中使用这组按键唤起随手问。",
   "settings.companion.shortcut.off": "已关闭",

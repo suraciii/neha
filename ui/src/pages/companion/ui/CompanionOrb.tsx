@@ -162,7 +162,7 @@ export default function CompanionOrb() {
         setDragging(false);
         void bridge.act({ type: "saveOrbPosition", dx: stepDx, dy: stepDy });
       } else {
-        void bridge.act({ type: "openBar" });
+        void bridge.act({ type: "toggleBarFromOrb" });
       }
     };
 
