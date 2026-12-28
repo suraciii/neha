@@ -2725,6 +2725,13 @@ async fn speech_upstream_failures_map_to_stable_refusals_without_ledger_rows() {
             "rejected its credential",
         ),
         (
+            403,
+            r#"{"error":{"message":"forbidden key"}}"#.to_owned(),
+            reqwest::StatusCode::BAD_GATEWAY,
+            "unavailable",
+            "rejected its credential",
+        ),
+        (
             500,
             "upstream failed".to_owned(),
             reqwest::StatusCode::BAD_GATEWAY,
@@ -2759,8 +2766,8 @@ async fn speech_upstream_failures_map_to_stable_refusals_without_ledger_rows() {
     }
     assert_eq!(
         tts.request_count(),
-        5,
-        "the 400 pcm attempt was retried once as mp3; the rest were not"
+        6,
+        "the 400 pcm attempt was retried once as mp3; 401/403/429/5xx were not"
     );
     assert!(ledger_rows(&running, owner).await.is_empty());
 
