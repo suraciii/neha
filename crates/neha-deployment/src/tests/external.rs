@@ -203,7 +203,7 @@ fn auth(provider: ExternalProvider) -> AuthConfig {
 
 /// Stores one admission mode without going through an Operator token.
 async fn set_registration_mode(fixture: &Fixture, mode: neha_host::RegistrationMode) {
-    let store = &fixture._running.hosting.cp.store;
+    let store = fixture._running.hosting.cp.store();
     let mut config = store
         .deployment_config()
         .await
@@ -219,7 +219,7 @@ async fn set_registration_mode(fixture: &Fixture, mode: neha_host::RegistrationM
 /// Creates one Account whose address is verified, as a password Account would
 /// be after following its verification link.
 async fn create_verified_account(fixture: &Fixture, email: &str) -> HostAccount {
-    let store = &fixture._running.hosting.cp.store;
+    let store = fixture._running.hosting.cp.store();
     let account = store
         .create_account(email, "Member", "unused-password-hash", false, 0)
         .await
@@ -243,7 +243,7 @@ async fn accounts(fixture: &Fixture) -> Vec<HostAccount> {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .all_accounts()
         .await
         .expect("the accounts")
@@ -819,7 +819,7 @@ async fn an_open_deployment_creates_a_passwordless_account_at_first_external_sig
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .identities(member.id)
         .await
         .expect("the linked identities");
@@ -928,7 +928,7 @@ async fn a_verified_address_links_the_external_identity_to_the_existing_account(
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .identities(original.id)
         .await
         .expect("the linked identities");
@@ -947,7 +947,7 @@ async fn an_unverified_account_with_the_same_address_must_be_verified_first() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .create_account(MEMBER_EMAIL, "Member", "unused-password-hash", false, 0)
         .await
         .expect("an unverified account");
@@ -975,7 +975,7 @@ async fn an_unverified_account_with_the_same_address_must_be_verified_first() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .identities(existing.id)
         .await
         .expect("the linked identities");
@@ -1315,7 +1315,7 @@ async fn a_get_start_ignores_invitation_tokens() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .list_account_invitations()
         .await
         .expect("the invitations");
@@ -1372,7 +1372,7 @@ async fn a_post_start_redeems_an_account_invitation() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .list_account_invitations()
         .await
         .expect("the invitations");
@@ -1786,9 +1786,13 @@ async fn a_space_invitation_creates_an_account_that_lands_in_its_space() {
         )
         .await
         .expect("the landing invitation");
-    let token =
-        neha_host::store::space_invitation_token(&fixture._running.hosting.cp.key, invitation.id)
-            .expect("the derived token");
+    let token = fixture
+        ._running
+        .hosting
+        .cp
+        .sealer()
+        .space_invitation_token(invitation.id)
+        .expect("the derived token");
     let before = accounts(&fixture).await.len();
     let notices_before = runtime
         .server
@@ -1856,7 +1860,7 @@ async fn a_space_invitation_creates_an_account_that_lands_in_its_space() {
             ._running
             .hosting
             .cp
-            .store
+            .store()
             .space_role(space, account_id)
             .await
             .expect("the Space role")
@@ -1868,7 +1872,7 @@ async fn a_space_invitation_creates_an_account_that_lands_in_its_space() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .space_invitation(&token)
         .await
         .expect("the Space invitation")
@@ -2002,7 +2006,7 @@ async fn an_existing_account_from_a_space_invitation_lands_on_its_invitation_pag
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .space_invitation(&token)
         .await
         .expect("the Space invitation")
@@ -2115,7 +2119,7 @@ async fn a_cross_site_origin_cannot_link_or_unlink_an_identity() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .link_identity(account, PROVIDER, "second-subject", None, false)
         .await
         .expect("a second linked identity");
@@ -2123,7 +2127,7 @@ async fn a_cross_site_origin_cannot_link_or_unlink_an_identity() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .identities(account)
         .await
         .expect("the linked identities");
@@ -2176,7 +2180,7 @@ async fn a_cross_site_origin_cannot_link_or_unlink_an_identity() {
             ._running
             .hosting
             .cp
-            .store
+            .store()
             .identities(account)
             .await
             .expect("the linked identities")
@@ -2202,7 +2206,7 @@ async fn a_cross_site_origin_cannot_link_or_unlink_an_identity() {
             ._running
             .hosting
             .cp
-            .store
+            .store()
             .identities(account)
             .await
             .expect("the linked identities")
@@ -2307,7 +2311,7 @@ async fn linking_a_provider_adds_it_to_the_account_that_started_the_link() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .account(account.id)
         .await
         .expect("read account")
@@ -2321,7 +2325,7 @@ async fn linking_a_provider_adds_it_to_the_account_that_started_the_link() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .identities(account.id)
         .await
         .expect("the linked identities");
@@ -2429,7 +2433,7 @@ async fn a_link_started_by_one_session_cannot_be_confirmed_by_another() {
             ._running
             .hosting
             .cp
-            .store
+            .store()
             .identities(account.id)
             .await
             .expect("the linked identities")
@@ -2479,7 +2483,7 @@ async fn removing_the_last_way_to_sign_in_is_refused_until_another_one_exists() 
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .identities(account)
         .await
         .expect("the linked identities");
@@ -2519,7 +2523,7 @@ async fn removing_the_last_way_to_sign_in_is_refused_until_another_one_exists() 
             ._running
             .hosting
             .cp
-            .store
+            .store()
             .identities(account)
             .await
             .expect("the linked identities")
@@ -2557,7 +2561,7 @@ async fn removing_another_accounts_identity_is_not_found() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .identities(owner)
         .await
         .expect("the linked identities")[0]
@@ -2577,7 +2581,7 @@ async fn removing_another_accounts_identity_is_not_found() {
             ._running
             .hosting
             .cp
-            .store
+            .store()
             .identities(owner)
             .await
             .expect("the linked identities")
@@ -2613,7 +2617,7 @@ async fn multi_space_external_sign_in_defaults_to_console_and_preserves_return_t
     assert_eq!(setup.status(), StatusCode::OK);
     // Keep default_space_quota at 0 so a new Account signs in without starter
     // Space onboarding and falls through to the default post-sign-in location.
-    let store = &fixture._running.hosting.cp.store;
+    let store = fixture._running.hosting.cp.store();
     let mut config = store
         .deployment_config()
         .await
@@ -2808,7 +2812,7 @@ async fn hosted_without_email_supports_invitations_and_invited_only_initial_cred
     let operator_cookie = signed_in_cookie(&setup);
 
     // Enable open registration with default_space_quota = 1 and $5 initial credit.
-    let store = &fixture._running.hosting.cp.store;
+    let store = fixture._running.hosting.cp.store();
     let mut dep_cfg = store.deployment_config().await.expect("deployment config");
     dep_cfg.registration_mode = Some(neha_host::RegistrationMode::Open);
     dep_cfg.default_space_quota = Some(1);
@@ -3076,7 +3080,7 @@ async fn unlinking_last_external_identity_is_refused_when_require_email_is_false
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .identities(account)
         .await
         .expect("identities")[0]
@@ -3133,7 +3137,7 @@ async fn email_less_external_account_receives_initial_credit_even_when_deploymen
         .await;
     assert_eq!(setup.status(), StatusCode::OK);
 
-    let store = &fixture._running.hosting.cp.store;
+    let store = fixture._running.hosting.cp.store();
     let mut dep_cfg = store.deployment_config().await.expect("deployment config");
     dep_cfg.registration_mode = Some(neha_host::RegistrationMode::Open);
     dep_cfg.default_space_quota = Some(1);
@@ -3208,7 +3212,7 @@ async fn linking_a_verified_matching_email_verifies_the_account_and_unlocks_invi
     let fixture = uninitialized_fixture_with_mode(auth(provider(&idp)), true).await;
     let operator_cookie = setup_multi_space_operator(&fixture).await;
 
-    let store = &fixture._running.hosting.cp.store;
+    let store = fixture._running.hosting.cp.store();
     let operator: Value = fixture
         .get("/api/host/me", DOMAIN, Some(&operator_cookie))
         .await
@@ -3446,7 +3450,7 @@ async fn linking_a_verified_matching_email_grants_initial_credit_when_smtp_verif
     .await;
     let operator_cookie = setup_multi_space_operator(&fixture).await;
 
-    let store = &fixture._running.hosting.cp.store;
+    let store = fixture._running.hosting.cp.store();
     let mut dep_cfg = store.deployment_config().await.expect("deployment config");
     dep_cfg.default_initial_credit_micro_usd = 3_000_000;
     dep_cfg.updated_at = neha::time::Timestamp::now().as_microseconds();

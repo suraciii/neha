@@ -109,7 +109,7 @@ async fn push_relay_channel_push_stream_poll_ack_round_trip() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .push_relay_channel_token_hash_for_test(&channel_id)
         .await
         .expect("store read")
@@ -457,7 +457,7 @@ async fn push_relay_stream_multiplexes_channels_from_a_json_body_and_expires_ttl
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .enqueue_push_relay_message(&first_id, &[1_u8; 16], "aes128gcm", 1, now - 2_000_000)
         .await
         .expect("expired message");
@@ -565,7 +565,7 @@ async fn push_relay_enforces_channel_quota_rate_limit_eviction_and_inactivity() 
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .expire_push_relay_channel_for_test(
             &first_id,
             now - neha_host::store::push_relay::CHANNEL_INACTIVE_NANOS - 1,
@@ -678,7 +678,7 @@ async fn push_relay_stream_switches_polling_when_notification_health_changes() {
     let channel = create_channel(&fixture, &cookie).await;
     let channel_id = channel["channel_id"].as_str().unwrap().to_owned();
     let stream_token = channel["stream_token"].as_str().unwrap().to_owned();
-    let store = &fixture._running.hosting.cp.store;
+    let store = fixture._running.hosting.cp.store();
     let now = neha_host::control_plane::push_relay::relay_now();
     // Store the initial backlog without a wake so opening the stream does not
     // leave a targeted wake ahead of the notification-health change.
@@ -901,7 +901,7 @@ async fn push_relay_stream_keeps_an_idle_space_passivatable() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .list_push_relay_channels(account, neha_host::control_plane::push_relay::relay_now())
         .await
         .unwrap();
@@ -937,7 +937,7 @@ async fn push_relay_space_session_channel_cascades_on_space_delete() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .list_push_relay_channels(
             account.id,
             neha_host::control_plane::push_relay::relay_now(),
@@ -1212,7 +1212,7 @@ async fn push_relay_enforces_https_host_cookies_and_host_over_space_precedence()
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .list_push_relay_channels(
             account.id,
             neha_host::control_plane::push_relay::relay_now(),

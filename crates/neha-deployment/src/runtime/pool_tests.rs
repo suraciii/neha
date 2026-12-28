@@ -181,7 +181,7 @@ async fn local_hosting(multi_space: bool) -> (tempfile::TempDir, Arc<Hosting>) {
 async fn create_owner(hosting: &Hosting, email: &str) -> neha_host::store::HostAccount {
     hosting
         .cp
-        .store
+        .store()
         .create_account(email, "Owner", "unused", true, 10)
         .await
         .unwrap()
@@ -321,7 +321,7 @@ async fn host_space_responses_never_expose_the_compute_pool_and_read_absent_as_d
     let owner = create_owner(&hosting, "wire-owner@example.com").await;
     let space = hosting
         .cp
-        .store
+        .store()
         .insert_space_in_pool(Id::new(), "wire-space", "Wire", owner.id, "pool-a")
         .await
         .unwrap();
@@ -357,7 +357,7 @@ async fn the_single_origin_default_space_is_always_in_the_default_pool() {
     assert_eq!(
         hosting
             .cp
-            .store
+            .store()
             .space(space.id)
             .await
             .unwrap()
@@ -379,7 +379,7 @@ async fn create_space_with_the_default_pool_list_assigns_the_default_pool() {
     assert_eq!(
         hosting
             .cp
-            .store
+            .store()
             .space(space.id)
             .await
             .unwrap()
@@ -398,13 +398,13 @@ async fn reconcile_opens_only_creating_spaces_in_this_compute_pool() {
     let pool_b = Id::new();
     hosting
         .cp
-        .store
+        .store()
         .insert_space_in_pool(pool_a, "reconcile-a", "A", owner.id, "pool-a")
         .await
         .unwrap();
     hosting
         .cp
-        .store
+        .store()
         .insert_space_in_pool(pool_b, "reconcile-b", "B", owner.id, "pool-b")
         .await
         .unwrap();
@@ -416,25 +416,25 @@ async fn reconcile_opens_only_creating_spaces_in_this_compute_pool() {
     assert_eq!(
         hosting
             .cp
-            .store
+            .store()
             .space(pool_a)
             .await
             .unwrap()
             .unwrap()
             .status,
-        "active",
+        SpaceStatus::Active,
         "a pool-a creating Space is finished and activated"
     );
     assert_eq!(
         hosting
             .cp
-            .store
+            .store()
             .space(pool_b)
             .await
             .unwrap()
             .unwrap()
             .status,
-        "creating",
+        SpaceStatus::Creating,
         "a pool-b creating Space is left for the pool-b Pods"
     );
     assert!(hosting.spaces.read().await.contains_key(&pool_a));
@@ -454,14 +454,14 @@ async fn maintenance_purges_expired_spaces_only_in_this_compute_pool() {
     ] {
         hosting
             .cp
-            .store
+            .store()
             .insert_space_in_pool(id, address, name, owner.id, pool)
             .await
             .unwrap();
-        hosting.cp.store.activate_space(id).await.unwrap();
+        hosting.cp.spaces().activate_space(id).await.unwrap();
         hosting
             .cp
-            .store
+            .spaces()
             .delete_space(id, owner.id, name, old)
             .await
             .unwrap();
@@ -472,17 +472,17 @@ async fn maintenance_purges_expired_spaces_only_in_this_compute_pool() {
     });
     assert!(hosting.maintenance_round().await.unwrap());
     assert!(
-        hosting.cp.store.space(pool_a).await.unwrap().is_none(),
+        hosting.cp.store().space(pool_a).await.unwrap().is_none(),
         "the expired pool-a Space row is purged"
     );
     let kept = hosting
         .cp
-        .store
+        .store()
         .space(pool_b)
         .await
         .unwrap()
         .expect("the expired pool-b Space row must remain");
-    assert_eq!(kept.status, "deleted");
+    assert_eq!(kept.status, SpaceStatus::Deleted);
     assert_eq!(kept.compute_pool, "pool-b");
 }
 
@@ -501,13 +501,13 @@ async fn maintenance_forgets_only_old_creating_spaces_in_this_compute_pool() {
         let id = Id::new();
         hosting
             .cp
-            .store
+            .store()
             .insert_space_in_pool(id, address, "Orphan", owner.id, pool)
             .await
             .unwrap();
         hosting
             .cp
-            .store
+            .store()
             .set_space_created_at_for_test(id, now - age)
             .await
             .unwrap();
@@ -519,31 +519,31 @@ async fn maintenance_forgets_only_old_creating_spaces_in_this_compute_pool() {
     });
     assert!(hosting.maintenance_round().await.unwrap());
     assert!(
-        hosting.cp.store.space(rows[0]).await.unwrap().is_none(),
+        hosting.cp.store().space(rows[0]).await.unwrap().is_none(),
         "an old creating Space in this pool is forgotten"
     );
     assert_eq!(
         hosting
             .cp
-            .store
+            .store()
             .space(rows[1])
             .await
             .unwrap()
             .unwrap()
             .status,
-        "creating",
+        SpaceStatus::Creating,
         "a fresh creating Space may still be in flight"
     );
     assert_eq!(
         hosting
             .cp
-            .store
+            .store()
             .space(rows[2])
             .await
             .unwrap()
             .unwrap()
             .status,
-        "creating",
+        SpaceStatus::Creating,
         "another pool's creating Space belongs to that pool's Pods"
     );
 }
@@ -563,13 +563,13 @@ async fn a_stateless_host_forgets_only_old_creating_spaces_in_its_configured_poo
         let id = Id::new();
         hosting
             .cp
-            .store
+            .store()
             .insert_space_in_pool(id, address, "Host Orphan", owner.id, pool)
             .await
             .unwrap();
         hosting
             .cp
-            .store
+            .store()
             .set_space_created_at_for_test(id, now - age)
             .await
             .unwrap();
@@ -582,31 +582,31 @@ async fn a_stateless_host_forgets_only_old_creating_spaces_in_its_configured_poo
     });
     assert!(!hosting.maintenance_round().await.unwrap());
     assert!(
-        hosting.cp.store.space(rows[0]).await.unwrap().is_none(),
+        hosting.cp.store().space(rows[0]).await.unwrap().is_none(),
         "an old creating Space in a configured pool is forgotten"
     );
     assert_eq!(
         hosting
             .cp
-            .store
+            .store()
             .space(rows[1])
             .await
             .unwrap()
             .unwrap()
             .status,
-        "creating",
+        SpaceStatus::Creating,
         "a fresh creating Space may still be in flight"
     );
     assert_eq!(
         hosting
             .cp
-            .store
+            .store()
             .space(rows[2])
             .await
             .unwrap()
             .unwrap()
             .status,
-        "creating",
+        SpaceStatus::Creating,
         "a pool outside NEHA_COMPUTE_POOLS is not this Host's to clean"
     );
 }
@@ -681,13 +681,19 @@ async fn a_failed_stateless_host_cold_bootstrap_forgets_its_creating_row() {
         "{error}"
     );
     assert!(
-        hosting.cp.store.all_space_rows().await.unwrap().is_empty(),
+        hosting
+            .cp
+            .store()
+            .all_space_rows()
+            .await
+            .unwrap()
+            .is_empty(),
         "a failed stateless Host cold bootstrap forgets its creating row"
     );
     assert!(
         hosting
             .cp
-            .store
+            .store()
             .spaces_for_owner(owner.id)
             .await
             .unwrap()
@@ -707,11 +713,11 @@ async fn a_wrong_pool_space_gets_a_bare_421_on_every_space_entry() {
     let space = Id::new();
     hosting
         .cp
-        .store
+        .store()
         .insert_space_in_pool(space, "foreign-pool", "Foreign", owner.id, "pool-b")
         .await
         .unwrap();
-    hosting.cp.store.activate_space(space).await.unwrap();
+    hosting.cp.spaces().activate_space(space).await.unwrap();
 
     // Subdomain HTTP entry, including a WebSocket upgrade request.
     for path in ["/", "/api/anything"] {
@@ -815,11 +821,11 @@ async fn a_wrong_pool_single_origin_space_gets_a_bare_421() {
     let space = Id::new();
     hosting
         .cp
-        .store
+        .store()
         .insert_space_in_pool(space, "default", "Default", owner.id, "pool-b")
         .await
         .unwrap();
-    hosting.cp.store.activate_space(space).await.unwrap();
+    hosting.cp.spaces().activate_space(space).await.unwrap();
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
         runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
         runtime.compute_pool = "pool-a".to_owned();
@@ -857,11 +863,11 @@ async fn a_same_pool_space_opens_and_wakes_normally() {
     let space = Id::new();
     hosting
         .cp
-        .store
+        .store()
         .insert_space_in_pool(space, "same-pool", "Same", owner.id, "pool-a")
         .await
         .unwrap();
-    hosting.cp.store.activate_space(space).await.unwrap();
+    hosting.cp.spaces().activate_space(space).await.unwrap();
     let path = format!("/internal/spaces/{space}/wake");
     let response = send(&hosting, "neha.example.com", Method::POST, &path, true, "").await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -937,7 +943,7 @@ impl PgFixture {
         );
         let account = hosting
             .cp
-            .store
+            .store()
             .create_account(
                 &format!("pool-owner-{suffix}@example.com"),
                 "Owner",
@@ -1000,7 +1006,7 @@ impl PgFixture {
     async fn account(&self) -> neha_host::store::HostAccount {
         self.hosting
             .cp
-            .store
+            .store()
             .account(self.account)
             .await
             .unwrap()
@@ -1117,7 +1123,7 @@ async fn create_space_assigns_the_least_loaded_compute_pool_in_configured_order(
         let stored = fixture
             .hosting
             .cp
-            .store
+            .store()
             .space(space.id)
             .await
             .unwrap()
@@ -1143,7 +1149,7 @@ async fn create_space_assigns_the_least_loaded_compute_pool_in_configured_order(
     fixture
         .hosting
         .cp
-        .store
+        .store()
         .insert_space_in_pool(
             Id::new(),
             &format!("extra-a-{suffix}"),
@@ -1173,7 +1179,7 @@ async fn create_space_assigns_the_least_loaded_compute_pool_in_configured_order(
     let existing_pool_b = fixture
         .hosting
         .cp
-        .store
+        .store()
         .all_spaces()
         .await
         .unwrap()
@@ -1778,7 +1784,7 @@ async fn role_all_unfreezes_another_pools_space_through_the_gateway() {
     let operator = fixture
         .hosting
         .cp
-        .store
+        .store()
         .create_account(
             &format!(
                 "role-all-operator-{}@example.com",
@@ -1800,7 +1806,7 @@ async fn role_all_unfreezes_another_pools_space_through_the_gateway() {
         .set_space_disabled(&operator, space, false)
         .await
         .unwrap();
-    assert_eq!(unfrozen.status, "active");
+    assert_eq!(unfrozen.status, SpaceStatus::Active);
     let calls = gateway.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].path, format!("/internal/spaces/{space}/unfreeze"));
@@ -1825,7 +1831,7 @@ async fn admin_freeze_and_unfreeze_failures_answer_sanitized_503() {
     let operator = fixture
         .hosting
         .cp
-        .store
+        .store()
         .create_account(
             &format!("pool-operator-{}@example.com", &suffix[..8]),
             "Operator",
@@ -1840,7 +1846,7 @@ async fn admin_freeze_and_unfreeze_failures_answer_sanitized_503() {
     fixture
         .hosting
         .cp
-        .store
+        .store()
         .create_session(
             operator.id,
             "browser",
@@ -2711,7 +2717,7 @@ async fn compute_pool_lock_keys_isolate_pools_and_keep_the_default_key() {
     let Some(fixture) = PgFixture::open_isolated().await else {
         return;
     };
-    let store = &fixture.hosting.cp.store;
+    let store = fixture.hosting.cp.store();
     // pool-a holds its lease; pool-b can run its maintenance concurrently.
     let pool_a = store
         .try_pool_maintenance_lock("pool-a")
@@ -2916,7 +2922,7 @@ async fn a_space_pod_with_only_its_own_pool_wakes_and_takes_channel_inbound_loca
     let space = Id::new();
     hosting
         .cp
-        .store
+        .store()
         .insert_space_in_pool(
             space,
             "space-only-pool",
@@ -2926,7 +2932,7 @@ async fn a_space_pod_with_only_its_own_pool_wakes_and_takes_channel_inbound_loca
         )
         .await
         .unwrap();
-    hosting.cp.store.activate_space(space).await.unwrap();
+    hosting.cp.spaces().activate_space(space).await.unwrap();
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
         runtime.compute_pool = "pool-b".to_owned();
         runtime.compute_pools = vec!["pool-b".to_owned()];
@@ -2970,27 +2976,27 @@ async fn a_wrong_pool_single_origin_space_answers_421_in_every_state() {
         let space = Id::new();
         hosting
             .cp
-            .store
+            .store()
             .insert_space_in_pool(space, "default", "Default", owner.id, "pool-b")
             .await
             .unwrap();
         match state {
-            "active" => hosting.cp.store.activate_space(space).await.unwrap(),
+            "active" => hosting.cp.spaces().activate_space(space).await.unwrap(),
             "creating" => {}
             "disabled" => {
-                hosting.cp.store.activate_space(space).await.unwrap();
+                hosting.cp.spaces().activate_space(space).await.unwrap();
                 hosting
                     .cp
-                    .store
-                    .set_space_status(space, "disabled")
+                    .spaces()
+                    .set_space_status(space, SpaceStatus::Disabled)
                     .await
                     .unwrap();
             }
             "deleted" => {
-                hosting.cp.store.activate_space(space).await.unwrap();
+                hosting.cp.spaces().activate_space(space).await.unwrap();
                 hosting
                     .cp
-                    .store
+                    .spaces()
                     .delete_space(
                         space,
                         owner.id,
@@ -3081,15 +3087,15 @@ async fn failed_least_loaded_reservation_leaves_no_space_row() {
     let owner = create_owner(&hosting, "rollback-owner@example.com").await;
     let zero_owner = hosting
         .cp
-        .store
+        .store()
         .create_account("zero-owner@example.com", "Zero", "unused", false, 0)
         .await
         .unwrap();
     let pools = vec!["pool-a".to_owned(), "pool-b".to_owned()];
-    let before = hosting.cp.store.all_space_rows().await.unwrap().len();
+    let before = hosting.cp.store().all_space_rows().await.unwrap().len();
     let error = hosting
         .cp
-        .store
+        .spaces()
         .reserve_space_in_least_loaded_pool(
             Id::new(),
             "quota-full",
@@ -3103,13 +3109,13 @@ async fn failed_least_loaded_reservation_leaves_no_space_row() {
         .unwrap_err();
     assert!(matches!(error, HostError::Quota), "{error}");
     assert_eq!(
-        hosting.cp.store.all_space_rows().await.unwrap().len(),
+        hosting.cp.store().all_space_rows().await.unwrap().len(),
         before,
         "a refused allocation writes no Space row"
     );
     let first = hosting
         .cp
-        .store
+        .spaces()
         .reserve_space_in_least_loaded_pool(
             Id::new(),
             "dup-address",
@@ -3124,7 +3130,7 @@ async fn failed_least_loaded_reservation_leaves_no_space_row() {
     assert_eq!(first.compute_pool, "pool-a");
     let error = hosting
         .cp
-        .store
+        .spaces()
         .reserve_space_in_least_loaded_pool(
             Id::new(),
             "dup-address",
@@ -3138,13 +3144,13 @@ async fn failed_least_loaded_reservation_leaves_no_space_row() {
         .unwrap_err();
     assert!(matches!(error, HostError::AddressTaken), "{error}");
     assert_eq!(
-        hosting.cp.store.all_space_rows().await.unwrap().len(),
+        hosting.cp.store().all_space_rows().await.unwrap().len(),
         before + 1,
         "the failed second reservation is rolled back completely"
     );
     let invalid = hosting
         .cp
-        .store
+        .spaces()
         .reserve_space_in_least_loaded_pool(
             Id::new(),
             "bad-pool",
@@ -3202,7 +3208,7 @@ async fn concurrent_least_loaded_creates_stay_balanced() {
     );
     let spaces: Vec<_> = hosting
         .cp
-        .store
+        .store()
         .all_spaces()
         .await
         .unwrap()
@@ -3238,7 +3244,7 @@ async fn non_default_pool_allocation_waits_for_previous_space_pods() {
     let before = fixture
         .hosting
         .cp
-        .store
+        .store()
         .all_space_rows()
         .await
         .unwrap()
@@ -3256,7 +3262,7 @@ async fn non_default_pool_allocation_waits_for_previous_space_pods() {
         fixture
             .hosting
             .cp
-            .store
+            .store()
             .all_space_rows()
             .await
             .unwrap()
@@ -3695,7 +3701,7 @@ async fn cold_bootstrap_passes_the_spaces_durable_pool_to_the_backend() {
     let space = fixture
         .hosting
         .cp
-        .store
+        .store()
         .insert_space_in_pool(
             space_id,
             &format!("cold-pool-b-{}", &suffix[..8]),
@@ -3723,13 +3729,13 @@ async fn cold_bootstrap_passes_the_spaces_durable_pool_to_the_backend() {
         fixture
             .hosting
             .cp
-            .store
+            .store()
             .space(space_id)
             .await
             .unwrap()
             .unwrap()
             .status,
-        "active"
+        SpaceStatus::Active
     );
 
     // A malformed stored pool fails closed before the backend is called.
@@ -3749,7 +3755,7 @@ async fn cold_bootstrap_passes_the_spaces_durable_pool_to_the_backend() {
     let invalid = fixture
         .hosting
         .cp
-        .store
+        .store()
         .space(invalid_id)
         .await
         .unwrap()
@@ -3784,7 +3790,7 @@ async fn non_default_pool_allocation_requires_the_finished_contract() {
     // schema window: a fake cold backend keeps this build from opening a store
     // at historical `compute_pools_space - 1` (45) once `SCHEMA_VERSION >= 48`.
     let backend = Arc::new(ColdOwnerBackend {
-        key: fixture.hosting.cp.key,
+        key: fixture.hosting.cp.sealer().key_bytes(),
         owner: owner.id,
     });
     crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
@@ -3836,7 +3842,7 @@ async fn non_default_pool_allocation_requires_the_finished_contract() {
         let before = fixture
             .hosting
             .cp
-            .store
+            .store()
             .all_space_rows()
             .await
             .unwrap()
@@ -3854,7 +3860,7 @@ async fn non_default_pool_allocation_requires_the_finished_contract() {
             fixture
                 .hosting
                 .cp
-                .store
+                .store()
                 .all_space_rows()
                 .await
                 .unwrap()
@@ -3907,7 +3913,7 @@ async fn non_default_pool_allocation_allows_same_schema_patch_coexistence() {
     // keeps this build from opening a store whose historical schema contract is
     // outside the current N-2 Space reader window.
     let backend = Arc::new(ColdOwnerBackend {
-        key: fixture.hosting.cp.key,
+        key: fixture.hosting.cp.sealer().key_bytes(),
         owner: owner.id,
     });
     crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
@@ -3950,7 +3956,7 @@ async fn non_default_pool_allocation_allows_future_schema_rollout() {
     // The Host gate is under test, not the Space backend: a fake cold backend
     // keeps this build from opening a store whose schema is newer than it.
     let backend = Arc::new(ColdOwnerBackend {
-        key: fixture.hosting.cp.key,
+        key: fixture.hosting.cp.sealer().key_bytes(),
         owner: owner.id,
     });
     crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
@@ -4013,7 +4019,7 @@ async fn non_default_pool_allocation_refuses_old_or_unreadable_schema_state() {
         let before = fixture
             .hosting
             .cp
-            .store
+            .store()
             .all_space_rows()
             .await
             .unwrap()
@@ -4027,7 +4033,7 @@ async fn non_default_pool_allocation_refuses_old_or_unreadable_schema_state() {
             fixture
                 .hosting
                 .cp
-                .store
+                .store()
                 .all_space_rows()
                 .await
                 .unwrap()
@@ -4066,7 +4072,7 @@ async fn non_default_pool_allocation_refuses_old_or_unreadable_schema_state() {
         let before = fixture
             .hosting
             .cp
-            .store
+            .store()
             .all_space_rows()
             .await
             .unwrap()
@@ -4080,7 +4086,7 @@ async fn non_default_pool_allocation_refuses_old_or_unreadable_schema_state() {
             fixture
                 .hosting
                 .cp
-                .store
+                .store()
                 .all_space_rows()
                 .await
                 .unwrap()
@@ -4124,7 +4130,7 @@ async fn create_space_http_answers_generic_503_while_non_default_pools_wait() {
     fixture
         .hosting
         .cp
-        .store
+        .store()
         .create_session(
             owner.id,
             "browser",
@@ -4164,7 +4170,7 @@ async fn create_space_http_answers_generic_503_while_non_default_pools_wait() {
     let spaces_after_refusal = fixture
         .hosting
         .cp
-        .store
+        .store()
         .all_space_rows()
         .await
         .unwrap()
@@ -4191,7 +4197,7 @@ async fn create_space_http_answers_generic_503_while_non_default_pools_wait() {
         fixture
             .hosting
             .cp
-            .store
+            .store()
             .space(created)
             .await
             .unwrap()
@@ -4222,7 +4228,7 @@ async fn create_space_http_answers_generic_503_while_non_default_pools_wait() {
         fixture
             .hosting
             .cp
-            .store
+            .store()
             .space(created)
             .await
             .unwrap()
@@ -4364,7 +4370,7 @@ async fn concurrent_reservations_follow_one_lock_order() {
             if index % 2 == 0 {
                 hosting
                     .cp
-                    .store
+                    .spaces()
                     .reserve_space_in_pool(
                         Id::new(),
                         &format!("lock-order-a{index}"),
@@ -4379,7 +4385,7 @@ async fn concurrent_reservations_follow_one_lock_order() {
             } else {
                 hosting
                     .cp
-                    .store
+                    .spaces()
                     .reserve_space_in_least_loaded_pool(
                         Id::new(),
                         &format!("lock-order-b{index}"),
@@ -4410,7 +4416,7 @@ async fn concurrent_reservations_follow_one_lock_order() {
         fixture
             .hosting
             .cp
-            .store
+            .store()
             .all_space_rows()
             .await
             .unwrap()
@@ -4442,7 +4448,7 @@ async fn concurrent_change_locks_never_starve_the_business_pool() {
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let account = hosting
         .cp
-        .store
+        .store()
         .create_account(
             &format!("change-lock-owner-{}@example.com", &suffix[..8]),
             "Owner",
@@ -4472,7 +4478,7 @@ async fn concurrent_change_locks_never_starve_the_business_pool() {
                 hosting.cp.account_change_lock(account.id).await.unwrap()
             };
             barrier.wait().await;
-            let loaded = hosting.cp.store.account(account.id).await;
+            let loaded = hosting.cp.store().account(account.id).await;
             assert!(
                 loaded.is_ok(),
                 "a nested directory read must not starve behind the change locks: {loaded:?}"

@@ -1,3 +1,5 @@
+use neha_host::store::SpaceStatus;
+
 use super::*;
 
 #[test]
@@ -122,7 +124,7 @@ async fn hosted_spaces_share_only_their_http_pools() {
     let hosting = Arc::clone(&fixture._running.hosting);
     let account = hosting
         .cp
-        .store
+        .store()
         .create_account("shared-pools@example.com", "Owner", "hash", false, 10)
         .await
         .expect("an account");
@@ -149,7 +151,7 @@ async fn hosted_spaces_share_only_their_http_pools() {
         async move {
             let space = hosting
                 .cp
-                .store
+                .store()
                 .reserve_space(Id::new(), &address, &name, account_id, 10, None)
                 .await
                 .expect("a reserved Space");
@@ -164,7 +166,7 @@ async fn hosted_spaces_share_only_their_http_pools() {
             .expect("the Space catalog config");
             hosting
                 .cp
-                .store
+                .spaces()
                 .activate_space(space.id)
                 .await
                 .expect("the active Space");
@@ -652,7 +654,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .create_account("worker@example.com", "Worker", "hash", false, 10)
         .await
         .expect("an account");
@@ -784,7 +786,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         .delete_space(&account, space.id, "Work")
         .await
         .expect("a worker cleanup failure does not undo the Space deletion");
-    assert_eq!(deleted.status, "deleted");
+    assert_eq!(deleted.status, SpaceStatus::Deleted);
     assert_batches_since(before, "true");
 
     let before = batch_calls.lock().expect("the batch calls").len();
@@ -801,7 +803,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .create_account("operator@example.com", "Operator", "hash", true, 10)
         .await
         .expect("an Operator");
@@ -837,7 +839,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
             .expect("the frozen Space")
             .expect("the row remains")
             .status,
-        "disabled"
+        SpaceStatus::Disabled
     );
     batch_status.store(204, Ordering::Relaxed);
     let before = batch_calls.lock().expect("the batch calls").len();
@@ -1093,7 +1095,7 @@ async fn deleting_a_space_stops_it_hides_it_and_releases_quota_immediately() {
         .await
         .expect("the deleted Space")
         .expect("the retained row");
-    assert_eq!(stored.status, "deleted");
+    assert_eq!(stored.status, SpaceStatus::Deleted);
     assert!(stored.deleted_at.is_some());
     assert_eq!(
         fixture
@@ -1290,14 +1292,14 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
     let hosting = Arc::clone(&fixture._running.hosting);
     let account = hosting
         .cp
-        .store
+        .store()
         .create_account("open-delete@example.com", "Owner", "hash", false, 1)
         .await
         .expect("an account");
     let space_id = Id::new();
     let space = hosting
         .cp
-        .store
+        .store()
         .reserve_space(
             space_id,
             "open-delete",
@@ -1310,7 +1312,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         .expect("a reserved Space");
     hosting
         .cp
-        .store
+        .spaces()
         .activate_space(space_id)
         .await
         .expect("the active Space");
@@ -1373,7 +1375,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
     let deleting = tokio::spawn(async move {
         let deleted = deleting_hosting
             .cp
-            .store
+            .spaces()
             .delete_space(
                 space_id,
                 deleting_account.id,
@@ -1404,7 +1406,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         late_open.as_ref().map(|_| ()).map_err(|status| *status)
     );
     let deleted = deleting.await.expect("the delete task");
-    assert_eq!(deleted.status, "deleted");
+    assert_eq!(deleted.status, SpaceStatus::Deleted);
     assert!(neha_space::server::test_support::is_closed_for_test(
         &runtime.server
     ));
@@ -1715,7 +1717,7 @@ async fn a_failed_restore_cleanup_leaves_the_space_deleted_and_retryable() {
             .expect("the Space")
             .expect("the retained row")
             .status,
-        "deleted",
+        SpaceStatus::Deleted,
         "a credential cleanup failure must not activate the Space"
     );
     let database = sqlx::sqlite::SqlitePoolOptions::new()
@@ -1822,7 +1824,7 @@ async fn a_symlinked_db_directory_is_rejected_before_legacy_rename() {
             .expect("the Space")
             .expect("the retained row")
             .status,
-        "deleted"
+        SpaceStatus::Deleted
     );
     for name in ["neha-1.sqlite3", "neha-1.sqlite3-wal", "neha-1.sqlite3-shm"] {
         assert_eq!(
@@ -2440,7 +2442,7 @@ fn expired_space_purge_removes_only_its_s3_objects() {
                 .expect("the retained Space")
                 .expect("the active row")
                 .status,
-            "active"
+            SpaceStatus::Active
         );
         assert!(!fixture._running.hosting.space_path(first.id).exists());
         assert!(fixture._running.hosting.space_path(second.id).is_dir());
@@ -2519,7 +2521,7 @@ fn s3_purge_failure_retains_the_row_and_recovers_after_restart() {
                 .expect("the retained Space")
                 .expect("the row remains for retry")
                 .status,
-            "deleted"
+            SpaceStatus::Deleted
         );
         assert!(path.is_dir(), "the directory remains for the retry");
         assert_eq!(neha_blob::blobs::test_s3::objects(&storage).await, expected);
@@ -2820,7 +2822,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .create_account("worker-drain@example.com", "Worker", "hash", false, 10)
         .await
         .expect("an account");

@@ -53,7 +53,7 @@ pub(crate) use neha_host::control_plane::directory::{
     has_directory_sync_failure, has_offline_directory_pause, take_directory_sync_failure,
 };
 pub(in crate::runtime) use neha_host::control_plane::{
-    ControlPlane, address, key, mail, routes, seam, security, security::HostLogin,
+    ControlPlane, ControlPlaneInit, address, key, mail, routes, seam, security, security::HostLogin,
 };
 pub(in crate::runtime) use neha_host::store::{self, *};
 pub(in crate::runtime) use neha_host::types::*;
@@ -79,6 +79,8 @@ pub struct RunningHosting {
     task: Option<JoinHandle<()>>,
     maintenance: Option<JoinHandle<()>>,
     channel_stop: tokio::sync::watch::Sender<bool>,
+    /// The listener's graceful-shutdown signal, owned by the runtime.
+    shutdown: tokio::sync::watch::Sender<bool>,
     channel_task: Option<JoinHandle<()>>,
     /// The one-time setup URL, before the first Account exists.
     setup_url: Option<String>,
@@ -1286,7 +1288,7 @@ async fn maintain_push_relay(hosting: &DeploymentRuntime) {
     let lease = match background_step("push relay maintenance lock", async {
         hosting
             .cp
-            .store
+            .store()
             .try_push_relay_maintenance_lock()
             .await
             .map_err(HostingError::from)
@@ -1309,7 +1311,7 @@ async fn maintain_push_relay(hosting: &DeploymentRuntime) {
     if let Err(error) = background_step("push relay maintenance", async {
         hosting
             .cp
-            .store
+            .store()
             .maintain_push_relay(neha_host::control_plane::push_relay::relay_now())
             .await
             .map_err(HostingError::from)
@@ -1326,6 +1328,12 @@ async fn maintain_push_relay(hosting: &DeploymentRuntime) {
 }
 
 impl RunningHosting {
+    /// Ends the listener's graceful accept loop and wakes Push Relay streams.
+    fn stop_listener(&self) {
+        let _ = self.shutdown.send_replace(true);
+        self.hosting.cp.notify_push_relay_shutdown();
+    }
+
     /// Returns the one-time setup URL for an uninitialized SingleOrigin deployment.
     #[must_use]
     pub fn setup_url(&self) -> Option<&str> {
@@ -1715,7 +1723,7 @@ impl RunningHosting {
         // Every Space released: stop accepting new HTTP and let the short
         // in-flight requests finish. The WebSocket handlers already flushed
         // their 1012 when each Space closed, so this wait is only HTTP's.
-        self.hosting.cp.stop_listener();
+        self.stop_listener();
         self.hosting.cp.push_relay.wake_all();
         if let Some(mut listener) = self.task.take()
             && !listener.is_finished()
@@ -1787,7 +1795,7 @@ impl RunningHosting {
         // before shutdown became visible; break the cycle again at the end.
         self.hosting.clear_host_router();
         self.hosting.abort_all_background_wakes().await;
-        self.hosting.cp.store.close().await;
+        self.hosting.cp.store().close().await;
     }
 }
 
@@ -1796,7 +1804,7 @@ impl Drop for RunningHosting {
         self.hosting.cp.begin_shutdown();
         self.hosting.clear_host_router();
         let _ = self.channel_stop.send(true);
-        self.hosting.cp.stop_listener();
+        self.stop_listener();
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -1937,7 +1945,7 @@ impl DeploymentRuntime {
         &self,
         space_id: Id,
     ) -> Result<Option<String>, HostingError> {
-        let space = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.store.space(space_id))
+        let space = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.store().space(space_id))
             .await
             .map_err(|_| {
                 HostingError::Message("the Space compute pool lookup timed out".to_owned())
@@ -2021,7 +2029,7 @@ impl DeploymentRuntime {
         let timers = RuntimeTimers::FOR_TEST;
         store.set_subject_key(key);
         let hosting = Arc::new(Self {
-            cp: Arc::new(ControlPlane {
+            cp: Arc::new(ControlPlane::new(ControlPlaneInit {
                 policy,
                 storage: config.storage.clone(),
                 config,
@@ -2059,11 +2067,10 @@ impl DeploymentRuntime {
                 direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
-                shutdown: std::sync::Mutex::new(None),
                 push_relay: std::sync::Arc::new(
                     neha_host::control_plane::push_relay::PushRelay::for_test(),
                 ),
-            }),
+            })),
             feature_flags: Arc::new(neha::flags::FlagRuleSet::default()),
             placement: SpacePlacement::in_process(),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
@@ -2712,7 +2719,7 @@ impl DeploymentRuntime {
             neha_host::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let security = policy.security.clone();
         let hosting = Arc::new(Self {
-            cp: Arc::new(ControlPlane {
+            cp: Arc::new(ControlPlane::new(ControlPlaneInit {
                 policy,
                 storage,
                 config,
@@ -2750,11 +2757,10 @@ impl DeploymentRuntime {
                 direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
-                shutdown: std::sync::Mutex::new(None),
                 push_relay: std::sync::Arc::new(
                     neha_host::control_plane::push_relay::PushRelay::from_environment(),
                 ),
-            }),
+            })),
             feature_flags,
             placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
@@ -2863,7 +2869,7 @@ impl DeploymentRuntime {
         if self.placement.hosts_spaces() {
             self.reconcile_spaces().await?;
         }
-        let initialized = self.cp.store.has_accounts().await?;
+        let initialized = self.cp.store().has_accounts().await?;
         self.validate_single_origin_layout(initialized).await?;
         self.validate_custom_space_domains_policy().await?;
         self.publish_deployment_capabilities().await?;
@@ -2877,8 +2883,9 @@ impl DeploymentRuntime {
         }
         let router = self.deployment_router();
         // A stop ends the listener gracefully: short in-flight HTTP finishes
-        // instead of being reset by an abort.
-        let mut shutdown = self.cp.install_shutdown_signal();
+        // instead of being reset by an abort. The runtime owns this signal; the
+        // Control Plane only records draining and wakes Push Relay streams.
+        let (shutdown_sender, mut shutdown) = tokio::sync::watch::channel(false);
         #[cfg(feature = "postgres")]
         let mut cluster_stop = shutdown.clone();
         let task = tokio::spawn(async move {
@@ -2918,11 +2925,11 @@ impl DeploymentRuntime {
         {
             let relay_hosting = Arc::downgrade(&self);
             let relay_guard = BackgroundTaskGuard(relay_hosting.clone());
-            let mut relay_stop = self.cp.shutdown_receiver();
+            let mut relay_stop = shutdown_sender.subscribe();
             Some(tokio::spawn(async move {
                 let _fatal = relay_guard;
                 let has_pg_listener = relay_hosting.upgrade().is_some_and(|hosting| {
-                    push_relay::PushRelayListener::supported(&hosting.cp.store)
+                    push_relay::PushRelayListener::supported(hosting.cp.store())
                 });
                 let mut listener: Option<push_relay::PushRelayListener> = if has_pg_listener {
                     match relay_hosting.upgrade() {
@@ -2933,7 +2940,7 @@ impl DeploymentRuntime {
                             // them) once the subscription is live.
                             hosting.cp.push_relay.set_notify_healthy(false);
                             let listener =
-                                push_relay::PushRelayListener::connect(&hosting.cp.store).await;
+                                push_relay::PushRelayListener::connect(hosting.cp.store()).await;
                             hosting.cp.push_relay.set_notify_healthy(listener.is_some());
                             listener
                         }
@@ -3013,7 +3020,7 @@ impl DeploymentRuntime {
                         };
                         if should_reconnect {
                             listener =
-                                push_relay::PushRelayListener::connect(&hosting.cp.store).await;
+                                push_relay::PushRelayListener::connect(hosting.cp.store()).await;
                             if listener.is_some() {
                                 // Do not reset backoff on connect() alone; wait
                                 // for a notification or a sustained tick so a
@@ -3108,6 +3115,7 @@ impl DeploymentRuntime {
             task: Some(task),
             maintenance: Some(maintenance),
             channel_stop,
+            shutdown: shutdown_sender,
             channel_task: Some(channel_task),
             setup_url,
             #[cfg(feature = "postgres")]
@@ -3343,7 +3351,7 @@ impl DeploymentRuntime {
         };
         let timers = RuntimeTimers::FOR_TEST;
         let hosting = Arc::new(Self {
-            cp: Arc::new(ControlPlane {
+            cp: Arc::new(ControlPlane::new(ControlPlaneInit {
                 policy,
                 storage: config.storage.clone(),
                 config,
@@ -3380,11 +3388,10 @@ impl DeploymentRuntime {
                 direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
-                shutdown: std::sync::Mutex::new(None),
                 push_relay: std::sync::Arc::new(
                     neha_host::control_plane::push_relay::PushRelay::for_test(),
                 ),
-            }),
+            })),
             feature_flags: Arc::new(neha::flags::FlagRuleSet::default()),
             placement: SpacePlacement::cluster(role, node),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
@@ -3458,7 +3465,7 @@ impl DeploymentRuntime {
         };
         let explicit = std::env::var("NEHA_OPERATOR_TOKEN").ok();
         let state = neha_host::ensure_setup_token(
-            &self.cp.store,
+            self.cp.store(),
             &self.cp.config.root,
             kind,
             explicit.as_deref(),
@@ -3518,14 +3525,15 @@ impl DeploymentRuntime {
         if !self.cp.single_origin() {
             return Ok(());
         }
-        let rows = self.cp.store.all_space_rows().await?;
+        let rows = self.cp.store().all_space_rows().await?;
         if rows.is_empty() && !initialized {
             return Ok(());
         }
         let valid = rows.len() == 1
             && rows[0].address == neha_space::config::DEFAULT_SPACE_ADDRESS
             && rows[0].deleted_at.is_none()
-            && (rows[0].status == "active" || (!initialized && rows[0].status == "creating"));
+            && (rows[0].status == SpaceStatus::Active
+                || (!initialized && rows[0].status == SpaceStatus::Creating));
         if valid {
             return Ok(());
         }
@@ -3546,7 +3554,7 @@ impl DeploymentRuntime {
         if self.cp.single_origin() || self.cp.policy.allow_custom_space_domains {
             return Ok(());
         }
-        let count = self.cp.store.count_custom_host_spaces().await?;
+        let count = self.cp.store().count_custom_host_spaces().await?;
         if count == 0 {
             return Ok(());
         }

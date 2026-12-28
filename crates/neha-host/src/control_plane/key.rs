@@ -4,8 +4,80 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::HostingError;
+use neha::id::Id;
+
+use super::{HostError, HostingError};
 use neha::deployment::DeploymentMode;
+
+/// Performs the Control Plane's keyed operations without exposing the key.
+///
+/// The Deployment key never leaves the Control Plane as bytes: sealing,
+/// opening, subject derivation, and invitation-token signing are all requested
+/// through this type, and other crates only ever hold a sealer.
+#[derive(Clone)]
+pub struct KeySealer {
+    key: [u8; 32],
+}
+
+impl std::fmt::Debug for KeySealer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("KeySealer")
+            .field("key", &"<redacted>")
+            .finish()
+    }
+}
+
+impl KeySealer {
+    /// Wraps one 32-byte Deployment key.
+    pub(crate) fn new(key: [u8; 32]) -> Self {
+        Self { key }
+    }
+
+    /// Returns the raw key bytes for in-crate store calls.
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.key
+    }
+
+    /// Seals `plaintext` under the key with `aad` as associated data.
+    pub(crate) fn seal(
+        &self,
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, neha_crypto::crypto::CryptoError> {
+        neha_crypto::crypto::seal(&self.key, plaintext, aad)
+    }
+
+    /// Opens `sealed` under the key with `aad` as associated data.
+    pub(crate) fn open(
+        &self,
+        aad: &[u8],
+        sealed: &[u8],
+    ) -> Result<Vec<u8>, neha_crypto::crypto::CryptoError> {
+        neha_crypto::crypto::open(&self.key, sealed, aad)
+    }
+
+    /// Derives the pairwise subject one Account presents in one Space.
+    pub(crate) fn pairwise_subject(&self, space: Id, account: Id) -> String {
+        super::store::pairwise_subject(&self.key, space, account)
+    }
+
+    /// Derives the bearer token for one Space invitation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error only when the deployment key is unusable.
+    pub fn space_invitation_token(&self, invitation: Id) -> Result<String, HostError> {
+        super::store::space_invitation_token(&self.key, invitation)
+    }
+
+    /// Returns the raw key bytes for tests that verify a sealed value.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn key_bytes(&self) -> [u8; 32] {
+        self.key
+    }
+}
 
 /// Where Hosting reads its 32-byte `host.key`.
 #[derive(Clone)]

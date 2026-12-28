@@ -236,7 +236,9 @@ impl ControlPlane {
             // Only a Space still being created has no Record yet. An active or
             // frozen Space that lost its home must not fall back to a stale
             // host Owner.
-            Err(SpaceBackendError::DirectoryUnavailable) if space.status == "creating" => {
+            Err(SpaceBackendError::DirectoryUnavailable)
+                if space.status == SpaceStatus::Creating =>
+            {
                 return Ok(None);
             }
             Err(SpaceBackendError::DirectoryUnavailable) => {
@@ -306,7 +308,9 @@ impl ControlPlane {
                     return Ok(false);
                 }
                 Ok(_) => {}
-                Err(SpaceBackendError::DirectoryUnavailable) if space.status == "creating" => {
+                Err(SpaceBackendError::DirectoryUnavailable)
+                    if space.status == SpaceStatus::Creating =>
+                {
                     return Ok(false);
                 }
                 Err(SpaceBackendError::DirectoryUnavailable) => {
@@ -436,7 +440,7 @@ impl ControlPlane {
             .space(space_id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.status != "active"
+        if space.status != SpaceStatus::Active
             || !matches!(
                 self.store
                     .space_role(space_id, account.id)
@@ -499,7 +503,7 @@ impl ControlPlane {
             .space(space_id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.status != "active"
+        if space.status != SpaceStatus::Active
             || !matches!(
                 self.store
                     .space_role(space_id, account.id)
@@ -521,7 +525,7 @@ impl ControlPlane {
                 landing_kind,
                 landing_id,
                 requested_id,
-                &self.key,
+                self.key.bytes(),
             )
             .await?;
         self.space_control()?
@@ -665,7 +669,7 @@ impl ControlPlane {
             .store
             .space(invitation.space_id)
             .await?
-            .filter(|space| space.status == "active")
+            .filter(|space| space.status == SpaceStatus::Active)
             .ok_or(HostingError::NotFound("no such Space"))?;
         let url = self
             .finish_space_invitation_acceptance(
@@ -813,7 +817,7 @@ impl ControlPlane {
             .await?
             .filter(|space| {
                 space.id == invitation.space_id
-                    && space.status == "active"
+                    && space.status == SpaceStatus::Active
                     && space.deleted_at.is_none()
             })
             .ok_or(HostingError::NotFound(
@@ -890,7 +894,7 @@ impl ControlPlane {
             .store
             .space(space_id)
             .await?
-            .filter(|space| space.status == "active")
+            .filter(|space| space.status == SpaceStatus::Active)
             .ok_or(HostingError::NotFound("no such Space"))?;
         let accepted = self
             .store
@@ -935,7 +939,7 @@ impl ControlPlane {
             .store
             .space(space_id)
             .await?
-            .filter(|space| space.status == "active")
+            .filter(|space| space.status == SpaceStatus::Active)
             .ok_or(HostingError::NotFound("no such Space"))?;
         let accepted = self
             .store
@@ -1081,7 +1085,7 @@ impl ControlPlane {
             .store
             .space(invitation.space_id)
             .await?
-            .filter(|space| space.status == "active")
+            .filter(|space| space.status == SpaceStatus::Active)
             .ok_or(HostError::Invitation("the Space is no longer available"))?;
         if invitation.is_exhausted() {
             return Err(HostError::Invitation("the invitation is not valid or has expired").into());

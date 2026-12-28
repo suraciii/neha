@@ -183,7 +183,7 @@ async fn space_settings_members_invitations_and_authenticator_reset_follow_host_
     .expect("promote the Admin");
     drop(runtime);
 
-    let store = &fixture._running.hosting.cp.store;
+    let store = fixture._running.hosting.cp.store();
     let invited_only = store
         .create_account(
             "invited-only@example.com",

@@ -194,7 +194,7 @@ impl DeploymentRuntime {
         let mut ran = false;
         let pool_lock = background_step("maintenance pool lock", async {
             self.cp
-                .store
+                .store()
                 .try_pool_maintenance_lock(&self.compute_pool)
                 .await
                 .map_err(HostingError::from)
@@ -221,7 +221,7 @@ impl DeploymentRuntime {
         }
         let deployment_lock = background_step("maintenance lock", async {
             self.cp
-                .store
+                .store()
                 .try_maintenance_lock()
                 .await
                 .map_err(HostingError::from)
@@ -319,7 +319,11 @@ impl DeploymentRuntime {
         let now = Timestamp::now().as_microseconds();
         let age = i64::try_from(ORPHAN_CREATING_SPACE_AGE.as_micros()).unwrap_or(i64::MAX);
         let cutoff = now.saturating_sub(age);
-        let creating = self.cp.store.spaces_by_status("creating").await?;
+        let creating = self
+            .cp
+            .store()
+            .spaces_by_status(SpaceStatus::Creating)
+            .await?;
         for space in creating {
             if space.created_at >= cutoff {
                 continue;
@@ -343,10 +347,10 @@ impl DeploymentRuntime {
             }
             // Re-check status and timestamp right before purging artifacts so a
             // concurrent activation or heartbeat touch cannot be clobbered.
-            let Some(current) = self.cp.store.space(space.id).await? else {
+            let Some(current) = self.cp.store().space(space.id).await? else {
                 continue;
             };
-            if current.status != "creating" || current.created_at >= cutoff {
+            if current.status != SpaceStatus::Creating || current.created_at >= cutoff {
                 continue;
             }
             if !self.cleanup_creating_space_artifacts(space.id).await {
@@ -358,7 +362,7 @@ impl DeploymentRuntime {
                 );
                 continue;
             }
-            self.cp.store.forget_space(space.id).await?;
+            self.cp.spaces().forget_space(space.id).await?;
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space.orphan_creating_forgotten",
@@ -383,7 +387,7 @@ impl DeploymentRuntime {
         if !self.compute_pools.iter().any(|pool| pool != &default_pool) {
             return Ok(());
         }
-        if let Some(reason) = self.cp.store.compute_pool_allocation_blocker().await? {
+        if let Some(reason) = self.cp.store().compute_pool_allocation_blocker().await? {
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space.compute_pool_unavailable",
@@ -446,7 +450,7 @@ impl DeploymentRuntime {
         let _space = self.cp.space_change_lock(id).await?;
         let updated = self
             .cp
-            .store
+            .spaces()
             .set_space_custom_host(id, normalized.as_deref())
             .await?;
         self.stop_space_runtime(id).await;
@@ -480,11 +484,11 @@ impl DeploymentRuntime {
         if !single_default && !self.cp.single_origin() {
             let mut active_owned: Vec<HostSpace> = self
                 .cp
-                .store
+                .store()
                 .spaces_for_owner(owner.id)
                 .await?
                 .into_iter()
-                .filter(|owned| owned.status == "active")
+                .filter(|owned| owned.status == SpaceStatus::Active)
                 .collect();
             self.sync_spaces_batch(&mut active_owned).await?;
         }
@@ -497,7 +501,7 @@ impl DeploymentRuntime {
         let address = match address {
             Some(address) => validate(address).map_err(HostingError::Message)?,
             None => {
-                let known = self.cp.store.addresses().await?;
+                let known = self.cp.store().addresses().await?;
                 address::suggest(name, |candidate| {
                     known.iter().any(|address| address == candidate)
                 })
@@ -523,7 +527,7 @@ impl DeploymentRuntime {
         // default pool, so an upgraded single-cluster deployment is unchanged.
         let space = if single_default {
             self.cp
-                .store
+                .spaces()
                 .reserve_space_in_pool(
                     id,
                     &address,
@@ -537,7 +541,7 @@ impl DeploymentRuntime {
         } else {
             self.ensure_compute_pool_allocation_is_safe().await?;
             self.cp
-                .store
+                .spaces()
                 .reserve_space_in_least_loaded_pool_with_host(
                     id,
                     &address,
@@ -557,13 +561,13 @@ impl DeploymentRuntime {
         if self.placement.is_stateless_host() {
             if let Err(error) = self.finish_cold_space(&space, owner).await {
                 if !single_default {
-                    let _ = self.cp.store.forget_space(id).await;
+                    let _ = self.cp.spaces().forget_space(id).await;
                 }
                 return Err(error);
             }
             return self
                 .cp
-                .store
+                .store()
                 .space(id)
                 .await?
                 .ok_or(HostingError::NotFound("no such Space"));
@@ -578,7 +582,7 @@ impl DeploymentRuntime {
                 if let Some(error) = self.stopped_opening() {
                     self.abort_stopped_hosted(id, &runtime).await;
                     if !single_default {
-                        let _ = self.cp.store.forget_space(id).await;
+                        let _ = self.cp.spaces().forget_space(id).await;
                         if !existed {
                             let _ = std::fs::remove_dir_all(&path);
                         }
@@ -587,10 +591,10 @@ impl DeploymentRuntime {
                 }
                 // The host-database write must not run under the serving-map
                 // lock: a fenced unload has to reach every runtime promptly.
-                if let Err(error) = self.cp.store.activate_space(id).await {
+                if let Err(error) = self.cp.spaces().activate_space(id).await {
                     runtime.abort().await;
                     if !single_default {
-                        let _ = self.cp.store.forget_space(id).await;
+                        let _ = self.cp.spaces().forget_space(id).await;
                         if !existed {
                             let _ = std::fs::remove_dir_all(&path);
                         }
@@ -613,12 +617,12 @@ impl DeploymentRuntime {
                     self.cp.grant_initial_credit_if_eligible(owner).await;
                 }
                 let mut space = space;
-                space.status = "active".to_owned();
+                space.status = SpaceStatus::Active;
                 Ok(space)
             }
             Err(error) => {
                 if !single_default {
-                    let _ = self.cp.store.forget_space(id).await;
+                    let _ = self.cp.spaces().forget_space(id).await;
                     if !existed {
                         let _ = std::fs::remove_dir_all(&path);
                     }
@@ -649,7 +653,7 @@ impl DeploymentRuntime {
                 "the Space could not be opened".to_owned(),
             ));
         }
-        let _provisioning = self.cp.store.lock_space_directory(space.id).await?;
+        let _provisioning = self.cp.store().lock_space_directory(space.id).await?;
         let subject = self.cp.subject(space.id, owner.id);
         // The pool comes from the durable Host row, never from this process's
         // environment: a MultiSpace Host cold-provisions Spaces for every pool.
@@ -671,7 +675,7 @@ impl DeploymentRuntime {
                 "the cold Space Owner join is incomplete".to_owned(),
             ));
         }
-        self.cp.store.activate_space(space.id).await?;
+        self.cp.spaces().activate_space(space.id).await?;
         self.cp.grant_initial_credit_if_eligible(owner).await;
         Ok(())
     }
@@ -701,22 +705,22 @@ impl DeploymentRuntime {
         }
         let space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
-            .filter(|space| space.deleted_at.is_none() && space.status != "deleted")
+            .filter(|space| space.deleted_at.is_none() && space.status != SpaceStatus::Deleted)
             .ok_or(HostingError::NotFound("no such Space"))?;
         self.refresh_directory_for(&space).await?;
         let space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
         if space.owner_account_id != account.id {
             return Err(HostingError::Message("no such Space".to_owned()));
         }
-        self.cp.store.rename_space(id, account.id, name).await?;
+        self.cp.spaces().rename_space(id, account.id, name).await?;
         Ok(())
     }
 
@@ -730,17 +734,15 @@ impl DeploymentRuntime {
         self.cp.reject_single_origin_mutation()?;
         let space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
-            .filter(|space| {
-                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
-            })
+            .filter(|space| space.deleted_at.is_none() && space.status.is_administrable())
             .ok_or(HostingError::NotFound("no such Space"))?;
         self.refresh_directory_for(&space).await?;
         let space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
@@ -757,7 +759,7 @@ impl DeploymentRuntime {
         self.disable_space_channels(id).await?;
         let deleted = self
             .cp
-            .store
+            .spaces()
             .delete_space(
                 id,
                 account.id,
@@ -825,11 +827,11 @@ impl DeploymentRuntime {
         let retention = i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX);
         let retained = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
             .filter(|space| {
-                space.status == "deleted"
+                space.status == SpaceStatus::Deleted
                     && space
                         .deleted_at
                         .is_some_and(|at| at > now.saturating_sub(retention))
@@ -879,7 +881,7 @@ impl DeploymentRuntime {
         }
         let restored = self
             .cp
-            .store
+            .spaces()
             .restore_deleted_space(id)
             .await
             .map_err(|error| {
@@ -909,8 +911,8 @@ impl DeploymentRuntime {
         // Supervisor, or its volume would be orphaned.
         let deleted = self
             .cp
-            .store
-            .spaces_by_status("deleted")
+            .store()
+            .spaces_by_status(SpaceStatus::Deleted)
             .await?
             .into_iter()
             .filter(|space| space.compute_pool == self.compute_pool)
@@ -919,10 +921,10 @@ impl DeploymentRuntime {
         for space in &deleted {
             let lifecycle = self.restore_lifecycle_lock(space.id).await;
             let _lifecycle = lifecycle.lock().await;
-            let Some(current) = self.cp.store.space(space.id).await? else {
+            let Some(current) = self.cp.store().space(space.id).await? else {
                 continue;
             };
-            if current.status != "deleted" {
+            if current.status != SpaceStatus::Deleted {
                 continue;
             }
             let expired = current.deleted_at.is_some_and(|at| at <= before);
@@ -954,10 +956,12 @@ impl DeploymentRuntime {
             }
             let lifecycle = self.restore_lifecycle_lock(id).await;
             let _lifecycle = lifecycle.lock().await;
-            let Some(current) = self.cp.store.space(id).await? else {
+            let Some(current) = self.cp.store().space(id).await? else {
                 continue;
             };
-            if current.status != "deleted" || !current.deleted_at.is_some_and(|at| at <= before) {
+            if current.status != SpaceStatus::Deleted
+                || !current.deleted_at.is_some_and(|at| at <= before)
+            {
                 continue;
             }
             let epoch = self.fence_space(id).await?;
@@ -1024,7 +1028,7 @@ impl DeploymentRuntime {
                 );
                 continue;
             }
-            if let Err(error) = self.cp.store.delete_space_row(id).await {
+            if let Err(error) = self.cp.spaces().delete_space_row(id).await {
                 tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.space.purge_row_failed",
@@ -1120,26 +1124,31 @@ impl DeploymentRuntime {
         let _space = self.cp.space_change_lock(id).await?;
         let mut space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
-            .filter(|space| space.deleted_at.is_none() && space.status != "deleted")
+            .filter(|space| space.deleted_at.is_none() && space.status != SpaceStatus::Deleted)
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if !matches!(space.status.as_str(), "active" | "disabled") {
+        if !space.status.is_administrable() {
             return Err(HostingError::Message(
                 "only an active or disabled Space can change status".to_owned(),
             ));
         }
         if disabled {
             let (target, epoch) = self.prepare_fenced_stop(id, false).await?;
-            let was_active = space.status == "active";
+            let was_active = space.status == SpaceStatus::Active;
             if was_active {
                 self.disable_space_channels(id).await?;
-                if !self.cp.store.set_space_status(id, "disabled").await? {
+                if !self
+                    .cp
+                    .spaces()
+                    .set_space_status(id, SpaceStatus::Disabled)
+                    .await?
+                {
                     return Err(HostingError::NotFound("no such Space"));
                 }
             }
-            space.status = "disabled".to_owned();
+            space.status = SpaceStatus::Disabled;
             if let Err(error) = self
                 .stop_fenced_space(id, FencedStopKind::Freeze, target, epoch, was_active)
                 .await
@@ -1174,13 +1183,18 @@ impl DeploymentRuntime {
                 });
             }
         } else {
-            if space.status == "disabled" {
-                if !self.cp.store.set_space_status(id, "active").await? {
+            if space.status == SpaceStatus::Disabled {
+                if !self
+                    .cp
+                    .spaces()
+                    .set_space_status(id, SpaceStatus::Active)
+                    .await?
+                {
                     return Err(HostingError::NotFound("no such Space"));
                 }
                 // The row is active now; the record opened below must see it
                 // that way instead of the disabled snapshot read above.
-                space.status = "active".to_owned();
+                space.status = SpaceStatus::Active;
                 if self.placement.is_stateless_host()
                     || (self.placement.is_cluster() && space.compute_pool != self.compute_pool)
                 {
@@ -1225,7 +1239,12 @@ impl DeploymentRuntime {
 
     /// Completes a failed unfreeze as a durable, retryable Freeze.
     async fn compensate_failed_unfreeze(&self, id: Id) {
-        if let Err(error) = self.cp.store.set_space_status(id, "disabled").await {
+        if let Err(error) = self
+            .cp
+            .spaces()
+            .set_space_status(id, SpaceStatus::Disabled)
+            .await
+        {
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space.unfreeze_rollback_failed",
@@ -1274,8 +1293,8 @@ impl DeploymentRuntime {
     pub(crate) async fn reconcile_spaces(self: &Arc<Self>) -> Result<(), HostingError> {
         let creating = self
             .cp
-            .store
-            .spaces_by_status("creating")
+            .store()
+            .spaces_by_status(SpaceStatus::Creating)
             .await?
             .into_iter()
             .filter(|space| space.compute_pool == self.compute_pool)
@@ -1283,7 +1302,7 @@ impl DeploymentRuntime {
         for space in creating {
             match self.open_space(&space).await {
                 Ok(runtime) => {
-                    if let Err(error) = self.cp.store.activate_space(space.id).await {
+                    if let Err(error) = self.cp.spaces().activate_space(space.id).await {
                         runtime.abort().await;
                         return Err(error.into());
                     }
@@ -1332,13 +1351,13 @@ impl DeploymentRuntime {
                 "this deployment has no default Space".to_owned(),
             ));
         };
-        if let Some(space) = self.cp.store.space_by_address(default_address).await? {
-            if space.status == "creating" {
+        if let Some(space) = self.cp.store().space_by_address(default_address).await? {
+            if space.status == SpaceStatus::Creating {
                 if self.placement.is_stateless_host() {
                     self.finish_cold_space(&space, owner).await?;
                     return self
                         .cp
-                        .store
+                        .store()
                         .space(space.id)
                         .await?
                         .ok_or(HostingError::NotFound("no such Space"));
@@ -1352,7 +1371,7 @@ impl DeploymentRuntime {
                 }
                 // The host-database write must not run under the serving-map
                 // lock: a fenced unload has to reach every runtime promptly.
-                if let Err(error) = self.cp.store.activate_space(space.id).await {
+                if let Err(error) = self.cp.spaces().activate_space(space.id).await {
                     runtime.abort().await;
                     return Err(error.into());
                 }
@@ -1367,7 +1386,7 @@ impl DeploymentRuntime {
                 }
                 return self
                     .cp
-                    .store
+                    .store()
                     .space(space.id)
                     .await?
                     .ok_or(HostingError::NotFound("no such Space"));
@@ -1396,10 +1415,10 @@ impl DeploymentRuntime {
 
     /// Repairs a crash between Operator creation and default-Space activation.
     pub(crate) async fn recover_single_origin_space(self: &Arc<Self>) -> Result<(), HostingError> {
-        if !self.cp.single_origin() || !self.cp.store.has_accounts().await? {
+        if !self.cp.single_origin() || !self.cp.store().has_accounts().await? {
             return Ok(());
         }
-        let owner = self.cp.store.operator_account().await?.ok_or_else(|| {
+        let owner = self.cp.store().operator_account().await?.ok_or_else(|| {
             HostingError::Message("the deployment has no Operator Account".to_owned())
         })?;
         let space = self.ensure_default_space(&owner).await?;
@@ -1428,7 +1447,12 @@ impl DeploymentRuntime {
         let Ok(Some(space_id)) = self.cp.default_space_id().await else {
             return None;
         };
-        match self.cp.store.add_space_member(space_id, account.id).await {
+        match self
+            .cp
+            .spaces()
+            .add_space_member(space_id, account.id)
+            .await
+        {
             Ok(true) => {
                 if let Err(error) = self.cp.withdraw_desktop_session_tickets().await {
                     tracing::warn!(

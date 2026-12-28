@@ -68,6 +68,7 @@ proptest.workspace = true
 rsa.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tower = { workspace = true, features = ["util"] }
 webauthn-authenticator-rs.workspace = true
 
 [lints]

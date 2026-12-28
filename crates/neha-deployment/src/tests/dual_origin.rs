@@ -1303,7 +1303,7 @@ async fn more_than_twenty_accounts_can_open_pairing_nonces() {
     // turn the twenty-first different Account away.
     for index in 0..=20 {
         let account = cp
-            .store
+            .store()
             .create_local_account(&format!("pair{index}"), "Pair", "hash", false, 0)
             .await
             .expect("an account");
@@ -1560,7 +1560,7 @@ async fn a_disabled_account_clears_the_approved_connect_and_its_cookie() {
     let _ = fixture.set_up().await;
     let cp = &fixture._running.hosting.cp;
     let member = cp
-        .store
+        .store()
         .create_local_account("member", "Member", "unused-password-hash", false, 0)
         .await
         .expect("a member Account");
@@ -1591,7 +1591,7 @@ async fn a_disabled_account_clears_the_approved_connect_and_its_cookie() {
         )
         .await;
     assert_eq!(approved.status(), StatusCode::OK);
-    cp.store
+    cp.store()
         .disable_account(member.id)
         .await
         .expect("the Account is disabled");
@@ -1726,7 +1726,7 @@ async fn assert_no_connect_records(cp: &neha_host::control_plane::ControlPlane) 
 
 /// Returns the one Account the fixture set up.
 async fn owner_id(cp: &neha_host::control_plane::ControlPlane) -> Id {
-    cp.store
+    cp.store()
         .all_accounts()
         .await
         .expect("the accounts")

@@ -20,7 +20,7 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .space(funded_id)
         .await
         .unwrap()
@@ -169,7 +169,7 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
             ._running
             .hosting
             .cp
-            .store
+            .store()
             .sealed_web_search_api_key()
             .await
             .unwrap()
@@ -324,7 +324,7 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
             ._running
             .hosting
             .cp
-            .store
+            .store()
             .list_deployment_usage(None, None)
             .await
             .unwrap()
@@ -401,14 +401,14 @@ async fn single_origin_refuses_deployment_web_search_writes_but_operator_test_st
     // saved SearXNG backend still runs in a Local deployment without recording
     // usage. Seed it through the store: the HTTP write above is refused.
     let cp = &fixture._running.hosting.cp;
-    let mut deployment = cp.store.deployment_config().await.unwrap();
+    let mut deployment = cp.store().deployment_config().await.unwrap();
     deployment.web_search = Some(neha::surface::StoredWebSearchConfig {
         provider: neha::surface::WebSearchProviderKind::Searxng,
         base_url: Some(upstream_url),
         price_per_1k_micro_usd: Some(0),
         ..neha::surface::StoredWebSearchConfig::default()
     });
-    cp.store.set_deployment_config(&deployment).await.unwrap();
+    cp.store().set_deployment_config(&deployment).await.unwrap();
 
     let tested = fixture
         .post(&format!("{path}/test"), Some(&operator), json!({}))
@@ -424,7 +424,7 @@ async fn single_origin_refuses_deployment_web_search_writes_but_operator_test_st
             ._running
             .hosting
             .cp
-            .store
+            .store()
             .list_deployment_usage(None, None)
             .await
             .unwrap()
@@ -589,7 +589,7 @@ async fn automatic_deepseek_reuse_requires_credit_before_unsealing_the_provider_
     // sealed key is deliberately unreadable: a rejected Space must not open
     // it, while a funded Space reaches the unseal step and fails there.
     let provider_id = Id::new();
-    cp.store
+    cp.store()
         .insert_host_provider_with_models(
             &neha_host::HostProviderRecord {
                 id: provider_id,
@@ -887,7 +887,7 @@ async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_
         )
         .await;
     assert_eq!(paid.status(), StatusCode::OK);
-    cp.store
+    cp.store()
         .set_sealed_web_search_api_key(Some(b"not-a-sealed-key"))
         .await
         .unwrap();

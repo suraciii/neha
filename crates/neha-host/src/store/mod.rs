@@ -368,7 +368,7 @@ pub enum HostError {
 pub use neha_host_api::store::{
     DEFAULT_COMPUTE_POOL, HostAccount, HostAccountCreditGrant, HostDeploymentConfig, HostIdentity,
     HostInvitation, HostSpace, HostSpaceInvitation, HostSpaceInvitationSummary,
-    SpaceInvitationKind, SpaceInvitationStatus, valid_compute_pool,
+    SpaceInvitationKind, SpaceInvitationStatus, SpaceStatus, valid_compute_pool,
 };
 pub(crate) use plugin_settings::{HostMcpOAuthClientRecord, HostPluginIndex, HostPluginSettings};
 

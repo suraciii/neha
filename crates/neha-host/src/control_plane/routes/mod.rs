@@ -415,7 +415,7 @@ pub fn admin_space_json(
         url: Some(hosting.shared_space_origin_of(space)),
         name: space.name.clone(),
         owner_email: owner_email.to_owned(),
-        status: space.status.clone(),
+        status: space.status,
         created_at: space.created_at,
         deleted_at: space.deleted_at,
     }

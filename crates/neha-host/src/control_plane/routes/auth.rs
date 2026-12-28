@@ -19,7 +19,7 @@ use super::{
     mail_locale, require_origin, set_cookie,
 };
 
-use crate::control_plane::{ControlPlane, EmailOtpOutcome, HostingError};
+use crate::control_plane::{ControlPlane, EmailOtpOutcome, HostingError, SpaceStatus};
 
 #[derive(Deserialize)]
 pub(super) struct LoginRequest {
@@ -174,7 +174,7 @@ pub(super) async fn verify_space_domain(
         return StatusCode::NOT_FOUND;
     };
     match hosting.store().space_by_custom_host(&host).await {
-        Ok(Some(space)) if space.deleted_at.is_none() && space.status == "active" => {
+        Ok(Some(space)) if space.deleted_at.is_none() && space.status == SpaceStatus::Active => {
             StatusCode::NO_CONTENT
         }
         _ => StatusCode::NOT_FOUND,

@@ -202,6 +202,67 @@ pub struct HostInvitation {
     pub expires: bool,
 }
 
+/// The lifecycle state of one Space in the deployment directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceStatus {
+    /// Reserved, with its home not yet published.
+    Creating,
+    /// Serving Members and available to the directory.
+    #[default]
+    Active,
+    /// Frozen: readable but not open for new work.
+    Disabled,
+    /// Logically deleted and retained for restore or purge.
+    Deleted,
+}
+
+impl SpaceStatus {
+    /// Returns the stored and wire spelling of this status.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Creating => "creating",
+            Self::Active => "active",
+            Self::Disabled => "disabled",
+            Self::Deleted => "deleted",
+        }
+    }
+
+    /// Parses one stored or wire status spelling.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "creating" => Some(Self::Creating),
+            "active" => Some(Self::Active),
+            "disabled" => Some(Self::Disabled),
+            "deleted" => Some(Self::Deleted),
+            _ => None,
+        }
+    }
+
+    /// Returns whether a Space in this state can be administratively changed.
+    #[must_use]
+    pub const fn is_administrable(self) -> bool {
+        matches!(self, Self::Active | Self::Disabled)
+    }
+}
+
+impl std::fmt::Display for SpaceStatus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for SpaceStatus {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value).ok_or_else(|| format!("unknown Space status `{value}`"))
+    }
+}
+
 /// One Space in the deployment directory.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
@@ -219,8 +280,8 @@ pub struct HostSpace {
     pub name: String,
     /// The account that owns it.
     pub owner_account_id: Id,
-    /// `creating`, `active`, `disabled`, or `deleted`.
-    pub status: String,
+    /// The Space's lifecycle state.
+    pub status: SpaceStatus,
     /// When it was made.
     pub created_at: i64,
     /// When it was deleted, or `None` while it is available.

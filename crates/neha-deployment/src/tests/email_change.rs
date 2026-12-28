@@ -602,7 +602,7 @@ async fn hosted_without_require_email_allows_email_bearing_accounts_and_refuses_
 
     // An Account that carries an email (e.g. from an external provider) on the
     // same require_email = false Hosted deployment CAN change its email.
-    let store = &fixture._running.hosting.cp.store;
+    let store = fixture._running.hosting.cp.store();
     let hash = neha_host::password::hash_password(PASSWORD).expect("password hash");
     let _email_account = store
         .create_account(OLD_ADDRESS, "Email User", &hash, false, 0)

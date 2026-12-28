@@ -14,7 +14,7 @@ use neha_host::store::{
     hash_token, reset_code_purpose, space_invitation_code_purpose, valid_compute_pool,
 };
 use neha_host::test_support::security_tests;
-use neha_host::{HostError, HostStore, RegistrationMode, SpaceLeave};
+use neha_host::{HostError, HostStore, RegistrationMode, SpaceLeave, SpaceStatus};
 
 struct ContractStores {
     host: Arc<HostStore>,
@@ -738,10 +738,10 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
         .delete_space(space.id, owner.id, "Quota", now)
         .await
         .unwrap();
-    assert_eq!(deleted.status, "deleted");
+    assert_eq!(deleted.status, SpaceStatus::Deleted);
     assert_eq!(deleted.directory_synced_seq, None);
     let restored = fixture.host.restore_deleted_space(space.id).await.unwrap();
-    assert_eq!(restored.status, "active");
+    assert_eq!(restored.status, SpaceStatus::Active);
     assert_eq!(restored.directory_synced_seq, None);
     assert_eq!(fixture.host.active_owned(owner.id).await.unwrap(), 1);
 
@@ -3363,7 +3363,7 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
         .insert_space(Id::new(), &main_address, "Before", owner.id)
         .await
         .unwrap();
-    assert_eq!(main_space.status, "creating");
+    assert_eq!(main_space.status, SpaceStatus::Creating);
     assert_eq!(
         host.space_by_address(&main_address)
             .await
@@ -3376,7 +3376,7 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
     let unused_address = unique_address("unused-addr");
     assert!(host.address_free(&unused_address).await.unwrap());
     assert_eq!(
-        host.spaces_by_status("creating")
+        host.spaces_by_status(SpaceStatus::Creating)
             .await
             .unwrap()
             .iter()
@@ -3420,17 +3420,23 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
     host.activate_space(alice_space.id).await.unwrap();
 
     assert!(matches!(
-        host.set_space_status(main_space.id, "bogus").await,
+        host.set_space_status(main_space.id, SpaceStatus::Deleted)
+            .await,
         Err(HostError::Invalid(_))
     ));
-    assert!(!host.set_space_status(Id::new(), "disabled").await.unwrap());
     assert!(
-        host.set_space_status(main_space.id, "disabled")
+        !host
+            .set_space_status(Id::new(), SpaceStatus::Disabled)
+            .await
+            .unwrap()
+    );
+    assert!(
+        host.set_space_status(main_space.id, SpaceStatus::Disabled)
             .await
             .unwrap()
     );
     assert_eq!(
-        host.spaces_by_status("disabled")
+        host.spaces_by_status(SpaceStatus::Disabled)
             .await
             .unwrap()
             .iter()
@@ -3440,7 +3446,7 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
         vec![main_space.id]
     );
     assert!(
-        host.set_space_status(main_space.id, "active")
+        host.set_space_status(main_space.id, SpaceStatus::Active)
             .await
             .unwrap()
     );
@@ -3467,7 +3473,7 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
         .delete_space(main_space.id, owner.id, "After", now)
         .await
         .unwrap();
-    assert_eq!(deleted.status, "deleted");
+    assert_eq!(deleted.status, SpaceStatus::Deleted);
     assert_eq!(deleted.deleted_at, Some(now));
     assert!(matches!(
         host.delete_space(main_space.id, owner.id, "After", now)
@@ -3518,7 +3524,7 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
     assert!(!host.release_sealed_address(&main_address).await.unwrap());
     assert!(!host.address_free(&main_address).await.unwrap());
     let restored = host.restore_deleted_space(main_space.id).await.unwrap();
-    assert_eq!(restored.status, "active");
+    assert_eq!(restored.status, SpaceStatus::Active);
     assert_eq!(restored.deleted_at, None);
     assert!(!host.address_free(&main_address).await.unwrap());
 
@@ -4355,7 +4361,11 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
         )
         .await
         .unwrap();
-    assert!(host.set_space_status(space.id, "disabled").await.unwrap());
+    assert!(
+        host.set_space_status(space.id, SpaceStatus::Disabled)
+            .await
+            .unwrap()
+    );
     assert!(matches!(
         host.create_direct_space_invitation(
             owner.id,
@@ -4710,7 +4720,7 @@ async fn spaces_carry_their_compute_pool_without_leaking_it<F: ContractFixture>(
         pool_a
     );
     assert_eq!(
-        host.spaces_by_status("creating")
+        host.spaces_by_status(SpaceStatus::Creating)
             .await
             .unwrap()
             .into_iter()

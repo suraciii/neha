@@ -379,14 +379,14 @@ impl ControlPlane {
 
     fn seal_provider_key(&self, provider_id: Id, api_key: &str) -> Result<Vec<u8>, HostingError> {
         let aad = provider_key_aad(provider_id);
-        neha_crypto::crypto::seal(&self.key, api_key.as_bytes(), &aad).map_err(|_| {
+        self.key.seal(&aad, api_key.as_bytes()).map_err(|_| {
             HostingError::Message("cannot seal the Deployment Provider API key".to_owned())
         })
     }
 
     fn open_provider_key(&self, provider_id: Id, sealed: &[u8]) -> Result<String, HostingError> {
         let aad = provider_key_aad(provider_id);
-        let bytes = neha_crypto::crypto::open(&self.key, sealed, &aad).map_err(|_| {
+        let bytes = self.key.open(&aad, sealed).map_err(|_| {
             HostingError::Message("cannot open the Deployment Provider API key".to_owned())
         })?;
         String::from_utf8(bytes).map_err(|_| {
@@ -395,17 +395,18 @@ impl ControlPlane {
     }
 
     fn seal_web_search_key(&self, api_key: &str) -> Result<Vec<u8>, HostingError> {
-        neha_crypto::crypto::seal(&self.key, api_key.as_bytes(), WEB_SEARCH_KEY_AAD).map_err(|_| {
-            HostingError::Message("cannot seal the Deployment web-search API key".to_owned())
-        })
+        self.key
+            .seal(WEB_SEARCH_KEY_AAD, api_key.as_bytes())
+            .map_err(|_| {
+                HostingError::Message("cannot seal the Deployment web-search API key".to_owned())
+            })
     }
 
     /// Opens the sealed Deployment web-search API key bound to its fixed slot.
     fn open_web_search_key(&self, sealed: &[u8]) -> Result<String, HostingError> {
-        let bytes =
-            neha_crypto::crypto::open(&self.key, sealed, WEB_SEARCH_KEY_AAD).map_err(|_| {
-                HostingError::Message("cannot open the Deployment web-search API key".to_owned())
-            })?;
+        let bytes = self.key.open(WEB_SEARCH_KEY_AAD, sealed).map_err(|_| {
+            HostingError::Message("cannot open the Deployment web-search API key".to_owned())
+        })?;
         String::from_utf8(bytes).map_err(|_| {
             HostingError::Message("the Deployment web-search API key is not UTF-8".to_owned())
         })

@@ -608,6 +608,7 @@ fn main() {
         neha_host_api::SpaceInvitationComplete,
         neha_host_api::SpaceInvitationInfo,
         neha_host_api::SpaceInvitationKind,
+        neha_host_api::SpaceStatus,
         neha_host_api::SpaceView,
         neha_host_api::SpacesResponse,
         neha_host_api::UrlResponse,
