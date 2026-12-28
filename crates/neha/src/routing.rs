@@ -132,33 +132,37 @@ pub fn is_space_api_path(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/") || is_space_well_known_path(path)
 }
 
-/// Which family of public read-only snapshot a path names.
+/// Which family of public origin route a path names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicSnapshotKind {
     /// A read-only Page snapshot under `/p/`.
     Page,
     /// A published Bot template under `/t/`.
     Template,
+    /// A 24-hour temporary Bot chat link under `/c/`.
+    TempChat,
 }
 
-/// One public read-only snapshot path.
+/// One public origin route path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicSnapshotPath<'a> {
-    /// The Standalone SingleOrigin link `/p/<token>` or `/t/<token>`: the
-    /// single default Space is implicit.
+    /// The Standalone SingleOrigin link `/p/<token>`, `/t/<token>`, or `/c/<token>`:
+    /// the single default Space is implicit.
     Token {
-        /// Whether the link names a Page or a Bot template.
+        /// Whether the link names a Page, a Bot template, or a temporary chat.
         kind: PublicSnapshotKind,
         /// The opaque bearer token segment.
         token: &'a str,
         /// Whether the path carries the template `/download` suffix.
         download: bool,
+        /// Whether the path carries the temporary chat `/messages` suffix.
+        messages: bool,
     },
-    /// The Space-scoped link `/p/<space_id>/<token>` or
-    /// `/t/<space_id>/<token>` that a multi-Space Subdomain or Cluster
+    /// The Space-scoped link `/p/<space_id>/<token>`, `/t/<space_id>/<token>`,
+    /// or `/c/<space_id>/<token>` that a multi-Space Subdomain or Cluster
     /// deployment routes through its Space directory.
     Space {
-        /// Whether the link names a Page or a Bot template.
+        /// Whether the link names a Page, a Bot template, or a temporary chat.
         kind: PublicSnapshotKind,
         /// The immutable Space identifier named by the link.
         space_id: Id,
@@ -166,11 +170,13 @@ pub enum PublicSnapshotPath<'a> {
         token: &'a str,
         /// Whether the path carries the template `/download` suffix.
         download: bool,
+        /// Whether the path carries the temporary chat `/messages` suffix.
+        messages: bool,
     },
 }
 
 impl<'a> PublicSnapshotPath<'a> {
-    /// Whether the path names a Page or a Bot template.
+    /// Whether the path names a Page, a Bot template, or a temporary chat.
     #[must_use]
     pub fn kind(&self) -> PublicSnapshotKind {
         match self {
@@ -202,26 +208,34 @@ impl<'a> PublicSnapshotPath<'a> {
             Self::Token { download, .. } | Self::Space { download, .. } => *download,
         }
     }
+
+    /// Whether the path carries the temporary chat `/messages` suffix.
+    #[must_use]
+    pub fn messages(&self) -> bool {
+        match self {
+            Self::Token { messages, .. } | Self::Space { messages, .. } => *messages,
+        }
+    }
 }
 
-/// Parses a public snapshot path, or returns `None` for every other shape.
+/// Parses a public origin path, or returns `None` for every other shape.
 ///
 /// A path is one of:
 /// - `/p/<token>` or `/p/<space_id>/<token>` for a Page snapshot;
 /// - `/t/<token>` or `/t/<space_id>/<token>` for a published Bot template;
 /// - `/t/<token>/download` or `/t/<space_id>/<token>/download` for the
-///   template's downloadable `.neha-bot` bytes.
-///
-/// The token is only checked as one non-empty segment here; the snapshot
-/// handler owns its exact 32-byte encoding and every malformed or unknown link
-/// answers the same 404. The `/download` suffix belongs only to template
-/// links, and every extra segment is refused.
+///   template's downloadable `.neha-bot` bytes;
+/// - `/c/<token>` or `/c/<space_id>/<token>` for a temporary Bot chat page;
+/// - `/c/<token>/messages` or `/c/<space_id>/<token>/messages` for posting
+///   messages to a temporary Bot chat.
 #[must_use]
 pub fn classify_public_snapshot_path(path: &str) -> Option<PublicSnapshotPath<'_>> {
     let (kind, rest) = if let Some(rest) = path.strip_prefix("/p/") {
         (PublicSnapshotKind::Page, rest)
+    } else if let Some(rest) = path.strip_prefix("/t/") {
+        (PublicSnapshotKind::Template, rest)
     } else {
-        (PublicSnapshotKind::Template, path.strip_prefix("/t/")?)
+        (PublicSnapshotKind::TempChat, path.strip_prefix("/c/")?)
     };
     let mut segments = rest.split('/');
     let first = segments.next().filter(|segment| !segment.is_empty())?;
@@ -235,6 +249,7 @@ pub fn classify_public_snapshot_path(path: &str) -> Option<PublicSnapshotPath<'_
             kind,
             token: first,
             download: false,
+            messages: false,
         }),
         (Some(second), None) if !second.is_empty() => {
             if kind == PublicSnapshotKind::Template && second == "download" {
@@ -242,6 +257,15 @@ pub fn classify_public_snapshot_path(path: &str) -> Option<PublicSnapshotPath<'_
                     kind,
                     token: first,
                     download: true,
+                    messages: false,
+                });
+            }
+            if kind == PublicSnapshotKind::TempChat && second == "messages" {
+                return Some(PublicSnapshotPath::Token {
+                    kind,
+                    token: first,
+                    download: false,
+                    messages: true,
                 });
             }
             Some(PublicSnapshotPath::Space {
@@ -249,6 +273,7 @@ pub fn classify_public_snapshot_path(path: &str) -> Option<PublicSnapshotPath<'_
                 space_id: first.parse::<Id>().ok()?,
                 token: second,
                 download: false,
+                messages: false,
             })
         }
         (Some(second), Some(third))
@@ -261,6 +286,20 @@ pub fn classify_public_snapshot_path(path: &str) -> Option<PublicSnapshotPath<'_
                 space_id: first.parse::<Id>().ok()?,
                 token: second,
                 download: true,
+                messages: false,
+            })
+        }
+        (Some(second), Some(third))
+            if kind == PublicSnapshotKind::TempChat
+                && !second.is_empty()
+                && third == "messages" =>
+        {
+            Some(PublicSnapshotPath::Space {
+                kind,
+                space_id: first.parse::<Id>().ok()?,
+                token: second,
+                download: false,
+                messages: true,
             })
         }
         _ => None,
@@ -748,6 +787,7 @@ mod tests {
                 kind: PublicSnapshotKind::Page,
                 token: "token-value",
                 download: false,
+                messages: false,
             })
         );
         assert_eq!(
@@ -757,6 +797,7 @@ mod tests {
                 space_id,
                 token: "token-value",
                 download: false,
+                messages: false,
             })
         );
         for rejected in [
@@ -765,10 +806,12 @@ mod tests {
             "/p//token",
             "/p/token/",
             "/p/token/download",
+            "/p/token/messages",
             "/p/token/extra",
             &format!("/p/{space}/"),
             &format!("/p/{space}/tok/extra"),
             &format!("/p/{space}/tok/download"),
+            &format!("/p/{space}/tok/messages"),
             "/p/not-an-id/token",
             "/p/01890a5d-ac96-474b-bcce-b302099a8057/token",
             "/pages/token",
@@ -792,6 +835,7 @@ mod tests {
                     kind: PublicSnapshotKind::Template,
                     token: "token-value",
                     download: false,
+                    messages: false,
                 },
             ),
             (
@@ -800,6 +844,7 @@ mod tests {
                     kind: PublicSnapshotKind::Template,
                     token: "token-value",
                     download: true,
+                    messages: false,
                 },
             ),
             (
@@ -809,6 +854,7 @@ mod tests {
                     space_id,
                     token: "token-value",
                     download: false,
+                    messages: false,
                 },
             ),
             (
@@ -818,6 +864,7 @@ mod tests {
                     space_id,
                     token: "token-value",
                     download: true,
+                    messages: false,
                 },
             ),
         ] {
@@ -827,6 +874,7 @@ mod tests {
             assert_eq!(classified.token(), expected.token(), "{path}");
             assert_eq!(classified.space_id(), expected.space_id(), "{path}");
             assert_eq!(classified.download(), expected.download(), "{path}");
+            assert!(!classified.messages(), "{path}");
         }
 
         // A canonical Space id under a two-segment template path is a token
@@ -837,6 +885,7 @@ mod tests {
                 kind: PublicSnapshotKind::Template,
                 token: &space,
                 download: true,
+                messages: false,
             })
         );
 
@@ -846,6 +895,7 @@ mod tests {
             "/t//token".to_owned(),
             "/t/token/".to_owned(),
             "/t/token/extra".to_owned(),
+            "/t/token/messages".to_owned(),
             "/t/token/download/extra".to_owned(),
             "/t/token/downloads".to_owned(),
             "/t//download".to_owned(),
@@ -853,10 +903,88 @@ mod tests {
             "/t/token/download/".to_owned(),
             format!("/t/{space}/"),
             format!("/t/{space}/token/extra"),
+            format!("/t/{space}/token/messages"),
             format!("/t/{space}/token/download/extra"),
             "/t/not-an-id/token".to_owned(),
             "/t/not-an-id/token/download".to_owned(),
             "/templates/token".to_owned(),
+        ] {
+            assert_eq!(
+                classify_public_snapshot_path(&rejected),
+                None,
+                "{rejected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn public_temp_chat_paths_support_both_scopes_and_the_messages_suffix() {
+        let space_id = Id::new();
+        let space = space_id.to_string();
+        for (path, expected) in [
+            (
+                "/c/token-value".to_owned(),
+                PublicSnapshotPath::Token {
+                    kind: PublicSnapshotKind::TempChat,
+                    token: "token-value",
+                    download: false,
+                    messages: false,
+                },
+            ),
+            (
+                "/c/token-value/messages".to_owned(),
+                PublicSnapshotPath::Token {
+                    kind: PublicSnapshotKind::TempChat,
+                    token: "token-value",
+                    download: false,
+                    messages: true,
+                },
+            ),
+            (
+                format!("/c/{space}/token-value"),
+                PublicSnapshotPath::Space {
+                    kind: PublicSnapshotKind::TempChat,
+                    space_id,
+                    token: "token-value",
+                    download: false,
+                    messages: false,
+                },
+            ),
+            (
+                format!("/c/{space}/token-value/messages"),
+                PublicSnapshotPath::Space {
+                    kind: PublicSnapshotKind::TempChat,
+                    space_id,
+                    token: "token-value",
+                    download: false,
+                    messages: true,
+                },
+            ),
+        ] {
+            let classified = classify_public_snapshot_path(&path).expect(&path);
+            assert_eq!(classified, expected, "{path}");
+            assert_eq!(classified.kind(), PublicSnapshotKind::TempChat, "{path}");
+            assert_eq!(classified.token(), expected.token(), "{path}");
+            assert_eq!(classified.space_id(), expected.space_id(), "{path}");
+            assert!(!classified.download(), "{path}");
+            assert_eq!(classified.messages(), expected.messages(), "{path}");
+        }
+
+        for rejected in [
+            "/c".to_owned(),
+            "/c/".to_owned(),
+            "/c//token".to_owned(),
+            "/c/token/".to_owned(),
+            "/c/token/download".to_owned(),
+            "/c/token/extra".to_owned(),
+            "/c/token/messages/extra".to_owned(),
+            format!("/c/{space}/"),
+            format!("/c/{space}/token/download"),
+            format!("/c/{space}/token/extra"),
+            format!("/c/{space}/token/messages/extra"),
+            "/c/not-an-id/token".to_owned(),
+            "/c/not-an-id/token/messages".to_owned(),
+            "/chat/token".to_owned(),
         ] {
             assert_eq!(
                 classify_public_snapshot_path(&rejected),

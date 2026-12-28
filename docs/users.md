@@ -120,6 +120,20 @@ The owner stops sharing at any time. `neha bot unshare "$BOT_ID"` makes the Bot 
 
 A Bot on a Local Computer or an SSH Computer is no exception: when you share one, the settings page says that an allowed User can make the Bot act on that computer and approves those actions themselves. On a Local Computer it also recommends a Hosted Computer for collaboration. A Bot on a Personal Model cannot be shared until you switch it to a Space or Deployment Model, and you can always return the range to only yourself. Saved memories stay private to the owner, but the Bot keeps using them when it replies to other people.
 
+### Share a 24-hour temporary chat link
+
+When an Admin enables **24-hour temporary Bot chat links** (`bot_temp_chat_link`) in **Settings → Preferences** on a Hosted Deployment with a public origin, a Bot's **Share → Use together** panel also offers **Create 24-hour temporary link**.
+
+Anyone holding the link can open a text-only chat page with that Bot without signing in or joining your Space. Each Bot has at most one active link, which expires automatically after 24 hours (capped at 100 visitor messages and rate-limited per IP). Visitor messages stay only in their browser tab and are never stored in the Space; the Bot answers using only its name, description, instructions, and owner Guidelines—with no tools, Files, Computer access, web search, or Notes. Usage is billed to the Bot's owner under a Space or Deployment Model, and revoking the link, deleting the Bot, or switching it to a Personal Model ends access immediately.
+
+From the CLI:
+
+```bash
+neha bot share-link create <bot>
+neha bot share-link status <bot>
+neha bot share-link revoke <bot> --yes
+```
+
 ### Send a copy
 
 Choose **Send a copy** to review the latest draft, or an immediate sanitized snapshot of the Bot's current instructions, Guidelines, Skills, and recommended Plugins when no draft exists yet. You can also ask the Bot to add setup notes and starter prompts before sharing. Check the contents before saving the `.neha-bot` file or publishing a link, and remove anything you don't want to share. The Space checks the edited copy again and blocks credentials it recognizes.

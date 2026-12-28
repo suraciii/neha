@@ -1452,6 +1452,7 @@ async fn serve_bot_capabilities(
     let _library = plane.locks.library().await;
     let mut context = plane.context(action);
     context.management_held = true;
+    context.library_held = true;
     let (result, queued) = match call {
         SpaceManagementCall::CreateBot(arguments) => {
             let outcome = crate::commands::bots::bot_create_with_capabilities(

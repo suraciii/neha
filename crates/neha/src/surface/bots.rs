@@ -610,6 +610,33 @@ pub struct BotTemplateRevoke {
     pub bot: Id,
 }
 
+/// The parameters of `bot_temp_chat_create`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BotTempChatCreate {
+    /// The Bot whose 24-hour temporary chat link is created.
+    pub bot: Id,
+}
+
+/// The parameters of `bot_temp_chat_status`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BotTempChatStatus {
+    /// The Bot whose temporary chat link state is read.
+    pub bot: Id,
+}
+
+/// The parameters of `bot_temp_chat_revoke`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BotTempChatRevoke {
+    /// The Bot whose temporary chat link is revoked.
+    pub bot: Id,
+}
+
 /// The Computer a `bot_create` asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BotComputer {

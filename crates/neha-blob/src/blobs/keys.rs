@@ -53,6 +53,12 @@ pub const MAX_PUBLIC_TEMPLATE_BYTES: usize = 2 * 1024 * 1024;
 /// The prefix every published Bot template snapshot lives under.
 pub const PUBLIC_TEMPLATES_PREFIX: &str = "public-templates/";
 
+/// The most bytes one temporary Bot chat link pointer may hold.
+pub const MAX_PUBLIC_TEMP_CHAT_BYTES: usize = 4 * 1024;
+
+/// The prefix every temporary Bot chat link pointer lives under.
+pub const PUBLIC_TEMP_CHATS_PREFIX: &str = "public-temp-chats/";
+
 /// The most bytes one Bot template file may hold.
 ///
 /// A template is one UTF-8 JSON snapshot of a Bot; 2 MiB matches the public
@@ -186,6 +192,16 @@ pub(super) fn public_template_key(token_hash: &str) -> Result<String, BlobsError
     }
 
     Ok(format!("{PUBLIC_TEMPLATES_PREFIX}{token_hash}.json"))
+}
+
+/// Returns where one temporary Bot chat link pointer lives under its
+/// token hash.
+pub(super) fn public_temp_chat_key(token_hash: &str) -> Result<String, BlobsError> {
+    if !is_sha256(token_hash) {
+        return Err(BlobsError::MalformedDigest(token_hash.to_owned()));
+    }
+
+    Ok(format!("{PUBLIC_TEMP_CHATS_PREFIX}{token_hash}.json"))
 }
 
 /// Returns where one Bot template file lives under its SHA-256 digest.

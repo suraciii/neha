@@ -404,3 +404,44 @@ pub struct BotTemplateRevokeResult {
     /// Whether an active link was revoked; `false` when none was active.
     pub revoked: bool,
 }
+
+/// The answer of `bot_temp_chat_create` and `bot_temp_chat_status`.
+///
+/// Only the Bot's owner may read it. When no temporary link is active (or the
+/// link has expired), `active` is `false` and the URL and timestamps are
+/// omitted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotTempChatStatusResult {
+    /// The Bot whose temporary chat link was read or created.
+    pub bot: Id,
+    /// Whether an unexpired temporary chat link is currently active.
+    pub active: bool,
+    /// The public temporary chat URL while the link is active and the
+    /// deployment serves public links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+    /// When the active temporary chat link was created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub created_at: Option<Timestamp>,
+    /// When the active temporary chat link expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expires_at: Option<Timestamp>,
+    /// How many visitor messages have been sent through the active link.
+    pub used_messages: u32,
+    /// The maximum visitor messages allowed over the link's lifetime.
+    pub max_messages: u32,
+}
+
+/// The answer of `bot_temp_chat_revoke`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotTempChatRevokeResult {
+    /// The Bot whose temporary chat link was revoked.
+    pub bot: Id,
+    /// Whether an active link was revoked; `false` when none was active.
+    pub revoked: bool,
+}

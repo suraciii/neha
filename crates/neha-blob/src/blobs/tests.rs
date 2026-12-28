@@ -2032,6 +2032,38 @@ async fn public_template_snapshots_refuse_other_hashes_and_oversized_bytes_befor
 }
 
 #[tokio::test]
+async fn public_temp_chat_pointers_round_trip_refuse_oversize_and_sweep_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, blobs) = local_blobs(&dir);
+    let payload = br#"{"bot":"01950000-0000-7000-8000-000000000001","created_at":"2026-12-28T00:00:00Z","expires_at":"2026-12-29T00:00:00Z"}"#;
+    assert_eq!(blobs.get_public_temp_chat(ABC).await.unwrap(), None);
+
+    blobs.put_public_temp_chat(ABC, payload).await.unwrap();
+    assert_eq!(
+        blobs.get_public_temp_chat(ABC).await.unwrap(),
+        Some(payload.to_vec())
+    );
+    let error = blobs
+        .put_public_temp_chat(ABC, &vec![b'x'; super::MAX_PUBLIC_TEMP_CHAT_BYTES + 1])
+        .await
+        .expect_err("oversized pointer must fail");
+    assert!(error.is_too_large(), "{error}");
+
+    // Sweep deletes temp chat pointers without touching public templates.
+    blobs.put_public_template(ABC, b"template").await.unwrap();
+    blobs.delete_all_public_temp_chats().await.unwrap();
+    assert_eq!(blobs.get_public_temp_chat(ABC).await.unwrap(), None);
+    assert_eq!(
+        blobs.get_public_template(ABC).await.unwrap(),
+        Some(b"template".to_vec())
+    );
+    assert!(
+        std::fs::read_dir(root.join("public-temp-chats"))
+            .map_or(true, |mut entries| entries.next().is_none())
+    );
+}
+
+#[tokio::test]
 async fn deleting_every_public_template_leaves_the_rest_of_the_store_alone() {
     let dir = tempfile::tempdir().unwrap();
     let (root, blobs) = local_blobs(&dir);

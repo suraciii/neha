@@ -391,6 +391,18 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("bot_template_revoke").expect("the map answers bot_template_revoke");
                 "bot_template_revoke"
             }
+            CommandCall::BotTempChatCreate(..) => {
+                result_type("bot_temp_chat_create").expect("the map answers bot_temp_chat_create");
+                "bot_temp_chat_create"
+            }
+            CommandCall::BotTempChatStatus(..) => {
+                result_type("bot_temp_chat_status").expect("the map answers bot_temp_chat_status");
+                "bot_temp_chat_status"
+            }
+            CommandCall::BotTempChatRevoke(..) => {
+                result_type("bot_temp_chat_revoke").expect("the map answers bot_temp_chat_revoke");
+                "bot_temp_chat_revoke"
+            }
             CommandCall::ChatList => {
                 result_type("chat_list").expect("the map answers chat_list");
                 "chat_list"

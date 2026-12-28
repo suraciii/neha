@@ -341,6 +341,8 @@ interface BotPanelProps {
   // Whether the Space serves public template links. A Local or non-serving
   // Space renders no link section, no Revoke, and no QR code.
   publicPagesEnabled?: boolean;
+  // Whether 24-hour temporary Bot chat links are enabled for this Space.
+  tempChatEnabled?: boolean;
   // The owner's shared public template link status for this Bot, or null when
   // no status was read (never published, another reader, or a failed read).
   templateLink?: BotTemplateStatusResult | null;
@@ -2861,6 +2863,7 @@ export default function BotPanel(props: BotPanelProps) {
             onSwitchModel={switchModelFromShare}
             onUseDefaultModel={() => pickModel("")}
             publicPagesEnabled={props.publicPagesEnabled}
+            tempChatEnabled={props.tempChatEnabled}
             templateLink={props.templateLink}
             onTemplateLinkChanged={props.onTemplateLinkChanged}
             onClose={closeShare}

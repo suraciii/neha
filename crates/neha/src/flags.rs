@@ -99,6 +99,9 @@ pub enum FeatureFlag {
     /// Enables inline interactive HTML/SVG/chart views (`present_widget`)
     /// and the `visual-page` guide.
     InteractiveWidgets,
+    /// Enables 24-hour unauthenticated temporary chat links (`/c/`) for shared
+    /// Bots on Hosted deployments.
+    BotTempChatLink,
     /// Test-only unfinished WIP flag used to prove hiding and activation behavior.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -121,6 +124,7 @@ impl FeatureFlag {
         Self::VoiceRealtime,
         Self::LocalAppControl,
         Self::InteractiveWidgets,
+        Self::BotTempChatLink,
         #[cfg(any(test, feature = "test-support"))]
         Self::TestWip,
         #[cfg(any(test, feature = "test-support"))]
@@ -176,6 +180,16 @@ impl FeatureFlag {
                 },
                 default: false,
                 owner: "ui",
+                introduced_in: "2026.12",
+                review_by: Some("2027.03"),
+            },
+            Self::BotTempChatLink => FlagMeta {
+                key: "bot_temp_chat_link",
+                stage: FlagStage::Labs {
+                    scope: LabsScope::Space,
+                },
+                default: false,
+                owner: "bots",
                 introduced_in: "2026.12",
                 review_by: Some("2027.03"),
             },

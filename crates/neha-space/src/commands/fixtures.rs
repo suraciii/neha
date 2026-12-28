@@ -252,6 +252,7 @@ impl TestSpaceBuilder {
             runs: Arc::new(RunQueue::with_retry_delays(
                 neha_bot::run::FAST_RETRY_DELAYS_FOR_TEST,
             )),
+            temp_chat: Arc::new(crate::commands::bot_temp_chat_link::TempChatGuard::default()),
             expiry: Expiry::with_clock(
                 Arc::new(neha_record::clock::SystemClock),
                 std::time::Duration::from_secs(30 * 60),

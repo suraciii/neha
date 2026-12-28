@@ -148,6 +148,7 @@ mod origin;
 mod pair_token;
 mod pairing;
 mod proxy;
+mod public_chat;
 mod public_pages;
 mod public_templates;
 mod push;

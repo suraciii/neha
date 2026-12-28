@@ -24,12 +24,14 @@ use crate::client::Credential;
 
 mod access;
 mod memory;
+mod share_link;
 mod sharing;
 mod template;
 
 use access::{is_native_local, print_shown_access, write_access};
 use memory::{MemoryCommand, memory_rows};
 use neha::memory::MemoryScope;
+use share_link::ShareLinkCommand;
 use sharing::{
     named_sharing_access, shared_access, sharing_label, sharing_line, space_users, unshared_access,
 };
@@ -186,6 +188,11 @@ pub(super) enum BotCommand {
     Template {
         #[command(subcommand)]
         command: TemplateCommand,
+    },
+    /// Create, inspect, or revoke a 24-hour temporary chat link for a Bot.
+    ShareLink {
+        #[command(subcommand)]
+        command: ShareLinkCommand,
     },
     /// Import a Bot from a `.neha-bot` template file or a public template link.
     Import {
@@ -398,6 +405,7 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
         BotCommand::Skill { command } => bot_skill(command).await?,
         BotCommand::Mcp { command } => bot_mcp(command).await?,
         BotCommand::Template { command } => template::run(&credential, command).await?,
+        BotCommand::ShareLink { command } => share_link::run(&credential, command).await?,
         BotCommand::Import {
             file,
             name,

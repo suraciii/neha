@@ -50,7 +50,11 @@ pub(crate) async fn bot_delete_inner(
     } else {
         Some(context.locks.management().await)
     };
-    let _library = context.locks.library().await;
+    let _library = if context.library_held {
+        None
+    } else {
+        Some(context.locks.library().await)
+    };
     let _decisions = context.locks.approvals().await;
     // A standalone Board holds its own Grants, claimant list, and Task
     // assignees, so its container lock serializes with the deletion too.
@@ -196,6 +200,16 @@ pub(crate) async fn bot_delete_inner(
         crate::commands::bot_template_link::delete_template_link_assets(context, bot, &link)
             .await?;
     }
+    // A deleted Bot's 24-hour temporary chat link stops serving before the
+    // deletion commits; its blob pointer, sealed secret, and counters go too.
+    crate::commands::bot_temp_chat_link::delete_temp_chat_link_assets(
+        context.blobs,
+        context.secrets,
+        &context.plane.temp_chat,
+        bot,
+        context.expiry.clock().now(),
+    )
+    .await?;
     let appended = append(
         context.store,
         command_id,

@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { LabFlagView } from "@/shared/api";
-import { isFeatureEnabled, knownLabs, LAB_COPY } from "./index";
+import { isFeatureEnabled, knownLabs, LAB_COPY, tempChatLinksEnabled } from "./index";
 
 describe("feature flag helpers", () => {
   it("fails closed for absent or disabled flags", () => {
     expect(isFeatureEnabled({}, "channel_weixin")).toBe(false);
     expect(isFeatureEnabled({ channel_weixin: false }, "channel_weixin")).toBe(false);
     expect(isFeatureEnabled({ channel_weixin: true }, "channel_weixin")).toBe(true);
+    expect(tempChatLinksEnabled({})).toBe(false);
+    expect(tempChatLinksEnabled({ bot_temp_chat_link: false })).toBe(false);
+    expect(tempChatLinksEnabled({ bot_temp_chat_link: true })).toBe(true);
+    expect(LAB_COPY.bot_temp_chat_link).toBeDefined();
   });
 
   it("filters Labs entries to keys with localized copy and ignores prototype keys", () => {

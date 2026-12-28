@@ -290,15 +290,17 @@ impl DeploymentRuntime {
                 return hosting.pod_health_response(readiness, is_head);
             }
             if !matches_origin {
-                // A public snapshot lives on its own configured origin, not
-                // the signed-in Space origin. Only `/p/` and `/t/` reach the
-                // Space; its guard still requires the exact shared Host and
-                // refuses every other route on that origin.
+                // A public snapshot or temporary chat link lives on its own
+                // configured origin, not the signed-in Space origin. Only
+                // `/p/`, `/t/`, and `/c/` reach the Space; its guard still
+                // requires the exact shared Host and refuses every other route
+                // on that origin.
                 // The single-token link belongs to a Standalone SingleOrigin
                 // deployment. A Cluster uses the Space-scoped link handled
                 // above, so its public origin never answers an ambiguous
-                // `/p/<token>` or `/t/<token>` path to the default Space.
-                if (path.starts_with("/p/") || path.starts_with("/t/"))
+                // `/p/<token>`, `/t/<token>`, or `/c/<token>` path to the
+                // default Space.
+                if (path.starts_with("/p/") || path.starts_with("/t/") || path.starts_with("/c/"))
                     && hosting.placement.hosts_spaces()
                     && !hosting.cp.proxy.deployment().is_cluster()
                 {

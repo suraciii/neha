@@ -144,6 +144,54 @@ impl RunUsageMeter {
         }
     }
 
+    /// Builds a meter for one anonymous temporary chat link turn outside a Run.
+    ///
+    /// Usage and cost are attributed to the Bot owner and Bot under
+    /// `UsageCallKind::Chat` with `run_id: None`, and `shared_audience` is
+    /// enabled so exact Member or Account balances are never revealed to
+    /// external visitors.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn public_temp_chat(
+        store: Arc<dyn RecordBackend>,
+        clock: Arc<dyn crate::clock::Clock>,
+        delegated_models: Option<Arc<dyn DelegatedModels>>,
+        space_id: Option<Id>,
+        owner_user_id: Id,
+        bot_id: Id,
+        bot_name: String,
+        scope: ProviderScope,
+        provider_id: Id,
+        provider_name: String,
+        model_id: Id,
+        model_name: String,
+        pricing: Option<ModelPricing>,
+    ) -> Self {
+        Self {
+            store,
+            clock,
+            delegated_models,
+            subject_resolver: None,
+            space_id,
+            reservations: None,
+            worker_runtime: None,
+            acting_user_id: owner_user_id,
+            bot_id: Some(bot_id),
+            bot_name: Some(bot_name),
+            run_id: None,
+            call_kind: UsageCallKind::Chat,
+            scope,
+            provider_id,
+            provider_name,
+            model_id,
+            model_name,
+            pricing,
+            skip_when_low_budget: false,
+            shared_audience: true,
+            sequence: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
     /// Attaches the Space runtime's in-flight reservation tracker.
     #[must_use]
     pub fn with_reservations(mut self, reservations: Arc<QuotaReservations>) -> Self {

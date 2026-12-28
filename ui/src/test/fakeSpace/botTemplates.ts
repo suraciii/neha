@@ -23,11 +23,22 @@ export interface FakeTemplateLink {
   revoked_at: string | null;
 }
 
+export interface FakeTempChatLink {
+  url: string;
+  created_at: string;
+  expires_at: string;
+  used_messages: number;
+  max_messages: number;
+}
+
 export function botTemplatesState() {
   return {
     // The public template link the Space holds, by Bot. A row with a
     // `revoked_at` is the tombstone a revoked link leaves behind.
     templateLinks: {} as Record<string, FakeTemplateLink>,
+    // Active 24-hour temporary Bot chat links, by Bot.
+    tempChatLinks: {} as Record<string, FakeTempChatLink>,
+    tempChatSeq: 0,
     // The `.neha-bot` JSON text a test registered under its digest, so preview
     // and export answers show the template the test wrote.
     templateFiles: {} as Record<string, string>,
@@ -62,6 +73,8 @@ export function botTemplatesState() {
 
 export function resetBotTemplates(space: FakeSpace): void {
   space.templateLinks = {};
+  space.tempChatLinks = {};
+  space.tempChatSeq = 0;
   space.templateFiles = {};
   space.templateLinkReads = [];
   space.templateLinkPublishes = [];
@@ -252,6 +265,80 @@ export async function botTemplatesCommand(
       space.templateLinks[asked.bot] = { ...existing, revoked_at: at, updated_at: at };
       emit("neha.bot.template_link_revoked", { bot: asked.bot });
       return { bot: asked.bot, revoked: true } satisfies CommandResultMap["bot_template_revoke"];
+    }
+    case "bot_temp_chat_status": {
+      const asked = args as { bot: string };
+      ownedBot(ctx, asked.bot);
+      const active = space.tempChatLinks[asked.bot];
+      if (active === undefined) {
+        return {
+          bot: asked.bot,
+          active: false,
+          used_messages: 0,
+          max_messages: 100,
+        } satisfies CommandResultMap["bot_temp_chat_status"];
+      }
+      return {
+        bot: asked.bot,
+        active: true,
+        url: active.url,
+        created_at: active.created_at,
+        expires_at: active.expires_at,
+        used_messages: active.used_messages,
+        max_messages: active.max_messages,
+      } satisfies CommandResultMap["bot_temp_chat_status"];
+    }
+    case "bot_temp_chat_create": {
+      const asked = args as { bot: string };
+      const known = ownedBot(ctx, asked.bot);
+      if (primaryBot(ctx, known)) {
+        throw refuseCommand(
+          "forbidden",
+          "the Primary Bot cannot be shared through a temporary chat link",
+        );
+      }
+      const existing = space.tempChatLinks[asked.bot];
+      if (existing !== undefined) {
+        return {
+          bot: asked.bot,
+          active: true,
+          url: existing.url,
+          created_at: existing.created_at,
+          expires_at: existing.expires_at,
+          used_messages: existing.used_messages,
+          max_messages: existing.max_messages,
+        } satisfies CommandResultMap["bot_temp_chat_create"];
+      }
+      space.tempChatSeq += 1;
+      const createdAt = now();
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      const link: FakeTempChatLink = {
+        url: `https://pages.example/c/temp-chat-${space.tempChatSeq}`,
+        created_at: createdAt,
+        expires_at: expiresAt,
+        used_messages: 0,
+        max_messages: 100,
+      };
+      space.tempChatLinks[asked.bot] = link;
+      return {
+        bot: asked.bot,
+        active: true,
+        url: link.url,
+        created_at: link.created_at,
+        expires_at: link.expires_at,
+        used_messages: link.used_messages,
+        max_messages: link.max_messages,
+      } satisfies CommandResultMap["bot_temp_chat_create"];
+    }
+    case "bot_temp_chat_revoke": {
+      const asked = args as { bot: string };
+      ownedBot(ctx, asked.bot);
+      const had = space.tempChatLinks[asked.bot] !== undefined;
+      delete space.tempChatLinks[asked.bot];
+      return {
+        bot: asked.bot,
+        revoked: had,
+      } satisfies CommandResultMap["bot_temp_chat_revoke"];
     }
     case "bot_template_preview": {
       const source = templateSourceOf(ctx, args as { file?: string | null; url?: string | null });

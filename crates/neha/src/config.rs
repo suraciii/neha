@@ -826,6 +826,25 @@ impl PublicPagesConfig {
         ))
     }
 
+    /// Builds the 24-hour temporary chat link for one token under `/c/`, or
+    /// returns `None` when this configuration names no public origin.
+    #[must_use]
+    pub fn public_temp_chat_link(
+        &self,
+        space_scoped: bool,
+        space_id: &str,
+        token: &str,
+    ) -> Option<String> {
+        let origin = self.origin.as_deref()?;
+        Some(Self::snapshot_link_url(
+            origin,
+            "c",
+            token,
+            space_scoped,
+            space_id,
+        ))
+    }
+
     /// Puts one token under a public snapshot route prefix and Space scope.
     fn snapshot_link_url(
         origin: &str,

@@ -27,6 +27,7 @@ import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { computerIsOwnMachine } from "../../model/computer";
 import { refusedAccessMessage, specificAccessError } from "./accessError";
 import BotShareCopy from "./BotShareCopy";
+import BotTempChatSection from "./BotTempChatSection";
 import {
   cloneAccess,
   isPersonalModel,
@@ -72,6 +73,8 @@ export interface BotShareProps {
   // Whether this deployment serves public template links. A Local or
   // non-serving Space keeps only the offline copy action.
   publicPagesEnabled?: boolean;
+  // Whether 24-hour temporary Bot chat links are enabled for this Space.
+  tempChatEnabled?: boolean;
   // The owner's shared public link status, so the copy pane can publish or
   // update the link from its review.
   templateLink?: BotTemplateStatusResult | null;
@@ -375,10 +378,17 @@ export default function BotShare(props: BotShareProps) {
     },
   );
 
+  const canShowTempLink = () =>
+    !props.soloLocal &&
+    props.publicPagesEnabled === true &&
+    props.tempChatEnabled === true &&
+    props.bot.primary !== true;
   const botUsesPersonalModel = () => personalModelInUse(props.bot, props.models, props.providers);
   const personalModelConflict = () =>
     botUsesPersonalModel() &&
-    (willShare() || (!props.soloLocal && props.account.is_admin && nameable().length === 0));
+    (willShare() ||
+      canShowTempLink() ||
+      (!props.soloLocal && props.account.is_admin && nameable().length === 0));
   const sharedDefaultModel = () =>
     props.models.find((model) => model.is_default && !isPersonalModel(model, props.providers)) ??
     null;
@@ -838,6 +848,15 @@ export default function BotShare(props: BotShareProps) {
                   )}
                 </Show>
               </div>
+            </Show>
+
+            <Show when={canShowTempLink()}>
+              <BotTempChatSection
+                bot={props.bot}
+                commands={props.commands}
+                disabled={editingBlocked()}
+                personalModelBlocked={botUsesPersonalModel()}
+              />
             </Show>
           </div>
 

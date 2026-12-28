@@ -26,6 +26,7 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 - **Per-Thread concurrency, exclusive Screen**: A Bot runs one active Run per Chat and per Thread, while different Chats and sibling Threads MAY run in parallel up to a per-Bot limit. Across concurrent Runs, a Screen MUST stay leased to one Run at a time.
 - **Templates are static, stripped snapshots**: A Bot template carries the Bot's instructions, Guidelines, Skills, recommended Plugins, setup notes, and starter prompts, never its Notes, Chats, Files, Pages, Vault, or authority. Importing it starts a fresh Bot without Grants, Approval rules, Automations, or script execution.
 - **Public Bot template links stay isolated**: A published link serves a read-only snapshot and reuses the Public Page isolation boundary without exposing the source Space. Its owner MAY update or revoke it, and fetching a template from a link follows the deployment's outbound access policy.
+- **Temporary chat links stay text-only and short-lived**: A Temporary chat link reuses the Public Page origin and expires after 24 hours without renewal. It exposes only the Bot's instructions and owner Guidelines, bills the owner, and revokes on owner action, deletion, or Personal Model use.
 
 ## Non-goals
 

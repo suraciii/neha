@@ -125,7 +125,7 @@ import {
   taskTargetFor,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
-import { channelsEnabled, knownLabs, LAB_COPY } from "@/shared/lib/flags";
+import { channelsEnabled, knownLabs, LAB_COPY, tempChatLinksEnabled } from "@/shared/lib/flags";
 import { modelSourceLabel } from "@/shared/lib/models";
 import {
   browserLocation,
@@ -2291,6 +2291,7 @@ export default function App() {
                                   }
                                   onTemplateLinkChanged={(bot) => templateLinks.refresh(bot)}
                                   channelsEnabled={channelsEnabled(shellState.featureFlags)}
+                                  tempChatEnabled={tempChatLinksEnabled(shellState.featureFlags)}
                                   onOpenChannels={openChannelsSettings}
                                   onOpenModelsSettings={openModelsSettings}
                                   onOpenPersonalModelsSettings={openPersonalModelsSettings}
