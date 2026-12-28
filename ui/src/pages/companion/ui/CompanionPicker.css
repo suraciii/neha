@@ -138,6 +138,15 @@
   }
 
   @media (forced-colors: active) {
+    .companion-picker__scrim-path {
+      fill: none;
+    }
+
+    .companion-picker__highlight,
+    .companion-picker__drag {
+      border-color: Highlight;
+    }
+
     .companion-picker__hint,
     .companion-picker__pill {
       outline: 1px solid CanvasText;

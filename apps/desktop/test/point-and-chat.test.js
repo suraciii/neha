@@ -102,17 +102,24 @@ test("appendContextChip deduplicates same bounds and caps at MAX_CONTEXT_CHIPS",
   const sanitized = sanitizeContextChips([
     {
       id: "ctx-1",
-      appName: "Chrome",
-      windowTitle: "Docs",
-      role: "article",
-      label: "Section",
-      textPreview: "Hello world",
+      appName: "Chrome\r\nFake\u0007",
+      windowTitle: "Docs\tLine 2\u0000",
+      role: "article\nblock",
+      label: "Section\r\nHeading\u001b",
+      url: "https://example.test/path\r\nignored\u007f",
+      textPreview: "Hello world\nKeep multiline body",
       bounds: { x: 10, y: 10, width: 200, height: 100 },
       image: { name: "ctx.png", mediaType: "image/png", base64: "AAAA", width: 200, height: 100 },
     },
     { id: "", bounds: { x: 0, y: 0, width: 0, height: 0 } },
   ]);
   assert.equal(sanitized.length, 1);
+  assert.equal(sanitized[0].appName, "Chrome Fake");
+  assert.equal(sanitized[0].windowTitle, "Docs Line 2");
+  assert.equal(sanitized[0].role, "article block");
+  assert.equal(sanitized[0].label, "Section Heading");
+  assert.equal(sanitized[0].url, "https://example.test/path ignored");
+  assert.equal(sanitized[0].textPreview, "Hello world\nKeep multiline body");
   assert.equal(sanitized[0].image?.mediaType, "image/png");
 });
 
@@ -171,6 +178,93 @@ test("createPickerClient exchanges JSONL frames over stdio and stops cleanly", a
     written.some((line) => line.includes('"cmd":"shutdown"')),
     true,
   );
+});
+
+test("createPickerClient isolates stdout buffer and guards exit/error per spawned helper process", async () => {
+  const children = [];
+  const makeChild = (pid) => {
+    const proc = Object.assign(new EventEmitter(), {
+      pid,
+      killed: false,
+      exitCode: null,
+      signalCode: null,
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      stdin: {
+        destroyed: false,
+        writes: [],
+        write(chunk) {
+          this.writes.push(String(chunk));
+        },
+        end() {
+          this.destroyed = true;
+        },
+      },
+      kill() {
+        this.killed = true;
+        this.exitCode = 0;
+      },
+    });
+    children.push(proc);
+    return proc;
+  };
+
+  let spawnCount = 0;
+  const client = createPickerClient({
+    binaryPath: () => "/usr/local/bin/neha",
+    cliInvocation: (bin, args) => ({ command: bin, args, env: {} }),
+    spawn: () => makeChild(1000 + ++spawnCount),
+  });
+
+  // Start helper #1 with a partial stdout fragment, then stop and respawn helper #2.
+  const firstReq = client.permissions();
+  const proc1 = children[0];
+  proc1.stdout.emit("data", '{"partial":');
+  client.stop({ force: true });
+  await assert.rejects(firstReq, /stopped/);
+
+  const secondReq = client.permissions();
+  const proc2 = children[1];
+  assert.equal(client.pid(), 1002);
+
+  // Stale stdout chunks, errors, and exit events from helper #1 must NOT corrupt
+  // helper #2's framing or reject helper #2's in-flight request.
+  proc1.stdout.emit("data", "garbage}\n");
+  proc1.emit("error", new Error("stale helper error"));
+  proc1.emit("exit", 1);
+
+  const req2 = JSON.parse(proc2.stdin.writes[0]);
+  proc2.stdout.emit(
+    "data",
+    `${JSON.stringify({ id: req2.id, ok: true, result: { supported: true, accessibility: true, screen_recording: true } })}\n`,
+  );
+  assert.deepEqual(await secondReq, {
+    supported: true,
+    accessibility: true,
+    screen_recording: true,
+  });
+  assert.equal(client.pid(), 1002);
+
+  // Custom timeoutMs on hitTest is owned by createPickerClient and removes the pending entry.
+  const timerDelays = [];
+  const timedOutCallbacks = [];
+  const timedClient = createPickerClient({
+    binaryPath: () => "/usr/local/bin/neha",
+    cliInvocation: (bin, args) => ({ command: bin, args, env: {} }),
+    spawn: () => makeChild(2001),
+    setTimeout: (fn, ms) => {
+      timerDelays.push(ms);
+      timedOutCallbacks.push(fn);
+      return timerDelays.length;
+    },
+    clearTimeout: () => {},
+  });
+  const pendingHit = timedClient.hitTest({ x: 10, y: 20, excludePids: [], timeoutMs: 250 });
+  assert.deepEqual(timerDelays, [250]);
+  timedOutCallbacks.shift()?.();
+  await assert.rejects(pendingHit, (err) => err?.code === "PICKER_TIMEOUT");
+  timedClient.stop({ force: true });
+  client.stop({ force: true });
 });
 
 test("createPointAndChatController steps hierarchy, attaches chips, blocks password fields, and opens macOS settings", async () => {
@@ -507,29 +601,45 @@ test("selectRect performs quiet 5-point password probing and attaches text only 
   controller.destroy();
 });
 
-test("selectRect respects injected probePoint timeout and aborts cleanly on stale sessionGen", async () => {
+test("selectRect passes probe timeoutMs to client, breaks on timeout, gates hover/stepLevel during capturing, and recovers overlay crash", async () => {
   let scheduledTimers = 0;
   let clearedTimers = 0;
   let hitMode = "hang";
   let captureCalls = 0;
+  /** @type {Array<{ x: number, y: number, timeoutMs?: number }>} */
+  const hitCalls = [];
   /** @type {Array<() => void>} */
   const pendingTimers = [];
   /** @type {(() => void) | null} */
   let resolveStaleHit = null;
+  const createdOverlays = [];
 
   class FakeOverlayWindow {
     constructor() {
-      this.webContents = { isDestroyed: () => false };
+      this.destroyed = false;
+      this.visible = false;
+      this.wcEvents = new Map();
+      this.webContents = {
+        isDestroyed: () => this.destroyed,
+        on: (ev, cb) => this.wcEvents.set(ev, cb),
+      };
+      createdOverlays.push(this);
     }
     isDestroyed() {
-      return false;
+      return this.destroyed;
     }
     setAlwaysOnTop() {}
     setVisibleOnAllWorkspaces() {}
     setContentProtection() {}
-    showInactive() {}
-    hide() {}
-    destroy() {}
+    showInactive() {
+      this.visible = true;
+    }
+    hide() {
+      this.visible = false;
+    }
+    destroy() {
+      this.destroyed = true;
+    }
     loadURL() {
       return Promise.resolve();
     }
@@ -539,9 +649,18 @@ test("selectRect respects injected probePoint timeout and aborts cleanly on stal
   const fakeClient = {
     pid: () => 4321,
     permissions: async () => ({ supported: true, accessibility: true, screen_recording: true }),
-    hitTest: () => {
+    hitTest: ({ x, y, timeoutMs }) => {
+      hitCalls.push({ x, y, timeoutMs });
       if (hitMode === "hang") {
-        return new Promise(() => {});
+        return new Promise((_resolve, reject) => {
+          scheduledTimers += 1;
+          pendingTimers.push(() => {
+            clearedTimers += 1;
+            const err = new Error("desktop picker timed out (hit_test)");
+            /** @type {Error & { code?: string }} */ (err).code = "PICKER_TIMEOUT";
+            reject(err);
+          });
+        });
       }
       return new Promise((resolve) => {
         resolveStaleHit = () =>
@@ -562,7 +681,7 @@ test("selectRect respects injected probePoint timeout and aborts cleanly on stal
     },
     captureRegion: async () => {
       captureCalls += 1;
-      return { media_type: "image/png", width: 20, height: 20, base64: "iVBORw0KGgo=" };
+      return { media_type: "image/png", width: 200, height: 120, base64: "iVBORw0KGgo=" };
     },
     stop: () => {},
   };
@@ -583,14 +702,8 @@ test("selectRect respects injected probePoint timeout and aborts cleanly on stal
         throw new Error("should use injected client");
       },
       cliInvocation: (b, a) => ({ command: b, args: a, env: {} }),
-      setTimeout: (fn) => {
-        scheduledTimers += 1;
-        pendingTimers.push(fn);
-        return scheduledTimers;
-      },
-      clearTimeout: () => {
-        clearedTimers += 1;
-      },
+      setTimeout,
+      clearTimeout,
     }),
     isSupported: () => true,
     companionPageUrl: (file) => `neha://ui/${file}`,
@@ -601,17 +714,38 @@ test("selectRect respects injected probePoint timeout and aborts cleanly on stal
   });
 
   controller.start();
-  // Small rect (<= 32px) probes 1 point; trigger the injected timeout to prove it resolves cleanly.
-  const timedOutPromise = controller.selectRect({ x: 10, y: 10, width: 20, height: 20 });
+  // Large rect would normally probe 5 points; when the first probe times out,
+  // selectRect must break out instead of piling up 4 more FIFO hit_tests.
+  const timedOutPromise = controller.selectRect({ x: 10, y: 10, width: 200, height: 120 });
   await Promise.resolve();
+  assert.equal(controller.isCapturing(), true);
   assert.equal(scheduledTimers, 1);
+  assert.equal(hitCalls.length, 1);
+  assert.equal(hitCalls[0].timeoutMs, 250);
+
+  // hover() and stepLevel() are gated while capturing is true.
+  controller.hover({ x: 300, y: 300 });
+  const stepDuringCapture = await controller.stepLevel(1, { x: 300, y: 300 });
+  assert.deepEqual(stepDuringCapture, { ok: false });
+  assert.equal(hitCalls.length, 1);
+
   pendingTimers.shift()?.();
   const timedOut = await timedOutPromise;
   assert.equal(timedOut.ok, true);
+  assert.equal(hitCalls.length, 1);
   assert.equal(captureCalls, 1);
   assert.equal(clearedTimers, 1);
 
+  // Overlay renderer crash stops picking (keeping existing context chips) and destroys overlay.
+  const overlay = createdOverlays[0];
+  assert.equal(controller.stateView().contexts.length, 1);
+  overlay.wcEvents.get("render-process-gone")();
+  assert.equal(controller.isActive(), false);
+  assert.equal(overlay.destroyed, true);
+  assert.equal(controller.stateView().contexts.length, 1);
+
   // Stop the session mid-probe; resolving the stale hitTest must abort without capturing.
+  controller.start();
   hitMode = "stale";
   const abortedPromise = controller.selectRect({ x: 10, y: 10, width: 20, height: 20 });
   await Promise.resolve();

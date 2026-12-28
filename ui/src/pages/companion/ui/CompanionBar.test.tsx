@@ -567,5 +567,184 @@ describe("CompanionBar", () => {
     const historyLink = await view.findByRole("link", { name: "rubric" });
     fireEvent.click(historyLink);
     expect(actions).toContainEqual({ type: "openExternal", url: "https://example.com/rubric" });
+
+    // Escape unwinds expanded history before closing the bar.
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(view.queryByText("Score: 10/12")).toBeNull());
+    expect(actions.filter((a) => a.type === "closeBar")).toHaveLength(0);
+  });
+
+  it("stabilizes chip and history DOM nodes across cloned streaming IPC pushes and escapes BiDi controls in chip labels", async () => {
+    const listeners: Array<(next: CompanionState) => void> = [];
+    const makePayload = (replyText: string): CompanionState =>
+      sampleState({
+        barPinned: true,
+        contexts: [
+          {
+            id: "ctx-stable",
+            appName: "Chrome",
+            windowTitle: "Spec",
+            role: "region",
+            label: "a\u202eb.png",
+            url: null,
+            textPreview: "",
+            bounds: { x: 0, y: 0, width: 200, height: 100 },
+            image: {
+              name: "spec.png",
+              mediaType: "image/png",
+              base64: "iVBORw0KGgo=",
+              width: 200,
+              height: 100,
+            },
+          },
+        ],
+        history: [
+          {
+            requestId: "r-prev-1",
+            botId: "b1",
+            prompt: "Previous question",
+            replyText: "**Previous answer**",
+          },
+        ],
+        reply: {
+          requestId: "r-stream",
+          botId: "b1",
+          chatId: "c1",
+          messageId: "m-stream",
+          status: "streaming",
+          text: replyText,
+          activity: null,
+          pendingKind: null,
+          error: null,
+        },
+      });
+
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => makePayload("Token 1")),
+      onState: (cb) => {
+        listeners.push(cb);
+        return () => {
+          const idx = listeners.indexOf(cb);
+          if (idx >= 0) listeners.splice(idx, 1);
+        };
+      },
+      act: vi.fn(async () => ({ ok: true })),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    await view.findByText("Token 1");
+    // BiDi override character in chip label is escaped visibly.
+    const chipBtnBefore = await view.findByRole("button", {
+      name: "Preview Chrome · a\\u{202e}b.png",
+    });
+    const chipNodeBefore = chipBtnBefore.parentElement;
+    expect(chipNodeBefore).toBeTruthy();
+
+    // Expand previous replies so history items are mounted.
+    fireEvent.click(view.getByRole("button", { name: "Previous replies (1)" }));
+    const historyTextBefore = await view.findByText("Previous answer");
+    const historyNodeBefore = historyTextBefore.closest("article");
+    expect(historyNodeBefore).toBeTruthy();
+
+    // Push cloned streaming broadcasts (simulating Electron IPC structured clone).
+    for (const token of ["Token 1 Token 2", "Token 1 Token 2 Token 3"]) {
+      for (const listener of listeners) {
+        listener(makePayload(token));
+      }
+    }
+    await view.findByText("Token 1 Token 2 Token 3");
+
+    expect(
+      view.getByRole("button", { name: "Preview Chrome · a\\u{202e}b.png" }).parentElement,
+    ).toBe(chipNodeBefore);
+    expect(view.getByText("Previous answer").closest("article")).toBe(historyNodeBefore);
+  });
+
+  it("keeps sending locked while barSubmitting is true and filters visibleReply by active Bot", async () => {
+    const actions: CompanionAction[] = [];
+    const listeners: Array<(next: CompanionState) => void> = [];
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => sampleState()),
+      onState: (cb) => {
+        listeners.push(cb);
+        return () => {
+          const idx = listeners.indexOf(cb);
+          if (idx >= 0) listeners.splice(idx, 1);
+        };
+      },
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    const input = await view.findByPlaceholderText(/Neha/);
+
+    // Submit first message; shell pushes barSubmitting: true with reply: null.
+    fireEvent.input(input, { target: { value: "First question" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(actions.filter((a) => a.type === "sendMessage")).toHaveLength(1));
+    for (const listener of listeners) {
+      listener(sampleState({ barSubmitting: true, reply: null }));
+    }
+
+    // Typing and pressing Enter while barSubmitting is still true must not double-submit.
+    fireEvent.input(input, { target: { value: "Duplicate while uploading" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(actions.filter((a) => a.type === "sendMessage")).toHaveLength(1);
+
+    // Once barSubmitting clears and a reply arrives for b1, b1 sees it with b1's name.
+    for (const listener of listeners) {
+      listener(
+        sampleState({
+          activeBotId: "b1",
+          barSubmitting: false,
+          reply: {
+            requestId: "r-b1",
+            botId: "b1",
+            chatId: "c1",
+            messageId: "m1",
+            status: "done",
+            text: "Reply from Neha",
+            activity: null,
+            pendingKind: null,
+            error: null,
+          },
+        }),
+      );
+    }
+    await view.findByText("Reply from Neha");
+    expect(view.getByText("Neha")).toBeTruthy();
+
+    // Switching activeBot to b2 hides b1's reply instead of misattributing it to Dev.
+    for (const listener of listeners) {
+      listener(
+        sampleState({
+          activeBotId: "b2",
+          barSubmitting: false,
+          reply: {
+            requestId: "r-b1",
+            botId: "b1",
+            chatId: "c1",
+            messageId: "m1",
+            status: "done",
+            text: "Reply from Neha",
+            activity: null,
+            pendingKind: null,
+            error: null,
+          },
+        }),
+      );
+    }
+    await waitFor(() => expect(view.queryByText("Reply from Neha")).toBeNull());
   });
 });

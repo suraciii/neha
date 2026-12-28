@@ -779,10 +779,37 @@ test("companion Pin state machine, blur auto-dismiss recovery, orb toggle, bar d
     shell.handleCompanionAction({ type: "resizeBar", height: 100 });
     assert.equal(barWin.bounds.y, anchorY);
 
-    // 5. openExternal only allows http/https and rejects dangerous schemes.
+    // 5. openExternal enforces https or loopback http, length/control/credential bounds,
+    // and rejects dangerous schemes or mailto.
     assert.deepEqual(
       shell.handleCompanionAction({ type: "openExternal", url: "https://example.com/rubric" }),
       { ok: true },
+    );
+    assert.deepEqual(
+      shell.handleCompanionAction({ type: "openExternal", url: "http://127.0.0.1:8080/docs" }),
+      { ok: true },
+    );
+    assert.deepEqual(
+      shell.handleCompanionAction({ type: "openExternal", url: "http://example.com/rubric" }),
+      { ok: false },
+    );
+    assert.deepEqual(
+      shell.handleCompanionAction({
+        type: "openExternal",
+        url: "https://user:pass@example.com/rubric",
+      }),
+      { ok: false },
+    );
+    assert.deepEqual(
+      shell.handleCompanionAction({
+        type: "openExternal",
+        url: `https://example.com/${"a".repeat(4100)}`,
+      }),
+      { ok: false },
+    );
+    assert.deepEqual(
+      shell.handleCompanionAction({ type: "openExternal", url: "https://example.com/\nfoo" }),
+      { ok: false },
     );
     assert.deepEqual(
       shell.handleCompanionAction({ type: "openExternal", url: "file:///etc/passwd" }),
@@ -792,11 +819,20 @@ test("companion Pin state machine, blur auto-dismiss recovery, orb toggle, bar d
       shell.handleCompanionAction({ type: "openExternal", url: "mailto:teacher@school.edu" }),
       { ok: false },
     );
-    assert.deepEqual(openedExternal, ["https://example.com/rubric"]);
+    assert.deepEqual(openedExternal, ["https://example.com/rubric", "http://127.0.0.1:8080/docs"]);
 
-    // 6. Sign-out resets barPinned cleanly.
+    // 6. Sign-out resets barPinned, barDodging, and stops any active picker.
+    shell.handleCompanionAction({ type: "setBarPinned", pinned: true });
+    shell.handleCompanionAction({ type: "pickerStart" });
+    shell.handleCompanionAction({ type: "setPickerDragging", active: true });
+    assert.equal(shell.companionStateView().picker.active, true);
+    assert.equal(barWin.opacity, 0.18);
+    assert.equal(barWin.ignoreMouse, true);
     shell.updateCompanionSnapshot(selection.LOCAL_KEY, { signedIn: false, bots: [] });
     assert.equal(shell.companionStateView().barPinned, false);
+    assert.equal(shell.companionStateView().picker.active, false);
+    assert.equal(barWin.opacity, 1);
+    assert.equal(barWin.ignoreMouse, false);
 
     // 7. focusBarWindow never resurrects a hidden or disabled bar on pickerCancel.
     shell.closeCompanionBar();
@@ -963,10 +999,24 @@ test("companion history sanitizes, filters by active Bot, and clears synchronous
       ["r-1"],
     );
 
+    shell.updateCompanionSnapshot(hostedKey, {
+      signedIn: true,
+      bots: [{ id: "h1", name: "Tutor", primary: true }],
+      history: [{ requestId: "r-hosted", botId: "h1", prompt: "QH", replyText: "AH" }],
+    });
+
     shell.openCompanionBar();
+    dispatched.length = 0;
     shell.closeCompanionBar();
     assert.deepEqual(shell.companionStateView().history, []);
-    assert.equal(dispatched.at(-1)?.payload?.type, "clearHistory");
+    // Closing clears history across ALL resident Spaces, not only the active one.
+    const clearedSpaces = dispatched
+      .filter((entry) => entry.payload?.type === "clearHistory")
+      .map((entry) => entry.spaceKey);
+    assert.deepEqual(new Set(clearedSpaces), new Set([selection.LOCAL_KEY, hostedKey]));
+    ctx.activeKey = hostedKey;
+    assert.deepEqual(shell.companionStateView().history, []);
+    ctx.activeKey = selection.LOCAL_KEY;
 
     shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
       signedIn: true,
@@ -977,6 +1027,253 @@ test("companion history sanitizes, filters by active Bot, and clears synchronous
     assert.deepEqual(shell.companionStateView().history, []);
     assert.equal(dispatched.at(-1)?.spaceKey, selection.LOCAL_KEY);
     assert.equal(dispatched.at(-1)?.payload?.type, "clearHistory");
+  } finally {
+    shell.destroyCompanion();
+  }
+});
+
+test("companion bar intercepts OS close, tears down on unexpected closed/crash, and delegates openExternal to ctx.isAllowedExternalLink", () => {
+  const createdWindows = [];
+  const dispatched = [];
+  const openedExternal = [];
+  const policyCalls = [];
+  const workArea = { x: 0, y: 0, width: 1440, height: 900 };
+
+  class LifecycleWindow {
+    constructor(opts) {
+      this.bounds = { x: opts.x ?? 0, y: opts.y ?? 0, width: opts.width, height: opts.height };
+      this.visible = false;
+      this.destroyed = false;
+      this.opacity = 1;
+      this.ignoreMouse = false;
+      this.events = new Map();
+      this.wcEvents = new Map();
+      this.sent = [];
+      this.webContents = {
+        isDestroyed: () => this.destroyed,
+        setWindowOpenHandler() {},
+        on: (ev, fn) => this.wcEvents.set(ev, fn),
+        send: (ch, payload) => this.sent.push({ ch, payload }),
+      };
+      createdWindows.push(this);
+    }
+    isDestroyed() {
+      return this.destroyed;
+    }
+    isVisible() {
+      return this.visible;
+    }
+    show() {
+      this.visible = true;
+    }
+    showInactive() {
+      this.visible = true;
+    }
+    hide() {
+      this.visible = false;
+    }
+    focus() {}
+    moveTop() {}
+    destroy() {
+      if (this.destroyed) return;
+      this.destroyed = true;
+      this.events.get("closed")?.();
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setContentProtection() {}
+    setOpacity(v) {
+      this.opacity = v;
+    }
+    setIgnoreMouseEvents(v) {
+      this.ignoreMouse = v;
+    }
+    getBounds() {
+      return { ...this.bounds };
+    }
+    setBounds(next) {
+      this.bounds = { ...next };
+    }
+    loadURL() {
+      return Promise.resolve();
+    }
+    on(ev, fn) {
+      this.events.set(ev, fn);
+    }
+  }
+
+  const hostedKey = "https://space.example.com";
+  let model = selection.withLocal(selection.emptyModel(), { localComputer: true });
+  model = selection.withRemote(model, hostedKey, "School");
+  model = selection.setCompanion(model, { enabled: true });
+
+  const makeView = (spaceKey) => ({
+    webContents: {
+      isDestroyed: () => false,
+      send(channel, payload) {
+        if (channel === CHANNELS.companionCommand) dispatched.push({ spaceKey, payload });
+      },
+    },
+  });
+
+  const ctx = {
+    UI_SCHEME: "neha",
+    LAUNCHER_KEY: "__launcher__",
+    activeKey: selection.LOCAL_KEY,
+    model,
+    spaces: new Map([
+      [selection.LOCAL_KEY, { view: makeView(selection.LOCAL_KEY) }],
+      [hostedKey, { view: makeView(hostedKey) }],
+    ]),
+    quitting: false,
+    effectiveLocale: () => "en-US",
+    labelFor: (k) => (k === selection.LOCAL_KEY ? "This computer" : "School"),
+    isAllowedExternalLink: (url) => {
+      policyCalls.push(url);
+      return url.startsWith("https://allowed.example/") || url.startsWith("mailto:");
+    },
+    writeModel(next) {
+      this.model = next;
+    },
+    showSpace: async () => {},
+    installMenu() {},
+    showMainWindow() {},
+    log() {},
+  };
+
+  const shell = createCompanionShell({
+    ctx,
+    electron: {
+      BrowserWindow: LifecycleWindow,
+      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      globalShortcut: { register: () => true, unregister: () => {} },
+      screen: {
+        getPrimaryDisplay: () => ({ id: 1, bounds: workArea, workArea }),
+        getAllDisplays: () => [{ id: 1, bounds: workArea, workArea }],
+        getCursorScreenPoint: () => ({ x: 200, y: 200 }),
+        getDisplayNearestPoint: () => ({ id: 1, bounds: workArea, workArea }),
+      },
+      shell: {
+        openExternal: async (url) => {
+          openedExternal.push(url);
+        },
+      },
+    },
+    lib: { path: require("node:path"), process: { platform: "darwin", env: {} }, selection, URL },
+  });
+
+  try {
+    // openExternal delegates to ctx.isAllowedExternalLink and still rejects mailto.
+    assert.deepEqual(
+      shell.handleCompanionAction({ type: "openExternal", url: "https://allowed.example/ok" }),
+      { ok: true },
+    );
+    assert.deepEqual(
+      shell.handleCompanionAction({ type: "openExternal", url: "https://blocked.example/no" }),
+      { ok: false },
+    );
+    assert.deepEqual(
+      shell.handleCompanionAction({ type: "openExternal", url: "mailto:user@example.com" }),
+      { ok: false },
+    );
+    assert.deepEqual(policyCalls, ["https://allowed.example/ok", "https://blocked.example/no"]);
+    assert.deepEqual(openedExternal, ["https://allowed.example/ok"]);
+
+    // 1. OS close (Cmd+W / Alt+F4) intercepts, hides bar, stops picker, and clears history.
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Grader", primary: true }],
+      reply: { requestId: "r-close", botId: "b1", status: "done", text: "Done" },
+      history: [{ requestId: "h-1", botId: "b1", prompt: "P1", replyText: "R1" }],
+    });
+    shell.updateCompanionSnapshot(hostedKey, {
+      signedIn: true,
+      bots: [{ id: "h1", name: "Tutor", primary: true }],
+      history: [{ requestId: "h-2", botId: "h1", prompt: "P2", replyText: "R2" }],
+    });
+    shell.openCompanionBar({ startPicker: true });
+    const barWin = createdWindows[0];
+    const overlayWin = createdWindows[1];
+    shell.handleCompanionAction({ type: "setBarPinned", pinned: true });
+    shell.handleCompanionAction({ type: "setBarDrafting", active: true });
+    assert.equal(overlayWin.visible, true);
+
+    let prevented = false;
+    barWin.events.get("close")({ preventDefault: () => (prevented = true) });
+    assert.equal(prevented, true);
+    assert.equal(barWin.visible, false);
+    assert.equal(overlayWin.visible, false);
+    assert.equal(shell.companionStateView().picker.active, false);
+    assert.equal(shell.companionStateView().barPinned, false);
+    assert.equal(shell.companionStateView().barDrafting, false);
+    assert.equal(shell.companionStateView().reply, null);
+    assert.deepEqual(shell.companionStateView().history, []);
+
+    // 2. Renderer crash (`render-process-gone`) runs full teardown and destroys crashed window.
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Grader", primary: true }],
+      reply: { requestId: "r-crash", botId: "b1", status: "error", text: "", error: "boom" },
+      history: [{ requestId: "h-3", botId: "b1", prompt: "P3", replyText: "R3" }],
+    });
+    shell.openCompanionBar({ startPicker: true });
+    shell.handleCompanionAction({ type: "setBarPinned", pinned: true });
+    shell.handleCompanionAction({ type: "setBarDrafting", active: true });
+    shell.handleCompanionAction({ type: "setPickerDragging", active: true });
+    dispatched.length = 0;
+
+    barWin.wcEvents.get("render-process-gone")();
+    assert.equal(barWin.destroyed, true);
+    assert.equal(overlayWin.visible, false);
+    assert.equal(shell.companionStateView().picker.active, false);
+    assert.equal(shell.companionStateView().barPinned, false);
+    assert.equal(shell.companionStateView().barDrafting, false);
+    assert.equal(shell.companionStateView().reply, null);
+    assert.deepEqual(shell.companionStateView().history, []);
+    assert.equal(dispatched.filter((d) => d.payload?.type === "clearHistory").length, 2);
+
+    // Next open creates a fresh barWindow cleanly.
+    shell.openCompanionBar({ startPicker: true });
+    const freshBarWin = createdWindows.at(-1);
+    assert.notEqual(freshBarWin, barWin);
+    assert.equal(freshBarWin.visible, true);
+
+    // 3. Overlay crash during drag restores barWindow opacity/mouse-events and avoids sending IPC to crashed overlay.
+    shell.handleCompanionAction({ type: "setPickerDragging", active: true });
+    assert.equal(freshBarWin.opacity, 0.18);
+    assert.equal(freshBarWin.ignoreMouse, true);
+    const overlaySentBeforeCrash = overlayWin.sent.length;
+    overlayWin.wcEvents.get("render-process-gone")();
+    assert.equal(overlayWin.destroyed, true);
+    assert.equal(overlayWin.sent.length, overlaySentBeforeCrash);
+    assert.equal(shell.companionStateView().picker.active, false);
+    assert.equal(freshBarWin.opacity, 1);
+    assert.equal(freshBarWin.ignoreMouse, false);
+
+    // 4. OS close when quitting does NOT preventDefault.
+    ctx.quitting = true;
+    let quittingPrevented = false;
+    freshBarWin.events.get("close")({ preventDefault: () => (quittingPrevented = true) });
+    assert.equal(quittingPrevented, false);
+    ctx.quitting = false;
+
+    // 5. Unexpected `closed` tears down overlays, flags, reply, and history.
+    shell.handleCompanionAction({ type: "pickerStart" });
+    const freshOverlayWin = createdWindows.at(-1);
+    assert.equal(freshOverlayWin.visible, true);
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Grader", primary: true }],
+      reply: { requestId: "r-closed", botId: "b1", status: "done", text: "Ok" },
+      history: [{ requestId: "h-4", botId: "b1", prompt: "P4", replyText: "R4" }],
+    });
+    shell.handleCompanionAction({ type: "setBarPinned", pinned: true });
+    freshBarWin.events.get("closed")();
+    assert.equal(freshOverlayWin.visible, false);
+    assert.equal(shell.companionStateView().picker.active, false);
+    assert.equal(shell.companionStateView().barPinned, false);
+    assert.equal(shell.companionStateView().reply, null);
+    assert.deepEqual(shell.companionStateView().history, []);
   } finally {
     shell.destroyCompanion();
   }

@@ -28,7 +28,23 @@ const MAX_HISTORY_REPLY_CHARS = 4_000;
 const MAX_MESSAGE_CHARS = 32_000;
 const MAX_REPLY_CHARS = 32_000;
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
+const MAX_EXTERNAL_LINK_LENGTH = 4096;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ASCII control characters are rejected in external links.
+const EXTERNAL_LINK_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const INLINE_MENU_BOT_LIMIT = 8;
+
+/** @param {string} hostname */
+function isLoopbackHostname(hostname) {
+  if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]") {
+    return true;
+  }
+  return (
+    hostname.endsWith(".localhost") &&
+    hostname.length > ".localhost".length &&
+    !hostname.startsWith(".") &&
+    !hostname.includes("..")
+  );
+}
 
 const VALID_BOT_STATES = new Set([
   "idle",
@@ -506,7 +522,10 @@ function createCompanionShell({ ctx, electron, lib }) {
     isEnabled,
     companionPageUrl,
     lockCompanionNavigation,
-    onStateChange: () => broadcastCompanionState(),
+    onStateChange: () => {
+      if (barDodging && !picker.isActive()) setBarDodging(false);
+      broadcastCompanionState();
+    },
     onBeforeBarTop: () => {
       if (barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.()) {
         if (typeof barWindow.setAlwaysOnTop === "function") {
@@ -859,6 +878,12 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
     lockCompanionNavigation(win, "companion-bar.html");
     if (typeof win.on === "function") {
+      win.on("close", (event) => {
+        if (!ctx.quitting && barWindow === win) {
+          event.preventDefault();
+          closeCompanionBar();
+        }
+      });
       win.on("blur", () => {
         // Dismiss calmly on click outside only when unpinned and idle so active
         // replies, captured chips, or Pinned workflows never vanish mid-task.
@@ -872,21 +897,15 @@ function createCompanionShell({ ctx, electron, lib }) {
         }
       });
       win.on("closed", () => {
-        if (barWindow === win) {
-          barWindow = null;
-          barDodging = false;
-          barDragGrab = null;
-          if (barDrafting || barPinned) {
-            barDrafting = false;
-            barPinned = false;
-            broadcastCompanionState();
-          }
-        }
+        teardownBarWindow(win);
       });
     }
     if (typeof win.webContents?.on === "function") {
       win.webContents.on("did-finish-load", () => {
         broadcastCompanionState();
+      });
+      win.webContents.on("render-process-gone", () => {
+        teardownBarWindow(win, { destroy: true });
       });
     }
     barWindow = win;
@@ -1013,6 +1032,45 @@ function createCompanionShell({ ctx, electron, lib }) {
     return false;
   }
 
+  function clearAllSnapshotHistory() {
+    let cleared = false;
+    for (const [key, existing] of snapshots) {
+      if (existing && Array.isArray(existing.history) && existing.history.length > 0) {
+        snapshots.set(key, { ...existing, history: [] });
+        cleared = true;
+      }
+    }
+    for (const entry of ctx.spaces.values()) {
+      if (entry?.view && !entry.view.webContents?.isDestroyed?.()) {
+        entry.view.webContents.send(CHANNELS.companionCommand, { type: "clearHistory" });
+      }
+    }
+    return cleared;
+  }
+
+  /**
+   * Full teardown when the bar window closes unexpectedly or its renderer crashes.
+   * @param {import("electron").BrowserWindow} win
+   * @param {{ destroy?: boolean }} [options]
+   */
+  function teardownBarWindow(win, { destroy = false } = {}) {
+    if (barWindow !== win) return;
+    barWindow = null;
+    barDodging = false;
+    barDragGrab = null;
+    barDrafting = false;
+    barPinned = false;
+    const reply = visibleReplyFor(activeSnapshot());
+    if (reply && (reply.status === "done" || reply.status === "error")) {
+      dismissedReplyRequestId = reply.requestId ?? "__dismissed__";
+    }
+    clearAllSnapshotHistory();
+    picker.stop({ keepContexts: false });
+    if (destroy && !win.isDestroyed?.()) {
+      win.destroy?.();
+    }
+  }
+
   /** @param {{ fromBlur?: boolean }} [options] */
   function closeCompanionBar(options = {}) {
     setBarDodging(false);
@@ -1028,8 +1086,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     barPinned = false;
     let clearedHistory = false;
     if (!wasPinned || options?.fromBlur !== true) {
-      clearedHistory = clearActiveSnapshotHistory();
-      dispatchToActiveSpace({ type: "clearHistory" });
+      clearedHistory = clearAllSnapshotHistory();
     }
     if (options?.fromBlur === true) {
       lastBlurDismissAt = Date.now();
@@ -1136,12 +1193,6 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (typeof spaceKey !== "string" || spaceKey === "") return;
     const clean = sanitizeCompanionSnapshot(rawSnapshot);
     snapshots.set(spaceKey, clean);
-    if (!clean.signedIn && spaceKey === activeSpaceKey()) {
-      barPinned = false;
-      dismissedReplyRequestId = null;
-      preferredBarPosition = null;
-      picker.clearContexts();
-    }
     if (barSubmitting !== null && barSubmitting.spaceKey === spaceKey) {
       const matchedRequest = clean.reply?.requestId === barSubmitting.requestId;
       const supersededByDifferentReply =
@@ -1151,6 +1202,13 @@ function createCompanionShell({ ctx, electron, lib }) {
       if (!clean.signedIn || matchedRequest || supersededByDifferentReply) {
         clearBarSubmitting();
       }
+    }
+    if (!clean.signedIn && spaceKey === activeSpaceKey()) {
+      setBarDodging(false);
+      barPinned = false;
+      dismissedReplyRequestId = null;
+      preferredBarPosition = null;
+      picker.stop({ keepContexts: false });
     }
     if (spaceKey === activeSpaceKey()) {
       broadcastCompanionState();
@@ -1316,14 +1374,31 @@ function createCompanionShell({ ctx, electron, lib }) {
       return { ok: true };
     }
     if (type === "openExternal") {
-      if (typeof action.url !== "string" || action.url.trim() === "") return { ok: false };
+      if (typeof action.url !== "string") return { ok: false };
+      if (
+        action.url.length > MAX_EXTERNAL_LINK_LENGTH ||
+        EXTERNAL_LINK_CONTROL_CHARACTERS.test(action.url)
+      ) {
+        return { ok: false };
+      }
+      const rawUrl = action.url.trim();
+      if (rawUrl === "") return { ok: false };
       let parsed;
       try {
-        parsed = new URL(action.url.trim());
+        parsed = new URL(rawUrl);
       } catch {
         return { ok: false };
       }
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return { ok: false };
+      const allowed =
+        typeof ctx.isAllowedExternalLink === "function"
+          ? ctx.isAllowedExternalLink(rawUrl) === true
+          : parsed.username === "" &&
+            parsed.password === "" &&
+            (parsed.protocol === "https:"
+              ? parsed.hostname !== ""
+              : isLoopbackHostname(parsed.hostname));
+      if (!allowed) return { ok: false };
       if (typeof shell?.openExternal !== "function") return { ok: false };
       void shell.openExternal(parsed.toString()).catch(() => {});
       return { ok: true };
@@ -1592,14 +1667,16 @@ function createCompanionShell({ ctx, electron, lib }) {
       }
       registeredShortcut = null;
     }
-    if (barWindow && !barWindow.isDestroyed?.()) {
-      barWindow.destroy?.();
-    }
+    const existingBar = barWindow;
     barWindow = null;
-    if (orbWindow && !orbWindow.isDestroyed?.()) {
-      orbWindow.destroy?.();
+    if (existingBar && !existingBar.isDestroyed?.()) {
+      existingBar.destroy?.();
     }
+    const existingOrb = orbWindow;
     orbWindow = null;
+    if (existingOrb && !existingOrb.isDestroyed?.()) {
+      existingOrb.destroy?.();
+    }
     orbLoaded = false;
   }
 
